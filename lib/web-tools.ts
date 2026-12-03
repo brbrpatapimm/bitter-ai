@@ -256,7 +256,7 @@ async function searchViaFreeLlmMcp(query: string, limit: number): Promise<WebSea
 }
 
 const INDONESIAN_QUERY_HINT_RE =
-  /\b(yang|dan|tentang|dari|untuk|cari|nama|orang|berita|kasus|polres|indonesia|terbaru|siapa|dimana|bagaimana|profil|biodata|sumatera|jakarta|bandung|surabaya|padang|pariaman)\b/i;
+  /\b(yang|dan|tentang|dari|untuk|cari|nama|orang|berita|kasus|indonesia|terbaru|siapa|dimana|bagaimana|profil|biodata)\b/i;
 
 async function searchGoogleNewsRss(query: string, limit: number): Promise<WebSearchResult[]> {
   const isId = INDONESIAN_QUERY_HINT_RE.test(query);

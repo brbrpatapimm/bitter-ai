@@ -2483,6 +2483,21 @@ async function runTests(): Promise<void> {
     assert.ok(fups.length === 3 && fups.every((q) => q.includes("Salman Chan")), "Person follow-ups must focus cleanly on Salman Chan");
     assert.ok(!fups.some((q) => /pros, cons|kalau sudah/i.test(q)), "Follow-ups must not use English pros/cons or truncated filler");
 
+    // Symmetric English entity follow-up check (no ID-only bias)
+    const enCls = vn.classifyVaneQuery('deep research who is "Ada Lovelace" and include links');
+    assert.equal(enCls.language, "en");
+    const enFups = vn.buildVaneFollowUpQuestions(
+      'deep research who is "Ada Lovelace" and include links',
+      enCls.sources,
+      enCls.language
+    );
+    assert.ok(
+      enFups.length === 3 &&
+        enFups.every((q) => q.includes("Ada Lovelace")) &&
+        !enFups.some((q) => /pros, cons/i.test(q)),
+      "English person/entity follow-ups must be symmetric and natural"
+    );
+
     assert.equal(
       sg.looksLikePassiveDeferral(
         "Saya bisa membuka situs-situs itu satu per satu dan mencari URL artikel aslinya. Jika Anda mau, beri tahu saya konteks orangnya.",

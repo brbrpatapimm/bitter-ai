@@ -13,7 +13,7 @@ export interface VaneClassification {
 }
 
 const INDONESIAN_SIGNAL_RE =
-  /\b(apa|bagaimana|kenapa|mengapa|bandingkan|perbandingan|terbaik|terbaru|rekomendasi|kelebihan|kekurangan|riset|analisis|analisa|pengalaman|menurut|untuk|dengan|yang|cara|jelaskan|daftar|berapa|harga|berita|cari|tentang|nama|orang|kalau|sudah|kasi|kasih|profil|kasus|siapa|polres|indonesia)\b/i;
+  /\b(apa|bagaimana|kenapa|mengapa|bandingkan|perbandingan|terbaik|terbaru|rekomendasi|kelebihan|kekurangan|riset|analisis|analisa|pengalaman|menurut|untuk|dengan|yang|cara|jelaskan|daftar|berapa|harga|berita|cari|tentang|nama|orang|kalau|sudah|kasi|kasih|profil|kasus|siapa|indonesia)\b/i;
 
 const ACADEMIC_SIGNAL_RE =
   /\b(paper|papers|arxiv|journal|jurnal|study|studi|penelitian|ilmiah|scientific|academic|akademik|literature review|tinjauan pustaka|citation|sitasi|ieee|acm|pubmed|meta-analysis|theorem|empiris|benchmark paper)\b/i;
@@ -128,7 +128,7 @@ export function buildVaneFollowUpQuestions(
     .replace(/^\/(?:search|research)\s+/i, "")
     .replace(/\s*--(speed|balanced|quality|academic|discussions|code|news|web)\b/gi, "")
     .replace(
-      /^(?:tolong\s+|coba\s+)?(?:deep research\s+)?(?:cari\s+tentang\s+(?:nama\s+orang\s+)?|bandingkan(?:\s+secara\s+mendalam)?|tinjauan pustaka(?:\s+mendalam)?(?:\s+mengenai)?|riset mendalam(?:\s+tentang)?)\s*/i,
+      /^(?:please\s+|tolong\s+|coba\s+)?(?:deep research\s+)?(?:(?:find|search|look\s+up|tell\s+me)\s+(?:about\s+)?(?:who\s+is\s+)?|who\s+is\s+|cari\s+tentang\s+(?:nama\s+orang\s+)?|bandingkan(?:\s+secara\s+mendalam)?|compare\s+|tinjauan pustaka(?:\s+mendalam)?(?:\s+mengenai)?|riset mendalam(?:\s+tentang)?)\s*/i,
       ""
     )
     .split(/(?:\.\s+|\n)/)[0]
@@ -147,7 +147,7 @@ export function buildVaneFollowUpQuestions(
   const isComparison = /\b(?:vs\.?|versus|bandingkan|compare|perbandingan)\b/i.test(shortTopic);
   const isPersonOrNews =
     Boolean(quotedSubject) ||
-    /\b(nama\s+orang|siapa|profil|biodata|tokoh|artis|kreator|kasus|berita|ditangkap|polres)\b/i.test(
+    /\b(who\s+is|person|biography|bio|profile|founder|ceo|creator|artist|news|incident|case|headline|nama\s+orang|siapa|profil|biodata|tokoh|artis|kreator|kasus|berita)\b/i.test(
       topic
     );
   const hasAcademic = sources.includes("academic");
@@ -186,6 +186,14 @@ export function buildVaneFollowUpQuestions(
       `Apa perbandingan alternatif terbaik selain ${shortTopic}?`,
       `Apa kelebihan, kekurangan, dan risiko utama ${shortTopic}?`,
       `Bagaimana tren dan perkembangan terbaru ${shortTopic} saat ini?`,
+    ];
+  }
+
+  if (isPersonOrNews && !isComparison) {
+    return [
+      `What is the full timeline of recent coverage around ${shortTopic}?`,
+      `Are there any official statements or latest updates on ${shortTopic}?`,
+      `Which primary news outlets and sources cover ${shortTopic}?`,
     ];
   }
 
