@@ -102,12 +102,29 @@ export function isResultSetRelevant(query: string, results: WebSearchResult[]): 
   const tokens = Array.from(new Set(extractMeaningfulTokens(query)));
   if (tokens.length === 0) return true;
 
+  // Strict exact-entity gate: when the query quotes an entity (e.g. "Salman Chan"),
+  // reject autocorrected lookalikes like "Salman Khan" that drop one of the quoted tokens.
+  const quotedPhrases = [...query.matchAll(/["“”]([^"“”]{2,60})["“”]/g)]
+    .map((m) => extractMeaningfulTokens(m[1] || ""))
+    .filter((toks) => toks.length >= 2);
+
   const phrase = tokens.join(" ");
   let relevantCount = 0;
 
   for (const r of results) {
     const titleUrl = `${r.title} ${r.url}`.toLowerCase();
     const haystack = `${r.title} ${r.url} ${r.snippet}`.toLowerCase();
+
+    if (quotedPhrases.length > 0) {
+      const matchesAnyQuoted = quotedPhrases.some((qToks) =>
+        qToks.every((tok) => haystack.includes(tok))
+      );
+      if (matchesAnyQuoted) {
+        relevantCount++;
+      }
+      continue;
+    }
+
     const matchedTokens = tokens.filter((tok) => haystack.includes(tok));
     const titleMatchedTokens = tokens.filter((tok) => titleUrl.includes(tok));
 
@@ -407,6 +424,76 @@ export function unwrapSearchRedirectUrl(rawHref: string): string {
     // Keep as-is
   }
   return normalized;
+}
+
+const HTTP_GROUNDING_REDIRECT_RE =
+  /https?:\/\/(?:vertexaisearch\.cloud\.google\.com\/grounding-api-redirect\/[^\s)"'<>]+|www\.bing\.com\/ck\/a\?[^\s)"'<>]+|duckduckgo\.com\/l\/\?[^\s)"'<>]+|www\.google\.com\/url\?[^\s)"'<>]+)/gi;
+
+async function resolveSingleRedirectHttp(rawUrl: string, timeoutMs = 2500): Promise<string> {
+  const unwrapped = unwrapSearchRedirectUrl(rawUrl);
+  if (unwrapped !== rawUrl) return unwrapped;
+
+  try {
+    const parsed = new URL(rawUrl);
+    if (isBlockedPrivateHost(parsed.hostname)) return rawUrl;
+  } catch {
+    return rawUrl;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(rawUrl, {
+      method: "HEAD",
+      redirect: "manual",
+      signal: controller.signal,
+      headers: { "User-Agent": BROWSER_UA },
+      cache: "no-store",
+    });
+    const loc = res.headers.get("location")?.trim();
+    if (loc && /^https?:\/\//i.test(loc)) {
+      try {
+        if (!isBlockedPrivateHost(new URL(loc).hostname)) {
+          return unwrapSearchRedirectUrl(loc);
+        }
+      } catch {
+        // Ignore invalid redirect URL
+      }
+    }
+  } catch {
+    // Keep original URL on timeout/network failure
+  } finally {
+    clearTimeout(timer);
+  }
+  return rawUrl;
+}
+
+/**
+ * Resolves search-engine & Google Vertex grounding redirect URLs inside an assistant's
+ * Markdown response into clean direct article URLs in parallel (<= 2.5s budget) so U9
+ * inline citation pills show the real publisher domain and open the direct article.
+ */
+export async function resolveRedirectUrlsInMarkdown(markdown: string): Promise<string> {
+  if (!markdown || !HTTP_GROUNDING_REDIRECT_RE.test(markdown)) return markdown;
+  HTTP_GROUNDING_REDIRECT_RE.lastIndex = 0;
+
+  const uniqueUrls = Array.from(new Set(markdown.match(HTTP_GROUNDING_REDIRECT_RE) ?? [])).slice(
+    0,
+    10
+  );
+  if (uniqueUrls.length === 0) return markdown;
+
+  const resolvedPairs = await Promise.all(
+    uniqueUrls.map(async (u) => [u, await resolveSingleRedirectHttp(u)] as const)
+  );
+
+  let updated = markdown;
+  for (const [orig, resolved] of resolvedPairs) {
+    if (resolved && resolved !== orig) {
+      updated = updated.split(orig).join(resolved);
+    }
+  }
+  return updated;
 }
 
 async function searchDuckDuckGoHtml(query: string, limit: number): Promise<WebSearchResult[]> {

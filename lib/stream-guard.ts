@@ -1098,7 +1098,7 @@ export function looksLikePassiveDeferral(assistantText: string, userMessage: str
   if (!assistantText || assistantText.trim().length < 24) return false;
   const tail = assistantText.trim().slice(-420);
   const asksToContinueLater =
-    /\b(jika anda mau,\s*saya bisa|kalau (?:kamu |anda )?mau,\s*saya bisa|mau saya (?:cari(?:kan)?|buka|lanjut(?:kan)?|eksekusi)|apakah rencana ini sesuai\?|balas ['"`]?lanjut['"`]?|if you(?:'d| would) like,?\s*i can (?:look up|find|fetch|search|proceed|continue)|shall i proceed)\b/i.test(
+    /\b(jika anda mau,\s*saya bisa|kalau (?:kamu |anda )?mau,\s*saya bisa|saya bisa (?:membuka|mencari|mengecek)[\s\S]{0,120}\bjika anda mau|mau saya (?:cari(?:kan)?|buka|lanjut(?:kan)?|eksekusi)|apakah rencana ini sesuai\?|balas ['"`]?lanjut['"`]?|if you(?:'d| would) like,?\s*i can (?:look up|find|fetch|search|proceed|continue)|i can (?:check|open|search)[\s\S]{0,120}\bif you(?:'d| would) like|shall i proceed)\b/i.test(
       tail
     );
   if (!asksToContinueLater) return false;

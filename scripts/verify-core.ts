@@ -2446,6 +2446,51 @@ async function runTests(): Promise<void> {
 
     const okNoHint = hiq.withToolRecovery("run_command", { command: "node -v" }, { exitCode: 0, output: "v22.0.0" });
     assert.equal(okNoHint.suggestedRecovery, undefined, "Successful command must not attach recovery noise");
+
+    // Regression: exact quoted entity rejects lookalike ("Salman Khan" for "Salman Chan")
+    const wt = (await import(
+      pathToFileURL(path.resolve(root, "lib/web-tools.ts")).href
+    )) as typeof import("@/lib/web-tools");
+    const vn = (await import(
+      pathToFileURL(path.resolve(root, "lib/vane-search.ts")).href
+    )) as typeof import("@/lib/vane-search");
+    const sg = (await import(
+      pathToFileURL(path.resolve(root, "lib/stream-guard.ts")).href
+    )) as typeof import("@/lib/stream-guard");
+
+    assert.equal(
+      wt.isResultSetRelevant('"Salman Chan"', [
+        {
+          title: "Salman Khan confirms Maatrubhumi release",
+          url: "https://example.com/salman-khan",
+          snippet: "Bollywood star Salman Khan announces new movie",
+          source: "google-news",
+        },
+      ]),
+      false,
+      "Quoted 'Salman Chan' must strictly reject 'Salman Khan' lookalike articles"
+    );
+
+    const cls = vn.classifyVaneQuery(
+      'deep research cari tentang nama orang "Salman Chan" kalau sudah bertemu kasi link nya juga'
+    );
+    assert.equal(cls.language, "id", "Indonesian prompt starting with 'deep research' must detect language 'id'");
+    const fups = vn.buildVaneFollowUpQuestions(
+      'deep research cari tentang nama orang "Salman Chan" kalau sudah bertemu kasi link nya juga',
+      cls.sources,
+      cls.language
+    );
+    assert.ok(fups.length === 3 && fups.every((q) => q.includes("Salman Chan")), "Person follow-ups must focus cleanly on Salman Chan");
+    assert.ok(!fups.some((q) => /pros, cons|kalau sudah/i.test(q)), "Follow-ups must not use English pros/cons or truncated filler");
+
+    assert.equal(
+      sg.looksLikePassiveDeferral(
+        "Saya bisa membuka situs-situs itu satu per satu dan mencari URL artikel aslinya. Jika Anda mau, beri tahu saya konteks orangnya.",
+        'deep research cari tentang nama orang "Salman Chan" kasi link nya juga'
+      ),
+      true,
+      "Reversed deferral ('Saya bisa ... Jika Anda mau') must also be caught"
+    );
   });
 
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);

@@ -13,7 +13,7 @@ export interface VaneClassification {
 }
 
 const INDONESIAN_SIGNAL_RE =
-  /\b(apa|bagaimana|kenapa|mengapa|bandingkan|perbandingan|terbaik|terbaru|rekomendasi|kelebihan|kekurangan|riset|analisis|analisa|pengalaman|menurut|untuk|dengan|yang|cara|jelaskan|daftar|berapa|harga|berita)\b/i;
+  /\b(apa|bagaimana|kenapa|mengapa|bandingkan|perbandingan|terbaik|terbaru|rekomendasi|kelebihan|kekurangan|riset|analisis|analisa|pengalaman|menurut|untuk|dengan|yang|cara|jelaskan|daftar|berapa|harga|berita|cari|tentang|nama|orang|kalau|sudah|kasi|kasih|profil|kasus|siapa|polres|indonesia)\b/i;
 
 const ACADEMIC_SIGNAL_RE =
   /\b(paper|papers|arxiv|journal|jurnal|study|studi|penelitian|ilmiah|scientific|academic|akademik|literature review|tinjauan pustaka|citation|sitasi|ieee|acm|pubmed|meta-analysis|theorem|empiris|benchmark paper)\b/i;
@@ -123,18 +123,19 @@ export function buildVaneFollowUpQuestions(
   sources: VaneFocusSource[],
   language: "id" | "en"
 ): string[] {
+  const quotedSubject = /["“”]([^"“”]{2,60})["“”]/.exec(topic)?.[1]?.trim() || "";
   const cleaned = topic
     .replace(/^\/(?:search|research)\s+/i, "")
     .replace(/\s*--(speed|balanced|quality|academic|discussions|code|news|web)\b/gi, "")
     .replace(
-      /^(?:tolong\s+|coba\s+)?(?:bandingkan(?:\s+secara\s+mendalam)?|tinjauan pustaka(?:\s+mendalam)?(?:\s+mengenai)?|riset mendalam(?:\s+tentang)?)\s*/i,
+      /^(?:tolong\s+|coba\s+)?(?:deep research\s+)?(?:cari\s+tentang\s+(?:nama\s+orang\s+)?|bandingkan(?:\s+secara\s+mendalam)?|tinjauan pustaka(?:\s+mendalam)?(?:\s+mengenai)?|riset mendalam(?:\s+tentang)?)\s*/i,
       ""
     )
     .split(/(?:\.\s+|\n)/)[0]
     .replace(/[?!.]+$/, "")
     .replace(/\s+/g, " ")
     .trim();
-  let shortTopic = cleaned;
+  let shortTopic = quotedSubject || cleaned;
   if (shortTopic.length > 56) {
     const cut = shortTopic.slice(0, 56);
     const sp = cut.lastIndexOf(" ");
@@ -144,10 +145,22 @@ export function buildVaneFollowUpQuestions(
   if (!shortTopic) return [];
 
   const isComparison = /\b(?:vs\.?|versus|bandingkan|compare|perbandingan)\b/i.test(shortTopic);
+  const isPersonOrNews =
+    Boolean(quotedSubject) ||
+    /\b(nama\s+orang|siapa|profil|biodata|tokoh|artis|kreator|kasus|berita|ditangkap|polres)\b/i.test(
+      topic
+    );
   const hasAcademic = sources.includes("academic");
   const hasCode = sources.includes("code");
 
   if (language === "id") {
+    if (isPersonOrNews && !isComparison) {
+      return [
+        `Bagaimana kronologi lengkap pemberitaan terkait ${shortTopic}?`,
+        `Apakah ada klarifikasi resmi atau perkembangan terbaru tentang ${shortTopic}?`,
+        `Apa saja sumber berita utama yang membahas ${shortTopic}?`,
+      ];
+    }
     if (isComparison) {
       return [
         `Mana yang lebih hemat biaya & mudah di-maintain untuk ${shortTopic}?`,

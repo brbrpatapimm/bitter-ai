@@ -257,7 +257,7 @@ function InlineUrlPill({ href, text }: { href: string; text?: string }) {
       target="_blank"
       rel="noopener noreferrer"
       title={tooltip}
-      className="ml-1 inline-flex items-center rounded-full bg-secondary/90 px-2 py-[3.5px] align-[1px] text-[11px] leading-none font-normal text-muted-foreground !no-underline transition-colors duration-150 hover:bg-secondary hover:text-foreground"
+      className="bitter-url-pill ml-1 inline-flex items-center rounded-full px-2 py-[3.5px] align-[1px] text-[11px] leading-none font-normal transition-colors duration-150"
     >
       {shortLabel}
     </a>
@@ -285,10 +285,10 @@ function InlineUrlStack({ items }: { items: InlineCitationItem[] }) {
           }
         }}
         title={`${primary.hostname} +${extraCount} more source(s)`}
-        className="inline-flex items-center gap-1 rounded-full bg-secondary/90 px-2 py-[3.5px] text-[11px] leading-none font-normal text-muted-foreground !no-underline transition-colors duration-150 group-hover/stack:bg-secondary group-hover/stack:text-foreground"
+        className="bitter-url-pill inline-flex items-center gap-1 rounded-full px-2 py-[3.5px] text-[11px] leading-none font-normal transition-colors duration-150"
       >
         <span>{primary.label}</span>
-        <span className="font-mono text-[9.5px] text-text-secondary/85">+{extraCount}</span>
+        <span className="font-mono text-[9.5px] opacity-85">+{extraCount}</span>
       </a>
 
       <span
@@ -306,7 +306,7 @@ function InlineUrlStack({ items }: { items: InlineCitationItem[] }) {
             target="_blank"
             rel="noopener noreferrer"
             title={item.href}
-            className="flex items-center justify-between gap-2 border-b border-border px-2.5 py-[7px] text-[11px] leading-tight text-text-secondary !no-underline transition-colors last:border-b-0 hover:bg-secondary/75 hover:text-foreground"
+            className="bitter-url-stack-row flex items-center justify-between gap-2 border-b border-border px-2.5 py-[7px] text-[11px] leading-tight transition-colors last:border-b-0 hover:bg-secondary/75"
           >
             <span className="truncate">{item.hostname}</span>
             <ArrowUpRight className="size-3 shrink-0 opacity-70" />
@@ -338,6 +338,20 @@ function groupInlineCitations(children: React.ReactNode): React.ReactNode {
   const out: React.ReactNode[] = [];
   let i = 0;
   while (i < arr.length) {
+    // Strip stray opening "[" right before a `[[1]](url)` citation pill
+    const curNode = arr[i];
+    if (
+      typeof curNode === "string" &&
+      /\[\s*$/.test(curNode) &&
+      i + 1 < arr.length &&
+      extractInlineCitationFromNode(arr[i + 1])
+    ) {
+      const trimmedPrefix = curNode.replace(/\[\s*$/, "");
+      if (trimmedPrefix) out.push(trimmedPrefix);
+      i++;
+      continue;
+    }
+
     const first = extractInlineCitationFromNode(arr[i]);
     if (!first) {
       out.push(arr[i]);
@@ -360,18 +374,38 @@ function groupInlineCitations(children: React.ReactNode): React.ReactNode {
         j++;
         continue;
       }
-      // Allow tiny whitespace / comma / middot separators between adjacent citation links
+      // Allow whitespace, commas, middots, OR stray `] [` brackets between adjacent citations
       if (
         typeof cur === "string" &&
-        /^[\s,;|·•/]*$/.test(cur) &&
+        /^[\s,;|·•/\[\]()]*$/.test(cur) &&
         j + 1 < arr.length &&
         extractInlineCitationFromNode(arr[j + 1])
       ) {
         j++;
         continue;
       }
+      // Consume a trailing stray `]` right after a `[[1]](url)` citation
+      if (typeof cur === "string" && /^\s*\]/.test(cur)) {
+        const rest = cur.replace(/^\s*\]/, "");
+        j++;
+        if (rest) {
+          out.push(
+            group.length >= 2 ? (
+              <InlineUrlStack key={`stack-${i}-${first.href}`} items={group} />
+            ) : (
+              arr[i]
+            )
+          );
+          out.push(rest);
+          i = j;
+          break;
+        }
+        continue;
+      }
       break;
     }
+
+    if (i === j) continue;
 
     if (group.length >= 2) {
       out.push(<InlineUrlStack key={`stack-${i}-${first.href}`} items={group} />);

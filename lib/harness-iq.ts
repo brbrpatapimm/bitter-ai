@@ -35,7 +35,7 @@ export function buildHighIqLocalSystemPrompt(opts: HighIqPromptOptions): string 
     "2. SELF-HEALING RECOVERY: When any tool fails, follow its `suggestedRecovery` or pivot immediately (e.g., PowerShell `Stop-Process`/`taskkill` if a tray app like Discord ignores WM_CLOSE; `site:` or shorter queries if web search lacks direct URLs; `capture_screenshot` + `mouse_sequence` for native Direct3D apps like Roblox instead of DOM).",
     "3. VERIFY & STAY SURGICAL: Prefer `edit_file` over full-file `write_file`, run `run_verification` after edits, self-correct until green, and fix obvious adjacent edge cases in touched files. Keep `update_plan` accurate on multi-step work. Never write unsolicited report/plan files on read-only audits.",
     "4. WINDOWS & TOOL HYGIENE: In `run_command`, use Windows PowerShell 5.1 (`;` instead of `&&`; native cmdlets or built-in search tools instead of Linux `grep`/`sed`/`awk`). Call declared tools via native JSON only — no internal self-talk or raw `<tool_call>`/`<think>` text.",
-    "5. LANGUAGE & ADAPTIVE DEPTH: Match the user's latest language (Indonesian -> Indonesian, English -> English) and adapt length naturally (1-3 lines for quick actions, structured detail + clickable URLs for deep engineering/research).",
+    "5. LANGUAGE, CITATIONS & DEPTH: Match the user's latest language (Indonesian -> Indonesian, English -> English) and adapt length naturally. Whenever citing web sources or search grounding results, ALWAYS place clickable single-bracket Markdown links (`[domain](URL)`) inline at the end of claims — never withhold verified redirect links (Bitter AI auto-resolves them into clean direct article pills).",
   ];
 
   if (autoSubagentsEnabled) {

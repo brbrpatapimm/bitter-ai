@@ -34,7 +34,12 @@ import {
 import { normalizeWorkspacePath, persistWorkspaceFile } from "@/lib/workspace-files";
 import { executeWorkspaceCommand } from "@/lib/workspace-command";
 import { extractDocumentFromBuffer } from "@/lib/doc-extract";
-import { runWebSearch, scrapeWebUrl, type VaneSearchSource } from "@/lib/web-tools";
+import {
+  resolveRedirectUrlsInMarkdown,
+  runWebSearch,
+  scrapeWebUrl,
+  type VaneSearchSource,
+} from "@/lib/web-tools";
 import { isDeepResearchPrompt, runDeepResearch } from "@/lib/deep-research";
 import {
   isVaneSearchPrompt,
@@ -2459,17 +2464,17 @@ export async function POST(request: Request) {
                 "<auto_deep_research_evidence>",
                 `Bitter Vane Search (${dr.mode.toUpperCase()} · sources: ${dr.focusSources.join(", ")} · Depth ${dr.depth}) ALREADY gathered ${dr.sources.length} ranked sources (${dr.localDocsCount} local) across ${dr.queriesRun.length} queries in ${(dr.durationMs / 1000).toFixed(1)}s.`,
                 dr.mode === "speed"
-                  ? "Give a crisp, well-structured, factual answer in the user's language with clickable inline citations like `[[1]](URL)`, `[[2]](URL)`."
+                  ? "Give a crisp, well-structured, factual answer in the user's language with clickable single-bracket inline citations like `[domain](URL)` right at the end of claims (never double-bracket `[[1]]`)."
                   : "Act as the Publisher and write a comprehensive, deeply structured, publication-grade cited answer in the user's language:",
                 ...(dr.mode === "speed"
                   ? []
                   : [
                       "- Start with an **Executive Summary** (3-4 high-signal bullets with concrete takeaways).",
                       "- Organize into clear thematic sections with concrete numbers, dates, benchmarks, and a Markdown **Comparison / Summary Table** when comparing options.",
-                      "- Cite EVERY factual claim inline using clickable Markdown citations like `[[1]](URL)`, `[[2]](URL)` matching the numbered sources below.",
+                      "- Cite EVERY factual claim inline using clean single-bracket Markdown links like `[domain](URL)` (never double-bracket `[[1]]`) so Bitter AI renders them as compact U9 domain pills.",
                       "- End with **Key Risks / Tradeoffs**, a concrete **Recommendation**, and a concise **References** list.",
                     ]),
-                "- Do NOT call web_search or deep_research again unless a specific critical gap is missing.",
+                "- If any provided source is off-topic or misses the exact entity the user asked for, proactively run a targeted `web_search` instead of relying on mismatched sources.",
                 "",
                 dr.evidenceBlock,
                 "</auto_deep_research_evidence>",
@@ -6041,6 +6046,16 @@ export async function POST(request: Request) {
         if (request.signal.aborted) {
           await persistPartialOnInterrupt("Stopped by user.");
           return;
+        }
+
+        // Auto-resolve any Google Vertex grounding / Bing / DDG redirect URLs in the final answer
+        // into clean direct article URLs so U9 inline pills open the exact publisher page.
+        if (assistantText.trim()) {
+          const resolvedText = await resolveRedirectUrlsInMarkdown(assistantText);
+          if (resolvedText !== assistantText) {
+            assistantText = resolvedText;
+            send("replace_text", { text: assistantText });
+          }
         }
 
         const fallbackContent =

@@ -439,7 +439,7 @@ html[data-bitter-grid="true"] body::before {
   color: var(--text-secondary);
 }
 
-.bitter-prose a {
+.bitter-prose a:not(.bitter-url-pill):not(.bitter-url-stack-row) {
   color: #2563eb;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -449,13 +449,47 @@ html[data-bitter-grid="true"] body::before {
   transition: color 150ms var(--ease-out), text-decoration-color 150ms var(--ease-out);
 }
 
-.dark .bitter-prose a {
+.dark .bitter-prose a:not(.bitter-url-pill):not(.bitter-url-stack-row) {
   color: #60a5fa;
   text-decoration-color: rgba(96, 165, 250, 0.38);
 }
 
-.bitter-prose a:hover {
+.bitter-prose a:not(.bitter-url-pill):not(.bitter-url-stack-row):hover {
   text-decoration-color: currentColor;
+}
+
+/* U9 Soft Pill + Multi-Source Stack inline citation links (exact Graphite Monochrome) */
+.bitter-prose a.bitter-url-pill {
+  color: #71717a;
+  background-color: #ececef;
+  text-decoration: none;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.bitter-prose a.bitter-url-pill:hover,
+.group\/stack:hover .bitter-prose a.bitter-url-pill,
+.bitter-prose .group\/stack:hover a.bitter-url-pill {
+  color: #18181b;
+  background-color: #e1e1e6;
+  text-decoration: none;
+}
+.dark .bitter-prose a.bitter-url-pill {
+  color: #84848e;
+  background-color: #222225;
+}
+.dark .bitter-prose a.bitter-url-pill:hover,
+.dark .bitter-prose .group\/stack:hover a.bitter-url-pill {
+  color: #ededee;
+  background-color: #2d2d32;
+}
+
+.bitter-prose a.bitter-url-stack-row {
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+.bitter-prose a.bitter-url-stack-row:hover {
+  color: var(--foreground);
+  text-decoration: none;
 }
 
 .bitter-prose a.bitter-file-link {
