@@ -1,0 +1,52 @@
+/**
+ * Shared secret masking & redaction utilities (safe for both server and client bundles).
+ * Ensures raw API keys or tokens never appear in UI labels, step rows, logs, or error messages.
+ */
+
+export function maskApiKey(apiKey: string): string {
+  const clean = (apiKey || "").trim();
+  if (!clean) return "";
+  if (clean.length <= 4) return "••••";
+  return `••••${clean.slice(-4)}`;
+}
+
+const KNOWN_KEY_TOKEN_RE =
+  /\b(?:sk-[a-zA-Z0-9._-]{8,}|gsk_[a-zA-Z0-9._-]{8,}|csk_[a-zA-Z0-9._-]{8,}|nvapi-[a-zA-Z0-9._-]{8,}|AIza[a-zA-Z0-9._-]{16,}|hf_[a-zA-Z0-9._-]{8,}|ghp_[a-zA-Z0-9._-]{8,}|github_pat_[a-zA-Z0-9._-]{8,}|xai-[a-zA-Z0-9._-]{8,}|sk-or-v1-[a-zA-Z0-9._-]{8,})\b/g;
+
+const BEARER_HEADER_RE = /(Authorization\s*:\s*Bearer\s+)(\S+)/gi;
+
+const INLINE_ASSIGNMENT_RE =
+  /((?:\$?(?:api_?key|secret|token|key))\s*=\s*['"]?)([a-zA-Z0-9._-]{10,})(['"]?)/gi;
+
+export function redactSecrets(
+  text: string,
+  extraSecrets?: Iterable<string>
+): string {
+  if (!text) return "";
+  let out = text;
+
+  if (extraSecrets) {
+    for (const raw of extraSecrets) {
+      const secret = (raw || "").trim();
+      if (secret.length < 6) continue;
+      if (out.includes(secret)) {
+        out = out.split(secret).join(maskApiKey(secret));
+      }
+    }
+  }
+
+  out = out.replace(BEARER_HEADER_RE, (_m, prefix: string, token: string) => {
+    return `${prefix}${maskApiKey(token)}`;
+  });
+
+  out = out.replace(
+    INLINE_ASSIGNMENT_RE,
+    (_m, prefix: string, value: string, suffix: string) => {
+      return `${prefix}${maskApiKey(value)}${suffix}`;
+    }
+  );
+
+  out = out.replace(KNOWN_KEY_TOKEN_RE, (match) => maskApiKey(match));
+
+  return out;
+}

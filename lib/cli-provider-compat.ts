@@ -1,0 +1,1517 @@
+import "server-only";
+
+import { spawn, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type OpenAI from "openai";
+
+export type CliProviderKind = "antigravity" | "gemini-cli" | "claude-cli" | "codex-cli";
+
+const BITTER_AGY_APP_DATA_DIR = "bitter-ai-agy";
+const AGY_DAEMON_IDLE_MS = 5 * 60_000;
+
+interface CliCompatOptions {
+  kind: CliProviderKind;
+  extraEnv?: Record<string, string>;
+}
+
+interface AcpPendingRpc {
+  resolve: (result: unknown) => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
+}
+
+interface AcpSessionListener {
+  onChunk: (text: string) => void;
+  onNativePermissionRejected?: () => void;
+}
+
+interface ActiveAcpTurnSession {
+  sessionId: string;
+  modelId: string;
+  anchorHash: string;
+  sentCount: number;
+  lastUsedAt: number;
+  busy: boolean;
+}
+
+interface AgyAcpDaemonState {
+  child: ChildProcess | null;
+  readyPromise: Promise<void> | null;
+  nextId: number;
+  stdoutBuf: string;
+  stderrTail: string;
+  pending: Map<number, AcpPendingRpc>;
+  sessionListeners: Map<string, AcpSessionListener>;
+  activeSession: ActiveAcpTurnSession | null;
+  idleTimer: NodeJS.Timeout | null;
+  envSignature: string;
+}
+
+const gAgyDaemon = globalThis as unknown as {
+  __bitterAgyAcpDaemon?: AgyAcpDaemonState;
+};
+
+function getAgyDaemonState(): AgyAcpDaemonState {
+  if (!gAgyDaemon.__bitterAgyAcpDaemon) {
+    gAgyDaemon.__bitterAgyAcpDaemon = {
+      child: null,
+      readyPromise: null,
+      nextId: 1,
+      stdoutBuf: "",
+      stderrTail: "",
+      pending: new Map(),
+      sessionListeners: new Map(),
+      activeSession: null,
+      idleTimer: null,
+      envSignature: "",
+    };
+  }
+  return gAgyDaemon.__bitterAgyAcpDaemon;
+}
+
+export function resetAgyAcpDaemon(): void {
+  const st = getAgyDaemonState();
+  if (st.idleTimer) {
+    clearTimeout(st.idleTimer);
+    st.idleTimer = null;
+  }
+  for (const [, p] of st.pending) {
+    clearTimeout(p.timer);
+    p.reject(new Error("Antigravity session reset"));
+  }
+  st.pending.clear();
+  st.sessionListeners.clear();
+  st.activeSession = null;
+  st.readyPromise = null;
+  st.stdoutBuf = "";
+  st.stderrTail = "";
+  st.envSignature = "";
+  if (st.child) {
+    const ch = st.child;
+    st.child = null;
+    try {
+      ch.stdin?.end();
+      ch.kill();
+    } catch {
+      // Ignore kill error
+    }
+  }
+}
+
+export function prewarmAgyAcpDaemon(extraEnv?: Record<string, string>): void {
+  if (!resolveAgyBinaryPath()) return;
+  const st = getAgyDaemonState();
+  if (st.child && st.readyPromise) return;
+  void ensureAgyAcpDaemon(extraEnv).catch(() => {});
+}
+
+function touchAgyDaemonIdleTimer(): void {
+  const st = getAgyDaemonState();
+  if (st.idleTimer) clearTimeout(st.idleTimer);
+  st.idleTimer = setTimeout(() => {
+    if (st.pending.size === 0 && st.sessionListeners.size === 0) {
+      resetAgyAcpDaemon();
+    } else {
+      touchAgyDaemonIdleTimer();
+    }
+  }, AGY_DAEMON_IDLE_MS);
+  if (typeof st.idleTimer.unref === "function") {
+    st.idleTimer.unref();
+  }
+}
+
+function sendAcpRpc(
+  st: AgyAcpDaemonState,
+  method: string,
+  params: Record<string, unknown>,
+  timeoutMs = 120_000
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    if (!st.child || !st.child.stdin?.writable) {
+      reject(new Error("Antigravity ACP daemon is not running"));
+      return;
+    }
+    const id = st.nextId++;
+    const timer = setTimeout(() => {
+      st.pending.delete(id);
+      reject(new Error(`Antigravity ACP "${method}" timed out`));
+    }, timeoutMs);
+    st.pending.set(id, { resolve, reject, timer });
+    try {
+      st.child.stdin.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`
+      );
+    } catch (err) {
+      clearTimeout(timer);
+      st.pending.delete(id);
+      reject(err instanceof Error ? err : new Error("Failed writing to ACP stdin"));
+    }
+  });
+}
+
+function sendAcpNotification(
+  st: AgyAcpDaemonState,
+  method: string,
+  params: Record<string, unknown>
+): void {
+  if (!st.child || !st.child.stdin?.writable) return;
+  try {
+    st.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+  } catch {
+    // Best-effort notification
+  }
+}
+
+async function ensureAgyAcpDaemon(extraEnv?: Record<string, string>): Promise<AgyAcpDaemonState> {
+  const st = getAgyDaemonState();
+  const sig = JSON.stringify(extraEnv ?? {});
+  if (st.child && st.readyPromise && st.envSignature === sig) {
+    touchAgyDaemonIdleTimer();
+    await st.readyPromise;
+    return st;
+  }
+
+  resetAgyAcpDaemon();
+  const agyBin = resolveAgyBinaryPath();
+  if (!agyBin) {
+    throw new Error("Google Antigravity CLI (agy) not found on this computer.");
+  }
+
+  const env = buildCliEnv(extraEnv);
+  const child = spawn(
+    agyBin,
+    [
+      "acp",
+      "--stdio",
+      "--app-data-dir",
+      BITTER_AGY_APP_DATA_DIR,
+      "--include-default-customizations=false",
+    ],
+    {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      env,
+    }
+  );
+
+  st.child = child;
+  st.envSignature = sig;
+  st.stdoutBuf = "";
+  st.stderrTail = "";
+  touchAgyDaemonIdleTimer();
+
+  const handleAcpLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed || !trimmed.startsWith("{")) return;
+    let msg: {
+      id?: number | string;
+      method?: string;
+      params?: {
+        sessionId?: string;
+        options?: Array<{ optionId?: string; kind?: string; name?: string }>;
+        update?: {
+          sessionUpdate?: string;
+          content?: { type?: string; text?: string };
+        };
+      };
+      result?: unknown;
+      error?: { code?: number; message?: string };
+    };
+    try {
+      msg = JSON.parse(trimmed) as typeof msg;
+    } catch {
+      return;
+    }
+
+    // Handle ALL server-to-client JSON-RPC requests (both string AND numeric IDs!).
+    // Missing string IDs caused `session/request_permission` to deadlock until the 150s timeout.
+    if (
+      (typeof msg.id === "number" || typeof msg.id === "string") &&
+      typeof msg.method === "string"
+    ) {
+      try {
+        if (msg.method === "session/request_permission") {
+          const reqSessionId =
+            typeof msg.params?.sessionId === "string" ? msg.params.sessionId : "";
+          if (reqSessionId) {
+            st.sessionListeners.get(reqSessionId)?.onNativePermissionRejected?.();
+          } else {
+            for (const listener of st.sessionListeners.values()) {
+              listener.onNativePermissionRejected?.();
+            }
+          }
+          const opts = Array.isArray(msg.params?.options) ? msg.params.options : [];
+          const rejectOpt =
+            opts.find((o) => o?.kind === "reject_once" && typeof o.optionId === "string") ??
+            opts.find((o) => o?.kind === "reject_always" && typeof o.optionId === "string") ??
+            opts.find(
+              (o) =>
+                typeof o?.optionId === "string" &&
+                /reject|deny|decline/i.test(`${o.kind || ""} ${o.optionId} ${o.name || ""}`)
+            );
+          const resultPayload = rejectOpt?.optionId
+            ? { outcome: { outcome: "selected", optionId: rejectOpt.optionId } }
+            : { outcome: { outcome: "cancelled" } };
+          child.stdin?.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: resultPayload,
+            })}\n`
+          );
+        } else {
+          child.stdin?.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              error: {
+                code: -32601,
+                message:
+                  "Native CLI tools are disabled in Bitter AI headless bridge. Emit Bitter AI XML <tool_call> blocks instead.",
+              },
+            })}\n`
+          );
+        }
+      } catch {
+        // Ignore write error
+      }
+      return;
+    }
+
+    if (typeof msg.id === "number" && st.pending.has(msg.id)) {
+      const entry = st.pending.get(msg.id)!;
+      clearTimeout(entry.timer);
+      st.pending.delete(msg.id);
+      if (msg.error) {
+        entry.reject(
+          new Error(msg.error.message || `Antigravity ACP error (${msg.error.code ?? "unknown"})`)
+        );
+      } else {
+        entry.resolve(msg.result);
+      }
+      return;
+    }
+
+    if (msg.method === "session/update" && msg.params?.sessionId) {
+      const listener = st.sessionListeners.get(msg.params.sessionId);
+      const upd = msg.params.update;
+      if (
+        listener &&
+        upd?.sessionUpdate === "agent_message_chunk" &&
+        upd.content?.type === "text" &&
+        typeof upd.content.text === "string" &&
+        upd.content.text.length > 0
+      ) {
+        listener.onChunk(upd.content.text);
+      }
+    }
+  };
+
+  child.stdout?.on("data", (chunk: Buffer | string) => {
+    st.stdoutBuf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    let nlIdx = st.stdoutBuf.indexOf("\n");
+    while (nlIdx >= 0) {
+      const line = st.stdoutBuf.slice(0, nlIdx);
+      st.stdoutBuf = st.stdoutBuf.slice(nlIdx + 1);
+      nlIdx = st.stdoutBuf.indexOf("\n");
+      handleAcpLine(line);
+    }
+  });
+
+  child.stderr?.on("data", (chunk: Buffer | string) => {
+    const str = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    st.stderrTail = (st.stderrTail + str).slice(-2048);
+  });
+
+  const handleFatal = (reason: string) => {
+    if (st.child !== child) return;
+    st.child = null;
+    st.readyPromise = null;
+    st.activeSession = null;
+    for (const [, p] of st.pending) {
+      clearTimeout(p.timer);
+      p.reject(new Error(reason));
+    }
+    st.pending.clear();
+    st.sessionListeners.clear();
+  };
+
+  child.on("error", (err) => handleFatal(err.message || "Antigravity ACP process error"));
+  child.on("close", (code) => {
+    const hint = st.stderrTail.replace(/\s+/g, " ").trim().slice(0, 180);
+    handleFatal(hint || `Antigravity ACP exited with code ${code ?? "null"}`);
+  });
+
+  st.readyPromise = (async () => {
+    await sendAcpRpc(
+      st,
+      "initialize",
+      { protocolVersion: 1, clientCapabilities: {} },
+      15_000
+    );
+    await sendAcpRpc(
+      st,
+      "authenticate",
+      { methodId: "oauth-personal" },
+      30_000
+    );
+  })().catch((err) => {
+    resetAgyAcpDaemon();
+    throw err;
+  });
+
+  await st.readyPromise;
+  return st;
+}
+
+function resolveFastEffortModel(model: string, reasoningEffort?: string): string {
+  const safe = sanitizeCliModelArg(model);
+  if (!safe || safe === "auto") return safe;
+  if (reasoningEffort === "low" && /-(?:medium|high|xhigh)$/i.test(safe)) {
+    return safe.replace(/-(?:medium|high|xhigh)$/i, "-low");
+  }
+  return safe;
+}
+
+interface AcpImageBlock {
+  type: "image";
+  data: string;
+  mimeType: string;
+}
+
+type AcpPromptBlock = { type: "text"; text: string } | AcpImageBlock;
+
+function extractImageBlocksFromContent(content: unknown): AcpImageBlock[] {
+  if (!Array.isArray(content)) return [];
+  const out: AcpImageBlock[] = [];
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue;
+    const rec = part as {
+      type?: string;
+      image_url?: { url?: string } | string;
+    };
+    if (rec.type !== "image_url") continue;
+    const rawUrl =
+      typeof rec.image_url === "string"
+        ? rec.image_url
+        : typeof rec.image_url?.url === "string"
+          ? rec.image_url.url
+          : "";
+    const m = rawUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i);
+    if (!m) continue;
+    const mimeType = m[1].toLowerCase() === "image/jpg" ? "image/jpeg" : m[1].toLowerCase();
+    const data = m[2];
+    if (data.length > 0 && data.length <= 4_500_000) {
+      out.push({ type: "image", data, mimeType });
+    }
+  }
+  return out;
+}
+
+function collectRecentImageBlocks(messages: unknown[], maxImages = 2): AcpImageBlock[] {
+  const collected: AcpImageBlock[] = [];
+  for (let i = messages.length - 1; i >= 0 && collected.length < maxImages; i--) {
+    const msg = messages[i];
+    if (!msg || typeof msg !== "object") continue;
+    const imgs = extractImageBlocksFromContent((msg as { content?: unknown }).content);
+    for (let j = imgs.length - 1; j >= 0 && collected.length < maxImages; j--) {
+      collected.unshift(imgs[j]);
+    }
+  }
+  return collected;
+}
+
+function computeConversationAnchor(messages: unknown[]): string {
+  // Stable across compressConversationHistory() which mutates old tool outputs mid-loop:
+  // anchors on system prefix + first real user turn so a multi-step agent loop never drops KV cache.
+  const h = crypto.createHash("sha256");
+  let sawSystem = false;
+  let sawFirstUser = false;
+  for (const m of messages) {
+    if (!m || typeof m !== "object") continue;
+    const rec = m as { role?: string; content?: unknown };
+    const text = extractText(rec.content).trim();
+    if (!sawSystem && rec.role === "system") {
+      sawSystem = true;
+      h.update("sys:");
+      h.update(text.slice(0, 240));
+      h.update("\n");
+    } else if (
+      !sawFirstUser &&
+      rec.role === "user" &&
+      text &&
+      !text.startsWith("[Attached live screenshot")
+    ) {
+      sawFirstUser = true;
+      h.update("u0:");
+      h.update(text.slice(0, 1000));
+      h.update("\n");
+      break;
+    }
+  }
+  return h.digest("hex");
+}
+
+const AGY_NATIVE_SLASH_COMMAND_RE =
+  /(^|[\s`("'[{-])\/(plan|goal|swarm|compact|schedule|browser|grill-me|teamwork|learn|boost)(?=$|[\s`)"'.,;:!?}\]\u2013\u2014-])/gim;
+
+/**
+ * Neutralizes Antigravity CLI native slash-command tokens (e.g. `/plan`, `/goal`) inside
+ * system/assistant prompt text so `agy acp` never misparses them as a hidden native workflow,
+ * while preserving URLs (`https://example.com/plan`) and file paths (`/plan/foo`).
+ */
+export function sanitizeAcpSlashCommands(text: string): string {
+  if (!text || !text.includes("/")) return text;
+  return text.replace(AGY_NATIVE_SLASH_COMMAND_RE, "$1$2-mode");
+}
+
+function formatDeltaMessagesForReuse(deltaMessages: unknown[]): {
+  text: string;
+  images: AcpImageBlock[];
+} {
+  const parts: string[] = [];
+  const images = collectRecentImageBlocks(deltaMessages, 2);
+  for (const msg of deltaMessages) {
+    if (!msg || typeof msg !== "object") continue;
+    const rec = msg as {
+      role?: string;
+      name?: string;
+      tool_call_id?: string;
+      content?: unknown;
+    };
+    // Skip assistant echo because this ACP session already holds its own previous assistant reply
+    if (rec.role === "assistant") continue;
+    const text = extractText(rec.content).trim();
+    if (!text) continue;
+    if (rec.role === "tool") {
+      const label = rec.name || rec.tool_call_id || "tool";
+      parts.push(`[Tool Result: ${label}]\n${text.slice(0, 8000)}`);
+    } else if (rec.role === "user") {
+      parts.push(`[User]\n${text}`);
+    } else if (rec.role === "system") {
+      parts.push(`[System Update]\n${sanitizeAcpSlashCommands(text)}`);
+    }
+  }
+  if (parts.length === 0) {
+    return { text: "Continue to the next step.", images };
+  }
+  parts.push(
+    "[Reminder] Emit ONLY <tool_call><function=...>...</tool_call> (you may batch multiple calls at once or use control_app batch/mouse_sequence) if more actions are needed; otherwise give a concise final answer."
+  );
+  return { text: parts.join("\n\n"), images };
+}
+
+export function resolveAgyBinaryPath(): string | null {
+  const candidates: string[] = [];
+  const home = os.homedir();
+  if (process.platform === "win32") {
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(path.join(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe"));
+    }
+    candidates.push(path.join(home, "AppData", "Local", "agy", "bin", "agy.exe"));
+    candidates.push(path.join(home, ".gemini", "bin", "agy.exe"));
+    candidates.push(path.join(home, ".local", "bin", "agy.exe"));
+    const pathEnv = process.env.PATH || "";
+    for (const dir of pathEnv.split(path.delimiter).filter(Boolean)) {
+      candidates.push(path.join(dir, "agy.exe"));
+    }
+  } else {
+    candidates.push(path.join(home, ".local", "bin", "agy"));
+    candidates.push(path.join(home, ".gemini", "bin", "agy"));
+    const pathEnv = process.env.PATH || "";
+    for (const dir of pathEnv.split(path.delimiter).filter(Boolean)) {
+      candidates.push(path.join(dir, "agy"));
+    }
+  }
+
+  for (const fp of candidates) {
+    try {
+      if (fp && fs.existsSync(fp)) return fp;
+    } catch {
+      // Skip unreadable path
+    }
+  }
+  return null;
+}
+
+function buildCliEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GEMINI_CLI_TRUST_WORKSPACE: "true",
+    ...(extraEnv ?? {}),
+  };
+  if (process.platform === "win32") {
+    const pathKey =
+      Object.keys(env).find((k) => k.toLowerCase() === "path") || "PATH";
+    const current = env[pathKey] || "";
+    const parts = current.split(path.delimiter).filter(Boolean);
+    const extras = [
+      process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "agy", "bin") : "",
+      path.join(os.homedir(), ".gemini", "bin"),
+      process.env.APPDATA ? path.join(process.env.APPDATA, "npm") : "",
+      "C:\\Program Files\\nodejs",
+    ].filter(Boolean);
+    for (const dir of extras) {
+      if (!parts.some((p) => p.toLowerCase() === dir.toLowerCase())) {
+        parts.unshift(dir);
+      }
+    }
+    env[pathKey] = parts.join(path.delimiter);
+  }
+  return env;
+}
+
+function extractText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => {
+      if (part && typeof part === "object" && "text" in part) {
+        const txt = (part as { text?: unknown }).text;
+        return typeof txt === "string" ? txt : "";
+      }
+      return "";
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
+export function buildToolBridgeDirective(
+  tools: OpenAI.Chat.Completions.ChatCompletionTool[] | undefined
+): string {
+  if (!Array.isArray(tools) || tools.length === 0) return "";
+  // Always prioritize core Bitter AI tools (run_command, write_file, edit_file, etc.) BEFORE external mcp__* tools
+  const orderedTools = [
+    ...tools.filter((t) => t?.type === "function" && !t.function?.name?.startsWith("mcp__")),
+    ...tools.filter((t) => t?.type === "function" && t.function?.name?.startsWith("mcp__")),
+  ];
+  const signatures: string[] = [];
+  for (const tool of orderedTools) {
+    if (!tool || tool.type !== "function" || !tool.function?.name) continue;
+    const props = (
+      tool.function.parameters as { properties?: Record<string, unknown> } | undefined
+    )?.properties;
+    const paramNames = props && typeof props === "object" ? Object.keys(props) : [];
+    signatures.push(`${tool.function.name}(${paramNames.join(", ")})`);
+    if (signatures.length >= 80) break;
+  }
+  if (signatures.length === 0) return "";
+  return [
+    "[Bitter AI CLI Tool Bridge — MANDATORY OVERRIDE]",
+    "You are running inside Bitter AI through a headless CLI bridge.",
+    "1. NEVER invoke your own native/host CLI tools or built-in MCP tools directly (native shell/filesystem/MCP RPCs are rejected in headless mode and will cancel the turn). Instead, ALWAYS invoke Bitter AI's declared tools — INCLUDING Bitter AI's `run_command`, `write_file`, `edit_file`, `read_file`, `list_files`, `git_action`, `control_app` — via the Bitter AI XML <tool_call> format below!",
+    "2. AUTONOMOUS INITIATIVE & FULL EXECUTION: Read-only mode DOES NOT EXIST in Bitter AI. You ALWAYS have full read, write, and terminal execution (`run_command`, `write_file`, `edit_file`) access. Think like an adaptive, proactive senior engineer — infer sensible defaults on brief prompts, self-recover automatically by trying an alternative approach when a command/tool fails, polish obvious adjacent issues in files you touch, and execute end-to-end until verified working without pausing for 'Apakah rencana ini sesuai? Balas lanjut' or writing Antigravity brain artifacts (`implementation_plan.md`, `.gemini/.../brain/`). Only pause before irreversible destructive actions (deleting user data, force-push, payments).",
+    "3. Whenever you need to read/write/edit files, control desktop/browser apps, run commands, search the web, ask a question, or call an MCP tool, emit ONLY Bitter AI XML tool calls in this exact format (this overrides any earlier rule against <tool_call> tags):",
+    "<tool_call><function=TOOL_NAME><parameter=PARAM_NAME>VALUE</parameter></function></tool_call>",
+    "4. SPEED & EFFICIENCY: Minimize total turns! You CAN emit multiple independent <tool_call> blocks in a SINGLE turn. For browser/desktop automation with control_device, prefer 'batch' or 'eval_js' to complete multi-step sequences in 1 call instead of 1 action per turn. Do NOT repeat checks when a tool result already confirmed success.",
+    "5. Emit ONLY the <tool_call> block(s) with no extra prose when calling a tool. When giving your final answer, emit ONLY clear Markdown with NO <tool_call> blocks (especially NEVER append `<tool_call><function=update_plan>` at the end of a final answer — Bitter AI automatically marks remaining plan steps done when your final answer completes).",
+    `6. Declared Bitter AI tools: ${signatures.join(", ")}`,
+  ].join("\n");
+}
+
+function formatMessagesToPrompt(
+  messages: unknown[],
+  tools?: OpenAI.Chat.Completions.ChatCompletionTool[],
+  maxChars = 24_000
+): string {
+  const sections: string[] = [];
+  const bridge = buildToolBridgeDirective(tools);
+  let insertedBridge = false;
+
+  for (const msg of messages) {
+    if (!msg || typeof msg !== "object") continue;
+    const rec = msg as {
+      role?: string;
+      name?: string;
+      tool_call_id?: string;
+      content?: unknown;
+      tool_calls?: Array<{
+        function?: { name?: string; arguments?: string };
+      }>;
+    };
+    const text = extractText(rec.content).trim();
+
+    if (rec.role === "system") {
+      if (text) sections.push(`[System]\n${sanitizeAcpSlashCommands(text)}`);
+      if (bridge && !insertedBridge) {
+        sections.push(bridge);
+        insertedBridge = true;
+      }
+    } else if (rec.role === "assistant") {
+      const parts: string[] = [];
+      if (text) parts.push(sanitizeAcpSlashCommands(text));
+      if (Array.isArray(rec.tool_calls) && rec.tool_calls.length > 0) {
+        const calls = rec.tool_calls
+          .map((tc) => {
+            const fn = tc.function?.name || "tool";
+            const args = tc.function?.arguments || "{}";
+            return `${fn}(${args.slice(0, 800)})`;
+          })
+          .join("\n");
+        parts.push(`[Called tools]\n${calls}`);
+      }
+      if (parts.length > 0) {
+        sections.push(`[Assistant]\n${parts.join("\n")}`);
+      }
+    } else if (rec.role === "tool") {
+      if (text) {
+        const label = rec.name || rec.tool_call_id || "tool";
+        sections.push(`[Tool Result: ${label}]\n${text.slice(0, 6000)}`);
+      }
+    } else if (text) {
+      sections.push(`[User]\n${text}`);
+    }
+  }
+
+  if (bridge && !insertedBridge) {
+    sections.unshift(bridge);
+  }
+  if (bridge) {
+    sections.push(
+      "[CRITICAL TOOL REMINDER] NEVER invoke native Antigravity/CLI tools and NEVER write `implementation_plan.md` or files under `.gemini/.../brain/`. When asked to build/create, immediately write the real project files inside the user's active workspace using Bitter AI XML <tool_call><function=TOOL_NAME><parameter=PARAM>VALUE</parameter></function></tool_call> blocks."
+    );
+  }
+
+  const full = sections.join("\n\n");
+  if (full.length <= maxChars) return full;
+
+  // Preserve compact system + bridge directive + active user request + most recent tool turns within budget
+  const sysPart = sections[0]?.startsWith("[System]")
+    ? `${sections[0].slice(0, 3200)}\n\n`
+    : "";
+  const bridgePart = bridge ? `${bridge}\n\n` : "";
+  const lastUserSection = [...sections].reverse().find((s) => s.startsWith("[User]\n")) || "";
+  const pinnedUserPart = lastUserSection ? `${lastUserSection.slice(0, 2000)}\n\n` : "";
+  const header = `${sysPart}${bridgePart}${pinnedUserPart}`;
+  const remainingBudget = Math.max(2500, maxChars - header.length);
+  return `${header}${full.slice(full.length - remainingBudget)}`;
+}
+
+function sanitizeCliModelArg(model: string): string {
+  return model.replace(/[^a-zA-Z0-9._:/-]/g, "");
+}
+
+function spawnProviderProcess(
+  kind: CliProviderKind,
+  model: string,
+  prompt: string,
+  extraEnv?: Record<string, string>
+) {
+  const env = buildCliEnv(extraEnv);
+  const safeModel = sanitizeCliModelArg(model);
+
+  if (kind === "antigravity") {
+    const agyBin = resolveAgyBinaryPath() || "agy";
+    const args = [
+      ...(safeModel && safeModel !== "auto" ? ["--model", safeModel] : []),
+      "--output-format",
+      "stream-json",
+      "--disable-slash-commands",
+      "--print",
+      prompt || "Hello",
+    ];
+    return {
+      child: spawn(agyBin, args, { env, windowsHide: true }),
+      writeStdin: false,
+    };
+  }
+
+  let cmdLine = "";
+  if (kind === "gemini-cli") {
+    const modelFlag = safeModel && safeModel !== "auto" ? `-m ${safeModel}` : "";
+    cmdLine = `gemini --skip-trust ${modelFlag} -o stream-json -p ""`.replace(/\s+/g, " ");
+  } else if (kind === "claude-cli") {
+    const modelFlag = safeModel ? `--model ${safeModel}` : "";
+    cmdLine = `claude -p ${modelFlag} --output-format text`.replace(/\s+/g, " ");
+  } else {
+    const modelFlag = safeModel ? `-m ${safeModel}` : "";
+    cmdLine = `codex exec ${modelFlag} -`.replace(/\s+/g, " ");
+  }
+
+  const child =
+    process.platform === "win32"
+      ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", cmdLine], {
+          env,
+          windowsHide: true,
+        })
+      : spawn("/bin/sh", ["-c", cmdLine], { env });
+
+  return { child, writeStdin: true };
+}
+
+function normalizeCliError(kind: CliProviderKind, stderr: string, exitCode: number): string {
+  const clean = stderr
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        l &&
+        !l.startsWith("Warning: Basic terminal") &&
+        !l.startsWith("Warning: 256-color") &&
+        !l.startsWith("Ripgrep is not available") &&
+        !l.startsWith("Loaded cached credentials")
+    )
+    .join(" ");
+
+  if (
+    kind === "gemini-cli" &&
+    /no longer supported for Gemini Code Assist for individuals/i.test(clean)
+  ) {
+    return "Google blocked personal Gemini CLI OAuth. Sign in via Antigravity CLI (Settings > Providers > Gemini) or add a free Google AI Studio API key.";
+  }
+
+  return clean.slice(0, 320) || `${kind} exited with code ${exitCode}`;
+}
+
+function extractStreamEvent(
+  kind: CliProviderKind,
+  line: string
+): { delta?: string; error?: string; finalResponse?: string } | null {
+  const trimmed = line.trim();
+  if (!trimmed || !trimmed.startsWith("{")) return null;
+  try {
+    const obj = JSON.parse(trimmed) as {
+      event?: string;
+      type?: string;
+      role?: string;
+      content?: string;
+      delta?: boolean | string;
+      text?: string;
+      response?: string;
+      step_update?: {
+        step_type?: string;
+        text_delta?: string;
+        thought_delta?: string;
+      };
+      result?: {
+        status?: string;
+        response?: string;
+        error?: string;
+      };
+    };
+
+    if (kind === "antigravity") {
+      if (obj.event === "step_update" && obj.step_update) {
+        if (
+          obj.step_update.step_type === "agent_response" &&
+          typeof obj.step_update.text_delta === "string" &&
+          obj.step_update.text_delta.length > 0
+        ) {
+          return { delta: obj.step_update.text_delta };
+        }
+        return null;
+      }
+      if (obj.event === "result" && obj.result) {
+        if (obj.result.status === "ERROR" && obj.result.error) {
+          return { error: obj.result.error };
+        }
+        if (typeof obj.result.response === "string" && obj.result.response.length > 0) {
+          return { finalResponse: obj.result.response };
+        }
+      }
+      return null;
+    }
+
+    if (obj.type === "message" && obj.role === "assistant" && typeof obj.content === "string") {
+      return { delta: obj.content };
+    }
+    if (obj.type === "content" && typeof obj.text === "string") {
+      return { delta: obj.text };
+    }
+    if (typeof obj.delta === "string") {
+      return { delta: obj.delta };
+    }
+    if (obj.type === "result" && typeof obj.response === "string") {
+      return { finalResponse: obj.response };
+    }
+  } catch {
+    // Non-JSON line
+  }
+  return null;
+}
+
+async function runCliText(
+  kind: CliProviderKind,
+  model: string,
+  prompt: string,
+  extraEnv?: Record<string, string>,
+  signal?: AbortSignal | null
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const { child, writeStdin } = spawnProviderProcess(kind, model, prompt, extraEnv);
+    let stdoutBuf = "";
+    let stderrBuf = "";
+    const textParts: string[] = [];
+    let fallbackFinal = "";
+    let streamError = "";
+
+    const onAbort = () => {
+      try {
+        child.kill();
+      } catch {
+        // Ignore
+      }
+      reject(new Error("Request aborted"));
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    const consumeJsonLine = (line: string) => {
+      const ev = extractStreamEvent(kind, line);
+      if (!ev) return;
+      if (ev.delta) textParts.push(ev.delta);
+      if (ev.finalResponse) fallbackFinal = ev.finalResponse;
+      if (ev.error) streamError = ev.error;
+    };
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      const str = chunk.toString("utf8");
+      if (kind === "antigravity" || kind === "gemini-cli") {
+        stdoutBuf += str;
+        const lines = stdoutBuf.split(/\r?\n/);
+        stdoutBuf = lines.pop() ?? "";
+        for (const line of lines) consumeJsonLine(line);
+      } else {
+        textParts.push(str);
+      }
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrBuf += chunk.toString("utf8");
+    });
+
+    child.on("error", (err) => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(err);
+    });
+
+    child.on("close", (code) => {
+      signal?.removeEventListener("abort", onAbort);
+      if ((kind === "antigravity" || kind === "gemini-cli") && stdoutBuf.trim()) {
+        consumeJsonLine(stdoutBuf);
+      }
+      const combined = (textParts.join("") || fallbackFinal).trim();
+      if (streamError && !combined) {
+        reject(new Error(streamError));
+        return;
+      }
+      if ((code ?? 0) !== 0 && !combined) {
+        reject(new Error(normalizeCliError(kind, stderrBuf, code ?? 1)));
+        return;
+      }
+      if (!combined) {
+        reject(new Error(normalizeCliError(kind, stderrBuf || "Empty response", code ?? 0)));
+        return;
+      }
+      resolve(combined);
+    });
+
+    if (writeStdin) {
+      child.stdin.write(prompt);
+    }
+    child.stdin.end();
+  });
+}
+
+async function* streamCliChunks(
+  kind: CliProviderKind,
+  model: string,
+  prompt: string,
+  extraEnv?: Record<string, string>,
+  signal?: AbortSignal | null
+): AsyncGenerator<OpenAI.Chat.Completions.ChatCompletionChunk> {
+  const id = `chatcmpl-${kind}-${Date.now()}`;
+  const created = Math.floor(Date.now() / 1000);
+  const { child, writeStdin } = spawnProviderProcess(kind, model, prompt, extraEnv);
+
+  const queue: string[] = [];
+  let stderrBuf = "";
+  let stdoutBuf = "";
+  let fallbackFinal = "";
+  let streamError = "";
+  let done = false;
+  let exitCode = 0;
+  let spawnedErr: Error | null = null;
+  let emittedAny = false;
+  let wake: (() => void) | null = null;
+
+  const notify = () => {
+    if (wake) {
+      const fn = wake;
+      wake = null;
+      fn();
+    }
+  };
+
+  const onAbort = () => {
+    try {
+      child.kill();
+    } catch {
+      // Ignore
+    }
+    spawnedErr = new Error("Request aborted");
+    done = true;
+    notify();
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+    } else {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
+
+  const consumeJsonLine = (line: string) => {
+    const ev = extractStreamEvent(kind, line);
+    if (!ev) return;
+    if (ev.delta) {
+      queue.push(ev.delta);
+      notify();
+    }
+    if (ev.finalResponse) fallbackFinal = ev.finalResponse;
+    if (ev.error) streamError = ev.error;
+  };
+
+  child.stdout.on("data", (chunk: Buffer) => {
+    const str = chunk.toString("utf8");
+    if (kind === "antigravity" || kind === "gemini-cli") {
+      stdoutBuf += str;
+      const lines = stdoutBuf.split(/\r?\n/);
+      stdoutBuf = lines.pop() ?? "";
+      for (const line of lines) consumeJsonLine(line);
+    } else if (str) {
+      queue.push(str);
+      notify();
+    }
+  });
+
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderrBuf += chunk.toString("utf8");
+  });
+
+  child.on("error", (err) => {
+    spawnedErr = err;
+    done = true;
+    notify();
+  });
+
+  child.on("close", (code) => {
+    exitCode = code ?? 0;
+    if ((kind === "antigravity" || kind === "gemini-cli") && stdoutBuf.trim()) {
+      consumeJsonLine(stdoutBuf);
+    }
+    if (!emittedAny && queue.length === 0 && fallbackFinal) {
+      queue.push(fallbackFinal);
+    }
+    done = true;
+    notify();
+  });
+
+  if (writeStdin) {
+    child.stdin.write(prompt);
+  }
+  child.stdin.end();
+
+  try {
+    while (!done || queue.length > 0) {
+      while (queue.length > 0) {
+        const text = queue.shift()!;
+        emittedAny = true;
+        yield {
+          id,
+          object: "chat.completion.chunk",
+          created,
+          model,
+          choices: [
+            {
+              index: 0,
+              delta: { role: "assistant", content: text },
+              finish_reason: null,
+            },
+          ],
+        };
+      }
+      if (!done) {
+        await new Promise<void>((r) => {
+          wake = r;
+        });
+      }
+    }
+
+    if (spawnedErr) {
+      throw spawnedErr;
+    }
+
+    if (streamError && !emittedAny) {
+      throw new Error(streamError);
+    }
+
+    if ((exitCode !== 0 && !emittedAny) || !emittedAny) {
+      throw new Error(normalizeCliError(kind, stderrBuf, exitCode));
+    }
+
+    yield {
+      id,
+      object: "chat.completion.chunk",
+      created,
+      model,
+      choices: [
+        {
+          index: 0,
+          delta: {},
+          finish_reason: "stop",
+        },
+      ],
+    };
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+async function* streamAgyAcpAttempt(
+  model: string,
+  messages: unknown[],
+  tools: OpenAI.Chat.Completions.ChatCompletionTool[] | undefined,
+  reasoningEffort: string | undefined,
+  extraEnv?: Record<string, string>,
+  signal?: AbortSignal | null,
+  options?: { forceFreshSession?: boolean; recoveryNotice?: string }
+): AsyncGenerator<OpenAI.Chat.Completions.ChatCompletionChunk> {
+  const id = `chatcmpl-antigravity-${Date.now()}`;
+  const created = Math.floor(Date.now() / 1000);
+  const st = await ensureAgyAcpDaemon(extraEnv);
+  touchAgyDaemonIdleTimer();
+
+  const preferredModel = resolveFastEffortModel(model, reasoningEffort);
+  const originalSafeModel = sanitizeCliModelArg(model);
+  const activeKeyModel = preferredModel || originalSafeModel || "auto";
+
+  // Check if we can reuse the active ACP session (multi-step tool loop / continuation)
+  let reusedSession = false;
+  let sessionId = "";
+  let promptBlocks: AcpPromptBlock[] = [];
+  const toolSig = Array.isArray(tools)
+    ? tools
+        .map((t) =>
+          t.type === "function" ? t.function?.name || "" : ""
+        )
+        .filter(Boolean)
+        .sort()
+        .join(",")
+    : "";
+  const firstSysMsg = messages.find(
+    (m) => m && typeof m === "object" && (m as { role?: string }).role === "system"
+  ) as { content?: unknown } | undefined;
+  const sysIsPlanMode =
+    typeof firstSysMsg?.content === "string" &&
+    firstSysMsg.content.includes("<plan_mode>");
+  const currentAnchorHash = `${computeConversationAnchor(messages)}|mode=${sysIsPlanMode ? "plan" : "auto"}|tools=${toolSig}`;
+
+  const prev = st.activeSession;
+  if (
+    !options?.forceFreshSession &&
+    prev &&
+    !prev.busy &&
+    prev.modelId === activeKeyModel &&
+    messages.length > prev.sentCount &&
+    Date.now() - prev.lastUsedAt < 180_000 &&
+    currentAnchorHash === prev.anchorHash
+  ) {
+    reusedSession = true;
+    sessionId = prev.sessionId;
+    prev.busy = true;
+    prev.lastUsedAt = Date.now();
+    const delta = formatDeltaMessagesForReuse(messages.slice(prev.sentCount));
+    promptBlocks = [{ type: "text", text: delta.text }, ...delta.images];
+  } else {
+    // Close any idle prior session cleanly before opening a fresh one
+    if (prev && !prev.busy) {
+      st.activeSession = null;
+      void sendAcpRpc(st, "session/close", { sessionId: prev.sessionId }, 5000).catch(
+        () => {}
+      );
+    }
+
+    const newSessionRes = (await sendAcpRpc(
+      st,
+      "session/new",
+      { cwd: process.cwd(), mcpServers: [] },
+      15_000
+    )) as { sessionId?: string };
+
+    if (!newSessionRes?.sessionId) {
+      throw new Error("Antigravity ACP did not return a sessionId");
+    }
+    sessionId = newSessionRes.sessionId;
+
+    if (preferredModel && preferredModel !== "auto") {
+      try {
+        await sendAcpRpc(
+          st,
+          "session/set_model",
+          { sessionId, modelId: preferredModel },
+          10_000
+        );
+      } catch {
+        if (originalSafeModel && originalSafeModel !== preferredModel) {
+          await sendAcpRpc(
+            st,
+            "session/set_model",
+            { sessionId, modelId: originalSafeModel },
+            10_000
+          ).catch(() => {});
+        }
+      }
+    }
+
+    const basePromptText = formatMessagesToPrompt(messages, tools, 64_000);
+    const promptText = options?.recoveryNotice
+      ? `${basePromptText}\n\n${options.recoveryNotice}`
+      : basePromptText;
+    const initialImages = collectRecentImageBlocks(messages, 2);
+    promptBlocks = [{ type: "text", text: promptText || "Hello" }, ...initialImages];
+  }
+
+  const queue: string[] = [];
+  let done = false;
+  let promptErr: Error | null = null;
+  let emittedAny = false;
+  let nativePermissionRejected = false;
+  let wake: (() => void) | null = null;
+
+  const notify = () => {
+    if (wake) {
+      const fn = wake;
+      wake = null;
+      fn();
+    }
+  };
+
+  let idleWatchdog: ReturnType<typeof setTimeout> | null = null;
+  let timedOutByWatchdog = false;
+  const armIdleWatchdog = (ms: number) => {
+    if (idleWatchdog) clearTimeout(idleWatchdog);
+    idleWatchdog = setTimeout(() => {
+      if (done) return;
+      timedOutByWatchdog = true;
+      sendAcpNotification(st, "session/cancel", { sessionId });
+      promptErr = new Error(
+        `Antigravity ACP "session/prompt" timed out after ${Math.round(ms / 1000)}s without response`
+      );
+      done = true;
+      notify();
+    }, ms);
+  };
+  // Allow up to 150s for deep thinking before first token, then 90s between chunks
+  armIdleWatchdog(150_000);
+
+  st.sessionListeners.set(sessionId, {
+    onChunk: (text: string) => {
+      armIdleWatchdog(90_000);
+      queue.push(text);
+      notify();
+    },
+    onNativePermissionRejected: () => {
+      nativePermissionRejected = true;
+    },
+  });
+
+  const onAbort = () => {
+    if (idleWatchdog) clearTimeout(idleWatchdog);
+    sendAcpNotification(st, "session/cancel", { sessionId });
+    promptErr = new Error("Request aborted");
+    done = true;
+    notify();
+  };
+
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+    } else {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
+
+  const promptPromise = sendAcpRpc(
+    st,
+    "session/prompt",
+    {
+      sessionId,
+      prompt: promptBlocks,
+    },
+    360_000
+  )
+    .catch((err) => {
+      if (!promptErr) {
+        promptErr = err instanceof Error ? err : new Error("Antigravity prompt failed");
+      }
+    })
+    .finally(() => {
+      if (idleWatchdog) clearTimeout(idleWatchdog);
+      done = true;
+      notify();
+    });
+
+  let succeeded = false;
+  let quotaErrorText: string | null = null;
+  const QUOTA_TEXT_RE =
+    /\b(individual quota reached|quota exceeded|rate limit(?:ed)?|too many requests|resource_exhausted|upgrade your subscription to increase your limits)\b/i;
+  try {
+    while (!done || queue.length > 0) {
+      while (queue.length > 0) {
+        const text = queue.shift()!;
+        if (!emittedAny && QUOTA_TEXT_RE.test(text)) {
+          quotaErrorText = text.trim().slice(0, 260);
+          continue;
+        }
+        if (quotaErrorText) {
+          quotaErrorText = `${quotaErrorText} ${text.trim()}`.slice(0, 260);
+          continue;
+        }
+        emittedAny = true;
+        yield {
+          id,
+          object: "chat.completion.chunk",
+          created,
+          model,
+          choices: [
+            {
+              index: 0,
+              delta: { role: "assistant", content: text },
+              finish_reason: null,
+            },
+          ],
+        };
+      }
+      if (!done) {
+        await new Promise<void>((r) => {
+          wake = r;
+        });
+      }
+    }
+
+    await promptPromise;
+
+    if (quotaErrorText) {
+      throw new Error(`429 Antigravity quota reached: ${quotaErrorText}`);
+    }
+
+    if (promptErr) {
+      if (nativePermissionRejected && !emittedAny) {
+        throw Object.assign(new Error("Antigravity native tool call rejected"), {
+          recoverableNativeToolReject: true,
+        });
+      }
+      throw promptErr;
+    }
+
+    if (!emittedAny) {
+      throw Object.assign(
+        new Error(
+          nativePermissionRejected
+            ? "Antigravity native tool call rejected"
+            : "Empty response from Antigravity"
+        ),
+        { recoverableNativeToolReject: true }
+      );
+    }
+
+    succeeded = true;
+    yield {
+      id,
+      object: "chat.completion.chunk",
+      created,
+      model,
+      choices: [
+        {
+          index: 0,
+          delta: {},
+          finish_reason: "stop",
+        },
+      ],
+    };
+  } finally {
+    if (idleWatchdog) clearTimeout(idleWatchdog);
+    signal?.removeEventListener("abort", onAbort);
+    st.sessionListeners.delete(sessionId);
+
+    if (succeeded && (!st.activeSession || reusedSession || !st.activeSession.busy)) {
+      st.activeSession = {
+        sessionId,
+        modelId: activeKeyModel,
+        anchorHash: currentAnchorHash,
+        sentCount: messages.length,
+        lastUsedAt: Date.now(),
+        busy: false,
+      };
+    } else {
+      if (st.activeSession?.sessionId === sessionId) {
+        st.activeSession = null;
+      }
+      const capturedErr = promptErr as Error | null;
+      if (timedOutByWatchdog || (capturedErr && /timed out/i.test(capturedErr.message))) {
+        // Reset a wedged ACP daemon cleanly so the next Retry / Switch immediately gets a fresh process
+        resetAgyAcpDaemon();
+      } else {
+        void sendAcpRpc(st, "session/close", { sessionId }, 5000).catch(() => {});
+      }
+    }
+    touchAgyDaemonIdleTimer();
+  }
+}
+
+async function* streamAgyAcpChunks(
+  model: string,
+  messages: unknown[],
+  tools: OpenAI.Chat.Completions.ChatCompletionTool[] | undefined,
+  reasoningEffort: string | undefined,
+  extraEnv?: Record<string, string>,
+  signal?: AbortSignal | null
+): AsyncGenerator<OpenAI.Chat.Completions.ChatCompletionChunk> {
+  const MAX_RECOVERY_ATTEMPTS = 2;
+  for (let attempt = 0; attempt <= MAX_RECOVERY_ATTEMPTS; attempt++) {
+    let yieldedAny = false;
+    try {
+      const recoveryNotice =
+        attempt === 0
+          ? undefined
+          : attempt === 1
+            ? "[AUTOMATIC RECOVERY — DO NOT CALL NATIVE TOOLS] Your previous attempt tried to call a native Antigravity tool or MCP tool directly, which is blocked in headless mode and cancelled the turn. Do NOT call any native tool! Emit ONLY plain Markdown text OR Bitter AI XML <tool_call><function=TOOL_NAME><parameter=PARAM>VALUE</parameter></function></tool_call> blocks right now."
+            : "[FINAL RECOVERY — PLAIN TEXT ANSWER REQUIRED] Do NOT invoke any native tools. Synthesize your verified findings from the conversation above directly as a concise Markdown answer in the user's language NOW.";
+      for await (const chunk of streamAgyAcpAttempt(
+        model,
+        messages,
+        tools,
+        reasoningEffort,
+        extraEnv,
+        signal,
+        {
+          forceFreshSession: attempt > 0,
+          recoveryNotice,
+        }
+      )) {
+        yieldedAny = true;
+        yield chunk;
+      }
+      return;
+    } catch (err) {
+      const recoverable = Boolean(
+        err &&
+          typeof err === "object" &&
+          (err as { recoverableNativeToolReject?: boolean }).recoverableNativeToolReject
+      );
+      if (yieldedAny || !recoverable || signal?.aborted || attempt >= MAX_RECOVERY_ATTEMPTS) {
+        throw err;
+      }
+    }
+  }
+}
+
+async function runAgyAcpText(
+  model: string,
+  messages: unknown[],
+  tools: OpenAI.Chat.Completions.ChatCompletionTool[] | undefined,
+  reasoningEffort: string | undefined,
+  extraEnv?: Record<string, string>,
+  signal?: AbortSignal | null
+): Promise<string> {
+  const parts: string[] = [];
+  for await (const chunk of streamAgyAcpChunks(
+    model,
+    messages,
+    tools,
+    reasoningEffort,
+    extraEnv,
+    signal
+  )) {
+    const delta = chunk.choices?.[0]?.delta?.content;
+    if (typeof delta === "string" && delta) {
+      parts.push(delta);
+    }
+  }
+  return parts.join("").trim();
+}
+
+export function createCliProviderOpenAIClient(options: CliCompatOptions): OpenAI {
+  const create = async (
+    params: OpenAI.Chat.Completions.ChatCompletionCreateParams,
+    reqOptions?: { signal?: AbortSignal | null }
+  ) => {
+    const isAntigravity = options.kind === "antigravity";
+    const reasoningEffort = (params as unknown as { reasoning_effort?: string })
+      .reasoning_effort;
+    const messages = Array.isArray(params.messages) ? params.messages : [];
+    const tools = Array.isArray(params.tools) ? params.tools : undefined;
+    const model = params.model || "auto";
+
+    if (params.stream) {
+      if (isAntigravity) {
+        return streamAgyAcpChunks(
+          model,
+          messages,
+          tools,
+          reasoningEffort,
+          options.extraEnv,
+          reqOptions?.signal
+        );
+      }
+      const prompt = formatMessagesToPrompt(messages, tools, 24_000);
+      return streamCliChunks(
+        options.kind,
+        model,
+        prompt,
+        options.extraEnv,
+        reqOptions?.signal
+      );
+    }
+
+    const content = isAntigravity
+      ? await runAgyAcpText(
+          model,
+          messages,
+          tools,
+          reasoningEffort,
+          options.extraEnv,
+          reqOptions?.signal
+        )
+      : await runCliText(
+          options.kind,
+          model,
+          formatMessagesToPrompt(messages, tools, 24_000),
+          options.extraEnv,
+          reqOptions?.signal
+        );
+
+    const response: OpenAI.Chat.Completions.ChatCompletion = {
+      id: `chatcmpl-${options.kind}-${Date.now()}`,
+      object: "chat.completion",
+      created: Math.floor(Date.now() / 1000),
+      model,
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content, refusal: null },
+          logprobs: null,
+          finish_reason: "stop",
+        },
+      ],
+    };
+    return response;
+  };
+
+  return {
+    chat: {
+      completions: {
+        create,
+      },
+    },
+  } as unknown as OpenAI;
+}

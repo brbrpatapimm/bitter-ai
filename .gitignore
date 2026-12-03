@@ -1,0 +1,17 @@
+node_modules
+.next
+out
+.env
+.env.local
+.env.*.local
+packages/cli/dist
+packages/cli/node_modules
+packages/sdk/dist
+packages/sdk/node_modules
+src-tauri/target
+src-tauri/resources
+tsconfig.tsbuildinfo
+graphify-out
+.wingo-ui
+.DS_Store
+Thumbs.db

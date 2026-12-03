@@ -1,0 +1,520 @@
+import "server-only";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { extractOfficeTextFromFile, extractPdfTextFromBuffer } from "@/lib/doc-extract";
+
+export function isLocalDesktopRuntime(): boolean {
+  return process.env.BITTER_LOCAL_MODE === "1";
+}
+
+export function getDefaultLocalCwd(): string {
+  const home = os.homedir();
+  const downloads = path.join(home, "Downloads");
+  return fs.existsSync(downloads) ? downloads : home;
+}
+
+export function resolveLocalPath(rawPath: string | undefined, cwd: string): string {
+  const base = cwd && fs.existsSync(cwd) ? cwd : getDefaultLocalCwd();
+  const input = (rawPath || "").trim().replace(/^["']|["']$/g, "");
+  if (!input || input === ".") return base;
+
+  const lower = input.toLowerCase();
+  if (lower === "~" || lower === "home") return os.homedir();
+  if (lower === "downloads") return path.join(os.homedir(), "Downloads");
+  if (lower === "desktop") return path.join(os.homedir(), "Desktop");
+  if (lower === "documents") return path.join(os.homedir(), "Documents");
+  if (input.startsWith("~/") || input.startsWith("~\\")) {
+    return path.join(os.homedir(), input.slice(2));
+  }
+
+  return path.isAbsolute(input) ? path.normalize(input) : path.resolve(base, input);
+}
+
+export function listLocalEntries(
+  rawPath: string | undefined,
+  cwd: string
+): { resolvedDir: string; entries: string[]; error?: string } {
+  const resolvedDir = resolveLocalPath(rawPath, cwd);
+  try {
+    const dirents = fs.readdirSync(resolvedDir, { withFileTypes: true });
+    const entries = dirents
+      .slice(0, 120)
+      .map((d) => `${d.isDirectory() ? "[DIR]" : "[FILE]"} ${d.name}`);
+    return { resolvedDir, entries };
+  } catch (err) {
+    return {
+      resolvedDir,
+      entries: [],
+      error: err instanceof Error ? err.message : "Failed to read directory",
+    };
+  }
+}
+
+const IMAGE_MIME_MAP: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".bmp": "image/bmp",
+};
+
+export function readLocalImageAsDataUrl(
+  rawPath: string,
+  cwd: string
+): { resolvedPath: string; dataUrl?: string; mimeType?: string; size?: number; error?: string } {
+  const resolvedPath = resolveLocalPath(rawPath, cwd);
+  try {
+    const stat = fs.statSync(resolvedPath);
+    if (stat.isDirectory()) {
+      return { resolvedPath, error: "Path is a directory, not an image file." };
+    }
+    if (stat.size > 12_000_000) {
+      return { resolvedPath, error: "Image is too large (max 12 MB)." };
+    }
+    const ext = path.extname(resolvedPath).toLowerCase();
+    const mimeType = IMAGE_MIME_MAP[ext];
+    if (!mimeType) {
+      return {
+        resolvedPath,
+        error: `Unsupported image extension '${ext}'. Supported: png, jpg, jpeg, webp, gif, bmp.`,
+      };
+    }
+    const b64 = fs.readFileSync(resolvedPath).toString("base64");
+    return {
+      resolvedPath,
+      dataUrl: `data:${mimeType};base64,${b64}`,
+      mimeType,
+      size: stat.size,
+    };
+  } catch (err) {
+    return {
+      resolvedPath,
+      error: err instanceof Error ? err.message : "Failed to read image file",
+    };
+  }
+}
+
+export function readLocalFile(
+  rawPath: string,
+  cwd: string
+): { resolvedPath: string; content?: string; error?: string } {
+  const resolvedPath = resolveLocalPath(rawPath, cwd);
+  try {
+    const stat = fs.statSync(resolvedPath);
+    if (stat.isDirectory()) {
+      return { resolvedPath, error: "Path is a directory; use list_files." };
+    }
+
+    const ext = path.extname(resolvedPath).toLowerCase();
+    if (ext in IMAGE_MIME_MAP) {
+      return {
+        resolvedPath,
+        error: "This is an image file. Use inspect_image(path) to visually inspect and read its contents.",
+      };
+    }
+
+    if (ext === ".pdf") {
+      const buf = fs.readFileSync(resolvedPath);
+      const extracted = extractPdfTextFromBuffer(buf);
+      return {
+        resolvedPath,
+        content: extracted
+          ? extracted.slice(0, 120_000)
+          : "(PDF has no extractable text layer — it may be a scanned image PDF)",
+      };
+    }
+
+    if ([".docx", ".xlsx", ".pptx"].includes(ext)) {
+      const extracted = extractOfficeTextFromFile(resolvedPath);
+      return {
+        resolvedPath,
+        content: extracted
+          ? extracted.slice(0, 120_000)
+          : "(No readable text found in Office document)",
+      };
+    }
+
+    if (stat.size > 250_000) {
+      return {
+        resolvedPath,
+        content: fs.readFileSync(resolvedPath, "utf8").slice(0, 250_000) + "\n... (truncated)",
+      };
+    }
+    return { resolvedPath, content: fs.readFileSync(resolvedPath, "utf8") };
+  } catch (err) {
+    return {
+      resolvedPath,
+      error: err instanceof Error ? err.message : "Failed to read file",
+    };
+  }
+}
+
+/**
+ * Prefixes file lines with 1-based line numbers (`1: ...`) and optional slice range.
+ */
+export function formatFileWithLineNumbers(
+  content: string,
+  startLine?: number,
+  endLine?: number
+): string {
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const start = Math.max(1, typeof startLine === "number" && Number.isFinite(startLine) ? Math.floor(startLine) : 1);
+  const end =
+    typeof endLine === "number" && Number.isFinite(endLine)
+      ? Math.max(start, Math.floor(endLine))
+      : lines.length;
+  return lines
+    .slice(start - 1, end)
+    .map((line, idx) => `${start + idx}: ${line}`)
+    .join("\n");
+}
+
+export function writeLocalFile(rawPath: string, content: string, cwd: string): string {
+  const resolvedPath = resolveLocalPath(rawPath, cwd);
+  fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
+  fs.writeFileSync(resolvedPath, content, "utf8");
+  return resolvedPath;
+}
+
+const IGNORED_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".next",
+  "target",
+  "dist",
+  "build",
+  ".turbo",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".idea",
+  ".vs",
+]);
+
+const BINARY_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".ico",
+  ".bmp",
+  ".mp4",
+  ".mov",
+  ".mp3",
+  ".wav",
+  ".zip",
+  ".rar",
+  ".7z",
+  ".tar",
+  ".gz",
+  ".exe",
+  ".dll",
+  ".pdb",
+  ".so",
+  ".dylib",
+  ".pdf",
+  ".woff",
+  ".woff2",
+  ".ttf",
+  ".otf",
+  ".sqlite",
+  ".db",
+]);
+
+export interface LocalWorkspaceFileEntry {
+  id: string;
+  workspace_id: string;
+  path: string;
+  content: string;
+  storage_path: string | null;
+  updated_at: string;
+}
+
+export function listLocalWorkspaceFiles(
+  cwd: string,
+  workspaceId: string,
+  maxFiles = 80
+): LocalWorkspaceFileEntry[] {
+  const root = cwd && fs.existsSync(cwd) ? path.resolve(cwd) : getDefaultLocalCwd();
+  const results: LocalWorkspaceFileEntry[] = [];
+
+  const walk = (dir: string, depth: number) => {
+    if (depth > 3 || results.length >= maxFiles) return;
+    let dirents: fs.Dirent[];
+    try {
+      dirents = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    dirents.sort((a, b) => {
+      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    for (const d of dirents) {
+      if (results.length >= maxFiles) break;
+      if (d.isDirectory()) {
+        if (IGNORED_DIRS.has(d.name) || d.name.startsWith(".")) continue;
+        walk(path.join(dir, d.name), depth + 1);
+        continue;
+      }
+
+      const ext = path.extname(d.name).toLowerCase();
+      if (BINARY_EXTENSIONS.has(ext)) continue;
+
+      const abs = path.join(dir, d.name);
+      try {
+        const stat = fs.statSync(abs);
+        if (stat.size > 200_000) continue;
+        const buf = fs.readFileSync(abs);
+        // Skip binary files containing null bytes
+        if (buf.subarray(0, 1024).includes(0)) continue;
+        const rel = path.relative(root, abs).replace(/\\/g, "/");
+        results.push({
+          id: `local:${rel}`,
+          workspace_id: workspaceId,
+          path: rel,
+          content: buf.toString("utf8"),
+          storage_path: abs,
+          updated_at: stat.mtime.toISOString(),
+        });
+      } catch {
+        // Skip unreadable files
+      }
+    }
+  };
+
+  walk(root, 0);
+  return results;
+}
+
+export function deleteLocalFileSafe(relPath: string, cwd: string): void {
+  const root = path.resolve(cwd);
+  const target = path.resolve(root, relPath);
+  if (!target.startsWith(root + path.sep)) {
+    throw new Error("Path escapes workspace folder");
+  }
+  if (fs.existsSync(target) && fs.statSync(target).isFile()) {
+    fs.unlinkSync(target);
+  }
+}
+
+/**
+ * Normalizes common Unix/bash patterns that LLMs frequently emit on Windows PowerShell 5.1:
+ * - Converts `/mnt/c/...` WSL paths into `C:/...`
+ * - Splits unquoted top-level `&&` chains into PowerShell 5.1-safe conditional blocks
+ */
+export function normalizeWindowsPowerShellCommand(raw: string): string {
+  // 1. Convert WSL-style `/mnt/c/...` paths (ignoring URLs like https://.../mnt/c/)
+  let cmd = raw.replace(/(^|[\s"'=])\/mnt\/([a-zA-Z])\//g, (_m, pre: string, drive: string) => {
+    return `${pre}${drive.toUpperCase()}:/`;
+  });
+
+  // 2. Normalize bash null redirections (`2>/dev/null` or `2>nul` -> `2>$null`) & `| head`/`| tail` anywhere in pipeline
+  cmd = cmd
+    .replace(/\b2\s*>\s*\/dev\/null\b/gi, "2>$null")
+    .replace(/\b2\s*>\s*nul\b/gi, "2>$null")
+    .replace(/\b1\s*>\s*\/dev\/null\b/gi, ">$null")
+    .replace(/\|\s*head\s+(?:-n\s*|-)?(\d+)(?=\s*(?:\||;|$))/gi, "| Select-Object -First $1")
+    .replace(/\|\s*tail\s+(?:-n\s*|-)?(\d+)(?=\s*(?:\||;|$))/gi, "| Select-Object -Last $1");
+
+  // 3. Split top-level unquoted `&&` segments safely
+  const segments: string[] = [];
+  let buf = "";
+  let inSingle = false;
+  let inDouble = false;
+  let parenDepth = 0;
+  let braceDepth = 0;
+
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    const prev = i > 0 ? cmd[i - 1] : "";
+
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      buf += ch;
+      continue;
+    }
+    if (ch === '"' && !inSingle && prev !== "`" && prev !== "\\") {
+      inDouble = !inDouble;
+      buf += ch;
+      continue;
+    }
+    if (!inSingle && !inDouble) {
+      if (ch === "(") parenDepth++;
+      else if (ch === ")" && parenDepth > 0) parenDepth--;
+      else if (ch === "{") braceDepth++;
+      else if (ch === "}" && braceDepth > 0) braceDepth--;
+
+      if (
+        ch === "&" &&
+        cmd[i + 1] === "&" &&
+        parenDepth === 0 &&
+        braceDepth === 0
+      ) {
+        const part = buf.trim();
+        if (part) segments.push(part);
+        buf = "";
+        i++; // skip second '&'
+        continue;
+      }
+    }
+    buf += ch;
+  }
+  if (buf.trim()) segments.push(buf.trim());
+
+  if (segments.length <= 1) return cmd;
+
+  // Nest segments right-to-left: `$LASTEXITCODE = 0; s1; if ($? -and ($LASTEXITCODE -eq 0)) { ... }`
+  let nested = `$LASTEXITCODE = 0; ${segments[segments.length - 1]}`;
+  for (let i = segments.length - 2; i >= 0; i--) {
+    nested = `$LASTEXITCODE = 0; ${segments[i]}; if ($? -and ($LASTEXITCODE -eq 0)) { ${nested} }`;
+  }
+  return nested;
+}
+
+/**
+ * Fast-fails bash-only loops/utilities on Windows PowerShell 5.1 before wasting process spawns,
+ * guiding the model directly to native code intelligence tools or PowerShell cmdlets.
+ */
+export function detectUnsupportedBashInWindows(cmd: string): string | null {
+  const s = cmd.trim();
+  if (
+    /\bfor\s+[a-zA-Z_]\w*\s+in\b[\s\S]*;\s*do\b/i.test(s) ||
+    /^\s*(?:grep|sed|awk|wc)\b/i.test(s) ||
+    /\|\s*(?:grep|sed|awk|wc|uniq)\b/i.test(s) ||
+    /\bdir\s+[^|;&\n]+\s+\/[sb]\b/i.test(s) ||
+    /\bdir\s+\/[sb]\b/i.test(s)
+  ) {
+    return (
+      "Windows PowerShell 5.1 does not support bash syntax or CMD /s /b switches on dir. " +
+      "Use Bitter AI's native tools instead: search_code, find_symbol, get_dependency_graph, list_files, read_file " +
+      "— or use PowerShell cmdlets (Get-ChildItem -Recurse -File, Select-String, Measure-Object -Line)."
+    );
+  }
+  return null;
+}
+
+export async function executeLocalShellCommand(
+  command: string,
+  cwd: string
+): Promise<{ output: string; exitCode: number; cwd: string }> {
+  const trimmed = command.trim();
+  const activeDir = cwd && fs.existsSync(cwd) ? cwd : getDefaultLocalCwd();
+
+  if (!trimmed) {
+    return { output: "Command is empty.", exitCode: 1, cwd: activeDir };
+  }
+
+  // Handle pure `cd <dir>` / `Set-Location <dir>` natively so CWD persists across tool calls
+  if (/^cd$/i.test(trimmed)) {
+    return { output: activeDir, exitCode: 0, cwd: activeDir };
+  }
+
+  const cdMatch = trimmed.match(/^(?:cd|set-location)\s+(.+)$/i);
+  if (cdMatch && !/[;&|]/.test(cdMatch[1])) {
+    const rawTarget = cdMatch[1].replace(/^\/mnt\/([a-zA-Z])\//, (_m, d: string) => `${d.toUpperCase()}:/`);
+    const targetPath = resolveLocalPath(rawTarget, activeDir);
+    if (fs.existsSync(targetPath) && fs.statSync(targetPath).isDirectory()) {
+      return {
+        output: `Active directory: ${targetPath}`,
+        exitCode: 0,
+        cwd: targetPath,
+      };
+    }
+    return {
+      output: `Directory not found: ${cdMatch[1]}`,
+      exitCode: 1,
+      cwd: activeDir,
+    };
+  }
+
+  const isWin = process.platform === "win32";
+  if (isWin) {
+    const bashErr = detectUnsupportedBashInWindows(trimmed);
+    if (bashErr) {
+      return { output: bashErr, exitCode: 1, cwd: activeDir };
+    }
+  }
+  const effectiveCmd = isWin ? normalizeWindowsPowerShellCommand(trimmed) : trimmed;
+  const bin = isWin ? "powershell.exe" : "sh";
+  const args = isWin
+    ? ["-NoProfile", "-NonInteractive", "-Command", effectiveCmd]
+    : ["-c", effectiveCmd];
+
+  return await new Promise((resolve) => {
+    const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    let timedOut = false;
+
+    const finish = (output: string, exitCode: number) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ output, exitCode, cwd: activeDir });
+    };
+
+    let proc;
+    try {
+      proc = spawn(bin, args, {
+        cwd: activeDir,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      finish(err instanceof Error ? err.message : "Failed to spawn command", 1);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        proc.kill();
+      } catch {
+        // Ignore kill failure
+      }
+      const partial = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n");
+      finish(
+        partial
+          ? `${partial.slice(0, 24_000)}\n... (command timed out after 25s)`
+          : "Command timed out after 25s.",
+        124
+      );
+    }, 25_000);
+
+    proc.stdout?.on("data", (chunk: Buffer) => {
+      if (stdout.length < MAX_CAPTURE_BYTES) {
+        stdout += chunk.toString("utf8");
+      }
+    });
+
+    proc.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < MAX_CAPTURE_BYTES) {
+        stderr += chunk.toString("utf8");
+      }
+    });
+
+    proc.on("error", (err) => {
+      finish(err.message || "Failed to run command", 1);
+    });
+
+    proc.on("close", (code) => {
+      if (timedOut) return;
+      const parts: string[] = [];
+      if (stdout.trim()) parts.push(stdout.trimEnd());
+      if (stderr.trim()) parts.push(stderr.trimEnd());
+      let combined = parts.join("\n") || "(completed with no output)";
+      if (combined.length > 24_000) {
+        combined = combined.slice(0, 24_000) + "\n... (output truncated)";
+      }
+      finish(combined, typeof code === "number" ? code : 0);
+    });
+  });
+}

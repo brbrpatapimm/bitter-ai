@@ -1,0 +1,166 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { resolveAuth } from "@/lib/auth";
+import {
+  createManualSkill,
+  deleteInstalledSkill,
+  installSkillFromGitHub,
+  listAllSkills,
+  setSkillsEnabledBatch,
+} from "@/lib/skills-store";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const postSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("install_github"),
+    url: z.string().min(1).max(2000),
+    scope: z.enum(["global", "workspace"]).optional(),
+    cwd: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal("create"),
+    name: z.string().min(1).max(120),
+    description: z.string().max(400).optional().default(""),
+    instructions: z.string().min(1).max(120_000),
+    scope: z.enum(["global", "workspace"]).optional(),
+    cwd: z.string().optional(),
+  }),
+]);
+
+const patchSchema = z.union([
+  z.object({
+    id: z.string().min(1),
+    enabled: z.boolean(),
+    cwd: z.string().optional(),
+  }),
+  z.object({
+    updates: z
+      .array(
+        z.object({
+          id: z.string().min(1),
+          enabled: z.boolean(),
+        })
+      )
+      .min(1)
+      .max(200),
+    cwd: z.string().optional(),
+  }),
+]);
+
+export async function GET(request: Request) {
+  const auth = await resolveAuth(request);
+  if (!auth) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  const { searchParams } = new URL(request.url);
+  const cwd = searchParams.get("cwd") || undefined;
+  const skills = listAllSkills(cwd);
+  return NextResponse.json({ skills });
+}
+
+export async function POST(request: Request) {
+  const auth = await resolveAuth(request);
+  if (!auth) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  }
+
+  const parsed = postSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Invalid skill request", details: parsed.error.flatten() },
+      { status: 400 }
+    );
+  }
+
+  if (parsed.data.action === "install_github") {
+    const res = await installSkillFromGitHub({
+      sourceUrl: parsed.data.url,
+      scope: parsed.data.scope,
+      workspaceCwd: parsed.data.cwd,
+    });
+    if (res.error || res.installed.length === 0) {
+      return NextResponse.json(
+        { error: res.error || "Failed to install skill from GitHub" },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({
+      installed: res.installed,
+      skills: listAllSkills(parsed.data.cwd),
+    });
+  }
+
+  const created = createManualSkill({
+    name: parsed.data.name,
+    description: parsed.data.description,
+    instructions: parsed.data.instructions,
+    scope: parsed.data.scope,
+    workspaceCwd: parsed.data.cwd,
+  });
+  return NextResponse.json({
+    created,
+    skills: listAllSkills(parsed.data.cwd),
+  });
+}
+
+export async function PATCH(request: Request) {
+  const auth = await resolveAuth(request);
+  if (!auth) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+  }
+
+  const parsed = patchSchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Invalid payload" }, { status: 400 });
+  }
+
+  const updates =
+    "updates" in parsed.data
+      ? parsed.data.updates
+      : [{ id: parsed.data.id, enabled: parsed.data.enabled }];
+  setSkillsEnabledBatch(updates);
+  return NextResponse.json({
+    ok: true,
+    skills: listAllSkills(parsed.data.cwd),
+  });
+}
+
+export async function DELETE(request: Request) {
+  const auth = await resolveAuth(request);
+  if (!auth) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const { searchParams } = new URL(request.url);
+  const id = searchParams.get("id") || "";
+  const cwd = searchParams.get("cwd") || undefined;
+  if (!id) {
+    return NextResponse.json({ error: "Missing skill id" }, { status: 400 });
+  }
+
+  const removed = deleteInstalledSkill(id, cwd);
+  if (!removed) {
+    return NextResponse.json(
+      { error: "Cannot delete external or missing skill (disable it instead)." },
+      { status: 400 }
+    );
+  }
+
+  return NextResponse.json({ ok: true, skills: listAllSkills(cwd) });
+}

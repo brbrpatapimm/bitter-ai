@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "tabler": {
+      "command": "npx",
+      "args": ["-y", "tabler-mcp-server"]
+    },
+    "bitter-ai": {
+      "url": "http://localhost:3000/api/mcp"
+    }
+  }
+}
