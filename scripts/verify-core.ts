@@ -2408,6 +2408,46 @@ async function runTests(): Promise<void> {
     assert.equal(uc.extractShortDomainLabel("https://docs.rs/tauri/latest"), "docs.rs");
   });
 
+  // 23. Unified High-IQ Harness (Lean Core Prompt + Deterministic PostToolUse Recovery Hints)
+  await check("high-iq-harness: keeps core prompt lean & attaches deterministic suggestedRecovery hints on tool failures", async () => {
+    const hiq = (await import(
+      pathToFileURL(path.resolve(root, "lib/harness-iq.ts")).href
+    )) as typeof import("@/lib/harness-iq");
+
+    const prompt = hiq.buildHighIqLocalSystemPrompt({
+      localCwd: "C:\\demo\\workspace",
+      controlDeviceAuthorized: true,
+      hasEnabledSkills: true,
+      autoSubagentsEnabled: true,
+    });
+    assert.ok(prompt.length < 2900, `Expected lean core prompt (<2900 chars), got ${prompt.length}`);
+    assert.ok(!/(^|[\s`])\/plan\b/i.test(prompt), "Core prompt must never include literal /plan");
+
+    const discordHint = hiq.withToolRecovery(
+      "control_app",
+      { action: "window", window_action: "close", app: "discord" },
+      { ok: false, error: "Could not close window" }
+    );
+    assert.ok(discordHint.suggestedRecovery?.includes("Stop-Process"), "Tray app failure must suggest PowerShell Stop-Process");
+
+    const psHint = hiq.withToolRecovery(
+      "run_command",
+      { command: "npm run lint && npm test" },
+      { exitCode: 1, output: "The token '&&' is not a valid statement separator" }
+    );
+    assert.ok(psHint.suggestedRecovery?.includes("Replace '&&' with ';'"));
+
+    const editHint = hiq.withToolRecovery(
+      "edit_file",
+      { path: "src/app.ts" },
+      { ok: false, error: "Target content does not match" }
+    );
+    assert.ok(editHint.suggestedRecovery?.includes("read_file('src/app.ts')"));
+
+    const okNoHint = hiq.withToolRecovery("run_command", { command: "node -v" }, { exitCode: 0, output: "v22.0.0" });
+    assert.equal(okNoHint.suggestedRecovery, undefined, "Successful command must not attach recovery noise");
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
 }
 

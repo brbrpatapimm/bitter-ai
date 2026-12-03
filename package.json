@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "npx tsx scripts/verify-core.ts",
+    "eval:initiative": "npx tsx scripts/eval-initiative.ts",
     "build:sdk": "tsc -p packages/sdk/tsconfig.json",
     "build:cli": "npm --prefix packages/cli run build",
     "tauri": "tauri",
