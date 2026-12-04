@@ -71,8 +71,11 @@ const HYBRID_LOCAL_SIGNAL_RE =
 const AUTHORITATIVE_DOMAIN_RE =
   /(?:^|\.)(?:github\.com|arxiv\.org|nature\.com|ieee\.org|acm\.org|nih\.gov|europa\.eu|who\.int|worldbank\.org|oecd\.org|developer\.mozilla\.org|react\.dev|nextjs\.org|typescriptlang\.org|rust-lang\.org|python\.org|openai\.com|anthropic\.com|deepmind\.google|ai\.google\.dev|cloud\.google\.com|aws\.amazon\.com|learn\.microsoft\.com|vercel\.com|supabase\.com|cloudflare\.com|stripe\.com|stackoverflow\.com|huggingface\.co|wikipedia\.org)$/i;
 
+const SOCIAL_DOMAIN_RE =
+  /(?:^|\.)(?:reddit\.com|bsky\.app|youtube\.com|youtu\.be|tiktok\.com|instagram\.com|facebook\.com|fb\.com|x\.com|twitter\.com|threads\.net|linkedin\.com)$/i;
+
 const LOW_SIGNAL_DOMAIN_RE =
-  /(?:^|\.)(?:pinterest\.com|quora\.com|facebook\.com|instagram\.com|tiktok\.com|twitter\.com|x\.com|linkedin\.com|scribd\.com|slideshare\.net)$/i;
+  /(?:^|\.)(?:pinterest\.com|quora\.com|scribd\.com|slideshare\.net)$/i;
 
 const STOP_WORDS = new Set([
   "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have", "has",
@@ -125,7 +128,7 @@ export function isDeepResearchPrompt(userMessage: string, hasAttachments = false
 function stripResearchPrefix(topic: string): string {
   const cleaned = topic
     .replace(/^\/(?:research|search)\s+/i, "")
-    .replace(/\s*--(speed|balanced|quality|academic|discussions|code|news|web)\b/gi, "")
+    .replace(/\s*--(speed|balanced|quality|academic|discussions|code|news|social|web)\b/gi, "")
     .replace(
       /^(?:tolong\s+|coba\s+|please\s+)?(?:lakukan\s+|buatkan\s+|cari\s+|run\s+)?(?:deep research|riset mendalam|riset lengkap|penelitian mendalam|analisis mendalam|analisa mendalam|tinjauan pustaka(?:\s+mendalam)?|studi komparatif|bandingkan(?:\s+secara\s+mendalam)?)\s*(?:tentang|mengenai|soal|terkait|on|about)?\s*/i,
       ""
@@ -143,7 +146,7 @@ function stripResearchPrefix(topic: string): string {
 export function distillSearchCore(rawTopic: string, maxWords = 8): string {
   const stripped = rawTopic
     .replace(/^\/(?:research|search)\s+/i, "")
-    .replace(/\s*--(speed|balanced|quality|academic|discussions|code|news|web)\b/gi, "")
+    .replace(/\s*--(speed|balanced|quality|academic|discussions|code|news|social|web)\b/gi, "")
     .trim();
   // Focus on the primary clause/sentence first (where core subject lives)
   const primarySentence = stripped.split(/(?:\.\s+|\n)/)[0] || stripped;
@@ -180,7 +183,7 @@ export function extractComparisonEntities(rawTopic: string): string[] {
   const firstSentence =
     rawTopic
       .replace(/^\/(?:research|search)\s+/i, "")
-      .replace(/\s*--(speed|balanced|quality|academic|discussions|code|news|web)\b/gi, "")
+      .replace(/\s*--(speed|balanced|quality|academic|discussions|code|news|social|web)\b/gi, "")
       .split(/(?:\.\s+|\n)/)[0] || rawTopic;
 
   // Match "Entity1 vs Entity2 [vs Entity3 [vs Entity4]]" without letting entity words swallow "vs"
@@ -399,14 +402,20 @@ function extractKeywords(text: string): string[] {
  */
 export function scoreResearchCandidate(
   item: WebSearchResult & { domain: string },
-  keywords: string[]
+  keywords: string[],
+  focusSources?: VaneFocusSource[]
 ): number {
   let score = 10;
   const domain = item.domain.toLowerCase();
   const haystack = `${item.title || ""} ${item.snippet || ""} ${item.url || ""}`.toLowerCase();
+  const wantsSocial = Boolean(
+    focusSources?.includes("social") || focusSources?.includes("discussions")
+  );
 
   if (AUTHORITATIVE_DOMAIN_RE.test(domain) || /\.(gov|edu|org)$/i.test(domain)) {
     score += 12;
+  } else if (SOCIAL_DOMAIN_RE.test(domain)) {
+    score += wantsSocial ? 8 : -2;
   } else if (/^docs\.|blog\.|engineering\./i.test(domain)) {
     score += 7;
   } else if (LOW_SIGNAL_DOMAIN_RE.test(domain)) {
@@ -700,7 +709,7 @@ export async function runDeepResearch(
         const candidate = { ...item, url: normUrl, domain };
         pool.push({
           ...candidate,
-          score: scoreResearchCandidate(candidate, keywords),
+          score: scoreResearchCandidate(candidate, keywords, focusSources),
           round: roundNum,
         });
       }

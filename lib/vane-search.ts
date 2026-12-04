@@ -27,6 +27,9 @@ const CODE_SIGNAL_RE =
 const NEWS_SIGNAL_RE =
   /\b(berita|news|terbaru|terkini|latest|release|rilis|launch|announced|update|harga|pricing|2025|2026|hari ini|minggu ini|bulan ini|trending)\b/i;
 
+const SOCIAL_SIGNAL_RE =
+  /\b(reddit|twitter|x\.com|tweet|tiktok|instagram|ig|facebook|fb|youtube|yt|linkedin|threads|bluesky|bsky|social\s*media|sosmed|medsos|media\s*sosial|viral|trending|creator|influencer|netizen|konten\s*kreator|channel|akun|account|who\s+is|siapa|nama\s+orang|profil|profile)\b/i;
+
 const QUALITY_SIGNAL_RE =
   /\b(deep research|riset mendalam|riset lengkap|analisis mendalam|analisa mendalam|comprehensive|in-depth|laporan lengkap|studi komparatif|perbandingan lengkap|literature review|tinjauan pustaka)\b/i;
 
@@ -58,7 +61,7 @@ export function classifyVaneQuery(rawPrompt: string): VaneClassification {
   const explicitSources = new Set<VaneFocusSource>();
 
   text = text
-    .replace(/\s*--(speed|balanced|quality|academic|discussions|code|news|web)\b/gi, (_m, flag: string) => {
+    .replace(/\s*--(speed|balanced|quality|academic|discussions|code|news|social|web)\b/gi, (_m, flag: string) => {
       const low = flag.toLowerCase();
       if (low === "speed" || low === "balanced" || low === "quality") {
         explicitMode = low;
@@ -67,6 +70,7 @@ export function classifyVaneQuery(rawPrompt: string): VaneClassification {
         low === "discussions" ||
         low === "code" ||
         low === "news" ||
+        low === "social" ||
         low === "web"
       ) {
         explicitSources.add(low);
@@ -96,11 +100,14 @@ export function classifyVaneQuery(rawPrompt: string): VaneClassification {
     sources = Array.from(explicitSources);
   } else {
     const auto = new Set<VaneFocusSource>(["web"]);
+    if (SOCIAL_SIGNAL_RE.test(text) || /["“”][^"“”]{2,60}["“”]/.test(text)) {
+      auto.add("social");
+    }
     if (ACADEMIC_SIGNAL_RE.test(text)) auto.add("academic");
     if (DISCUSSIONS_SIGNAL_RE.test(text)) auto.add("discussions");
     if (CODE_SIGNAL_RE.test(text)) auto.add("code");
     if (NEWS_SIGNAL_RE.test(text)) auto.add("news");
-    sources = Array.from(auto).slice(0, 3);
+    sources = Array.from(auto).slice(0, 4);
   }
 
   const language: "id" | "en" = INDONESIAN_SIGNAL_RE.test(text) ? "id" : "en";
@@ -126,7 +133,7 @@ export function buildVaneFollowUpQuestions(
   const quotedSubject = /["“”]([^"“”]{2,60})["“”]/.exec(topic)?.[1]?.trim() || "";
   const cleaned = topic
     .replace(/^\/(?:search|research)\s+/i, "")
-    .replace(/\s*--(speed|balanced|quality|academic|discussions|code|news|web)\b/gi, "")
+    .replace(/\s*--(speed|balanced|quality|academic|discussions|code|news|social|web)\b/gi, "")
     .replace(
       /^(?:please\s+|tolong\s+|coba\s+)?(?:deep research\s+)?(?:(?:find|search|look\s+up|tell\s+me)\s+(?:about\s+)?(?:who\s+is\s+)?|who\s+is\s+|cari\s+tentang\s+(?:nama\s+orang\s+)?|bandingkan(?:\s+secara\s+mendalam)?|compare\s+|tinjauan pustaka(?:\s+mendalam)?(?:\s+mengenai)?|riset mendalam(?:\s+tentang)?)\s*/i,
       ""

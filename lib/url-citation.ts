@@ -60,10 +60,24 @@ export function extractCleanHostname(href: string): string {
  * - https://en.wikipedia.org/wiki/... -> "wikipedia"
  * - https://docs.rs/tauri -> "docs.rs"
  */
+const SOCIAL_LABEL_MAP: Record<string, string> = {
+  "youtu.be": "youtube",
+  "youtube.com": "youtube",
+  "bsky.app": "bluesky",
+  "x.com": "x",
+  "twitter.com": "x",
+  "threads.net": "threads",
+  "fb.com": "facebook",
+  "fb.watch": "facebook",
+  "t.me": "telegram",
+  "redd.it": "reddit",
+};
+
 export function extractShortDomainLabel(href: string): string {
   try {
     const u = new URL(href.trim());
-    const host = u.hostname.replace(/^www\./i, "").toLowerCase();
+    const host = u.hostname.replace(/^(?:www|m|mobile|old)\./i, "").toLowerCase();
+    if (SOCIAL_LABEL_MAP[host]) return SOCIAL_LABEL_MAP[host];
     const parts = host.split(".").filter(Boolean);
     if (parts.length <= 1) return host || "link";
 

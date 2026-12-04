@@ -526,7 +526,14 @@ async function searchDuckDuckGoHtml(query: string, limit: number): Promise<WebSe
   return results;
 }
 
-export type VaneSearchSource = "all" | "web" | "academic" | "discussions" | "code" | "news";
+export type VaneSearchSource =
+  | "all"
+  | "web"
+  | "academic"
+  | "discussions"
+  | "code"
+  | "news"
+  | "social";
 
 const SEARXNG_CATEGORY_MAP: Record<VaneSearchSource, string> = {
   all: "general",
@@ -535,6 +542,7 @@ const SEARXNG_CATEGORY_MAP: Record<VaneSearchSource, string> = {
   discussions: "social media",
   code: "it",
   news: "news",
+  social: "social media",
 };
 
 export function canonicalizeSearchUrl(rawUrl: string): string {
@@ -823,6 +831,141 @@ async function searchDiscussions(
   return fuseVaneSearchResults(batches, limit);
 }
 
+/**
+ * Official Public Reddit Search API (JSON, zero API key): returns real threads,
+ * subreddit names, upvotes, comment counts, and direct reddit.com URLs.
+ */
+async function searchRedditPublic(query: string, limit: number): Promise<WebSearchResult[]> {
+  try {
+    const url = `https://www.reddit.com/search.json?q=${encodeURIComponent(query)}&sort=relevance&t=all&limit=${Math.min(limit, 8)}`;
+    const res = await fetchWithTimeout(url, 6_500, {
+      "User-Agent": "BitterAI/0.1 (Desktop Research Assistant)",
+      Accept: "application/json",
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      data?: {
+        children?: Array<{
+          data?: {
+            title?: string;
+            permalink?: string;
+            subreddit_name_prefixed?: string;
+            score?: number;
+            num_comments?: number;
+            selftext?: string;
+            author?: string;
+          };
+        }>;
+      };
+    };
+    const out: WebSearchResult[] = [];
+    for (const child of json.data?.children ?? []) {
+      const d = child?.data;
+      if (!d?.title || !d?.permalink) continue;
+      const targetUrl = `https://www.reddit.com${d.permalink}`;
+      const body = (d.selftext || "").replace(/\s+/g, " ").trim().slice(0, 220);
+      const meta = `${d.subreddit_name_prefixed || "r/reddit"} · u/${d.author || "user"} · ${d.score ?? 0} upvotes · ${d.num_comments ?? 0} comments`;
+      out.push({
+        title: decodeHtmlEntities(d.title),
+        url: targetUrl,
+        snippet: body ? `${meta} — ${body}` : meta,
+        source: "reddit",
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Official Public Bluesky AppView Search API (free, zero API key, real-time public posts).
+ */
+async function searchBlueskyPublic(query: string, limit: number): Promise<WebSearchResult[]> {
+  try {
+    const url = `https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(query)}&limit=${Math.min(limit, 8)}`;
+    const res = await fetchWithTimeout(url, 6_500, {
+      Accept: "application/json",
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      posts?: Array<{
+        uri?: string;
+        author?: { handle?: string; displayName?: string };
+        record?: { text?: string; createdAt?: string };
+        likeCount?: number;
+        repostCount?: number;
+        replyCount?: number;
+      }>;
+    };
+    const out: WebSearchResult[] = [];
+    for (const post of json.posts ?? []) {
+      const handle = post.author?.handle;
+      const text = (post.record?.text || "").replace(/\s+/g, " ").trim();
+      const rkey = post.uri?.split("/").pop();
+      if (!handle || !rkey || !text) continue;
+      const displayName = post.author?.displayName || `@${handle}`;
+      out.push({
+        title: `${displayName} (@${handle}) on Bluesky`,
+        url: `https://bsky.app/profile/${handle}/post/${rkey}`,
+        snippet: `${text.slice(0, 260)} · ${post.likeCount ?? 0} likes · ${post.repostCount ?? 0} reposts`,
+        source: "bluesky",
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Vane Social Focus Source: parallel multi-platform public social search across
+ * Reddit JSON API, Bluesky AppView API, plus targeted public indexed metasearch across
+ * YouTube, TikTok, Instagram, X/Twitter, Facebook, Threads, and LinkedIn.
+ */
+export async function searchSocialPlatforms(
+  query: string,
+  limit: number
+): Promise<WebSearchResult[]> {
+  const perSource = Math.min(limit, 6);
+  const videoVisualQuery = `${query} (site:youtube.com OR site:tiktok.com OR site:instagram.com)`;
+  const microblogProfileQuery = `${query} (site:x.com OR site:facebook.com OR site:threads.net OR site:linkedin.com)`;
+
+  const [redditRes, bskyRes, mcpVidRes, mcpMicroRes, ddgVidRes, ddgMicroRes] =
+    await Promise.allSettled([
+      searchRedditPublic(query, perSource),
+      searchBlueskyPublic(query, perSource),
+      searchViaFreeLlmMcp(videoVisualQuery, perSource),
+      searchViaFreeLlmMcp(microblogProfileQuery, perSource),
+      searchDuckDuckGoHtml(videoVisualQuery, Math.min(perSource, 5)),
+      searchDuckDuckGoHtml(microblogProfileQuery, Math.min(perSource, 5)),
+    ]);
+
+  const batches: WebSearchResult[][] = [];
+  if (redditRes.status === "fulfilled" && isResultSetRelevant(query, redditRes.value)) {
+    batches.push(redditRes.value);
+  }
+  if (bskyRes.status === "fulfilled" && isResultSetRelevant(query, bskyRes.value)) {
+    batches.push(bskyRes.value);
+  }
+  if (mcpVidRes.status === "fulfilled" && isResultSetRelevant(query, mcpVidRes.value)) {
+    batches.push(mcpVidRes.value);
+  }
+  if (mcpMicroRes.status === "fulfilled" && isResultSetRelevant(query, mcpMicroRes.value)) {
+    batches.push(mcpMicroRes.value);
+  }
+  if (ddgVidRes.status === "fulfilled" && isResultSetRelevant(query, ddgVidRes.value)) {
+    batches.push(ddgVidRes.value);
+  }
+  if (ddgMicroRes.status === "fulfilled" && isResultSetRelevant(query, ddgMicroRes.value)) {
+    batches.push(ddgMicroRes.value);
+  }
+
+  return fuseVaneSearchResults(batches, limit);
+}
+
 export async function runWebSearch(
   query: string,
   maxResults = 8,
@@ -856,15 +999,32 @@ export async function runWebSearch(
     const fused = fuseVaneSearchResults(batches, limit);
     if (fused.length > 0) return { query: cleanQuery, results: fused };
   } else if (source === "discussions") {
-    const [discRes, ddgRes] = await Promise.allSettled([
+    const [discRes, redditRes, ddgRes] = await Promise.allSettled([
       searchDiscussions(cleanQuery, limit),
+      searchRedditPublic(cleanQuery, Math.min(limit, 5)),
       searchDuckDuckGoHtml(`${cleanQuery} discussion review forum`, Math.min(limit, 5)),
     ]);
     if (discRes.status === "fulfilled" && discRes.value.length > 0) {
       batches.push(discRes.value);
     }
+    if (redditRes.status === "fulfilled" && isResultSetRelevant(cleanQuery, redditRes.value)) {
+      batches.push(redditRes.value);
+    }
     if (ddgRes.status === "fulfilled" && isResultSetRelevant(cleanQuery, ddgRes.value)) {
       batches.push(ddgRes.value);
+    }
+    const fused = fuseVaneSearchResults(batches, limit);
+    if (fused.length > 0) return { query: cleanQuery, results: fused };
+  } else if (source === "social") {
+    const [socialRes, primaryRes] = await Promise.allSettled([
+      searchSocialPlatforms(cleanQuery, limit),
+      searchViaFreeLlmMcp(cleanQuery, Math.min(limit, 6)),
+    ]);
+    if (socialRes.status === "fulfilled" && socialRes.value.length > 0) {
+      batches.push(socialRes.value);
+    }
+    if (primaryRes.status === "fulfilled" && isResultSetRelevant(cleanQuery, primaryRes.value)) {
+      batches.push(primaryRes.value);
     }
     const fused = fuseVaneSearchResults(batches, limit);
     if (fused.length > 0) return { query: cleanQuery, results: fused };
@@ -1379,6 +1539,189 @@ async function tryScrapeFromOpenBrowserTab(targetUrl: string): Promise<{
   }
 }
 
+/**
+ * Official Public Social Media Extractor (oEmbed + Reddit JSON + Bluesky AppView).
+ * Extracts structured, verified public content from YouTube, TikTok, X/Twitter,
+ * Reddit, and Bluesky without bypassing any login walls or CAPTCHAs.
+ */
+export async function tryExtractSocialPublicContent(parsed: URL): Promise<{
+  url: string;
+  title?: string;
+  content: string;
+  platform: string;
+} | null> {
+  const host = parsed.hostname.replace(/^www\./i, "").toLowerCase();
+  const fullUrl = parsed.toString();
+
+  // 1. Reddit thread JSON API (full post + top public comments)
+  if ((host === "reddit.com" || host === "old.reddit.com") && /\/comments\//i.test(parsed.pathname)) {
+    try {
+      const cleanPath = parsed.pathname.replace(/\/+$/, "");
+      const jsonUrl = `https://www.reddit.com${cleanPath}.json?limit=8&raw_json=1`;
+      const res = await fetchWithTimeout(jsonUrl, 7_500, {
+        "User-Agent": "BitterAI/0.1 (Desktop Research Assistant)",
+        Accept: "application/json",
+      });
+      if (res.ok) {
+        const data = (await res.json()) as Array<{
+          data?: {
+            children?: Array<{
+              data?: {
+                title?: string;
+                author?: string;
+                subreddit_name_prefixed?: string;
+                score?: number;
+                num_comments?: number;
+                selftext?: string;
+                body?: string;
+              };
+            }>;
+          };
+        }>;
+        const post = data?.[0]?.data?.children?.[0]?.data;
+        if (post?.title) {
+          const comments = (data?.[1]?.data?.children ?? [])
+            .map((c) => c?.data)
+            .filter((c): c is NonNullable<typeof c> => Boolean(c?.body && c.body !== "[deleted]"))
+            .slice(0, 6)
+            .map(
+              (c) =>
+                `- **u/${c.author || "user"}** (${c.score ?? 0} pts): ${String(c.body).replace(/\s+/g, " ").slice(0, 420)}`
+            );
+          const lines = [
+            `# ${post.title}`,
+            `**Reddit** · ${post.subreddit_name_prefixed || "r/reddit"} · u/${post.author || "user"} · ${post.score ?? 0} upvotes · ${post.num_comments ?? 0} comments`,
+            ...(post.selftext?.trim() ? ["", post.selftext.trim().slice(0, 5000)] : []),
+            ...(comments.length > 0 ? ["", "## Top Comments", ...comments] : []),
+          ];
+          return { url: fullUrl, title: post.title, content: lines.join("\n"), platform: "reddit" };
+        }
+      }
+    } catch {
+      // Fall through to normal scraper
+    }
+  }
+
+  // 2. Bluesky official public post thread API
+  if (host === "bsky.app") {
+    const m = /^\/profile\/([^/]+)\/post\/([^/]+)/i.exec(parsed.pathname);
+    if (m?.[1] && m?.[2]) {
+      try {
+        const handle = m[1];
+        const rkey = m[2];
+        const resolveRes = await fetchWithTimeout(
+          `https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(handle)}`,
+          5_000,
+          { Accept: "application/json" }
+        );
+        const resolvedDid = resolveRes.ok
+          ? ((await resolveRes.json()) as { did?: string }).did
+          : handle.startsWith("did:")
+            ? handle
+            : null;
+        if (resolvedDid) {
+          const atUri = `at://${resolvedDid}/app.bsky.feed.post/${rkey}`;
+          const threadRes = await fetchWithTimeout(
+            `https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?uri=${encodeURIComponent(atUri)}&depth=2`,
+            6_000,
+            { Accept: "application/json" }
+          );
+          if (threadRes.ok) {
+            const threadJson = (await threadRes.json()) as {
+              thread?: {
+                post?: {
+                  author?: { handle?: string; displayName?: string };
+                  record?: { text?: string; createdAt?: string };
+                  likeCount?: number;
+                  repostCount?: number;
+                  replyCount?: number;
+                };
+                replies?: Array<{
+                  post?: { author?: { handle?: string }; record?: { text?: string } };
+                }>;
+              };
+            };
+            const p = threadJson.thread?.post;
+            if (p?.record?.text) {
+              const title = `${p.author?.displayName || `@${handle}`} (@${p.author?.handle || handle}) on Bluesky`;
+              const replies = (threadJson.thread?.replies ?? [])
+                .map((r) => r?.post)
+                .filter((r): r is NonNullable<typeof r> => Boolean(r?.record?.text))
+                .slice(0, 5)
+                .map((r) => `- **@${r.author?.handle || "user"}**: ${r.record?.text?.slice(0, 300)}`);
+              const lines = [
+                `# ${title}`,
+                `**Bluesky** · ${p.likeCount ?? 0} likes · ${p.repostCount ?? 0} reposts · ${p.replyCount ?? 0} replies`,
+                "",
+                p.record.text,
+                ...(replies.length > 0 ? ["", "## Replies", ...replies] : []),
+              ];
+              return { url: fullUrl, title, content: lines.join("\n"), platform: "bluesky" };
+            }
+          }
+        }
+      } catch {
+        // Fall through
+      }
+    }
+  }
+
+  // 3. Official public oEmbed endpoints (YouTube, TikTok, X / Twitter)
+  const oembedTarget =
+    host === "youtube.com" || host === "m.youtube.com" || host === "youtu.be"
+      ? {
+          platform: "youtube",
+          endpoint: `https://www.youtube.com/oembed?url=${encodeURIComponent(fullUrl)}&format=json`,
+        }
+      : host === "tiktok.com" || host === "m.tiktok.com" || host === "vm.tiktok.com"
+        ? {
+            platform: "tiktok",
+            endpoint: `https://www.tiktok.com/oembed?url=${encodeURIComponent(fullUrl)}`,
+          }
+        : (host === "x.com" || host === "twitter.com") && /\/status\/\d+/i.test(parsed.pathname)
+          ? {
+              platform: "x",
+              endpoint: `https://publish.twitter.com/oembed?url=${encodeURIComponent(fullUrl)}`,
+            }
+          : null;
+
+  if (oembedTarget) {
+    try {
+      const res = await fetchWithTimeout(oembedTarget.endpoint, 6_000, {
+        Accept: "application/json",
+      });
+      if (res.ok) {
+        const oe = (await res.json()) as {
+          title?: string;
+          author_name?: string;
+          author_url?: string;
+          provider_name?: string;
+          html?: string;
+        };
+        const htmlText = oe.html ? stripHtmlTags(oe.html) : "";
+        const title = oe.title || (oe.author_name ? `${oe.author_name} on ${oe.provider_name || oembedTarget.platform}` : undefined);
+        const lines = [
+          ...(title ? [`# ${title}`] : []),
+          `**${oe.provider_name || oembedTarget.platform}**${oe.author_name ? ` · Author: ${oe.author_name}` : ""}${oe.author_url ? ` (${oe.author_url})` : ""}`,
+          ...(htmlText ? ["", htmlText] : []),
+        ].filter(Boolean);
+        if (lines.length >= 2) {
+          return {
+            url: fullUrl,
+            title,
+            content: lines.join("\n"),
+            platform: oembedTarget.platform,
+          };
+        }
+      }
+    } catch {
+      // Fall through to standard HTML / OpenGraph / CDP scraper
+    }
+  }
+
+  return null;
+}
+
 export async function scrapeWebUrl(
   rawUrl: string,
   mode: "markdown" | "links" | "raw" | "structured" = "markdown"
@@ -1391,7 +1734,7 @@ export async function scrapeWebUrl(
   structuredData?: Array<Record<string, unknown>>;
   headings?: string[];
   tables?: string[];
-  renderedVia?: "direct" | "jina-reader" | "live-browser-cdp";
+  renderedVia?: "direct" | "jina-reader" | "live-browser-cdp" | "social-api";
   error?: string;
 }> {
   let targetUrl = rawUrl.trim();
@@ -1416,6 +1759,19 @@ export async function scrapeWebUrl(
   }
 
   const MAX_CHARS = 18_000;
+
+  // 0. Official Public Social Media API / oEmbed extraction (Reddit, Bluesky, YouTube, TikTok, X/Twitter)
+  if (mode === "markdown" || mode === "structured") {
+    const socialRes = await tryExtractSocialPublicContent(parsed);
+    if (socialRes && socialRes.content.length >= 40) {
+      return {
+        url: socialRes.url,
+        title: socialRes.title,
+        content: socialRes.content.slice(0, MAX_CHARS),
+        renderedVia: "social-api",
+      };
+    }
+  }
 
   // 1. Direct HTTP fetch first (with Schema.org JSON-LD, GFM Markdown tables, & clean code extraction)
   try {
@@ -1490,7 +1846,8 @@ export async function scrapeWebUrl(
       if (
         extracted.text.length >= 280 ||
         extracted.structuredData.length > 0 ||
-        (Boolean(extracted.title) && extracted.text.length >= 90 && !isJsShell)
+        (Boolean(extracted.title) && extracted.text.length >= 90 && !isJsShell) ||
+        (Boolean(extracted.title) && Boolean(extracted.description) && extracted.description.length >= 40)
       ) {
         const header = formatScrapeMetadataHeader(
           extracted.title,

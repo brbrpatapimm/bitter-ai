@@ -263,7 +263,7 @@ const WEB_SEARCH_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   function: {
     name: "web_search",
     description:
-      "Search the live internet using Bitter's Vane multi-source metasearch (Web, Academic/arXiv/OpenAlex, Discussions/HN/StackOverflow, Code/GitHub, News, optional SearXNG) and return ranked titles, URLs, and snippets.",
+      "Search the live internet using Bitter's Vane multi-source metasearch (Web, Social/Reddit/Bluesky/YouTube/TikTok/Instagram/X/Facebook/LinkedIn, Academic/arXiv/OpenAlex, Discussions/HN/StackOverflow/Reddit, Code/GitHub, News, optional SearXNG) and return ranked titles, URLs, and snippets.",
     parameters: {
       type: "object",
       properties: {
@@ -273,8 +273,9 @@ const WEB_SEARCH_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
         },
         source: {
           type: "string",
-          enum: ["all", "web", "academic", "discussions", "code", "news"],
-          description: "Optional Vane focus source (default 'all')",
+          enum: ["all", "web", "social", "academic", "discussions", "code", "news"],
+          description:
+            "Optional Vane focus source (default 'all'; use 'social' for Reddit, Bluesky, YouTube, TikTok, Instagram, X, Facebook, LinkedIn)",
         },
         max_results: {
           type: "number",
@@ -509,7 +510,7 @@ const DEEP_RESEARCH_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   function: {
     name: "deep_research",
     description:
-      "Run Bitter Vane + Deep Research: classifies focus sources (Web, Academic, Discussions, Code, News), runs multi-angle parallel metasearch with optional recursive Round-2 follow-up queries, authority-ranks diverse domains, extracts relevance-filtered excerpts (plus optional local workspace docs), renders citation cards (.md/PDF + follow-ups), and returns a numbered [1..N] evidence pack.",
+      "Run Bitter Vane + Deep Research: classifies focus sources (Web, Social, Academic, Discussions, Code, News), runs multi-angle parallel metasearch with optional recursive Round-2 follow-up queries, authority-ranks diverse domains, extracts relevance-filtered excerpts & public social metadata (Reddit/Bluesky/oEmbed + optional local workspace docs), renders citation cards (.md/PDF + follow-ups), and returns a numbered [1..N] evidence pack.",
     parameters: {
       type: "object",
       properties: {
@@ -526,9 +527,9 @@ const DEEP_RESEARCH_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
           type: "array",
           items: {
             type: "string",
-            enum: ["web", "academic", "discussions", "code", "news"],
+            enum: ["web", "social", "academic", "discussions", "code", "news"],
           },
-          description: "Optional Vane focus sources (e.g. ['web', 'academic'])",
+          description: "Optional Vane focus sources (e.g. ['web', 'social', 'news'])",
         },
         angles: {
           type: "array",
@@ -3783,7 +3784,7 @@ export async function POST(request: Request) {
                 rawMode === "speed" || rawMode === "balanced" || rawMode === "quality"
                   ? rawMode
                   : undefined;
-              const validFocus = new Set(["web", "academic", "discussions", "code", "news"]);
+              const validFocus = new Set(["web", "social", "academic", "discussions", "code", "news"]);
               const focusSources = Array.isArray(args.sources)
                 ? (args.sources
                     .map((s) => String(s ?? "").toLowerCase().trim())
@@ -3884,6 +3885,7 @@ export async function POST(request: Request) {
               const rawSource = String(args.source ?? "all").toLowerCase().trim();
               const vaneSource: VaneSearchSource =
                 rawSource === "web" ||
+                rawSource === "social" ||
                 rawSource === "academic" ||
                 rawSource === "discussions" ||
                 rawSource === "code" ||
