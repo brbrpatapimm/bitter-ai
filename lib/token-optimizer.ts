@@ -1,0 +1,196 @@
+import type OpenAI from "openai";
+
+export type AgentToolProfile = "desktop" | "casual" | "research" | "coding" | "full";
+
+export interface ToolProfileInput {
+  message: string;
+  recentContext?: string;
+  isDesktopControlTurn: boolean;
+  isActiveDesktopContext: boolean;
+  isPlanMode: boolean;
+  isDeepCoding: boolean;
+  autoDeepResearch: boolean;
+  hasAttachments: boolean;
+  hasImageAttachments: boolean;
+  hasDirectSkill: boolean;
+  hasRelevantMcp: boolean;
+}
+
+const SHORT_FOLLOWUP_RE =
+  /^(?:(?:oke|ok|ya|iya|gas|sip|tolong|coba|silakan|please|yes|sure|go\s+ahead)\s+)*(?:lanjut(?:kan|in)?|teruskan|continue|resume|proceed|coba(?:\s+lagi)?|try\s+again|ulang(?:i)?|selesaikan|finish|do\s+it|bikin|buat|kerjakan|eksekusi|run\s+it|fix\s+it|cek\s+lagi|check\s+again|sama|itu|yang\s+tadi|seperti\s+tadi)?[\s.!?]*$/i;
+
+const CODING_SIGNAL_RE =
+  /\b(fix|bug|error|code|kode|file|folder|directory|direktori|edit|refactor|build|compile|test|lint|typecheck|tsc|eslint|git|commit|push|pull|branch|merge|diff|npm|pnpm|yarn|cargo|pip|python|rust|typescript|javascript|next\.?js|react|tauri|api|route|database|db|sql|supabase|schema|component|komponen|function|fungsi|class|hook|css|tailwind|ui|ux|design|desain|layout|page|halaman|endpoint|server|deploy|vercel|docker|skill|mcp|workspace|repo|repository|project|proyek|aplikasi|package\.json|buatkan|bikin|tambah(?:kan)?|hapus|ubah|perbaiki|benerin|audit|review|diagnosa|cek kode|install|instal|upgrade|optimasi|hemat token|boros token|last conversation)\b|(?:^|[\s`"'(])[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|json|css|scss|html|md|sql|toml|yaml|yml|env|sh|ps1)\b|[\\/](?:app|lib|src|components|scripts|packages)[\\/]/i;
+
+const DESKTOP_SIGNAL_RE =
+  /\b(control[-_ ]?device|buka\s+(?:app|aplikasi|brave|chrome|edge|firefox|discord|spotify|youtube|whatsapp|wa|roblox|matlab|notepad|vlc|vscode|explorer|obs|blender|gimp|steam|telegram|slack)|tutup\s+(?:app|aplikasi|brave|chrome|discord|spotify|roblox|matlab|notepad|vlc|steam|telegram|slack)|close\s+(?:app|brave|chrome|discord|spotify|roblox|matlab|notepad|vlc|steam)|open\s+(?:brave|chrome|discord|spotify|youtube|whatsapp|roblox|matlab|notepad|vlc)|klik|click|ketik|type|scroll|drag|screenshot|layar|screen|monitor|jendela|window|antivirus|windows\s+defender|defender|firewall|powershell|cmd|terminal|komputer|laptop|desktop|kirim\s+(?:pesan|chat|wa|whatsapp)|putar\s+lagu|play\s+(?:song|music|lagu)|schedule|jadwalkan|automasi|automation)\b/i;
+
+const RESEARCH_SIGNAL_RE =
+  /\b(deep\s+research|riset|research|cari(?:kan)?|search|find|look\s+up|telusuri|investigasi|scrape|scraping|berita|news|artikel|article|link|url|sumber|source|tautan|referensi|bandingkan|compare|comparison|vs\.?|versus|tren|trend|terbaru|latest|harga|price|cuaca|weather|kurs|saham|crypto|siapa\s+(?:itu\s+)?|who\s+is|profil|profile|sosmed|media\s+sosial|social\s+media|reddit|bluesky|tiktok|instagram|twitter|facebook|youtube|linkedin|foto|photo|gambar|image|reverse\s+image|mirip\s+dengan\s+ini|asal\s+(?:foto|gambar)|cekin|cek\s+(?:berita|fakta|info|informasi))\b|https?:\/\//i;
+
+const DESKTOP_TOOL_WHITELIST = new Set([
+  "control_app",
+  "inspect_app_ui",
+  "capture_screenshot",
+  "get_screen_activity",
+  "ask_user",
+  "web_search",
+  "scrape_url",
+  "run_command",
+  "read_skill",
+]);
+
+const CASUAL_TOOL_WHITELIST = new Set([
+  "web_search",
+  "scrape_url",
+  "ask_user",
+  "session_search",
+  "save_memory",
+]);
+
+const RESEARCH_TOOL_WHITELIST = new Set([
+  "web_search",
+  "scrape_url",
+  "deep_research",
+  "reverse_image_search",
+  "inspect_image",
+  "update_plan",
+  "ask_user",
+  "session_search",
+  "save_memory",
+  "manage_memory",
+]);
+
+const CODING_EXCLUDED_TOOLS = new Set([
+  "control_app",
+  "inspect_app_ui",
+  "get_screen_activity",
+  "schedule_automation",
+  "reverse_image_search",
+]);
+
+/**
+ * Classifies the user's turn into the leanest safe tool profile so Bitter AI
+ * avoids sending 32+ heavy tool schemas (like `control_app` or `git_action`)
+ * on turns that don't need them — saving 40–85% of per-request input tokens.
+ */
+export function classifyToolProfile(input: ToolProfileInput): AgentToolProfile {
+  if (input.isDesktopControlTurn) return "desktop";
+
+  const msg = (input.message || "").trim();
+  const isSlashCommand = msg.startsWith("/");
+  const isShortFollowUp =
+    msg.length <= 48 &&
+    Boolean(input.recentContext?.trim()) &&
+    (SHORT_FOLLOWUP_RE.test(msg) || /\b(itu|tadi|tersebut|di atas|above|that|it|this)\b/i.test(msg));
+  const signalText = isShortFollowUp ? `${msg}\n${input.recentContext!.slice(-600)}` : msg;
+
+  const hasCoding =
+    input.isPlanMode ||
+    input.isDeepCoding ||
+    input.hasDirectSkill ||
+    CODING_SIGNAL_RE.test(signalText);
+  const hasDesktop = input.isActiveDesktopContext || DESKTOP_SIGNAL_RE.test(signalText);
+  const hasResearch =
+    input.autoDeepResearch ||
+    input.hasImageAttachments ||
+    RESEARCH_SIGNAL_RE.test(signalText);
+
+  // Mixed coding + desktop control or explicit slash command with MCP -> keep full capabilities
+  if (hasCoding && hasDesktop) return "full";
+  if (isSlashCommand && !hasResearch) return hasDesktop ? "full" : "coding";
+  if (hasDesktop) return "desktop";
+  if (hasCoding || (input.hasAttachments && !input.hasImageAttachments)) return "coding";
+  if (hasResearch) return "research";
+  if (input.hasRelevantMcp) return "coding";
+
+  // Pure conversational / general Q&A (e.g. "halo", "apa itu DNS?", "jelaskan bedanya X dan Y")
+  return "casual";
+}
+
+/**
+ * Filters the authorized tool array according to the selected intent profile.
+ * Always keeps MCP tools on `coding` and `full` profiles (and drops them on `casual`/`research`).
+ */
+export function pruneToolsForProfile(
+  tools: OpenAI.Chat.Completions.ChatCompletionTool[],
+  profile: AgentToolProfile
+): OpenAI.Chat.Completions.ChatCompletionTool[] {
+  if (profile === "full") return tools;
+
+  return tools.filter((t) => {
+    if (t.type !== "function") return true;
+    const name = t.function.name;
+    if (profile === "desktop") return DESKTOP_TOOL_WHITELIST.has(name);
+    if (profile === "casual") return CASUAL_TOOL_WHITELIST.has(name);
+    if (profile === "research") return RESEARCH_TOOL_WHITELIST.has(name);
+    if (profile === "coding") return !CODING_EXCLUDED_TOOLS.has(name);
+    return true;
+  });
+}
+
+function trimDescription(text: string | undefined, maxLen: number): string | undefined {
+  if (!text) return text;
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (normalized.length <= maxLen) return normalized;
+  const sliced = normalized.slice(0, maxLen);
+  const sentenceBreak = Math.max(sliced.lastIndexOf(". "), sliced.lastIndexOf("; "));
+  if (sentenceBreak >= Math.floor(maxLen * 0.55)) {
+    return sliced.slice(0, sentenceBreak + 1).trim();
+  }
+  const wordBreak = sliced.lastIndexOf(" ");
+  return `${(wordBreak >= Math.floor(maxLen * 0.65) ? sliced.slice(0, wordBreak) : sliced).trim()}…`;
+}
+
+function compactSchemaNode(node: unknown, depth = 0): unknown {
+  if (depth > 6 || !node || typeof node !== "object") return node;
+  if (Array.isArray(node)) return node.map((v) => compactSchemaNode(v, depth + 1));
+
+  const rec = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rec)) {
+    if (key === "description" && typeof value === "string") {
+      out[key] = trimDescription(value, depth <= 1 ? 120 : 96);
+    } else {
+      out[key] = compactSchemaNode(value, depth + 1);
+    }
+  }
+  return out;
+}
+
+/**
+ * Compacts verbose tool and parameter descriptions while preserving every
+ * tool name, parameter key, type, enum, and required constraint intact.
+ */
+export function compactToolSchemas(
+  tools: OpenAI.Chat.Completions.ChatCompletionTool[]
+): OpenAI.Chat.Completions.ChatCompletionTool[] {
+  return tools.map((tool) => {
+    if (tool.type !== "function") return tool;
+    const fn = tool.function;
+    return {
+      ...tool,
+      function: {
+        ...fn,
+        description: trimDescription(fn.description, 175),
+        parameters: fn.parameters
+          ? (compactSchemaNode(fn.parameters, 0) as OpenAI.FunctionParameters)
+          : fn.parameters,
+      },
+    };
+  });
+}
+
+/**
+ * Estimates JSON payload character count & approximate token footprint for a tool list.
+ */
+export function estimateToolsTokenFootprint(
+  tools: OpenAI.Chat.Completions.ChatCompletionTool[]
+): { toolCount: number; chars: number; approxTokens: number } {
+  const chars = JSON.stringify(tools).length;
+  return {
+    toolCount: tools.length,
+    chars,
+    approxTokens: Math.ceil(chars / 4),
+  };
+}

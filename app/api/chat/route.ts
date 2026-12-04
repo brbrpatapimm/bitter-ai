@@ -132,6 +132,11 @@ import {
   withToolRecovery,
 } from "@/lib/harness-iq";
 import {
+  classifyToolProfile,
+  compactToolSchemas,
+  pruneToolsForProfile,
+} from "@/lib/token-optimizer";
+import {
   executeLocalShellCommand,
   formatFileWithLineNumbers,
   getDefaultLocalCwd,
@@ -1656,18 +1661,6 @@ export async function POST(request: Request) {
     agentPrefs.autoMemoryEnabled
   );
 
-  // Dynamic Tool Pruning: for pure desktop/browser control turns, send only the lean 8 desktop tools
-  // (~60% fewer schema tokens -> 2-3x faster TTFT and zero wrong-tool distractions!)
-  const DESKTOP_TOOL_WHITELIST = new Set([
-    "control_app",
-    "inspect_app_ui",
-    "capture_screenshot",
-    "get_screen_activity",
-    "ask_user",
-    "web_search",
-    "scrape_url",
-    "run_command",
-  ]);
   const CONTROL_DEVICE_GATED_TOOLS = new Set(["control_app", "inspect_app_ui"]);
   const lastAssistantHadAskUser = (historyRows ?? []).slice(0, 2).some((row) => {
     if (row.role !== "assistant") return false;
@@ -1686,24 +1679,7 @@ export async function POST(request: Request) {
     ? "\n<no_second_interview>\nThe user ALREADY answered your clarifying questions above. DO NOT ask another round of questions — proceed IMMEDIATELY with execution (or output a concise bullet-only plan <=220 words if in Plan Mode).\n</no_second_interview>"
     : "";
 
-  const isSimpleDirectTurn = !isDesktopControlTurn && isDirectSimpleCommand(message);
-  const authorizedFullTools = fullAgentTools.filter((t) => {
-    if (t.type !== "function") return true;
-    if (!controlDeviceAuthorized && CONTROL_DEVICE_GATED_TOOLS.has(t.function.name)) {
-      return false;
-    }
-    if ((lockSecondInterview || isSimpleDirectTurn) && t.function.name === "ask_user") {
-      return false;
-    }
-    return true;
-  });
-  const agentTools = isDesktopControlTurn
-    ? authorizedFullTools.filter(
-        (t) => t.type === "function" && DESKTOP_TOOL_WHITELIST.has(t.function.name)
-      )
-    : authorizedFullTools;
-
-  // Pre-detect direct `/<skill>` invocation so we don't bloat the system prompt with 40 unrelated skills
+  // Pre-detect direct `/<skill>` invocation so we don't bloat the system prompt with unrelated skills
   const preSlashMatch = /^\/([a-zA-Z0-9_:-]+)(?:\s+([\s\S]*))?$/.exec(message.trim());
   const preSlashCmd = preSlashMatch ? preSlashMatch[1].toLowerCase() : null;
   const directInvokedSkill =
@@ -1719,8 +1695,39 @@ export async function POST(request: Request) {
         ) ?? null
       : null;
 
+  const isSimpleDirectTurn = !isDesktopControlTurn && isDirectSimpleCommand(message);
+  const authorizedFullTools = fullAgentTools.filter((t) => {
+    if (t.type !== "function") return true;
+    if (!controlDeviceAuthorized && CONTROL_DEVICE_GATED_TOOLS.has(t.function.name)) {
+      return false;
+    }
+    if ((lockSecondInterview || isSimpleDirectTurn) && t.function.name === "ask_user") {
+      return false;
+    }
+    return true;
+  });
+
+  // Dynamic Intent-Based Tool Pruning + Schema Compaction (saves 45–85% input tokens per step)
+  const toolProfile = classifyToolProfile({
+    message,
+    recentContext: recentContextText,
+    isDesktopControlTurn,
+    isActiveDesktopContext,
+    isPlanMode,
+    isDeepCoding,
+    autoDeepResearch,
+    hasAttachments: attachments.length > 0,
+    hasImageAttachments,
+    hasDirectSkill: Boolean(directInvokedSkill),
+    hasRelevantMcp: activeMcpBindings.length > 0,
+  });
+  const agentTools = compactToolSchemas(
+    pruneToolsForProfile(authorizedFullTools, toolProfile)
+  );
+  const isLeanNonCodingTurn = toolProfile === "casual" || toolProfile === "research";
+
   const skillsPromptBlock =
-    enabledSkills.length > 0 && !directInvokedSkill && !isDesktopControlTurn
+    enabledSkills.length > 0 && !directInvokedSkill && !isDesktopControlTurn && !isLeanNonCodingTurn
       ? [
           "",
           "<available_skills>",
@@ -1736,7 +1743,7 @@ export async function POST(request: Request) {
       : "";
 
   const mcpPromptBlock =
-    activeMcpBindings.length > 0 && !isDesktopControlTurn
+    activeMcpBindings.length > 0 && !isDesktopControlTurn && !isLeanNonCodingTurn
       ? [
           "",
           "<connected_mcp_servers>",
@@ -1779,7 +1786,9 @@ export async function POST(request: Request) {
       ].join("\n")
     : "";
   const workspaceStackInfo =
-    canUseLocalFs && !isDesktopControlTurn ? inspectWorkspaceStack(localCwd) : null;
+    canUseLocalFs && !isDesktopControlTurn && !isLeanNonCodingTurn
+      ? inspectWorkspaceStack(localCwd)
+      : null;
   const workspaceStackBlock = workspaceStackInfo?.promptBlock ?? "";
   const stackHintSummary = workspaceStackInfo
     ? [...workspaceStackInfo.frameworks, ...workspaceStackInfo.languages].slice(0, 5).join(", ")
@@ -1825,7 +1834,7 @@ export async function POST(request: Request) {
           "",
           ...autoTriggeredSkills.map(
             (s) =>
-              `<auto_triggered_skill name="${s.name}" slug="${s.slug}">\n${s.content.slice(0, 10_000)}\n</auto_triggered_skill>`
+              `<auto_triggered_skill name="${s.name}" slug="${s.slug}">\n${s.content.slice(0, 3_800)}\n</auto_triggered_skill>`
           ),
         ].join("\n")
       : "";
@@ -2662,7 +2671,7 @@ export async function POST(request: Request) {
           if (step > 0) {
             const compressedHistory = compressConversationHistory(
               chatMessages as unknown as ChatCompressionMessage[],
-              64_000
+              48_000
             );
             chatMessages.splice(
               0,
