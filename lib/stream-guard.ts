@@ -812,6 +812,13 @@ export function formatAutoStepForTool(
         groupKey: "scrape_url",
         title: args.url ? `Read webpage ${clip(args.url, 32)}` : "Read webpage",
       };
+    case "reverse_image_search":
+      return {
+        groupKey: "reverse_image_search",
+        title: args.image_url
+          ? `Reverse image search ${clip(args.image_url, 26)}`
+          : "Reverse image search (public web)",
+      };
     case "capture_screenshot":
       return {
         groupKey: "screenshot",
@@ -1092,19 +1099,24 @@ export function shouldInjectResumeCheckpoint(
 /**
  * Detects passive end-of-turn deferral where the assistant stopped short of completing
  * an explicit user request (e.g. offering "Jika Anda mau, saya bisa mencari artikel aslinya..."
- * when the user already asked for direct links or execution).
+ * or listing unopened domains under "Domain yang perlu dicek — tetapi saya belum membuka artikelnya"
+ * when the user already asked for direct links, search, or execution).
  */
 export function looksLikePassiveDeferral(assistantText: string, userMessage: string): boolean {
   if (!assistantText || assistantText.trim().length < 24) return false;
-  const tail = assistantText.trim().slice(-420);
+  const tail = assistantText.trim().slice(-950);
   const asksToContinueLater =
     /\b(jika anda mau,\s*saya bisa|kalau (?:kamu |anda )?mau,\s*saya bisa|saya bisa (?:membuka|mencari|mengecek)[\s\S]{0,120}\bjika anda mau|mau saya (?:cari(?:kan)?|buka|lanjut(?:kan)?|eksekusi)|apakah rencana ini sesuai\?|balas ['"`]?lanjut['"`]?|if you(?:'d| would) like,?\s*i can (?:look up|find|fetch|search|proceed|continue)|i can (?:check|open|search)[\s\S]{0,120}\bif you(?:'d| would) like|shall i proceed)\b/i.test(
       tail
     );
-  if (!asksToContinueLater) return false;
+  const listsUnopenedSources =
+    /\b(belum (?:saya |sempat (?:saya )?)?(?:membuka|buka|mengecek|cek|memeriksa|periksa|verifikasi|mengakses|akses)\s+(?:artikel(?:nya)?|halaman(?:nya)?|situs(?:nya)?|domain(?:nya)?|tautan(?:nya)?|link(?:nya)?|sumber(?:nya)?)|(?:domain|situs|sumber|artikel|tautan|link)\s+yang\s+(?:perlu|harus|belum)\s+(?:dicek|dibuka|diperiksa|ditelusuri)|(?:haven't|have not|didn't|did not|not yet)\s+(?:opened|checked|visited|fetched|scraped|read|verified)\s+(?:the\s+|these\s+|those\s+)?(?:articles?|pages?|sites?|domains?|links?|sources?)|(?:domains?|sites?|sources?|articles?|links?)\s+(?:to check|to verify|to open|worth checking|that need checking))\b/i.test(
+      tail
+    );
+  if (!asksToContinueLater && !listsUnopenedSources) return false;
 
   // Trigger only when the user already explicitly asked for links, search, or direct action
-  return /\b(link|url|sumber|tautan|deep research|riset|cari|install|instal|fix|perbaiki|benerin|tutup|buka|buat|jalankan)\b/i.test(
+  return /\b(link|url|sumber|source|sources|tautan|deep research|riset|research|cari|search|find|look up|cek|check|verify|telusuri|investigate|scraping|scrape|artikel|article|articles|berita|news|siapa|who is|install|instal|fix|perbaiki|benerin|tutup|close|buka|open|buat|create|jalankan|run|fetch|read)\b/i.test(
     userMessage
   );
 }

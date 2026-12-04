@@ -36,6 +36,7 @@ import { executeWorkspaceCommand } from "@/lib/workspace-command";
 import { extractDocumentFromBuffer } from "@/lib/doc-extract";
 import {
   resolveRedirectUrlsInMarkdown,
+  reverseImageSearch,
   runWebSearch,
   scrapeWebUrl,
   type VaneSearchSource,
@@ -308,6 +309,32 @@ const SCRAPE_URL_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
         },
       },
       required: ["url"],
+    },
+  },
+};
+
+const REVERSE_IMAGE_SEARCH_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "reverse_image_search",
+    description:
+      "Search the public web for the origin, related news articles, products, locations, or exact/cropped copies of an image using official Google Lens (SerpAPI) and/or TinEye APIs. Automatically uses an attached image from the user's message if neither image_url nor local_path is passed.",
+    parameters: {
+      type: "object",
+      properties: {
+        image_url: {
+          type: "string",
+          description: "Public http(s):// URL of the image to look up (supported by both Google Lens and TinEye).",
+        },
+        local_path: {
+          type: "string",
+          description: "Optional local image file path in the active workspace (supported directly by TinEye API).",
+        },
+        max_results: {
+          type: "number",
+          description: "Maximum matches to return (1-20, default 10).",
+        },
+      },
     },
   },
 };
@@ -679,6 +706,7 @@ function buildAgentTools(
       SCHEDULE_AUTOMATION_TOOL,
       WEB_SEARCH_TOOL,
       SCRAPE_URL_TOOL,
+      REVERSE_IMAGE_SEARCH_TOOL,
       SESSION_SEARCH_TOOL,
       LSP_DIAGNOSTICS_TOOL,
       ...(autoMemoryEnabled
@@ -1250,6 +1278,7 @@ function buildAgentTools(
     SCHEDULE_AUTOMATION_TOOL,
     WEB_SEARCH_TOOL,
     SCRAPE_URL_TOOL,
+    REVERSE_IMAGE_SEARCH_TOOL,
     SESSION_SEARCH_TOOL,
     ...(autoMemoryEnabled
       ? [SAVE_MEMORY_TOOL, MANAGE_MEMORY_TOOL, LEARN_SKILL_TOOL]
@@ -3556,7 +3585,7 @@ export async function POST(request: Request) {
             !isPlanMode &&
             !isFinalWrapUpStep &&
             !passiveDeferralNudged &&
-            step < 4 &&
+            step < 8 &&
             looksLikePassiveDeferral(stepText, message)
           ) {
             passiveDeferralNudged = true;
@@ -3569,7 +3598,7 @@ export async function POST(request: Request) {
             chatMessages.push({
               role: "system",
               content:
-                "<proactive_follow_through>\nDo NOT stop early to offer 'Jika Anda mau, saya bisa mencari artikel aslinya...' or ask permission to continue. The user ALREADY asked for this result/link in this turn. Immediately call `web_search` (e.g. using `site:<domain> \"exact name\"` if you saw publisher domains) or the appropriate tool right now to retrieve the real direct article URLs / finish the task, then present the final answer with clickable links.\n</proactive_follow_through>",
+                "<proactive_follow_through>\nDo NOT stop early to offer 'Jika Anda mau, saya bisa mencari artikel aslinya...', list unopened domains under 'Domain yang perlu dicek' / 'Domains to check', or say 'saya belum membuka artikelnya'. The user ALREADY asked for this result/link in this turn. Immediately call `web_search` (e.g. `site:<domain> \"exact name\"` for each listed domain) or `scrape_url` right now to fetch the real direct article URLs and verify their contents, then present the final answer with clickable `[domain](https://...)` links.\n</proactive_follow_through>",
             });
             continue;
           }
@@ -3839,7 +3868,7 @@ export async function POST(request: Request) {
                         sourceCount: dr.sources.length,
                         queriesRun: dr.queriesRun,
                         instruction:
-                          "Synthesize a thorough Bitter Vane Deep Research report citing these sources inline with clickable markdown links like [[1]](url).",
+                          "Synthesize a thorough Bitter Vane Deep Research report citing these sources inline with clickable single-bracket markdown links like `[domain](url)` (never `[[1]](url)` and never bare unopened domain lists).",
                         evidence: dr.evidenceBlock,
                       }
                     : { ok: false, error: dr.error || "Deep research returned no sources." }
@@ -3919,6 +3948,40 @@ export async function POST(request: Request) {
                 role: "tool",
                 tool_call_id: call.id,
                 content: JSON.stringify(scrapeRes),
+              });
+            } else if (call.name === "reverse_image_search") {
+              const imageUrl = String(args.image_url ?? "").trim();
+              const rawLocalPath = String(args.local_path ?? "").trim();
+              const maxResults =
+                typeof args.max_results === "number" ? args.max_results : 10;
+              let resolvedLocalPath: string | undefined;
+              if (rawLocalPath && canUseLocalFs) {
+                try {
+                  resolvedLocalPath = resolveLocalPath(rawLocalPath, currentLocalCwd);
+                } catch {
+                  resolvedLocalPath = undefined;
+                }
+              }
+              const attachedImage =
+                !imageUrl && !resolvedLocalPath
+                  ? attachments.find((a) => a.kind === "image" && typeof a.dataUrl === "string")
+                  : undefined;
+              const imgSearchRes = await reverseImageSearch({
+                imageUrl: imageUrl || undefined,
+                localImagePath: resolvedLocalPath,
+                imageDataUrl: attachedImage?.dataUrl,
+                maxResults,
+              });
+              toolsUsed.push("reverse_image_search");
+              send("tool_call", {
+                name: "reverse_image_search",
+                path: imageUrl || rawLocalPath || attachedImage?.name || "attached image",
+                count: imgSearchRes.matches.length,
+              });
+              chatMessages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                content: JSON.stringify(imgSearchRes),
               });
             } else if (call.name === "inspect_image") {
               const rawPath = String(args.path ?? "").trim();

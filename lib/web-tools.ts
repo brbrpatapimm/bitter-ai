@@ -1,5 +1,8 @@
 import "server-only";
+import fs from "fs";
+import path from "path";
 import { getFreeLlmApiKey, getFreeLlmBaseUrl } from "@/lib/llm";
+import { getSearchApiKey } from "@/lib/search-keys";
 
 export interface WebSearchResult {
   title: string;
@@ -978,10 +981,20 @@ export async function runWebSearch(
   const limit = Math.min(Math.max(maxResults || 8, 1), 12);
   const batches: WebSearchResult[][] = [];
 
-  // 0. Vane SearXNG Backend (when SEARXNG_URL / BITTER_SEARXNG_URL is configured)
-  const searxResults = await searchSearxng(cleanQuery, limit, source);
-  if (searxResults.length > 0 && isResultSetRelevant(cleanQuery, searxResults)) {
-    batches.push(searxResults);
+  // 0. Configured Official Search APIs (Tavily, Brave Search) + optional SearXNG in parallel
+  const [searxRes, tavilyRes, braveRes] = await Promise.allSettled([
+    searchSearxng(cleanQuery, limit, source),
+    searchTavilyApi(cleanQuery, limit, source),
+    searchBraveApi(cleanQuery, limit, source),
+  ]);
+  if (tavilyRes.status === "fulfilled" && tavilyRes.value.length > 0 && isResultSetRelevant(cleanQuery, tavilyRes.value)) {
+    batches.push(tavilyRes.value);
+  }
+  if (braveRes.status === "fulfilled" && braveRes.value.length > 0 && isResultSetRelevant(cleanQuery, braveRes.value)) {
+    batches.push(braveRes.value);
+  }
+  if (searxRes.status === "fulfilled" && searxRes.value.length > 0 && isResultSetRelevant(cleanQuery, searxRes.value)) {
+    batches.push(searxRes.value);
   }
 
   // 1. Source-targeted Vane focus dispatch
@@ -1903,4 +1916,462 @@ export async function scrapeWebUrl(
       error: err instanceof Error ? err.message : "Failed to scrape webpage.",
     };
   }
+}
+
+/**
+ * Official Tavily Search API (`POST https://api.tavily.com/search`).
+ * Active automatically when TAVILY_API_KEY is configured in Settings or env.
+ */
+export async function searchTavilyApi(
+  query: string,
+  limit = 8,
+  source: VaneSearchSource = "all"
+): Promise<WebSearchResult[]> {
+  const apiKey = getSearchApiKey("tavily");
+  if (!apiKey) return [];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9_000);
+  try {
+    const res = await fetch("https://api.tavily.com/search", {
+      method: "POST",
+      signal: controller.signal,
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        api_key: apiKey,
+        query,
+        max_results: Math.min(Math.max(limit, 1), 12),
+        topic: source === "news" ? "news" : "general",
+        search_depth: "basic",
+        include_answer: false,
+      }),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      results?: Array<{ title?: string; url?: string; content?: string }>;
+    };
+    const out: WebSearchResult[] = [];
+    for (const item of data.results ?? []) {
+      const targetUrl = unwrapSearchRedirectUrl(String(item.url ?? "").trim());
+      const title = String(item.title ?? "").trim();
+      const snippet = String(item.content ?? "").replace(/\s+/g, " ").trim().slice(0, 420);
+      if (!title || !targetUrl.startsWith("http")) continue;
+      try {
+        if (isBlockedPrivateHost(new URL(targetUrl).hostname)) continue;
+      } catch {
+        continue;
+      }
+      out.push({ title, url: targetUrl, snippet, source: "tavily" });
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Official Brave Search API (`GET https://api.search.brave.com/res/v1/...`).
+ * Active automatically when BRAVE_SEARCH_API_KEY is configured in Settings or env.
+ */
+export async function searchBraveApi(
+  query: string,
+  limit = 8,
+  source: VaneSearchSource = "all"
+): Promise<WebSearchResult[]> {
+  const apiKey = getSearchApiKey("brave");
+  if (!apiKey) return [];
+
+  const endpoint =
+    source === "news"
+      ? `https://api.search.brave.com/res/v1/news/search?q=${encodeURIComponent(query)}&count=${Math.min(limit, 12)}`
+      : `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${Math.min(limit, 12)}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 9_000);
+  try {
+    const res = await fetch(endpoint, {
+      method: "GET",
+      signal: controller.signal,
+      cache: "no-store",
+      headers: {
+        Accept: "application/json",
+        "X-Subscription-Token": apiKey,
+      },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      web?: { results?: Array<{ title?: string; url?: string; description?: string }> };
+      results?: Array<{ title?: string; url?: string; description?: string }>;
+    };
+    const rawItems = source === "news" ? data.results ?? [] : data.web?.results ?? [];
+    const out: WebSearchResult[] = [];
+    for (const item of rawItems) {
+      const targetUrl = unwrapSearchRedirectUrl(String(item.url ?? "").trim());
+      const title = stripHtmlTags(String(item.title ?? ""));
+      const snippet = stripHtmlTags(String(item.description ?? "")).slice(0, 420);
+      if (!title || !targetUrl.startsWith("http")) continue;
+      try {
+        if (isBlockedPrivateHost(new URL(targetUrl).hostname)) continue;
+      } catch {
+        continue;
+      }
+      out.push({ title, url: targetUrl, snippet, source: "brave-api" });
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface ReverseImageMatch {
+  title: string;
+  url: string;
+  domain: string;
+  sourceEngine: "google_lens" | "tineye";
+  snippet?: string;
+  thumbnail?: string;
+  crawlDate?: string;
+}
+
+export interface ReverseImageSearchInput {
+  imageUrl?: string;
+  localImagePath?: string;
+  imageDataUrl?: string;
+  maxResults?: number;
+}
+
+export interface ReverseImageSearchResult {
+  ok: boolean;
+  enginesUsed: Array<"google_lens" | "tineye">;
+  matches: ReverseImageMatch[];
+  knowledgeSummary?: string;
+  needsApiKey?: boolean;
+  message?: string;
+  error?: string;
+}
+
+function decodeImageDataUrl(dataUrl: string): { buffer: Buffer; mime: string; ext: string } | null {
+  const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\r\n]+)$/.exec(dataUrl.trim());
+  if (!m) return null;
+  const mime = m[1].toLowerCase();
+  const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
+  try {
+    const buffer = Buffer.from(m[2].replace(/\s+/g, ""), "base64");
+    if (buffer.length === 0 || buffer.length > 20 * 1024 * 1024) return null;
+    return { buffer, mime, ext };
+  } catch {
+    return null;
+  }
+}
+
+async function searchGoogleLensViaSerpApi(
+  imageUrl: string,
+  apiKey: string,
+  limit: number
+): Promise<{ matches: ReverseImageMatch[]; knowledgeSummary?: string }> {
+  const endpoint = `https://serpapi.com/search.json?engine=google_lens&url=${encodeURIComponent(
+    imageUrl
+  )}&api_key=${encodeURIComponent(apiKey)}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 14_000);
+  try {
+    const res = await fetch(endpoint, {
+      method: "GET",
+      signal: controller.signal,
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) return { matches: [] };
+    const data = (await res.json()) as {
+      knowledge_graph?: Array<{ title?: string; subtitle?: string }>;
+      visual_matches?: Array<{
+        title?: string;
+        link?: string;
+        source?: string;
+        thumbnail?: string;
+        price?: { value?: string };
+      }>;
+      exact_matches?: Array<{
+        title?: string;
+        link?: string;
+        source?: string;
+        thumbnail?: string;
+      }>;
+    };
+
+    const kgParts = (data.knowledge_graph ?? [])
+      .map((k) => [k.title, k.subtitle].filter(Boolean).join(" — "))
+      .filter(Boolean)
+      .slice(0, 3);
+    const knowledgeSummary = kgParts.length > 0 ? kgParts.join(" | ") : undefined;
+
+    const combined = [...(data.exact_matches ?? []), ...(data.visual_matches ?? [])];
+    const matches: ReverseImageMatch[] = [];
+    const seen = new Set<string>();
+    for (const item of combined) {
+      const link = unwrapSearchRedirectUrl(String(item.link ?? "").trim());
+      if (!link.startsWith("http")) continue;
+      let domain = "";
+      try {
+        const u = new URL(link);
+        if (isBlockedPrivateHost(u.hostname)) continue;
+        domain = u.hostname.replace(/^www\./i, "").toLowerCase();
+      } catch {
+        continue;
+      }
+      const canon = canonicalizeSearchUrl(link);
+      if (seen.has(canon)) continue;
+      seen.add(canon);
+      matches.push({
+        title: String(item.title ?? domain).trim().slice(0, 180),
+        url: link,
+        domain,
+        sourceEngine: "google_lens",
+        snippet: item.source ? `Source: ${item.source}` : undefined,
+        thumbnail: typeof item.thumbnail === "string" ? item.thumbnail : undefined,
+      });
+      if (matches.length >= limit) break;
+    }
+    return { matches, knowledgeSummary };
+  } catch {
+    return { matches: [] };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function searchTinEyeApi(
+  input: { imageUrl?: string; imageBuffer?: Buffer; fileName?: string; mime?: string },
+  apiKey: string,
+  limit: number
+): Promise<ReverseImageMatch[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 14_000);
+  try {
+    let res: Response;
+    if (input.imageBuffer) {
+      const form = new FormData();
+      const bytes = new Uint8Array(input.imageBuffer);
+      const blob = new Blob([bytes], { type: input.mime || "image/jpeg" });
+      form.append("image_upload", blob, input.fileName || "query.jpg");
+      form.append("limit", String(limit));
+      res = await fetch("https://api.tineye.com/rest/search/", {
+        method: "POST",
+        signal: controller.signal,
+        cache: "no-store",
+        headers: {
+          "x-api-key": apiKey,
+          Accept: "application/json",
+        },
+        body: form,
+      });
+    } else if (input.imageUrl) {
+      const url = `https://api.tineye.com/rest/search/?image_url=${encodeURIComponent(
+        input.imageUrl
+      )}&limit=${limit}`;
+      res = await fetch(url, {
+        method: "GET",
+        signal: controller.signal,
+        cache: "no-store",
+        headers: {
+          "x-api-key": apiKey,
+          Accept: "application/json",
+        },
+      });
+    } else {
+      return [];
+    }
+
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      results?: {
+        matches?: Array<{
+          domain?: string;
+          image_url?: string;
+          backlinks?: Array<{
+            backlink?: string;
+            url?: string;
+            image_name?: string;
+            crawl_date?: string;
+          }>;
+        }>;
+      };
+    };
+
+    const matches: ReverseImageMatch[] = [];
+    const seen = new Set<string>();
+    for (const m of data.results?.matches ?? []) {
+      const bl = (m.backlinks ?? [])[0];
+      const targetUrl = String(bl?.backlink || bl?.url || m.image_url || "").trim();
+      if (!targetUrl.startsWith("http")) continue;
+      let domain = String(m.domain ?? "").toLowerCase();
+      try {
+        const u = new URL(targetUrl);
+        if (isBlockedPrivateHost(u.hostname)) continue;
+        if (!domain) domain = u.hostname.replace(/^www\./i, "").toLowerCase();
+      } catch {
+        continue;
+      }
+      const canon = canonicalizeSearchUrl(targetUrl);
+      if (seen.has(canon)) continue;
+      seen.add(canon);
+      matches.push({
+        title: bl?.image_name ? `${domain} — ${bl.image_name}` : domain,
+        url: targetUrl,
+        domain,
+        sourceEngine: "tineye",
+        crawlDate: bl?.crawl_date,
+      });
+      if (matches.length >= limit) break;
+    }
+    return matches;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Official Public Reverse Image Search via SerpAPI Google Lens and/or TinEye API.
+ * Finds public web origins, articles, products, landmarks, and exact/cropped copies of an image.
+ */
+export async function reverseImageSearch(
+  input: ReverseImageSearchInput
+): Promise<ReverseImageSearchResult> {
+  const limit = Math.min(Math.max(input.maxResults ?? 10, 1), 20);
+  const serpKey = getSearchApiKey("serpapi");
+  const tinEyeKey = getSearchApiKey("tineye");
+
+  if (!serpKey && !tinEyeKey) {
+    return {
+      ok: false,
+      needsApiKey: true,
+      enginesUsed: [],
+      matches: [],
+      message:
+        "No official Reverse Image Search API key is configured yet. Add a free-tier SerpAPI key (Google Lens) or TinEye API key in Settings -> Agent -> Search & Visual APIs (or set SERPAPI_API_KEY / TINEYE_API_KEY). Meanwhile, use `inspect_image` + `web_search` on visible text, landmarks, or logos.",
+    };
+  }
+
+  let cleanUrl = (input.imageUrl ?? "").trim();
+  if (cleanUrl) {
+    try {
+      const parsed = new URL(cleanUrl);
+      if (
+        (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+        isBlockedPrivateHost(parsed.hostname)
+      ) {
+        return {
+          ok: false,
+          enginesUsed: [],
+          matches: [],
+          error: "Invalid or blocked imageUrl. Provide a public http(s):// image URL.",
+        };
+      }
+      cleanUrl = parsed.toString();
+    } catch {
+      return {
+        ok: false,
+        enginesUsed: [],
+        matches: [],
+        error: "Invalid imageUrl format.",
+      };
+    }
+  }
+
+  let imageBuffer: Buffer | undefined;
+  let mime = "image/jpeg";
+  let fileName = "query.jpg";
+
+  if (input.imageDataUrl) {
+    const decoded = decodeImageDataUrl(input.imageDataUrl);
+    if (decoded) {
+      imageBuffer = decoded.buffer;
+      mime = decoded.mime;
+      fileName = `attachment.${decoded.ext}`;
+    }
+  } else if (input.localImagePath && fs.existsSync(input.localImagePath)) {
+    const stat = fs.statSync(input.localImagePath);
+    if (stat.isFile() && stat.size > 0 && stat.size <= 20 * 1024 * 1024) {
+      imageBuffer = fs.readFileSync(input.localImagePath);
+      fileName = path.basename(input.localImagePath);
+      const ext = path.extname(fileName).toLowerCase();
+      mime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+    }
+  }
+
+  if (!cleanUrl && !imageBuffer) {
+    return {
+      ok: false,
+      enginesUsed: [],
+      matches: [],
+      error: "Provide a public `image_url`, an uploaded chat image, or an existing `local_path`.",
+    };
+  }
+
+  const enginesUsed: Array<"google_lens" | "tineye"> = [];
+  const tasks: Array<Promise<{ matches: ReverseImageMatch[]; knowledgeSummary?: string }>> = [];
+
+  if (serpKey && cleanUrl) {
+    enginesUsed.push("google_lens");
+    tasks.push(searchGoogleLensViaSerpApi(cleanUrl, serpKey, limit));
+  }
+  if (tinEyeKey && (imageBuffer || cleanUrl)) {
+    enginesUsed.push("tineye");
+    tasks.push(
+      searchTinEyeApi({ imageUrl: cleanUrl || undefined, imageBuffer, fileName, mime }, tinEyeKey, limit).then(
+        (matches) => ({ matches })
+      )
+    );
+  }
+
+  if (tasks.length === 0) {
+    return {
+      ok: false,
+      enginesUsed: [],
+      matches: [],
+      message:
+        "Google Lens via SerpAPI requires a public `http(s)://` image URL (local/uploaded binary images require a TinEye API key). Add `TINEYE_API_KEY` in Settings for direct local image uploads, provide a public image URL, or analyze visible clues with `inspect_image` + `web_search`.",
+    };
+  }
+
+  const settled = await Promise.allSettled(tasks);
+  const merged: ReverseImageMatch[] = [];
+  const seen = new Set<string>();
+  let knowledgeSummary: string | undefined;
+
+  for (const res of settled) {
+    if (res.status !== "fulfilled") continue;
+    if (!knowledgeSummary && res.value.knowledgeSummary) {
+      knowledgeSummary = res.value.knowledgeSummary;
+    }
+    for (const m of res.value.matches) {
+      const canon = canonicalizeSearchUrl(m.url);
+      if (seen.has(canon)) continue;
+      seen.add(canon);
+      merged.push(m);
+      if (merged.length >= limit) break;
+    }
+  }
+
+  return {
+    ok: true,
+    enginesUsed,
+    matches: merged.slice(0, limit),
+    ...(knowledgeSummary ? { knowledgeSummary } : {}),
+    ...(merged.length === 0
+      ? { message: "No public web matches found for this image." }
+      : {}),
+  };
 }

@@ -61,6 +61,7 @@ import {
   extractCleanHostname,
   extractShortDomainLabel,
   isExternalHttpUrl,
+  splitTextWithBareDomains,
 } from "@/lib/url-citation";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -319,9 +320,14 @@ function InlineUrlStack({ items }: { items: InlineCitationItem[] }) {
 
 function extractInlineCitationFromNode(node: React.ReactNode): InlineCitationItem | null {
   if (!React.isValidElement(node)) return null;
-  const props = node.props as { href?: unknown; children?: React.ReactNode };
+  const props = node.props as { href?: unknown; children?: React.ReactNode; text?: unknown };
   if (typeof props.href !== "string" || !isExternalHttpUrl(props.href)) return null;
-  const text = typeof props.children === "string" ? props.children : "";
+  const text =
+    typeof props.text === "string"
+      ? props.text
+      : typeof props.children === "string"
+        ? props.children
+        : "";
   if (getFileExtensionBadge(text || props.href)) return null;
   return {
     href: props.href,
@@ -331,9 +337,40 @@ function extractInlineCitationFromNode(node: React.ReactNode): InlineCitationIte
   };
 }
 
+function expandBareDomainNodes(nodes: React.ReactNode[]): React.ReactNode[] {
+  const expanded: React.ReactNode[] = [];
+  for (let idx = 0; idx < nodes.length; idx++) {
+    const node = nodes[idx];
+    if (typeof node !== "string") {
+      expanded.push(node);
+      continue;
+    }
+    const segments = splitTextWithBareDomains(node);
+    if (segments.length === 1 && segments[0].type === "text") {
+      expanded.push(node);
+      continue;
+    }
+    for (let s = 0; s < segments.length; s++) {
+      const seg = segments[s];
+      if (seg.type === "text") {
+        if (seg.value) expanded.push(seg.value);
+      } else {
+        expanded.push(
+          <InlineUrlPill
+            key={`bare-domain-${idx}-${s}-${seg.domain}`}
+            href={seg.href}
+            text={seg.domain}
+          />
+        );
+      }
+    }
+  }
+  return expanded;
+}
+
 function groupInlineCitations(children: React.ReactNode): React.ReactNode {
-  const arr = React.Children.toArray(children);
-  if (arr.length < 2) return children;
+  const arr = expandBareDomainNodes(React.Children.toArray(children));
+  if (arr.length < 2) return arr.length === 1 ? arr[0] : children;
 
   const out: React.ReactNode[] = [];
   let i = 0;

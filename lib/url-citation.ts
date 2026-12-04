@@ -101,3 +101,70 @@ export function extractShortDomainLabel(href: string): string {
     return "link";
   }
 }
+
+const BARE_DOMAIN_MULTI_TLDS =
+  "co\\.id|or\\.id|ac\\.id|go\\.id|web\\.id|my\\.id|biz\\.id|sch\\.id|co\\.uk|org\\.uk|gov\\.uk|ac\\.uk|com\\.au|co\\.jp|co\\.kr|com\\.sg|com\\.my|com\\.br|com\\.cn|co\\.nz|co\\.in";
+
+const BARE_DOMAIN_SINGLE_TLDS =
+  "com|org|net|edu|gov|id|news|info|tv|biz|co|uk|jp|de|fr|au|sg|my|xyz|site|online|store|tech|media|press|world|today|live|wiki|fm|gg|me";
+
+const BARE_DOMAIN_RE = new RegExp(
+  `(^|[^\\w@/.\\\\-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${BARE_DOMAIN_MULTI_TLDS}|${BARE_DOMAIN_SINGLE_TLDS}))(?=$|[^\\w/.-]|\\.(?![a-z0-9]))`,
+  "gi"
+);
+
+export type BareDomainSegment =
+  | { type: "text"; value: string }
+  | { type: "domain"; domain: string; href: string; label: string };
+
+/**
+ * Splits plain prose into text segments and safe bare-domain pill tokens
+ * (e.g. `patronnews.co.id`, `kompas.com`) while ignoring emails, file paths,
+ * version numbers, and source-code extensions like `.ts`, `.js`, `.rs`, `.json`.
+ */
+export function splitTextWithBareDomains(text: string): BareDomainSegment[] {
+  if (!text || !text.includes(".")) {
+    return [{ type: "text", value: text }];
+  }
+
+  BARE_DOMAIN_RE.lastIndex = 0;
+  const segments: BareDomainSegment[] = [];
+  let lastIndex = 0;
+  let matchedAny = false;
+  let match: RegExpExecArray | null;
+
+  while ((match = BARE_DOMAIN_RE.exec(text)) !== null) {
+    const prefix = match[1] ?? "";
+    const rawDomain = match[2] ?? "";
+    const domainStart = match.index + prefix.length;
+    const domainEnd = domainStart + rawDomain.length;
+
+    // Require at least one letter before the TLD and a real hostname length
+    const firstLabel = rawDomain.split(".")[0] || "";
+    const hasLetter = /[a-z]/i.test(firstLabel);
+    const validBrand = firstLabel.length >= 2 || rawDomain.toLowerCase() === "x.com";
+    if (!hasLetter || !validBrand) continue;
+
+    matchedAny = true;
+    if (domainStart > lastIndex) {
+      segments.push({ type: "text", value: text.slice(lastIndex, domainStart) });
+    }
+    const cleanDomain = rawDomain.toLowerCase();
+    const href = `https://${cleanDomain}`;
+    segments.push({
+      type: "domain",
+      domain: cleanDomain,
+      href,
+      label: extractShortDomainLabel(href),
+    });
+    lastIndex = domainEnd;
+  }
+
+  if (!matchedAny) {
+    return [{ type: "text", value: text }];
+  }
+  if (lastIndex < text.length) {
+    segments.push({ type: "text", value: text.slice(lastIndex) });
+  }
+  return segments;
+}

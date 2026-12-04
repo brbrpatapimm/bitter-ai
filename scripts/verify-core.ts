@@ -2564,6 +2564,108 @@ async function runTests(): Promise<void> {
     assert.equal(uc.extractShortDomainLabel("https://www.instagram.com/reel/abc/"), "instagram");
   });
 
+  // 25. Unopened-Domain Passive Deferral & Bare-Domain Pill Safety
+  await check("unopened-domain-deferral: catches 'belum membuka artikelnya' / 'Domains to check' & safely pills bare domains", async () => {
+    const sg = (await import(
+      pathToFileURL(path.resolve(root, "lib/stream-guard.ts")).href
+    )) as typeof import("@/lib/stream-guard");
+    const uc = (await import(
+      pathToFileURL(path.resolve(root, "lib/url-citation.ts")).href
+    )) as typeof import("@/lib/url-citation");
+
+    const idUnopened = [
+      "### Domain yang perlu dicek",
+      "Sebelumnya disebut domain berikut, tetapi saya belum membuka artikelnya:",
+      "- patronnews.co.id",
+      "- minangkabausumbarnews.com",
+      "- senandungkabar.com",
+      "- kompas.com",
+      "- kabarminang.com",
+      "- nusatime.id",
+      "",
+      "### Langkah selanjutnya",
+    ].join("\n");
+    assert.equal(
+      sg.looksLikePassiveDeferral(idUnopened, 'cari berita tentang "Salman Chan"'),
+      true,
+      "Indonesian unopened-domain list must trigger proactive follow-through"
+    );
+
+    const enUnopened =
+      "Domains to check — I haven't opened these articles yet:\n- reuters.com\n- kompas.com";
+    assert.equal(
+      sg.looksLikePassiveDeferral(enUnopened, "find news articles about this person"),
+      true,
+      "English unopened-domain list must trigger proactive follow-through symmetrically"
+    );
+
+    const bareList = uc.splitTextWithBareDomains("patronnews.co.id");
+    assert.equal(bareList.length, 1);
+    assert.equal(bareList[0].type, "domain");
+    if (bareList[0].type === "domain") {
+      assert.equal(bareList[0].href, "https://patronnews.co.id");
+      assert.equal(bareList[0].label, "patronnews");
+    }
+
+    const multiInline = uc.splitTextWithBareDomains("Sumber: kompas.com, nusatime.id dan kabarminang.com.");
+    const domains = multiInline.filter((s) => s.type === "domain");
+    assert.equal(domains.length, 3);
+
+    // Must NEVER false-positive on code filenames, emails, paths, or version numbers
+    const safeProse = uc.splitTextWithBareDomains(
+      "Edit app/api/chat/route.ts, next.config.js, main.rs, package.json, v0.1.0, atau email admin@kompas.com."
+    );
+    assert.equal(
+      safeProse.some((s) => s.type === "domain"),
+      false,
+      "Bare-domain splitter must never link source files, emails, or version numbers"
+    );
+  });
+
+  // 26. Official Search & Visual APIs (Tavily, Brave, Google Lens SerpAPI, TinEye)
+  await check("search-and-visual-apis: masks keys cleanly, guards SSRF & handles missing reverse-image keys gracefully", async () => {
+    const sk = (await import(
+      pathToFileURL(path.resolve(root, "lib/search-keys.ts")).href
+    )) as typeof import("@/lib/search-keys");
+    const wt = (await import(
+      pathToFileURL(path.resolve(root, "lib/web-tools.ts")).href
+    )) as typeof import("@/lib/web-tools");
+    const sg = (await import(
+      pathToFileURL(path.resolve(root, "lib/stream-guard.ts")).href
+    )) as typeof import("@/lib/stream-guard");
+
+    assert.equal(sk.maskSecretKey("tvly-1234567890abcd"), "tvly••••abcd");
+    assert.equal(sk.maskSecretKey("short"), "sh••••");
+    const status = sk.getMaskedSearchKeysStatus();
+    assert.equal(status.length, 4);
+    assert.deepEqual(
+      status.map((s) => s.provider),
+      ["tavily", "brave", "serpapi", "tineye"]
+    );
+
+    const stepLabel = sg.formatAutoStepForTool("reverse_image_search", {
+      image_url: "https://example.com/photo.jpg",
+    });
+    assert.ok(stepLabel.title.includes("Reverse image search"));
+
+    // Verify SSRF protection on reverseImageSearch even when a key is present
+    const prevSerp = process.env.SERPAPI_API_KEY;
+    try {
+      process.env.SERPAPI_API_KEY = "test-serp-key";
+      const blocked = await wt.reverseImageSearch({
+        imageUrl: "http://127.0.0.1:8080/secret.png",
+      });
+      assert.equal(blocked.ok, false);
+      assert.match(blocked.error || "", /blocked|Invalid/i);
+    } finally {
+      if (prevSerp === undefined) {
+        delete process.env.SERPAPI_API_KEY;
+      } else {
+        process.env.SERPAPI_API_KEY = prevSerp;
+      }
+    }
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
 }
 
