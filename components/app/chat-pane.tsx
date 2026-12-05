@@ -743,13 +743,16 @@ async function fileToChatAttachment(file: File): Promise<ChatAttachment> {
   }
 
   const isOfficeOrPdf = /\.(pdf|docx|xlsx|pptx)$/i.test(file.name);
+  const isVideoFile =
+    file.type.startsWith("video/") || /\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(file.name);
   let dataUrl: string | undefined;
-  if (!textContent && isOfficeOrPdf && file.size <= 6_000_000) {
+  const maxBinaryBytes = isVideoFile ? 24_000_000 : 15_000_000;
+  if (!textContent && (isOfficeOrPdf || isVideoFile) && file.size <= maxBinaryBytes) {
     try {
       dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result || ""));
-        reader.onerror = () => reject(new Error("Failed to read document"));
+        reader.onerror = () => reject(new Error("Failed to read binary attachment"));
         reader.readAsDataURL(file);
       });
     } catch {
@@ -2845,7 +2848,7 @@ export function ChatPane({
             ref={fileInputRef}
             type="file"
             multiple
-            accept="image/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.json,.csv,.js,.jsx,.ts,.tsx,.py,.rs,.go,.java,.c,.cpp,.h,.html,.css,.scss,.xml,.yaml,.yml,.toml,.sql,.sh,.ps1,.env,.log"
+            accept="image/*,video/*,.mp4,.mov,.webm,.mkv,.avi,.m4v,.pdf,.docx,.xlsx,.pptx,.txt,.md,.json,.csv,.js,.jsx,.ts,.tsx,.py,.rs,.go,.java,.c,.cpp,.h,.html,.css,.scss,.xml,.yaml,.yml,.toml,.sql,.sh,.ps1,.env,.log"
             className="hidden"
             onChange={(e) => {
               const selected = Array.from(e.target.files ?? []);

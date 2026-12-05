@@ -54,6 +54,7 @@ const RESEARCH_TOOL_WHITELIST = new Set([
   "deep_research",
   "reverse_image_search",
   "inspect_image",
+  "inspect_video",
   "update_plan",
   "ask_user",
   "session_search",

@@ -34,7 +34,11 @@ import {
 import { normalizeWorkspacePath, persistWorkspaceFile } from "@/lib/workspace-files";
 import { executeWorkspaceCommand } from "@/lib/workspace-command";
 import { extractDocumentFromBuffer, saveAttachmentToLocalCache } from "@/lib/doc-extract";
-import { convertPdfToVisualEditablePptx } from "@/lib/visual-doc";
+import {
+  convertPdfToVisualEditablePptx,
+  extractVideoKeyframes,
+  isVideoFileName,
+} from "@/lib/visual-doc";
 import { recordLocalSessionMessage } from "@/lib/local-sessions";
 import {
   resolveRedirectUrlsInMarkdown,
@@ -206,9 +210,9 @@ import type {
 const attachmentSchema = z.object({
   name: z.string().trim().min(1).max(200),
   mimeType: z.string().trim().max(120).default("application/octet-stream"),
-  size: z.number().nonnegative().max(25_000_000).default(0),
+  size: z.number().nonnegative().max(30_000_000).default(0),
   kind: z.enum(["image", "file"]),
-  dataUrl: z.string().max(10_000_000).optional(),
+  dataUrl: z.string().max(35_000_000).optional(),
   textContent: z.string().max(150_000).optional(),
 });
 
@@ -373,6 +377,33 @@ const CONVERT_PDF_TO_PPTX_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
         },
       },
       required: ["input_pdf", "output_pptx"],
+    },
+  },
+};
+
+const INSPECT_VIDEO_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "inspect_video",
+    description:
+      "Watch and analyze any local video file (.mp4, .mov, .webm, .mkv, .avi) by sampling evenly spaced timestamped keyframes via OpenCV and inspecting them with multimodal Vision (great for UI bug screen recordings, animations, and demos).",
+    parameters: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description: "Path to the local video file (relative to workspace or absolute).",
+        },
+        question: {
+          type: "string",
+          description: "What to look for or analyze across the video frames.",
+        },
+        max_frames: {
+          type: "number",
+          description: "Number of evenly spaced keyframes to sample (2-10, default 6).",
+        },
+      },
+      required: ["path"],
     },
   },
 };
@@ -746,6 +777,7 @@ function buildAgentTools(
       SCRAPE_URL_TOOL,
       REVERSE_IMAGE_SEARCH_TOOL,
       CONVERT_PDF_TO_PPTX_TOOL,
+      INSPECT_VIDEO_TOOL,
       SESSION_SEARCH_TOOL,
       LSP_DIAGNOSTICS_TOOL,
       ...(autoMemoryEnabled
@@ -2083,7 +2115,8 @@ export async function POST(request: Request) {
       }
     }
 
-    // 3. Attached files & images
+    // 3. Attached files, videos & images
+    const videoKeyframeDataUrls: string[] = [];
     const fileContextBlocks = attachments
       .filter((a) => a.kind === "file")
       .map((a) => {
@@ -2096,7 +2129,18 @@ export async function POST(request: Request) {
             if (canUseLocalFs && buf.length > 0) {
               savedPath = saveAttachmentToLocalCache(a.name, buf);
             }
-            if (!extractedText) {
+            if (isVideoFileName(a.name, a.mimeType) && savedPath) {
+              const vRes = extractVideoKeyframes(savedPath, { maxFrames: 6 });
+              if (vRes.ok && vRes.frames.length > 0) {
+                for (const fr of vRes.frames) {
+                  videoKeyframeDataUrls.push(fr.dataUrl);
+                }
+                const tsList = vRes.frames
+                  .map((f) => `#${f.index}@${f.timestampLabel}`)
+                  .join(", ");
+                extractedText = `Video metadata: ${vRes.width ?? "?"}x${vRes.height ?? "?"}, duration ${vRes.durationSec ?? 0}s, ${vRes.fps ?? 0} fps. ${vRes.frames.length} chronological keyframes are attached visually below (${tsList}). Analyze motion progression, UI states, and content across frames.`;
+              }
+            } else if (!extractedText) {
               const docText = extractDocumentFromBuffer(a.name, buf);
               if (docText) {
                 extractedText =
@@ -2121,6 +2165,10 @@ export async function POST(request: Request) {
         typeof a.dataUrl === "string" &&
         a.dataUrl.startsWith("data:image/")
     );
+    const allVisualDataUrls = [
+      ...imageAttachments.map((img) => img.dataUrl!),
+      ...videoKeyframeDataUrls,
+    ];
 
     if (
       attachments.length > 0 ||
@@ -2129,8 +2177,8 @@ export async function POST(request: Request) {
     ) {
       const baseText = [
         effectiveUserText ||
-          (imageAttachments.length > 0
-            ? "Describe and analyze the attached image(s) in detail."
+          (allVisualDataUrls.length > 0
+            ? "Describe and analyze the attached image(s)/video keyframes in detail."
             : "Read and analyze the attached file(s)."),
         ...extraContextBlocks,
         ...fileContextBlocks,
@@ -2138,12 +2186,12 @@ export async function POST(request: Request) {
 
       const lastIdx = chatMessages.length - 1;
       if (chatMessages[lastIdx]?.role === "user") {
-        if (imageAttachments.length > 0) {
+        if (allVisualDataUrls.length > 0) {
           const parts: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [
             { type: "text", text: baseText },
-            ...imageAttachments.map((img) => ({
+            ...allVisualDataUrls.slice(0, 10).map((url) => ({
               type: "image_url" as const,
-              image_url: { url: img.dataUrl! },
+              image_url: { url },
             })),
           ];
           chatMessages[lastIdx] = { role: "user", content: parts };
@@ -4206,6 +4254,105 @@ export async function POST(request: Request) {
                         : {
                             path: imgRes.resolvedPath,
                             error: visionErr || "No vision model available to analyze image",
+                          }
+                    ),
+                  });
+                }
+              }
+            } else if (call.name === "inspect_video") {
+              const rawPath = String(args.path ?? "").trim();
+              const question =
+                String(args.question ?? "").trim() ||
+                "Describe the chronological sequence of events, UI states, text, animations, or issues visible across these video keyframes in detail.";
+              const maxFrames = typeof args.max_frames === "number" ? args.max_frames : 6;
+              if (!canUseLocalFs) {
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    ok: false,
+                    error: "Local desktop mode is required to inspect local video files.",
+                  }),
+                });
+              } else {
+                const resolvedVideo = resolveLocalPath(rawPath, currentLocalCwd);
+                const vRes = extractVideoKeyframes(resolvedVideo, { maxFrames });
+                toolsUsed.push("inspect_video");
+                send("tool_call", {
+                  name: "inspect_video",
+                  path: resolvedVideo,
+                  count: vRes.frames.length,
+                });
+                if (!vRes.ok || vRes.frames.length === 0) {
+                  chatMessages.push({
+                    role: "tool",
+                    tool_call_id: call.id,
+                    content: JSON.stringify({
+                      ok: false,
+                      path: resolvedVideo,
+                      error: vRes.error || "Failed to extract frames from video",
+                    }),
+                  });
+                } else {
+                  const tsSummary = vRes.frames
+                    .map((f) => `Frame ${f.index} (${f.timestampLabel})`)
+                    .join(", ");
+                  const visionCandidates = resolveVisionModelChain(effectivePreset, liveIds);
+                  let visualAnalysis = "";
+                  let visionErr = "";
+                  for (const vModel of visionCandidates) {
+                    try {
+                      const { client: visionClient, upstreamModel: visionUpstreamModel } =
+                        getClientForModel(vModel);
+                      const vResp = await visionClient.chat.completions.create(
+                        {
+                          model: visionUpstreamModel,
+                          max_tokens: 1100,
+                          messages: [
+                            {
+                              role: "user",
+                              content: [
+                                {
+                                  type: "text",
+                                  text: `${question}\n\nVideo metadata: ${vRes.width ?? "?"}x${vRes.height ?? "?"}, duration ${vRes.durationSec ?? 0}s, ${vRes.fps ?? 0} fps. Chronological frames attached: ${tsSummary}.`,
+                                },
+                                ...vRes.frames.map((fr) => ({
+                                  type: "image_url" as const,
+                                  image_url: { url: fr.dataUrl },
+                                })),
+                              ],
+                            },
+                          ],
+                        },
+                        { signal: request.signal }
+                      );
+                      const textOut = vResp.choices?.[0]?.message?.content?.trim() || "";
+                      if (textOut) {
+                        visualAnalysis = textOut;
+                        break;
+                      }
+                    } catch (ve) {
+                      visionErr = ve instanceof Error ? ve.message : "Vision request failed";
+                    }
+                  }
+                  chatMessages.push({
+                    role: "tool",
+                    tool_call_id: call.id,
+                    content: JSON.stringify(
+                      visualAnalysis
+                        ? {
+                            ok: true,
+                            path: resolvedVideo,
+                            durationSec: vRes.durationSec,
+                            fps: vRes.fps,
+                            resolution: `${vRes.width ?? "?"}x${vRes.height ?? "?"}`,
+                            framesSampled: vRes.frames.map((f) => f.timestampLabel),
+                            analysis: visualAnalysis,
+                          }
+                        : {
+                            ok: false,
+                            path: resolvedVideo,
+                            error: visionErr || "No vision model available to analyze video frames",
                           }
                     ),
                   });

@@ -826,6 +826,11 @@ export function formatAutoStepForTool(
           ? `Convert PDF to editable PPTX (${shortFile(args.output_pptx)})`
           : "Convert PDF to visual-preserving editable PPTX",
       };
+    case "inspect_video":
+      return {
+        groupKey: "inspect_video",
+        title: args.path ? `Watch video ${shortFile(args.path)}` : "Inspect video frames",
+      };
     case "capture_screenshot":
       return {
         groupKey: "screenshot",

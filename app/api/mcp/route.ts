@@ -26,7 +26,10 @@ import { readAgentPreferences, readMemoryContent } from "@/lib/agent-context";
 import { buildBitterMemoryPromptBlock } from "@/lib/bitter-memory";
 import { getMaskedSearchKeysStatus } from "@/lib/search-keys";
 import { extractPdfWithLocalOcr } from "@/lib/doc-extract";
-import { convertPdfToVisualEditablePptx } from "@/lib/visual-doc";
+import {
+  convertPdfToVisualEditablePptx,
+  extractVideoKeyframes,
+} from "@/lib/visual-doc";
 import { fetchLiveModels, getFreeLlmBaseUrl } from "@/lib/llm";
 import { getBitterDataDir } from "@/lib/mcp-store";
 
@@ -243,6 +246,19 @@ const BITTER_MCP_TOOLS = [
         max_pages: { type: "number", description: "Optional max pages (1-60, default 30)" },
       },
       required: ["input_pdf", "output_pptx"],
+    },
+  },
+  {
+    name: "bitter_inspect_video",
+    description:
+      "Extract video metadata (duration, FPS, resolution) and evenly spaced timestamped JPEG keyframes from any local video (.mp4, .mov, .webm, .mkv, .avi) via OpenCV.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Absolute or relative path to the local video file" },
+        max_frames: { type: "number", description: "Max keyframes to sample (2-10, default 6)" },
+      },
+      required: ["path"],
     },
   },
   {
@@ -706,6 +722,17 @@ export async function POST(request: Request) {
         );
         const maxPages = typeof args.max_pages === "number" ? args.max_pages : 30;
         const res = convertPdfToVisualEditablePptx(resolvedIn, resolvedOut, { maxPages });
+        return textResult(res, !res.ok);
+      }
+
+      if (toolName === "bitter_inspect_video") {
+        const rawPath = String(args.path ?? "").trim();
+        if (!rawPath) {
+          return textResult({ ok: false, error: "path is required for bitter_inspect_video" }, true);
+        }
+        const resolved = resolveLocalPath(rawPath, defaultCwd);
+        const maxFrames = typeof args.max_frames === "number" ? args.max_frames : 6;
+        const res = extractVideoKeyframes(resolved, { maxFrames });
         return textResult(res, !res.ok);
       }
 
