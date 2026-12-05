@@ -572,6 +572,144 @@ export function editLocalFileSurgical(
   };
 }
 
+export interface BatchEditOp {
+  target: string;
+  replacement: string;
+  replaceAll?: boolean;
+}
+
+/**
+ * Atomic multi-hunk surgical search-and-replace editing:
+ * Applies multiple independent `{ target, replacement }` edits in one tool call.
+ * If ANY edit fails to match, nothing is written to disk and every failing edit index is reported.
+ */
+export function editLocalFileBatch(
+  rawPath: string,
+  edits: BatchEditOp[],
+  cwd: string
+): {
+  ok: boolean;
+  resolvedPath: string;
+  originalContent: string;
+  proposedContent: string;
+  replacementsCount: number;
+  appliedEdits: number;
+  matchStrategy?: "exact" | "line_trimmed" | "block_anchor";
+  error?: string;
+} {
+  const resolvedPath = resolveLocalPath(rawPath, cwd);
+  if (!Array.isArray(edits) || edits.length === 0) {
+    return {
+      ok: false,
+      resolvedPath,
+      originalContent: "",
+      proposedContent: "",
+      replacementsCount: 0,
+      appliedEdits: 0,
+      error: "Edits list cannot be empty.",
+    };
+  }
+  if (!fs.existsSync(resolvedPath)) {
+    return {
+      ok: false,
+      resolvedPath,
+      originalContent: "",
+      proposedContent: "",
+      replacementsCount: 0,
+      appliedEdits: 0,
+      error: `File does not exist: ${resolvedPath}`,
+    };
+  }
+
+  const originalContent = fs.readFileSync(resolvedPath, "utf8");
+  const hasCrlf = originalContent.includes("\r\n");
+  let workingNormalized = originalContent.replace(/\r\n/g, "\n");
+  let totalReplacements = 0;
+  let lastStrategy: "exact" | "line_trimmed" | "block_anchor" = "exact";
+  const failures: string[] = [];
+
+  for (let i = 0; i < edits.length; i++) {
+    const op = edits[i];
+    const target = typeof op?.target === "string" ? op.target : "";
+    const replacement = typeof op?.replacement === "string" ? op.replacement : "";
+    const replaceAll = Boolean(op?.replaceAll);
+
+    if (!target) {
+      failures.push(`Edit #${i + 1}: target text cannot be empty.`);
+      continue;
+    }
+
+    const normalizedTarget = target.replace(/\r\n/g, "\n");
+    const normalizedRepl = replacement.replace(/\r\n/g, "\n");
+
+    let attempt = attemptSurgicalMatch(
+      workingNormalized,
+      normalizedTarget,
+      normalizedRepl,
+      replaceAll
+    );
+
+    if (!attempt.ok && !attempt.error) {
+      const targetLines = normalizedTarget.split("\n");
+      if (
+        targetLines.length > 0 &&
+        targetLines.every((line) => !line.trim() || /^\s*\d+:\s/.test(line))
+      ) {
+        const strippedTarget = targetLines
+          .map((line) => line.replace(/^\s*\d+:\s?/, ""))
+          .join("\n");
+        const strippedRepl = normalizedRepl
+          .split("\n")
+          .map((line) => line.replace(/^\s*\d+:\s?/, ""))
+          .join("\n");
+        attempt = attemptSurgicalMatch(
+          workingNormalized,
+          strippedTarget,
+          strippedRepl,
+          replaceAll
+        );
+      }
+    }
+
+    if (!attempt.ok) {
+      failures.push(
+        `Edit #${i + 1}: ${attempt.error || "Target text not found in file."}`
+      );
+      continue;
+    }
+
+    workingNormalized = attempt.nextNormalized;
+    totalReplacements += attempt.replacementsCount;
+    lastStrategy = attempt.matchStrategy;
+  }
+
+  if (failures.length > 0) {
+    return {
+      ok: false,
+      resolvedPath,
+      originalContent,
+      proposedContent: originalContent,
+      replacementsCount: 0,
+      appliedEdits: 0,
+      error: `Atomic batch edit aborted (0 changes written):\n- ${failures.join("\n- ")}`,
+    };
+  }
+
+  const proposedContent = hasCrlf
+    ? workingNormalized.replace(/\n/g, "\r\n")
+    : workingNormalized;
+  fs.writeFileSync(resolvedPath, proposedContent, "utf8");
+  return {
+    ok: true,
+    resolvedPath,
+    originalContent,
+    proposedContent,
+    replacementsCount: totalReplacements,
+    appliedEdits: edits.length,
+    matchStrategy: lastStrategy,
+  };
+}
+
 /**
  * Builds a multi-language import/export dependency graph across workspace files
  * (TS/JS, Python, Rust, Go, Luau) — identifying hub modules, importers, and cycles.

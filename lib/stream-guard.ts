@@ -831,6 +831,16 @@ export function formatAutoStepForTool(
         groupKey: "inspect_video",
         title: args.path ? `Watch video ${shortFile(args.path)}` : "Inspect video frames",
       };
+    case "preview_web":
+      return {
+        groupKey: "preview_web",
+        title: args.target ? `Preview ${shortFile(args.target)} (desktop + mobile)` : "Preview rendered webpage",
+      };
+    case "generate_image":
+      return {
+        groupKey: "generate_image",
+        title: args.save_path ? `Generate visual ${shortFile(args.save_path)}` : "Generate visual asset",
+      };
     case "capture_screenshot":
       return {
         groupKey: "screenshot",

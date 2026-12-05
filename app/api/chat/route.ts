@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { randomUUID } from "crypto";
@@ -68,11 +70,13 @@ import { createAutomation } from "@/lib/automations-store";
 import { listAllSkills, matchAutoTriggeredSkills } from "@/lib/skills-store";
 import {
   buildDependencyGraph,
+  editLocalFileBatch,
   editLocalFileSurgical,
   FileTimeTracker,
   findSymbolInWorkspace,
   searchCodeInWorkspace,
 } from "@/lib/code-intel";
+import { generateVisualAsset, previewWebPage } from "@/lib/web-preview";
 import {
   buildBitterMemoryPromptBlock,
   distillProceduralSkill,
@@ -404,6 +408,74 @@ const INSPECT_VIDEO_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
         },
       },
       required: ["path"],
+    },
+  },
+};
+
+const PREVIEW_WEB_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "preview_web",
+    description:
+      "Render any local HTML file or live localhost/URL in an isolated headless browser across desktop (1440x900) and mobile (390x844) in ~2s, capture screenshots for visual inspection, and detect exact horizontal overflow selectors, broken images, loaded fonts, and JS console errors. ALWAYS prefer this over writing manual PowerShell browser screenshot scripts.",
+    parameters: {
+      type: "object",
+      properties: {
+        target: {
+          type: "string",
+          description: "Local HTML file path (e.g. 'index.html') or URL (e.g. 'http://localhost:3000').",
+        },
+        full_page: {
+          type: "boolean",
+          description: "Capture full scrollable page height (default false for above-the-fold hero).",
+        },
+        desktop_only: {
+          type: "boolean",
+          description: "Render desktop 1440x900 only instead of both desktop and mobile (default false).",
+        },
+        wait_ms: {
+          type: "number",
+          description: "Wait time in ms after navigation for fonts/animations to settle (250-4000, default 850).",
+        },
+      },
+      required: ["target"],
+    },
+  },
+};
+
+const GENERATE_IMAGE_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "generate_image",
+    description:
+      "Generate or source a real high-resolution visual image (hero scene, product photography, architectural/editorial visual) and save it into the workspace so landing pages and UI have real imagery instead of empty SVG wireframes.",
+    parameters: {
+      type: "object",
+      properties: {
+        prompt: {
+          type: "string",
+          description: "Concise English visual description of the subject, lighting, and composition (no text overlays).",
+        },
+        save_path: {
+          type: "string",
+          description: "Optional destination path relative to workspace (e.g. 'assets/hero.jpg').",
+        },
+        aspect_ratio: {
+          type: "string",
+          enum: ["16:9", "4:3", "1:1", "3:4", "9:16"],
+          description: "Target framing aspect ratio (default '16:9').",
+        },
+        style: {
+          type: "string",
+          enum: ["editorial", "monochrome", "minimal", "photorealistic", "illustration"],
+          description: "Optional visual art-direction style.",
+        },
+        embed_data_url: {
+          type: "boolean",
+          description: "When true, also return a compact base64 dataUrl (if <=450KB) for single-file HTML embedding.",
+        },
+      },
+      required: ["prompt"],
     },
   },
 };
@@ -778,6 +850,8 @@ function buildAgentTools(
       REVERSE_IMAGE_SEARCH_TOOL,
       CONVERT_PDF_TO_PPTX_TOOL,
       INSPECT_VIDEO_TOOL,
+      PREVIEW_WEB_TOOL,
+      GENERATE_IMAGE_TOOL,
       SESSION_SEARCH_TOOL,
       LSP_DIAGNOSTICS_TOOL,
       ...(autoMemoryEnabled
@@ -968,16 +1042,29 @@ function buildAgentTools(
         function: {
           name: "edit_file",
           description:
-            "Perform a surgical exact search-and-replace edit inside an existing local file (much faster & safer than rewriting the whole file with write_file). Always read_file first to copy exact target lines.",
+            "Perform surgical exact search-and-replace edits inside an existing local file (single target+replacement OR atomic multi-hunk `edits` array in ONE call). Much faster & safer than write_file. Read the relevant lines first with read_file(path, start_line, end_line).",
           parameters: {
             type: "object",
             properties: {
               path: { type: "string", description: "Local file path" },
-              target: { type: "string", description: "Exact existing text block to replace (including indentation)" },
-              replacement: { type: "string", description: "Exact replacement text block" },
+              target: { type: "string", description: "Exact existing text block to replace (for single edit)" },
+              replacement: { type: "string", description: "Exact replacement text block (for single edit)" },
               replace_all: { type: "boolean", description: "Replace all occurrences if true (default false)" },
+              edits: {
+                type: "array",
+                description: "Atomic batch of multiple { target, replacement, replace_all? } edits applied in one call.",
+                items: {
+                  type: "object",
+                  properties: {
+                    target: { type: "string" },
+                    replacement: { type: "string" },
+                    replace_all: { type: "boolean" },
+                  },
+                  required: ["target", "replacement"],
+                },
+              },
             },
-            required: ["path", "target", "replacement"],
+            required: ["path"],
           },
         },
       },
@@ -4368,6 +4455,215 @@ export async function POST(request: Request) {
                   });
                 }
               }
+            } else if (call.name === "preview_web") {
+              const rawTarget = String(args.target ?? "").trim();
+              const fullPage = Boolean(args.full_page);
+              const desktopOnly = Boolean(args.desktop_only);
+              const waitMs = typeof args.wait_ms === "number" ? args.wait_ms : 850;
+              if (!canUseLocalFs) {
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    ok: false,
+                    error: "Local desktop mode is required to render headless browser previews.",
+                  }),
+                });
+              } else {
+                const viewports = desktopOnly
+                  ? [{ name: "desktop", width: 1440, height: 900, mobile: false }]
+                  : [
+                      { name: "desktop", width: 1440, height: 900, mobile: false },
+                      { name: "mobile", width: 390, height: 844, mobile: true },
+                    ];
+                const previewRes = await previewWebPage({
+                  target: rawTarget,
+                  cwd: currentLocalCwd,
+                  viewports,
+                  fullPage,
+                  waitMs,
+                });
+                toolsUsed.push("preview_web");
+                send("tool_call", {
+                  name: "preview_web",
+                  path: previewRes.targetUrl,
+                  count: previewRes.viewports.length,
+                });
+                if (!previewRes.ok) {
+                  chatMessages.push({
+                    role: "tool",
+                    tool_call_id: call.id,
+                    content: JSON.stringify({
+                      ok: false,
+                      targetUrl: previewRes.targetUrl,
+                      error: previewRes.error || "Preview failed",
+                    }),
+                  });
+                } else {
+                  const isDirectAntigravityVision = (modelUsed || "").startsWith("antigravity::");
+                  for (const vp of previewRes.viewports) {
+                    const previewItem: ImagePreviewItem = {
+                      id: `web_${call.id}_${vp.name}`,
+                      kind: "image_preview",
+                      title: `${vp.name} (${vp.width}x${vp.height})`,
+                      subtitle: vp.screenshotPath,
+                      dataUrl: vp.dataUrl,
+                      width: vp.width,
+                      height: vp.height,
+                    };
+                    collectedToolItems.push(previewItem);
+                    send("image_preview", previewItem);
+                    if (isDirectAntigravityVision && vp.dataUrl) {
+                      turnDirectVisionImages.push({
+                        label: `web_preview_${vp.name}_${vp.width}x${vp.height}`,
+                        dataUrl: vp.dataUrl,
+                      });
+                    }
+                  }
+
+                  let visualCritique = "";
+                  if (isDirectAntigravityVision) {
+                    visualCritique =
+                      "Rendered desktop/mobile screenshots are attached directly to this turn. Inspect visual hierarchy, alignment, contrast, and typography directly, then apply fixes via batch edit_file(path, edits=[...]) if any issues remain.";
+                  } else if (previewRes.viewports.length > 0) {
+                    const visionCandidates = resolveVisionModelChain(effectivePreset, liveIds);
+                    for (const vModel of visionCandidates) {
+                      try {
+                        const { client: visionClient, upstreamModel: visionUpstreamModel } =
+                          getClientForModel(vModel);
+                        const vResp = await visionClient.chat.completions.create(
+                          {
+                            model: visionUpstreamModel,
+                            max_tokens: 700,
+                            messages: [
+                              {
+                                role: "user",
+                                content: [
+                                  {
+                                    type: "text",
+                                    text: "Critique these rendered desktop/mobile screenshots concisely: call out any visual defects (clipped text, overflow, weak contrast, empty wireframe boxes, poor hierarchy, awkward spacing) with exact actionable CSS fixes.",
+                                  },
+                                  ...previewRes.viewports.map((vp) => ({
+                                    type: "image_url" as const,
+                                    image_url: { url: vp.dataUrl },
+                                  })),
+                                ],
+                              },
+                            ],
+                          },
+                          { signal: request.signal }
+                        );
+                        const txt = vResp.choices?.[0]?.message?.content?.trim() || "";
+                        if (txt) {
+                          visualCritique = txt;
+                          break;
+                        }
+                      } catch {
+                        // Try next vision candidate
+                      }
+                    }
+                  }
+
+                  chatMessages.push({
+                    role: "tool",
+                    tool_call_id: call.id,
+                    content: JSON.stringify({
+                      ok: true,
+                      targetUrl: previewRes.targetUrl,
+                      browserUsed: previewRes.browserUsed,
+                      elapsedMs: previewRes.elapsedMs,
+                      summary: previewRes.summary,
+                      consoleErrors: previewRes.consoleErrors,
+                      pageErrors: previewRes.pageErrors,
+                      viewports: previewRes.viewports.map((vp) => ({
+                        name: vp.name,
+                        size: `${vp.width}x${vp.height}`,
+                        screenshotPath: vp.screenshotPath,
+                        scrollWidth: vp.scrollWidth,
+                        clientWidth: vp.clientWidth,
+                        scrollHeight: vp.scrollHeight,
+                        horizontalOverflowPx: vp.horizontalOverflowPx,
+                        overflowingElements: vp.overflowingElements,
+                        imgCount: vp.imgCount,
+                        brokenImgCount: vp.brokenImgCount,
+                        svgCount: vp.svgCount,
+                        fontsLoaded: vp.fontsLoaded,
+                        h1Text: vp.h1Text,
+                      })),
+                      ...(visualCritique ? { visualCritique } : {}),
+                    }),
+                  });
+                }
+              }
+            } else if (call.name === "generate_image") {
+              const prompt = String(args.prompt ?? "").trim();
+              const savePath = typeof args.save_path === "string" ? args.save_path : undefined;
+              const aspectRatio =
+                args.aspect_ratio === "16:9" ||
+                args.aspect_ratio === "4:3" ||
+                args.aspect_ratio === "1:1" ||
+                args.aspect_ratio === "3:4" ||
+                args.aspect_ratio === "9:16"
+                  ? args.aspect_ratio
+                  : "16:9";
+              const style =
+                args.style === "editorial" ||
+                args.style === "monochrome" ||
+                args.style === "minimal" ||
+                args.style === "photorealistic" ||
+                args.style === "illustration"
+                  ? args.style
+                  : undefined;
+              const embedDataUrl = Boolean(args.embed_data_url);
+              if (!canUseLocalFs) {
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    ok: false,
+                    error: "Local desktop mode is required to generate and save visual assets.",
+                  }),
+                });
+              } else {
+                const imgOut = await generateVisualAsset({
+                  prompt,
+                  cwd: currentLocalCwd,
+                  savePath,
+                  aspectRatio,
+                  style,
+                  embedDataUrl,
+                });
+                toolsUsed.push("generate_image");
+                send("tool_call", {
+                  name: "generate_image",
+                  path: imgOut.savedPath || savePath || prompt.slice(0, 60),
+                });
+                if (imgOut.ok && imgOut.savedPath) {
+                  try {
+                    const previewDataUrl =
+                      imgOut.dataUrl ||
+                      `data:${imgOut.mimeType || "image/jpeg"};base64,${fs.readFileSync(imgOut.savedPath).toString("base64")}`;
+                    if (previewDataUrl.length < 1_400_000) {
+                      const previewItem: ImagePreviewItem = {
+                        id: `gen_${call.id}`,
+                        kind: "image_preview",
+                        title: imgOut.relativePath || path.basename(imgOut.savedPath),
+                        subtitle: `${imgOut.provider}${imgOut.attribution ? ` · ${imgOut.attribution}` : ""}`,
+                        dataUrl: previewDataUrl,
+                      };
+                      collectedToolItems.push(previewItem);
+                      send("image_preview", previewItem);
+                    }
+                  } catch {
+                    // Skip preview emit on huge image
+                  }
+                }
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify(imgOut),
+                });
+              }
             } else if (call.name === "list_files") {
               if (canUseLocalFs) {
                 const rawDir = typeof args.path === "string" ? args.path : undefined;
@@ -4682,6 +4978,7 @@ export async function POST(request: Request) {
               }
             } else if (call.name === "edit_file") {
               const rawPath = String(args.path ?? "");
+              const rawEdits = Array.isArray(args.edits) ? args.edits : null;
               const target = String(args.target ?? "");
               const replacement = String(args.replacement ?? "");
               const replaceAll = Boolean(args.replace_all);
@@ -4714,13 +5011,27 @@ export async function POST(request: Request) {
                   targetPath: resolvedEditPath,
                   label: "Auto snapshot before edit_file",
                 });
-                const editRes = editLocalFileSurgical(
-                  rawPath,
-                  target,
-                  replacement,
-                  currentLocalCwd,
-                  replaceAll
-                );
+                const editRes =
+                  rawEdits && rawEdits.length > 0
+                    ? editLocalFileBatch(
+                        rawPath,
+                        rawEdits.map((item: unknown) => {
+                          const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+                          return {
+                            target: String(rec.target ?? ""),
+                            replacement: String(rec.replacement ?? ""),
+                            replaceAll: Boolean(rec.replace_all),
+                          };
+                        }),
+                        currentLocalCwd
+                      )
+                    : editLocalFileSurgical(
+                        rawPath,
+                        target,
+                        replacement,
+                        currentLocalCwd,
+                        replaceAll
+                      );
                 if (editRes.ok) {
                   fileTimeTracker.recordWrite(editRes.resolvedPath);
                   const proposal: FileProposal = {

@@ -135,8 +135,8 @@ export function buildDeepCodingContextBlock(
         : "2. **Surgical precision**: Prefer `edit_file` for targeted modifications on existing files; keep functions cohesive, typed, and well-decomposed.",
       "3. **ZERO placeholders or AI slop**: NEVER leave `// TODO`, `// FIXME`, `// ... rest of code`, stub functions, `any` types in TypeScript, hardcoded fake arrays where real data belongs, or silent empty `catch {}` blocks.",
       "4. **Complete edge-case & error handling**: Handle loading, empty, error, boundary, and cancellation states cleanly across Web (Next.js/React/Tailwind/Supabase), Backend APIs, Python, Rust/Tauri, Go, and C#.",
-      "5. **High-craft Frontend / UI**: Build responsive layouts with deliberate hierarchy, crisp spacing, accessible focus/keyboard states, clean typography, and zero horizontal overflow.",
-      "6. **Mandatory verification & self-healing**: After code edits, ALWAYS run `run_verification(kind='auto')` (and `control_app(action='check_page_health')` when verifying a live web preview in Brave/Chrome CDP) and self-fix EVERY error until exit code is 0 before reporting completion.",
+      "5. **High-craft, Non-Generic Frontend / UI**: Commit to a distinctive visual direction (bold typographic hierarchy, asymmetric editorial composition, real material/imagery via `generate_image` when appropriate, accessible `:focus-visible`, zero horizontal overflow). NEVER fall back to generic AI boilerplate ('Kala/Monolit Design Studio', fake '4px grid / WCAG AA / 17.8:1' metrics, empty skeleton wireframe bars, or fake OS window dots). Always verify rendered desktop (1440x900) and mobile (390x844) layouts via `preview_web(target=...)` and fix every visual/overflow defect in one atomic batch `edit_file(path, edits=[...])` pass.",
+      "6. **Mandatory verification & self-healing**: After code edits, ALWAYS run `run_verification(kind='auto')` (and `preview_web` for HTML/web pages or `control_app(action='check_page_health')` for live CDP tabs) and self-fix EVERY error until exit code is 0 before reporting completion.",
       "</production_code_quality_contract>",
     ].join("\n")
   );

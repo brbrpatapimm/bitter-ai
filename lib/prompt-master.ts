@@ -107,9 +107,31 @@ function summarizeCarryForward(recentContext?: string): string {
   return lines.join(" | ").slice(0, 320);
 }
 
-function buildActionContract(intent: PromptMasterIntent, isPlanMode: boolean): string {
+const LANDING_DESIGN_RE =
+  /\b(landing\s*page|website|halaman\s+web|web\s+portfolio|company\s+profile|homepage)\b/i;
+
+function isUnderspecifiedWebDesignPrompt(message: string): boolean {
+  const trimmed = message.trim();
+  if (!LANDING_DESIGN_RE.test(trimmed)) return false;
+  if (trimmed.length > 220) return false;
+  // Check if user already named a concrete product/brand/industry
+  const hasConcreteSubject =
+    /\b(kopi|coffee|cafe|restoran|restaurant|jam\s+tangan|watch|arsitek|architect|klinik|clinic|hotel|villa|fashion|sepatu|shoes|kamera|camera|audio|speaker|headphone|saas|fintech|bank|kursus|course|sekolah|school|kampus|universitas|rumah\s+sakit|hospital|properti|real\s+estate|travel|wisata|fotografi|photography|gym|fitness|bakery|roastery|skincare|parfum|perfume|furniture|mebel|otomotif|motor|mobil|game|podcast|buku|book|event|konferensi|conference|marketplace|toko|store|shop)\b/i.test(
+      trimmed
+    );
+  return !hasConcreteSubject;
+}
+
+function buildActionContract(
+  intent: PromptMasterIntent,
+  isPlanMode: boolean,
+  message = ""
+): string {
   if (isPlanMode) {
     return "Inspect only the directly relevant files (max 2-3 reads) and output a crisp bullet-only plan immediately.";
+  }
+  if ((intent === "build_create" || intent === "modify_ui") && isUnderspecifiedWebDesignPrompt(message)) {
+    return "Creative landing-page prompt lacks a concrete product/brand subject. Either call `ask_user` ONCE with 2 crisp choices (1: product/brand concept with a bold concrete '(Recommended)' option, 2: visual direction like Swiss Editorial / Brutalist / Luxury Print — never 'clean and modern') OR if user said to proceed directly, commit to a vivid real-world brand with real visuals via `generate_image` and verify via `preview_web` + batch `edit_file`. NEVER invent a self-referential 'Design Studio' talking about 4px grids or WCAG ratios.";
   }
   switch (intent) {
     case "prompt_craft":
@@ -156,7 +178,7 @@ export function buildPromptMasterBrief(input: PromptMasterInput): PromptMasterBr
   const carryForward = summarizeCarryForward(input.recentContext);
   const contract = isDirectSimple
     ? "AUTONOMOUS_EXECUTION: Clear action goal detected. Execute all required steps end-to-end right now (install, extract, configure, clone, fix, verify) and self-recover automatically if a step hits a snag. Never pause mid-way to ask 'Apakah rencana ini sesuai? Balas lanjut' or nag with `ask_user` popups; leave optional destructive cleanup untouched and mention it briefly at the end."
-    : buildActionContract(intent, Boolean(input.isPlanMode));
+    : buildActionContract(intent, Boolean(input.isPlanMode), trimmed);
 
   const lines: string[] = [
     "",

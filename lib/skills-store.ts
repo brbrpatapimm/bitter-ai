@@ -689,8 +689,12 @@ const LONGFORM_CLARITY_PROMPT_RE =
 
 const BILINGUAL_SKILL_SYNONYMS: Array<{ promptRe: RegExp; skillHints: string[] }> = [
   {
-    promptRe: /\b(landing page|ui|ux|desain|design|tampilan|modern|website|web app|webapp|halaman web|css|tailwind|animasi|motion|komponen|component|redesign)\b/i,
-    skillHints: ["unslop", "hallmark", "frontend", "design", "wingo", "shadcn", "redesign"],
+    promptRe: /\b(unslop|redesign|audit\s+(?:ui|ux|tampilan|desain)|polish|poles|rapikan\s+(?:ui|ux|tampilan)|perbaiki\s+(?:ui|ux|tampilan)|hilangkan\s+slop|anti[- ]?slop)\b/i,
+    skillHints: ["unslop", "redesign", "web-design-guidelines"],
+  },
+  {
+    promptRe: /\b(landing\s*page|website|web\s*app|webapp|halaman\s+web|desain|design|tampilan|ui|ux|css|tailwind|animasi|motion|komponen|component)\b/i,
+    skillHints: ["hallmark", "frontend-design", "frontend", "apple-design", "wingo", "shadcn"],
   },
   {
     promptRe: /\b(database|sql|postgres|postgresql|supabase|rls|migration|migrasi|prisma|drizzle|sql table|tabel database)\b/i,
@@ -767,6 +771,18 @@ function hasWholeWord(haystack: string, needle: string): boolean {
 }
 
 /**
+ * Detects accidental GitHub README install stubs saved as `SKILL.md` (e.g. `npx <pkg> install`
+ * docs with no agent instructions) so they don't consume auto-triggered skill slots.
+ */
+export function isReadmeInstallStubSkill(skill: InstalledSkill): boolean {
+  const head = (skill.content || "").trim().slice(0, 900);
+  if (!head) return true;
+  const hasFrontmatter = /^---\r?\n[\s\S]*?\r?\n---/.test(head);
+  if (hasFrontmatter) return false;
+  return /\bnpx\s+[a-z0-9@/_-]+\s+install\b/i.test(head) || /shields\.io\/badge/i.test(head);
+}
+
+/**
  * Automatically identifies relevant installed skills for a user prompt:
  * 1. Always-On Behavioral skills (e.g. `bitter-concise` or user-installed `caveman`) apply automatically
  *    when enabled, stepping back cleanly when the user requests long-form/explanatory prose.
@@ -782,6 +798,11 @@ export function matchAutoTriggeredSkills(
   const cleanMsg = userMessage.trim().toLowerCase();
   const cleanCtx = recentContextText.trim().toLowerCase();
   if (cleanMsg.length < 2 || enabledSkills.length === 0) return [];
+
+  // If the user explicitly invoked a slash skill (e.g. `/hallmark ...`, `/unslop ...`, `/impeccable ...`),
+  // never silently inject competing design skills behind their back.
+  const explicitSlashMatch = /^\/([a-z0-9_-]{2,40})\b/i.exec(cleanMsg);
+  const explicitSlashSlug = explicitSlashMatch ? explicitSlashMatch[1].toLowerCase() : null;
 
   const picked: InstalledSkill[] = [];
   const pickedSlugs = new Set<string>();
@@ -828,6 +849,14 @@ export function matchAutoTriggeredSkills(
     const slugLower = skill.slug.toLowerCase();
     if (pickedSlugs.has(slugLower)) continue;
     if (slugLower === "caveman" || slugLower === "bitter-concise") continue;
+    if (isReadmeInstallStubSkill(skill)) continue;
+    if (
+      explicitSlashSlug &&
+      slugLower !== explicitSlashSlug &&
+      /^(unslop|hallmark|impeccable|apple-design|ui-ux-pro-max|frontend-design)/.test(slugLower)
+    ) {
+      continue;
+    }
 
     // Vendor-scoped external plugin gate: never trigger platform-specific plugin skills
     // (e.g. vercel-plugin on "KV-cache" or "GPU deployment") unless that platform is mentioned
