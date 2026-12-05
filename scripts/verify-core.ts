@@ -3265,6 +3265,52 @@ async function runTests(): Promise<void> {
     assert.ok(sg.formatAutoStepForTool("manage_dev_server", { action: "start", command: "npm run dev" }).title.includes("npm run dev"));
     assert.ok(sg.formatAutoStepForTool("manage_dev_server", { action: "stop" }).title.toLowerCase().includes("stop"));
 
+    // Unfulfilled action announcement guard (catches Claude/LLM narration-only 0-tool stops)
+    assert.equal(
+      sg.looksLikeUnfulfilledActionAnnouncement(
+        "Saya akan langsung membuatnya. Konsep yang saya pilih: **Vantage**, platform monitoring server, jadi tema dark system bisa dipakai di dua arti.",
+        "/openui buatkan saya website login landing page tema dark system"
+      ),
+      true
+    );
+    assert.equal(
+      sg.looksLikeUnfulfilledActionAnnouncement(
+        "I'll build the monochrome landing page and login view right now.",
+        "build a dark login landing page"
+      ),
+      true
+    );
+    assert.equal(
+      sg.looksLikeUnfulfilledActionAnnouncement(
+        "Saya akan langsung membuatnya:\n```html\n<h1>Done</h1>\n```",
+        "buatkan website landing page"
+      ),
+      false,
+      "Replies that already contain fenced code blocks must not be nudged"
+    );
+    assert.equal(
+      sg.looksLikeUnfulfilledActionAnnouncement(
+        "DNS adalah sistem penamaan domain yang menerjemahkan nama host ke IP.",
+        "apa itu DNS?"
+      ),
+      false
+    );
+    assert.equal(
+      skillsStore.isReadmeInstallStubSkill({
+        id: "test:openui",
+        slug: "openui",
+        name: "openui",
+        description: "OpenUI README",
+        content: "# OpenUI\n```bash\nnpx @openuidev/cli@latest create --name genui-chat-app\n```",
+        enabled: true,
+        sourceKind: "bitter",
+        sourceLabel: "Bitter AI",
+        removable: true,
+        filePath: "/tmp/openui/SKILL.md",
+      }),
+      true
+    );
+
     // A) Media-Hunt Loop Breaker stops excessive generate_image/inspect_image loops after 6 calls
     const mediaBreaker = new hermes.ToolLoopBreaker();
     for (let i = 0; i < 6; i++) {

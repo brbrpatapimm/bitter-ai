@@ -1155,3 +1155,28 @@ export function looksLikePassiveDeferral(assistantText: string, userMessage: str
     userMessage
   );
 }
+
+/**
+ * Detects when an LLM emits a narration-only announcement ("Saya akan langsung membuatnya...",
+ * "I'll build it now...") and stops with 0 tool calls instead of actually calling
+ * `write_file`/`edit_file`/`run_command` to fulfill an explicit build/edit/action request.
+ */
+export function looksLikeUnfulfilledActionAnnouncement(
+  assistantText: string,
+  userMessage: string
+): boolean {
+  const trimmed = (assistantText || "").trim();
+  if (trimmed.length < 18 || trimmed.length > 1400) return false;
+  // If the assistant already pasted actual code blocks, do not mistake it for an empty announcement
+  if (trimmed.includes("```")) return false;
+
+  const userAskedForAction =
+    /\b(buat(?:kan)?|bikin(?:kan)?|create|build|make|write|tulis(?:kan)?|edit|ubah|fix|perbaiki|benerin|tambah(?:kan)?|implement(?:asi)?|install|instal|setup|refactor|redesign|poles|polish|konversi|convert|jalankan|run)\b/i.test(
+      userMessage
+    );
+  if (!userAskedForAction) return false;
+
+  return /\b(saya akan (?:langsung |segera )?(?:membuat|buat|membangun|bangun|menulis|tulis|mengedit|edit|memperbaiki|perbaiki|menjalankan|jalankan|memulai|mulai|mengerjakan|menyiapkan)|akan saya (?:langsung )?(?:buat|kerjakan|tulis|bangun|perbaiki)|mari kita (?:buat|bangun|mulai|tulis)|konsep yang saya pilih|i(?:'ll| will) (?:go ahead and |now |immediately |directly )?(?:create|build|make|write|edit|fix|update|implement|run|start|set up|generate)|let me (?:create|build|make|write|edit|fix|start|set up|generate)|i(?:'m| am) going to (?:create|build|make|write|implement))\b/i.test(
+    trimmed
+  );
+}

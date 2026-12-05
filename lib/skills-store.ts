@@ -775,11 +775,14 @@ function hasWholeWord(haystack: string, needle: string): boolean {
  * docs with no agent instructions) so they don't consume auto-triggered skill slots.
  */
 export function isReadmeInstallStubSkill(skill: InstalledSkill): boolean {
-  const head = (skill.content || "").trim().slice(0, 900);
+  const head = (skill.content || "").trim().slice(0, 1400);
   if (!head) return true;
   const hasFrontmatter = /^---\r?\n[\s\S]*?\r?\n---/.test(head);
   if (hasFrontmatter) return false;
-  return /\bnpx\s+[a-z0-9@/_-]+\s+install\b/i.test(head) || /shields\.io\/badge/i.test(head);
+  return (
+    /\bnpx\s+[a-z0-9@/_.-]+(?:@latest)?\s+(?:install|create)\b/i.test(head) ||
+    /shields\.io\/badge/i.test(head)
+  );
 }
 
 /**

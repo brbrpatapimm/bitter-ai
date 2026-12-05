@@ -178,6 +178,7 @@ import {
   formatAutoStepForTool,
   isSubstantiveTaskPrompt,
   looksLikePassiveDeferral,
+  looksLikeUnfulfilledActionAnnouncement,
   normalizeToolCalls,
   sanitizeHistoryAssistantText,
   shouldInjectResumeCheckpoint,
@@ -2936,6 +2937,7 @@ export async function POST(request: Request) {
         let forceFinalWrapUp = false;
         let exitedByLimit = false;
         let passiveDeferralNudged = false;
+        let unfulfilledAnnouncementNudged = false;
         let consecutiveBlockedSteps = 0;
         let totalBlockedSteps = 0;
         let lastDraftSignature = "";
@@ -3902,6 +3904,31 @@ export async function POST(request: Request) {
               role: "system",
               content:
                 "<proactive_follow_through>\nDo NOT stop early to offer 'Jika Anda mau, saya bisa mencari artikel aslinya...', list unopened domains under 'Domain yang perlu dicek' / 'Domains to check', or say 'saya belum membuka artikelnya'. The user ALREADY asked for this result/link in this turn. Immediately call `web_search` (e.g. `site:<domain> \"exact name\"` for each listed domain) or `scrape_url` right now to fetch the real direct article URLs and verify their contents, then present the final answer with clickable `[domain](https://...)` links.\n</proactive_follow_through>",
+            });
+            continue;
+          }
+
+          if (
+            calls.length === 0 &&
+            canUseLocalFs &&
+            !isPlanMode &&
+            !isFinalWrapUpStep &&
+            !unfulfilledAnnouncementNudged &&
+            toolsUsed.length === 0 &&
+            step < 4 &&
+            looksLikeUnfulfilledActionAnnouncement(stepText, message)
+          ) {
+            unfulfilledAnnouncementNudged = true;
+            assistantText = assistantTextBeforeStep;
+            send("replace_text", { text: assistantText });
+            chatMessages.push({
+              role: "assistant",
+              content: stepText.trim(),
+            });
+            chatMessages.push({
+              role: "system",
+              content:
+                "<proactive_follow_through>\nYou announced what you are about to create/do without executing any tool calls (`write_file`, `edit_file`, `generate_image`, `run_command`). Do NOT stop with narration alone — immediately invoke the required native JSON tools right now to actually write the files to disk and verify them via `preview_web` / `run_verification` in this SAME turn.\n</proactive_follow_through>",
             });
             continue;
           }
