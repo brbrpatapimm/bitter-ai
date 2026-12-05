@@ -2651,11 +2651,14 @@ export async function POST(request: Request) {
         }
 
         const PLAN_MODE_MAX_STEPS = 10;
-        const MAX_AGENT_STEPS = 24;
+        const isHeavyCodingProfile = toolProfile === "coding" || toolProfile === "full";
+        const MAX_AGENT_STEPS = isHeavyCodingProfile ? 32 : 24;
+        const HISTORY_COMPRESS_BUDGET = isHeavyCodingProfile ? 72_000 : 48_000;
         const MAX_TURN_WALL_CLOCK_MS = 6 * 60_000;
         const effectiveMaxSteps = isPlanMode ? PLAN_MODE_MAX_STEPS : MAX_AGENT_STEPS;
         const turnLoopStartedAt = Date.now();
         let forceFinalWrapUp = false;
+        let exitedByLimit = false;
         let passiveDeferralNudged = false;
         let consecutiveBlockedSteps = 0;
         let totalBlockedSteps = 0;
@@ -2671,7 +2674,7 @@ export async function POST(request: Request) {
           if (step > 0) {
             const compressedHistory = compressConversationHistory(
               chatMessages as unknown as ChatCompressionMessage[],
-              48_000
+              HISTORY_COMPRESS_BUDGET
             );
             chatMessages.splice(
               0,
@@ -3467,7 +3470,10 @@ export async function POST(request: Request) {
           if (request.signal.aborted) break;
 
           const calls = normalizeToolCalls(Array.from(toolCallMap.values()));
-          if (isFinalWrapUpStep) break;
+          if (isFinalWrapUpStep) {
+            exitedByLimit = true;
+            break;
+          }
 
           // Autonomous Self-Heal Verification Gate:
           // If the agent edited local code files and is about to finish without running verification,
@@ -6034,26 +6040,39 @@ export async function POST(request: Request) {
           }
         }
 
-        // Finalize checklist so no step is ever left stuck in `in_progress` or `pending`
+        // Finalize checklist cleanly:
+        // - Normal completion: mark remaining steps `done` so nothing is stuck in `in_progress`.
+        // - Step-limit / timeout wrap-up (`exitedByLimit`): preserve already-`done` steps and
+        //   demote unfinished `in_progress` steps back to `pending` (never falsely mark incomplete work `done`).
         if (currentPlanSteps.length > 0) {
-          currentPlanSteps = currentPlanSteps.map((s) =>
-            s.status === "failed"
-              ? s
-              : {
-                  ...s,
-                  title: s.title === "Drafting response" ? "Summarize & respond" : s.title,
-                  status: "done" as const,
-                }
-          );
+          currentPlanSteps = currentPlanSteps.map((s) => {
+            if (s.status === "failed") return s;
+            const cleanTitle =
+              s.title === "Drafting response" ? "Summarize & respond" : s.title;
+            if (exitedByLimit) {
+              return {
+                ...s,
+                title: cleanTitle,
+                status: s.status === "done" ? ("done" as const) : ("pending" as const),
+              };
+            }
+            return {
+              ...s,
+              title: cleanTitle,
+              status: "done" as const,
+            };
+          });
           const hadRealToolSteps = autoStepGroupIndex.size > 0;
           const hasPersistedPlan = collectedToolItems.some((i) => i.kind === "plan");
           if (!hasManualPlan && hadRealToolSteps) {
             if (currentPlanSteps[currentPlanSteps.length - 1]?.title !== "Summarize & respond") {
-              currentPlanSteps.push({ title: "Summarize & respond", status: "done" });
+              currentPlanSteps.push({
+                title: "Summarize & respond",
+                status: exitedByLimit ? "pending" : "done",
+              });
             }
             syncPlanToClient(true);
           } else if (hasManualPlan || hasPersistedPlan) {
-            // Always persist finalized 'done' statuses when a plan card is already in collectedToolItems
             syncPlanToClient(true);
           } else {
             // Pure Q&A with no tool calls: complete live checklist cleanly without cluttering saved history

@@ -2773,6 +2773,79 @@ async function runTests(): Promise<void> {
     );
   });
 
+  // 28. Anti-Amnesia Context Compressor & Shell Discovery Loop Breaker
+  await check("anti-amnesia-and-discovery-loop: prunes old write_file bodies with path manifest & breaks Get-ChildItem spam", async () => {
+    const bg = (await import(
+      pathToFileURL(path.resolve(root, "lib/bitter-guards.ts")).href
+    )) as typeof import("@/lib/bitter-guards");
+
+    // 1. Phase A compacts bulky write_file args while keeping exact file path intact
+    const bigBody = "export const x = 1;\n".repeat(400); // ~8000 chars
+    const msgs: import("@/lib/bitter-guards").ChatCompressionMessage[] = [
+      { role: "system", content: "You are Bitter AI." },
+      { role: "user", content: "Build Cadence Pomodoro + Kanban app" },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          {
+            id: "tc_1",
+            type: "function",
+            function: {
+              name: "write_file",
+              arguments: JSON.stringify({ path: "src/lib/kanban.ts", content: bigBody }),
+            },
+          },
+        ],
+      },
+      { role: "tool", tool_call_id: "tc_1", content: '{"ok":true}' },
+      // Add 6 recent tail messages so tc_1 falls into Phase A
+      { role: "assistant", content: "Step 2" },
+      { role: "user", content: "continue" },
+      { role: "assistant", content: "Step 3" },
+      { role: "user", content: "ok" },
+      { role: "assistant", content: "Step 4" },
+      { role: "user", content: "next" },
+    ];
+    const phaseA = bg.compressConversationHistory(msgs, 5_000);
+    const compactedTc = phaseA[2]?.tool_calls?.[0]?.function.arguments || "";
+    assert.ok(compactedTc.includes("src/lib/kanban.ts"), "Phase A must preserve exact written path");
+    assert.ok(compactedTc.includes("pruned"), "Phase A must prune huge write_file body");
+    assert.ok(compactedTc.length < 400, "Compacted write_file arg should be tiny");
+
+    // 2. Phase B preserves an explicit written-files manifest when tail exceeds budget
+    const msgsForPhaseB: import("@/lib/bitter-guards").ChatCompressionMessage[] = [
+      ...msgs.slice(0, 4),
+      { role: "assistant", content: "Detailed intermediate analysis step A. ".repeat(15) },
+      { role: "user", content: "Continue building the next component cleanly. ".repeat(10) },
+      { role: "assistant", content: "Detailed intermediate analysis step B. ".repeat(15) },
+      { role: "user", content: "Run tests and verify build output now. ".repeat(10) },
+    ];
+    const phaseB = bg.compressConversationHistory(msgsForPhaseB, 1_100);
+    const digest = phaseB.find(
+      (m) => m.role === "system" && typeof m.content === "string" && m.content.includes("Context Compressor Digest")
+    );
+    assert.ok(digest && typeof digest.content === "string", "Phase B must emit digest");
+    assert.ok(
+      digest!.content!.includes("src/lib/kanban.ts"),
+      "Phase B digest must retain exact written file path manifest to prevent amnesia"
+    );
+
+    // 3. ToolLoopBreaker halts 5th consecutive read-only shell discovery command & resets after write_file
+    const breaker = new bg.ToolLoopBreaker();
+    assert.equal(breaker.checkAndRecord("run_command", JSON.stringify({ command: "Get-ChildItem -Name" })).allowed, true);
+    assert.equal(breaker.checkAndRecord("run_command", JSON.stringify({ command: "Get-ChildItem -Force" })).allowed, true);
+    assert.equal(breaker.checkAndRecord("run_command", JSON.stringify({ command: "Get-Content package.json" })).allowed, true);
+    assert.equal(breaker.checkAndRecord("run_command", JSON.stringify({ command: "Get-ChildItem -Path src -Recurse" })).allowed, true);
+    const fifth = breaker.checkAndRecord("run_command", JSON.stringify({ command: "Get-ChildItem -File" }));
+    assert.equal(fifth.allowed, false);
+    assert.equal(fifth.reason, "discovery_loop");
+
+    // Mutating write_file resets discovery counter
+    assert.equal(breaker.checkAndRecord("write_file", JSON.stringify({ path: "src/app/page.tsx", content: "x" }), "src/app/page.tsx").allowed, true);
+    assert.equal(breaker.checkAndRecord("run_command", JSON.stringify({ command: "Get-ChildItem src" })).allowed, true);
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
 }
 

@@ -35,22 +35,31 @@ export function validateDestructiveOverwrite(options: {
 
 export interface GuardToolCallCheck {
   allowed: boolean;
-  reason?: "exact_repeat" | "file_churn";
+  reason?: "exact_repeat" | "file_churn" | "discovery_loop";
   message?: string;
 }
 
+const READONLY_SHELL_DISCOVERY_RE =
+  /^\s*(?:Get-ChildItem|gci|dir|ls|Get-Content|gc|cat|node\s+-v|npm\s+-v|npm\s+ls|Write-Host|Select-Object|Where-Object)\b/i;
+const SHELL_MUTATION_OR_TEST_RE =
+  /\b(npm\s+(?:install|i|ci|test|run\s+(?:build|test|lint|typecheck|dev))|npx\s+(?:tsc|vitest|eslint|jest|next)|vitest|jest|cargo\s+(?:build|test|check)|pytest|git\s+(?:init|add|commit)|New-Item|Set-Content|Remove-Item|Move-Item|Copy-Item|mkdir)\b/i;
+
 /**
- * Prevents repetitive identical tool invocations or excessive churn editing the same file.
+ * Prevents repetitive identical tool invocations, excessive churn editing the same file,
+ * or endless read-only shell discovery loops (`Get-ChildItem` / `Get-Content` spam).
  */
 export class ToolLoopBreaker {
   private exactCounts = new Map<string, number>();
   private writeCounts = new Map<string, number>();
+  private consecutiveShellDiscovery = 0;
   private readonly maxExactRepeats: number;
   private readonly maxFileChurn: number;
+  private readonly maxConsecutiveDiscovery: number;
 
-  constructor(maxExactRepeats = 3, maxFileChurn = 5) {
+  constructor(maxExactRepeats = 3, maxFileChurn = 5, maxConsecutiveDiscovery = 4) {
     this.maxExactRepeats = maxExactRepeats;
     this.maxFileChurn = maxFileChurn;
+    this.maxConsecutiveDiscovery = maxConsecutiveDiscovery;
   }
 
   checkAndRecord(toolName: string, rawArgs: string, resolvedTargetPath?: string): GuardToolCallCheck {
@@ -65,6 +74,38 @@ export class ToolLoopBreaker {
         reason: "exact_repeat",
         message: `LOOP BREAKER: Tool '${toolName}' was called ${nextExact} times with identical arguments. Stop repeating the exact same call and inspect what already succeeded or switch strategy.`,
       };
+    }
+
+    if (toolName === "run_command") {
+      let cmdStr = "";
+      try {
+        const parsed = JSON.parse(rawArgs || "{}") as { command?: unknown };
+        cmdStr = typeof parsed.command === "string" ? parsed.command.trim() : "";
+      } catch {
+        cmdStr = rawArgs;
+      }
+      if (
+        cmdStr &&
+        READONLY_SHELL_DISCOVERY_RE.test(cmdStr) &&
+        !SHELL_MUTATION_OR_TEST_RE.test(cmdStr)
+      ) {
+        this.consecutiveShellDiscovery += 1;
+        if (this.consecutiveShellDiscovery > this.maxConsecutiveDiscovery) {
+          return {
+            allowed: false,
+            reason: "discovery_loop",
+            message: `LOOP BREAKER: You have executed ${this.consecutiveShellDiscovery} consecutive read-only shell listing/inspection commands without making progress. You already know the workspace files — stop re-listing directories and immediately write/edit the missing files or run tests/build.`,
+          };
+        }
+      } else {
+        this.consecutiveShellDiscovery = 0;
+      }
+    } else if (
+      toolName === "write_file" ||
+      toolName === "edit_file" ||
+      toolName === "run_verification"
+    ) {
+      this.consecutiveShellDiscovery = 0;
     }
 
     if ((toolName === "edit_file" || toolName === "write_file") && resolvedTargetPath) {
@@ -287,10 +328,67 @@ function totalConversationChars(messages: ChatCompressionMessage[]): number {
   return total;
 }
 
+function compactToolCallArguments(name: string, rawArgs: string): string {
+  if (!rawArgs || rawArgs.length <= 700) return rawArgs;
+  try {
+    const parsed = JSON.parse(rawArgs) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return rawArgs;
+    }
+    const slim: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (
+        typeof v === "string" &&
+        v.length > 360 &&
+        (k === "content" || k === "replacement" || k === "target" || k === "old_text" || k === "new_text")
+      ) {
+        const pathLabel = typeof parsed.path === "string" ? parsed.path : name;
+        slim[k] = `[pruned ${v.length} chars already applied to ${pathLabel}]`;
+      } else if (typeof v === "string" && v.length > 600) {
+        slim[k] = `${v.slice(0, 240)}... [pruned ${v.length - 240} chars]`;
+      } else {
+        slim[k] = v;
+      }
+    }
+    const out = JSON.stringify(slim);
+    return out.length < rawArgs.length ? out : rawArgs;
+  } catch {
+    return rawArgs;
+  }
+}
+
+function summarizeToolCallForDigest(tc: {
+  function?: { name?: string; arguments?: string };
+}): string {
+  const name = tc.function?.name ?? "tool";
+  const rawArgs = tc.function?.arguments ?? "";
+  try {
+    const parsed = JSON.parse(rawArgs || "{}") as Record<string, unknown>;
+    const targetPath =
+      typeof parsed.path === "string"
+        ? parsed.path
+        : typeof parsed.file === "string"
+          ? parsed.file
+          : "";
+    if (targetPath) return `${name}(${targetPath})`;
+    if (typeof parsed.command === "string" && parsed.command.trim()) {
+      return `${name}(${parsed.command.replace(/\s+/g, " ").trim().slice(0, 48)})`;
+    }
+    if (typeof parsed.query === "string" && parsed.query.trim()) {
+      return `${name}("${parsed.query.trim().slice(0, 40)}")`;
+    }
+  } catch {
+    // Fall through to bare tool name
+  }
+  return name;
+}
+
 /**
  * Compresses conversation history in two phases without creating orphaned tool responses:
- * - Phase A: prune oversized (>1000 chars) older tool outputs while preserving the most recent tail.
- * - Phase B: group middle assistant(tool_calls)+tool runs into an atomic digest note if still over budget.
+ * - Phase A: prune oversized older tool outputs (>1000 chars) AND oversized older write/edit
+ *   tool-call arguments (>700 chars) while preserving exact file paths and the recent tail.
+ * - Phase B: group middle assistant(tool_calls)+tool runs into an atomic digest note that
+ *   retains an explicit manifest of created/edited file paths so the model never suffers amnesia.
  */
 export function compressConversationHistory<T extends ChatCompressionMessage>(
   messages: T[],
@@ -303,7 +401,7 @@ export function compressConversationHistory<T extends ChatCompressionMessage>(
   const working: T[] = messages.map((m) => ({ ...m }));
   const protectedTailStart = Math.max(1, working.length - 6);
 
-  // Phase A: Prune older tool outputs larger than 1000 characters
+  // Phase A: Prune older tool outputs (>1000 chars) AND older bulky write/edit tool_call args (>700 chars)
   for (let i = 1; i < protectedTailStart; i++) {
     const msg = working[i];
     if (msg.role === "tool" && typeof msg.content === "string" && msg.content.length > 1000) {
@@ -313,6 +411,29 @@ export function compressConversationHistory<T extends ChatCompressionMessage>(
         ...msg,
         content: `${head}\n... [truncated ${msg.content.length - 600} chars by context compressor] ...\n${tail}`,
       };
+    } else if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+      let changed = false;
+      const compactedCalls = msg.tool_calls.map((tc) => {
+        const origArgs = tc.function?.arguments ?? "";
+        const nextArgs = compactToolCallArguments(tc.function?.name ?? "", origArgs);
+        if (nextArgs !== origArgs) {
+          changed = true;
+          return {
+            ...tc,
+            function: {
+              ...tc.function,
+              arguments: nextArgs,
+            },
+          };
+        }
+        return tc;
+      });
+      if (changed) {
+        working[i] = {
+          ...msg,
+          tool_calls: compactedCalls,
+        };
+      }
     }
   }
 
@@ -389,6 +510,7 @@ export function compressConversationHistory<T extends ChatCompressionMessage>(
 
   const droppedGroups = groups.slice(0, droppedCount);
   const summaryLines: string[] = [];
+  const touchedFiles = new Set<string>();
   let lastDroppedUserMsg: T | null = null;
   for (const grp of droppedGroups) {
     for (const item of grp.items) {
@@ -397,8 +519,20 @@ export function compressConversationHistory<T extends ChatCompressionMessage>(
         summaryLines.push(`- User: ${item.content.replace(/\s+/g, " ").slice(0, 180)}`);
       } else if (item.role === "assistant") {
         if (Array.isArray(item.tool_calls) && item.tool_calls.length > 0) {
+          for (const tc of item.tool_calls) {
+            if (tc.function?.name === "write_file" || tc.function?.name === "edit_file") {
+              try {
+                const parsed = JSON.parse(tc.function.arguments || "{}") as { path?: unknown };
+                if (typeof parsed.path === "string" && parsed.path.trim()) {
+                  touchedFiles.add(parsed.path.trim());
+                }
+              } catch {
+                // Ignore malformed args
+              }
+            }
+          }
           summaryLines.push(
-            `- Tools called: ${item.tool_calls.map((c) => c.function?.name ?? "tool").join(", ")}`
+            `- Tools called: ${item.tool_calls.map((c) => summarizeToolCallForDigest(c)).join(", ")}`
           );
         } else if (typeof item.content === "string" && item.content.trim()) {
           summaryLines.push(`- Assistant: ${item.content.replace(/\s+/g, " ").slice(0, 120)}`);
@@ -411,10 +545,17 @@ export function compressConversationHistory<T extends ChatCompressionMessage>(
     grp.items.some((item) => item.role === "user")
   );
 
+  const manifestBlock =
+    touchedFiles.size > 0
+      ? `\nFiles ALREADY created/edited on disk (do NOT re-list or overwrite unless updating): ${Array.from(
+          touchedFiles
+        ).join(", ")}`
+      : "";
+
   const digestMessage = {
     role: "system",
-    content: `[Context Compressor Digest: compacted ${droppedCount} earlier step groups to fit context budget]\n${summaryLines
-      .slice(-12)
+    content: `[Context Compressor Digest: compacted ${droppedCount} earlier step groups to fit context budget]${manifestBlock}\n${summaryLines
+      .slice(-16)
       .join("\n")}`,
   } as T;
 
