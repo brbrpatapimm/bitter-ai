@@ -284,8 +284,8 @@ def clean_ocr_text(raw: str) -> str:
         return s
     # Common WinRT OCR glitches on curly display serif fonts
     s = s.replace("ß", "B")
-    # Remove stray unmatched opening '(' or '|' at start of a display heading (e.g. "(Harmoni,")
-    if s.startswith("(") and ")" not in s:
+    # Remove stray unmatched opening '(' only on short decorative cover words (e.g. "(Harmoni,")
+    if s.startswith("(") and ")" not in s and len(s) <= 16 and ("," in s or not " " in s):
         s = s[1:].lstrip()
     if s.startswith("|") and not s.endswith("|"):
         s = s[1:].lstrip()
@@ -371,7 +371,7 @@ def sample_colors_and_mask(img_rgb, mask, line, w_px, h_px):
         mask[y0:y1, x0:x1] = np.maximum(mask[y0:y1, x0:x1], local_u8)
 
     stroke_density = float(np.count_nonzero(fg_mask)) / float(max(1, roi.shape[0] * roi.shape[1]))
-    is_bold_guess = stroke_density > 0.25
+    is_bold_guess = stroke_density > 0.38
     return fg_rgb, is_bold_guess
 
 def group_lines_into_blocks(enriched_lines, w_px, h_px):
