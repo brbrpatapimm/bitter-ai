@@ -56,14 +56,27 @@ export class ToolLoopBreaker {
   private exactCounts = new Map<string, number>();
   private writeCounts = new Map<string, number>();
   private consecutiveShellDiscovery = 0;
+  private consecutiveShellFileReads = 0;
   private readonly maxExactRepeats: number;
   private readonly maxFileChurn: number;
   private readonly maxConsecutiveDiscovery: number;
 
-  constructor(maxExactRepeats = 3, maxFileChurn = 5, maxConsecutiveDiscovery = 4) {
+  constructor(maxExactRepeats = 3, maxFileChurn = 8, maxConsecutiveDiscovery = 4) {
     this.maxExactRepeats = maxExactRepeats;
     this.maxFileChurn = maxFileChurn;
     this.maxConsecutiveDiscovery = maxConsecutiveDiscovery;
+  }
+
+  private resetVerificationRepeatCounts(): void {
+    for (const key of Array.from(this.exactCounts.keys())) {
+      if (
+        key.startsWith("preview_web::") ||
+        key.startsWith("run_verification::") ||
+        key.startsWith("lsp_diagnostics::")
+      ) {
+        this.exactCounts.delete(key);
+      }
+    }
   }
 
   checkAndRecord(toolName: string, rawArgs: string, resolvedTargetPath?: string): GuardToolCallCheck {
@@ -102,31 +115,42 @@ export class ToolLoopBreaker {
         !isMutatingCommand
       ) {
         this.consecutiveShellDiscovery += 1;
+        const isReReadingFile =
+          /\b(?:Get-Content|gc|cat|readFileSync|readFile|ReadAllText|ReadAllLines|read_text)\b|python(?:3)?\s+-c\b[\s\S]*?\bopen\s*\(/i.test(
+            cmdStr
+          );
+        if (isReReadingFile && !isNodeModulesInspect) {
+          this.consecutiveShellFileReads += 1;
+        }
+        const hitFileReadLimit = isReReadingFile && !isNodeModulesInspect && this.consecutiveShellFileReads > 2;
         const limit = isNodeModulesInspect ? 3 : this.maxConsecutiveDiscovery;
-        if (this.consecutiveShellDiscovery > limit) {
-          const isReReadingFile =
-            /\b(?:Get-Content|gc|cat|readFileSync|readFile|ReadAllText|ReadAllLines|read_text)\b/i.test(
-              cmdStr
-            );
+        if (hitFileReadLimit || this.consecutiveShellDiscovery > limit) {
+          const countShown = hitFileReadLimit
+            ? this.consecutiveShellFileReads
+            : this.consecutiveShellDiscovery;
           return {
             allowed: false,
             reason: "discovery_loop",
             message: isNodeModulesInspect
               ? `LOOP BREAKER: You have inspected internal \`node_modules\` files ${this.consecutiveShellDiscovery} times in a row. Stop dissecting third-party internals — immediately fix this at the app/dependency-version layer (e.g. pin a proven stable LTS package version like \`next@15.5.12\` + \`typescript@5.8.3\`, or adjust project config) and re-run the build.`
               : isReReadingFile
-                ? `LOOP BREAKER: You have run ${this.consecutiveShellDiscovery} consecutive shell file-read commands (\`Get-Content\`/\`node -e readFileSync\`/\`ReadAllText\`). Stop dumping files through the shell — use \`read_file(path, start_line, end_line)\` only if needed, and immediately apply your changes with batch \`edit_file(path, edits=[...])\` now.`
+                ? `LOOP BREAKER: You have run ${countShown} consecutive shell file-read commands (\`Get-Content\`/\`node -e readFileSync\`/\`python -c open\`/\`ReadAllText\`). Stop dumping files through the shell — use \`read_file(path, start_line, end_line)\` only if needed, and immediately apply your changes with batch \`edit_file(path, edits=[...])\` now.`
                 : `LOOP BREAKER: You have executed ${this.consecutiveShellDiscovery} consecutive read-only shell listing/inspection commands without making progress. You already know the workspace files — stop re-listing directories and immediately write/edit the missing files or run tests/build.`,
           };
         }
       } else {
         this.consecutiveShellDiscovery = 0;
+        this.consecutiveShellFileReads = 0;
       }
-    } else if (
-      toolName === "write_file" ||
-      toolName === "edit_file" ||
-      toolName === "run_verification"
-    ) {
+    } else if (toolName === "write_file" || toolName === "edit_file") {
       this.consecutiveShellDiscovery = 0;
+      this.consecutiveShellFileReads = 0;
+      this.resetVerificationRepeatCounts();
+    } else if (toolName === "preview_web") {
+      // Visual verification after edits represents real iterative polish, not blind churn
+      for (const [p, count] of Array.from(this.writeCounts.entries())) {
+        this.writeCounts.set(p, Math.max(0, count - 2));
+      }
     }
 
     if ((toolName === "edit_file" || toolName === "write_file") && resolvedTargetPath) {
@@ -138,7 +162,7 @@ export class ToolLoopBreaker {
         return {
           allowed: false,
           reason: "file_churn",
-          message: `LOOP BREAKER: '${resolvedTargetPath}' has been modified ${nextWrites} times in this turn. Read the file carefully to inspect its current state before attempting another edit.`,
+          message: `LOOP BREAKER: '${resolvedTargetPath}' has been modified ${nextWrites} times in this turn. Combine remaining edits into ONE atomic batch \`edit_file(path, edits=[...])\` call or verify with \`preview_web\`.`,
         };
       }
     }

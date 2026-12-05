@@ -223,6 +223,72 @@ export async function runProjectVerification(
   } else if (stack.languages.includes("Go")) {
     cmd = kind === "build" ? "go build ./..." : "go test ./...";
   } else {
+    // Support pure static HTML/CSS/JS workspaces gracefully (syntax check JS + structural check HTML)
+    let htmlFiles: string[] = [];
+    let jsFiles: string[] = [];
+    try {
+      const topEntries = fs.readdirSync(root, { withFileTypes: true });
+      for (const entry of topEntries) {
+        if (!entry.isFile()) continue;
+        const lower = entry.name.toLowerCase();
+        if (lower.endsWith(".html") || lower.endsWith(".htm")) {
+          htmlFiles.push(entry.name);
+        } else if (lower.endsWith(".js") || lower.endsWith(".mjs")) {
+          jsFiles.push(entry.name);
+        }
+      }
+    } catch {
+      htmlFiles = [];
+      jsFiles = [];
+    }
+
+    if (htmlFiles.length > 0 || jsFiles.length > 0) {
+      const checks: string[] = [];
+      const errors: string[] = [];
+
+      for (const hf of htmlFiles.slice(0, 12)) {
+        try {
+          const text = fs.readFileSync(path.join(root, hf), "utf8");
+          if (!text.trim()) {
+            errors.push(`${hf}: file is empty`);
+            continue;
+          }
+          const openStyles = (text.match(/<style\b/gi) ?? []).length;
+          const closeStyles = (text.match(/<\/style>/gi) ?? []).length;
+          const openScripts = (text.match(/<script\b/gi) ?? []).length;
+          const closeScripts = (text.match(/<\/script>/gi) ?? []).length;
+          if (openStyles !== closeStyles) {
+            errors.push(`${hf}: unbalanced <style> tags (${openStyles} open vs ${closeStyles} close)`);
+          }
+          if (openScripts !== closeScripts) {
+            errors.push(`${hf}: unbalanced <script> tags (${openScripts} open vs ${closeScripts} close)`);
+          }
+          checks.push(`${hf} (${text.split(/\r?\n/).length} lines)`);
+        } catch (e) {
+          errors.push(`${hf}: ${e instanceof Error ? e.message : "read error"}`);
+        }
+      }
+
+      for (const jf of jsFiles.slice(0, 12)) {
+        const syntaxRes = await executeLocalShellCommand(`node --check "${jf}"`, root);
+        if (syntaxRes.exitCode !== 0) {
+          errors.push(`${jf} syntax error: ${syntaxRes.output.trim().slice(0, 300)}`);
+        } else {
+          checks.push(`${jf} (node --check ok)`);
+        }
+      }
+
+      return {
+        ok: errors.length === 0,
+        command: "static-web-verify",
+        exitCode: errors.length === 0 ? 0 : 1,
+        output:
+          errors.length === 0
+            ? `Static web workspace verified cleanly: ${checks.join(", ")}. Run preview_web(target='${htmlFiles[0] || "index.html"}') to verify visual layout across desktop & mobile.`
+            : `Static web verification found ${errors.length} issue(s):\n- ${errors.join("\n- ")}`,
+      };
+    }
+
     return {
       ok: false,
       command: "",

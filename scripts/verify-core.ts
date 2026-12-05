@@ -2855,9 +2855,9 @@ async function runTests(): Promise<void> {
     assert.equal(fourthNm.reason, "discovery_loop");
     assert.match(fourthNm.message || "", /node_modules/i);
 
-    // 5. Prefixed PowerShell Get-Content loops (`[Console]::OutputEncoding = ...; $lines = Get-Content ...`) must also be caught
+    // 5. Prefixed PowerShell Get-Content loops (`[Console]::OutputEncoding = ...; $lines = Get-Content ...`) must break after 2 shell file-reads
     const psBreaker = new bg.ToolLoopBreaker();
-    for (let k = 0; k < 4; k++) {
+    for (let k = 0; k < 2; k++) {
       assert.equal(
         psBreaker.checkAndRecord(
           "run_command",
@@ -2868,15 +2868,15 @@ async function runTests(): Promise<void> {
         true
       );
     }
-    const fifthPs = psBreaker.checkAndRecord(
+    const thirdPs = psBreaker.checkAndRecord(
       "run_command",
       JSON.stringify({
         command: `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $lines = Get-Content -Path "C:\\Demo\\index.html" -Encoding UTF8; Write-Host $lines.Count`,
       })
     );
-    assert.equal(fifthPs.allowed, false);
-    assert.equal(fifthPs.reason, "discovery_loop");
-    assert.match(fifthPs.message || "", /Get-Content/i);
+    assert.equal(thirdPs.allowed, false);
+    assert.equal(thirdPs.reason, "discovery_loop");
+    assert.match(thirdPs.message || "", /Get-Content/i);
   });
 
   // 29. Editable PPTX Initiative, Heavy-OCR Self-Healing, Weak-Model Demotion & Clean Partial Checkpoints
@@ -3082,9 +3082,10 @@ async function runTests(): Promise<void> {
         "<h1>New Title</h1>\n<p>Sharp copy</p>\n<footer>Clean foot</footer>\n"
       );
 
-      // B) ToolLoopBreaker blocks `node -e ... readFileSync` and `[System.IO.File]::ReadAllText` spam while allowing `writeFileSync`
+      // B) ToolLoopBreaker blocks `node -e ... readFileSync` after 2 shell reads while allowing `writeFileSync`,
+      //    AND resets verification repeat counts + cools file churn across edit -> preview_web polish cycles
       const nodeLoopBreaker = new hermes.ToolLoopBreaker();
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 2; i++) {
         const res = nodeLoopBreaker.checkAndRecord(
           "run_command",
           JSON.stringify({
@@ -3099,7 +3100,7 @@ async function runTests(): Promise<void> {
           command: `node -e "const fs = require('fs'); const lines = fs.readFileSync('index.html', 'utf8').split(/\\r?\\n/); console.log(lines[500]);"`,
         })
       );
-      assert.equal(blockedNodeRead.allowed, false, "5th consecutive node -e readFileSync must be blocked");
+      assert.equal(blockedNodeRead.allowed, false, "3rd consecutive node -e readFileSync must be blocked");
       assert.equal(blockedNodeRead.reason, "discovery_loop");
       assert.ok(blockedNodeRead.message?.includes("edit_file"));
 
@@ -3108,6 +3109,40 @@ async function runTests(): Promise<void> {
         JSON.stringify({ command: `node -e "require('fs').writeFileSync('out.txt', 'ok')"` })
       );
       assert.equal(nodeWriteRes.allowed, true, "Mutating node -e writeFileSync must reset discovery loop");
+
+      const polishBreaker = new hermes.ToolLoopBreaker();
+      for (let cycle = 0; cycle < 6; cycle++) {
+        assert.equal(
+          polishBreaker.checkAndRecord(
+            "edit_file",
+            JSON.stringify({ path: "index.html", target: `t${cycle}`, replacement: `r${cycle}` }),
+            path.join(tmpDir, "index.html")
+          ).allowed,
+          true,
+          `Polish edit cycle ${cycle} should be allowed`
+        );
+        assert.equal(
+          polishBreaker.checkAndRecord("preview_web", JSON.stringify({ target: "index.html" })).allowed,
+          true,
+          `preview_web after edit cycle ${cycle} must not hit exact_repeat`
+        );
+      }
+
+      // B2) Static HTML/CSS/JS workspace verification via runProjectVerification
+      const pi = (await import(
+        pathToFileURL(path.resolve(root, "lib/project-intel.ts")).href
+      )) as typeof import("@/lib/project-intel");
+      const staticDir = path.join(tmpDir, "static-site");
+      fs.mkdirSync(staticDir, { recursive: true });
+      fs.writeFileSync(path.join(staticDir, "index.html"), "<!doctype html><html><head><style>body{}</style></head><body><h1>OK</h1></body></html>", "utf8");
+      fs.writeFileSync(path.join(staticDir, "app.js"), "const ok = 1 + 1;\nconsole.log(ok);\n", "utf8");
+      const staticOk = await pi.runProjectVerification(staticDir, "auto");
+      assert.equal(staticOk.ok, true, `Static web verify should pass: ${staticOk.output}`);
+      assert.equal(staticOk.command, "static-web-verify");
+
+      fs.writeFileSync(path.join(staticDir, "app.js"), "const broken = (; \n", "utf8");
+      const staticBad = await pi.runProjectVerification(staticDir, "auto");
+      assert.equal(staticBad.ok, false, "Static web verify must catch JS syntax errors");
 
       // C) Skill routing: greenfield landing page prefers hallmark (not unslop); README stubs skipped; explicit slash skips competing design skills
       const fakeSkills = [
