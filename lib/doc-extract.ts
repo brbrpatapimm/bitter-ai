@@ -180,7 +180,7 @@ foreach ($f in $files) {
     $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
     $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
     $ocr = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-    Write-Output ("<<<BITTER_OCR_FILE:" + $f.Name + ">>>")
+    Write-Output ('===BITTER_OCR_FILE:' + $f.Name + '===')
     foreach ($line in $ocr.Lines) {
       Write-Output $line.Text
     }
@@ -190,15 +190,16 @@ foreach ($f in $files) {
 }
 `;
 
+  const encodedCmd = Buffer.from(psScript, "utf16le").toString("base64");
   const proc = spawnSync(
     "powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript],
+    ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encodedCmd],
     { encoding: "utf8", windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }
   );
   const stdout = proc.stdout || "";
   if (!stdout.trim()) return results;
 
-  const markerRe = /<<<BITTER_OCR_FILE:page_(\d+)\.png>>>/g;
+  const markerRe = /===BITTER_OCR_FILE:page_(\d+)\.png===/g;
   const matches = [...stdout.matchAll(markerRe)];
   for (let i = 0; i < matches.length; i++) {
     const pageNum = Number.parseInt(matches[i][1], 10);
@@ -278,7 +279,7 @@ print(json.dumps({"engine": used, "pages": pages, "rendered": rendered}, ensure_
     });
     const rawOut = (pyProc.stdout || "").trim();
     if (!rawOut) return "";
-    const jsonStart = rawOut.lastIndexOf("{");
+    const jsonStart = rawOut.indexOf("{");
     if (jsonStart < 0) return "";
     const parsed = JSON.parse(rawOut.slice(jsonStart)) as {
       pages?: Array<{ page: number; mode: "text" | "ocr"; text: string }>;

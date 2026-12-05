@@ -34,6 +34,7 @@ import {
 import { normalizeWorkspacePath, persistWorkspaceFile } from "@/lib/workspace-files";
 import { executeWorkspaceCommand } from "@/lib/workspace-command";
 import { extractDocumentFromBuffer, saveAttachmentToLocalCache } from "@/lib/doc-extract";
+import { recordLocalSessionMessage } from "@/lib/local-sessions";
 import {
   resolveRedirectUrlsInMarkdown,
   reverseImageSearch,
@@ -1493,6 +1494,17 @@ export async function POST(request: Request) {
       content: storedUserContent,
     });
   }
+  if (conversationId) {
+    recordLocalSessionMessage({
+      conversationId,
+      title: titleSeed.slice(0, 80),
+      workspaceCwd: parsed.data.localContext?.enabled ? parsed.data.localContext.cwd : undefined,
+      message: {
+        role: "user",
+        content: storedUserContent,
+      },
+    });
+  }
 
   const preControlCmd = parseControlDeviceCommand(message);
   const isLikelyControlDevice =
@@ -2190,6 +2202,21 @@ export async function POST(request: Request) {
             .from("conversations")
             .update({ updated_at: new Date().toISOString() })
             .eq("id", activeConversationId);
+
+          if (activeConversationId) {
+            recordLocalSessionMessage({
+              conversationId: activeConversationId,
+              workspaceCwd: canUseLocalFs ? localCwd : undefined,
+              message: {
+                id: savedPartial?.id,
+                role: "assistant",
+                content: partialContent,
+                modelUsed: modelUsed || null,
+                toolCalls: sanitizedToolItems,
+                createdAt: savedPartial?.created_at,
+              },
+            });
+          }
 
           return savedPartial ?? null;
         } catch {
@@ -6189,6 +6216,21 @@ export async function POST(request: Request) {
           .from("conversations")
           .update({ updated_at: new Date().toISOString() })
           .eq("id", activeConversationId);
+
+        if (activeConversationId) {
+          recordLocalSessionMessage({
+            conversationId: activeConversationId,
+            workspaceCwd: canUseLocalFs ? currentLocalCwd : undefined,
+            message: {
+              id: savedMsg?.id,
+              role: "assistant",
+              content: assistantText.trim() || fallbackContent,
+              modelUsed,
+              toolCalls: collectedToolItems,
+              createdAt: savedMsg?.created_at,
+            },
+          });
+        }
 
         send("done", {
           conversationId: activeConversationId,

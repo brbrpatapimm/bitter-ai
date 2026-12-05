@@ -4,13 +4,27 @@ import {
   getDefaultLocalCwd,
   listLocalEntries,
   readLocalFile,
+  resolveLocalPath,
   writeLocalFile,
 } from "@/lib/local-fs";
 import { evaluateLocalCommandPolicy } from "@/lib/command-policy";
-import { runWebSearch, scrapeWebUrl } from "@/lib/web-tools";
+import {
+  reverseImageSearch,
+  runWebSearch,
+  scrapeWebUrl,
+  type VaneSearchSource,
+} from "@/lib/web-tools";
 import { listAllSkills } from "@/lib/skills-store";
-import { cdpExtractPageContent } from "@/lib/browser-cdp";
+import { cdpExtractPageContent, getCompactLiveBrowserContext } from "@/lib/browser-cdp";
 import { runDeepResearch } from "@/lib/deep-research";
+import { listLocalSessions, readLocalSession } from "@/lib/local-sessions";
+import { listWorkspaceCheckpoints } from "@/lib/checkpoints";
+import { readAgentPreferences, readMemoryContent } from "@/lib/agent-context";
+import { buildBitterMemoryPromptBlock } from "@/lib/bitter-memory";
+import { getMaskedSearchKeysStatus } from "@/lib/search-keys";
+import { extractPdfWithLocalOcr } from "@/lib/doc-extract";
+import { fetchLiveModels, getFreeLlmBaseUrl } from "@/lib/llm";
+import { getBitterDataDir } from "@/lib/mcp-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -66,11 +80,17 @@ const BITTER_MCP_TOOLS = [
   },
   {
     name: "bitter_web_search",
-    description: "Search the live internet and return titles, URLs, and snippets.",
+    description:
+      "Search the live internet using Bitter Vane metasearch (web, social, academic, discussions, code, news) and return titles, URLs, and snippets.",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string", description: "Search query" },
+        source: {
+          type: "string",
+          enum: ["all", "web", "social", "academic", "discussions", "code", "news"],
+          description: "Optional focus source (default 'all')",
+        },
         max_results: { type: "number", description: "Max results (1-12)" },
       },
       required: ["query"],
@@ -136,6 +156,88 @@ const BITTER_MCP_TOOLS = [
         name: { type: "string", description: "Skill name or slug" },
       },
       required: ["name"],
+    },
+  },
+  {
+    name: "bitter_get_status",
+    description:
+      "Inspect Bitter AI local runtime status: gateway URL, live available models, CDP browser context, preferences, data dir, and masked Search/Visual API key statuses.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "bitter_list_conversations",
+    description:
+      "List recent Bitter AI conversations mirrored locally in ~/.bitter-ai/sessions (offline, no Supabase OAuth required).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: { type: "number", description: "Max conversations to return (1-50, default 15)" },
+      },
+    },
+  },
+  {
+    name: "bitter_get_conversation",
+    description:
+      "Read full messages, models used, plan steps, and tool summaries from a local Bitter AI conversation (pass 'latest' or a conversation ID).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        conversation_id: {
+          type: "string",
+          description: "Conversation ID or 'latest' (default 'latest')",
+        },
+      },
+    },
+  },
+  {
+    name: "bitter_list_checkpoints",
+    description:
+      "List Bitter AI local file checkpoints (files created/edited by Bitter AI) for a workspace directory.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string", description: "Optional workspace path (defaults to Bitter AI active CWD)" },
+      },
+    },
+  },
+  {
+    name: "bitter_get_memory",
+    description:
+      "Read Bitter AI local persistent memory (MEMORY.md, USER.md, global/workspace memory) and agent preferences.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspace_key: { type: "string", description: "Optional workspace key/path for workspace memory" },
+      },
+    },
+  },
+  {
+    name: "bitter_ocr_pdf",
+    description:
+      "Extract per-page editable text from any local PDF (including scanned/image-only PDFs) using PyMuPDF + Windows native WinRT OCR.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Absolute or relative path to the PDF file" },
+        max_pages: { type: "number", description: "Max pages to extract (1-50, default 30)" },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "bitter_reverse_image_search",
+    description:
+      "Run Bitter AI's official public reverse image search (Google Lens via SerpAPI and/or TinEye API) on a public image URL or local image path.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        image_url: { type: "string", description: "Public http(s):// image URL" },
+        local_path: { type: "string", description: "Optional local image file path (for TinEye API)" },
+        max_results: { type: "number", description: "Max matches (1-20, default 10)" },
+      },
     },
   },
 ];
@@ -338,7 +440,17 @@ export async function POST(request: Request) {
       if (toolName === "bitter_web_search") {
         const query = String(args.query ?? "").trim();
         const max = typeof args.max_results === "number" ? args.max_results : 8;
-        const res = await runWebSearch(query, max);
+        const rawSrc = String(args.source ?? "all").toLowerCase().trim();
+        const src: VaneSearchSource =
+          rawSrc === "web" ||
+          rawSrc === "social" ||
+          rawSrc === "academic" ||
+          rawSrc === "discussions" ||
+          rawSrc === "code" ||
+          rawSrc === "news"
+            ? rawSrc
+            : "all";
+        const res = await runWebSearch(query, max, src);
         return textResult(res, Boolean(res.error && res.results.length === 0));
       }
 
@@ -407,6 +519,105 @@ export async function POST(request: Request) {
           return textResult({ error: `Skill "${args.name}" not found.` }, true);
         }
         return textResult(match.content);
+      }
+
+      if (toolName === "bitter_get_status") {
+        const [catalog, browserCtx] = await Promise.all([
+          fetchLiveModels(false).catch(() => ({ models: [], live: false })),
+          getCompactLiveBrowserContext().catch(() => ""),
+        ]);
+        const readyModels = catalog.models.filter((m) => m.available !== false);
+        return textResult({
+          ok: true,
+          version: "0.1.0",
+          dataDir: getBitterDataDir(),
+          defaultCwd,
+          gatewayUrl: getFreeLlmBaseUrl(),
+          gatewayLive: catalog.live,
+          readyModelsCount: readyModels.length,
+          topModels: readyModels.slice(0, 10).map((m) => ({
+            id: m.id,
+            provider: m.providerId || "gateway",
+            status: m.executionStatus || "ready",
+          })),
+          preferences: readAgentPreferences(),
+          searchApiKeys: getMaskedSearchKeysStatus(),
+          liveBrowserSummary: browserCtx ? browserCtx.slice(0, 600) : "No active CDP browser",
+          localConversationsCount: listLocalSessions(50).length,
+        });
+      }
+
+      if (toolName === "bitter_list_conversations") {
+        const limit = typeof args.limit === "number" ? args.limit : 15;
+        const sessions = listLocalSessions(limit);
+        return textResult({ count: sessions.length, conversations: sessions });
+      }
+
+      if (toolName === "bitter_get_conversation") {
+        const idArg = String(args.conversation_id ?? "latest").trim() || "latest";
+        const session = readLocalSession(idArg);
+        if (!session) {
+          return textResult(
+            {
+              error: `Local conversation "${idArg}" not found. New Bitter AI chats are automatically mirrored in ~/.bitter-ai/sessions.`,
+            },
+            true
+          );
+        }
+        return textResult(session);
+      }
+
+      if (toolName === "bitter_list_checkpoints") {
+        const targetCwd =
+          typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : defaultCwd;
+        const checkpoints = await listWorkspaceCheckpoints(targetCwd);
+        return textResult({ cwd: targetCwd, count: checkpoints.length, checkpoints });
+      }
+
+      if (toolName === "bitter_get_memory") {
+        const wsKey =
+          typeof args.workspace_key === "string" && args.workspace_key.trim()
+            ? args.workspace_key.trim()
+            : defaultCwd;
+        return textResult({
+          preferences: readAgentPreferences(),
+          globalMemory: readMemoryContent("global"),
+          workspaceMemory: readMemoryContent("workspace", wsKey),
+          curatedMemoryBlock: buildBitterMemoryPromptBlock(wsKey),
+          searchApiKeys: getMaskedSearchKeysStatus(),
+        });
+      }
+
+      if (toolName === "bitter_ocr_pdf") {
+        const rawPath = String(args.path ?? "").trim();
+        if (!rawPath) {
+          return textResult({ error: "path is required for bitter_ocr_pdf" }, true);
+        }
+        const resolved = resolveLocalPath(rawPath, defaultCwd);
+        const maxPages =
+          typeof args.max_pages === "number" ? Math.min(Math.max(args.max_pages, 1), 50) : 30;
+        const text = extractPdfWithLocalOcr(resolved, maxPages);
+        if (!text) {
+          return textResult(
+            { ok: false, path: resolved, error: "Could not extract text or OCR from PDF." },
+            true
+          );
+        }
+        const pageCount = (text.match(/--- Page \d+/g) || []).length;
+        return textResult({ ok: true, path: resolved, pagesExtracted: pageCount, text });
+      }
+
+      if (toolName === "bitter_reverse_image_search") {
+        const imageUrl = String(args.image_url ?? "").trim();
+        const rawLocal = String(args.local_path ?? "").trim();
+        const maxResults = typeof args.max_results === "number" ? args.max_results : 10;
+        const resolvedLocal = rawLocal ? resolveLocalPath(rawLocal, defaultCwd) : undefined;
+        const res = await reverseImageSearch({
+          imageUrl: imageUrl || undefined,
+          localImagePath: resolvedLocal,
+          maxResults,
+        });
+        return textResult(res, !res.ok);
       }
 
       return rpcError(id, -32602, `Unknown tool: ${toolName}`);
