@@ -1968,12 +1968,22 @@ export async function POST(request: Request) {
         ].join("\n")
       : "";
 
+  const mcpInstructionBlocks: string[] = [];
+  const seenInstructionServers = new Set<string>();
+  for (const b of activeMcpBindings) {
+    if (!b.serverInstructions || seenInstructionServers.has(b.server.id)) continue;
+    seenInstructionServers.add(b.server.id);
+    mcpInstructionBlocks.push(
+      `<mcp_server_instructions server="${b.server.name}">\n${b.serverInstructions}\n</mcp_server_instructions>`
+    );
+  }
   const mcpPromptBlock =
     activeMcpBindings.length > 0 && !isDesktopControlTurn && !isLeanNonCodingTurn
       ? [
           "",
           "<connected_mcp_servers>",
           `Live MCP tools attached (${activeMcpBindings.length} mcp__* functions). Call directly when relevant.`,
+          ...mcpInstructionBlocks,
           "</connected_mcp_servers>",
         ].join("\n")
       : "";
@@ -4898,7 +4908,9 @@ export async function POST(request: Request) {
                 });
               }
             } else if (call.name === "read_file") {
-              const rawPath = String(args.path ?? "");
+              const rawPath = String(
+                args.path ?? args.filePath ?? args.file_path ?? args.filename ?? args.Path ?? ""
+              ).trim();
               const startLine =
                 typeof args.start_line === "number" ? args.start_line : undefined;
               const endLine =
@@ -5182,7 +5194,9 @@ export async function POST(request: Request) {
                 });
               }
             } else if (call.name === "edit_file") {
-              const rawPath = String(args.path ?? "");
+              const rawPath = String(
+                args.path ?? args.filePath ?? args.file_path ?? args.filename ?? args.Path ?? ""
+              ).trim();
               const rawEdits = Array.isArray(args.edits) ? args.edits : null;
               const target = String(args.target ?? "");
               const replacement = String(args.replacement ?? "");
@@ -5299,8 +5313,10 @@ export async function POST(request: Request) {
                 }
               }
             } else if (call.name === "write_file") {
-              const rawPath = String(args.path ?? "");
-              const proposedContent = String(args.content ?? "");
+              const rawPath = String(
+                args.path ?? args.filePath ?? args.file_path ?? args.filename ?? args.Path ?? ""
+              ).trim();
+              const proposedContent = String(args.content ?? args.Content ?? "");
               let finalPath = rawPath;
               let originalContent = "";
               let writeError: string | null = null;
@@ -5311,32 +5327,45 @@ export async function POST(request: Request) {
                 (/(?:^|\/)(?:implementation_plan|walkthrough)\.md$/i.test(normalizedWriteCheck) &&
                   !/\b(implementation_plan|walkthrough)\b/i.test(message));
 
-              if (isAntigravityBrainArtifact) {
+              if (!rawPath) {
+                writeError =
+                  "Missing file path: pass a concrete filename in 'path' (e.g. 'script.lua'), not an empty string or folder.";
+              } else if (isAntigravityBrainArtifact) {
                 writeError = `BLOCKED: Do NOT write Antigravity brain artifacts (${rawPath}). Directly create the actual requested project files inside the active workspace (${currentLocalCwd}) NOW.`;
               } else if (canUseLocalFs) {
                 finalPath = resolveLocalPath(rawPath, currentLocalCwd);
-                const existing = readLocalFile(finalPath, currentLocalCwd);
-                originalContent = existing.content ?? "";
-                const overwriteCheck = validateDestructiveOverwrite({
-                  targetPath: finalPath,
-                  existingContent: originalContent,
-                  proposedContent,
-                });
-                if (!overwriteCheck.allowed) {
-                  writeError =
-                    overwriteCheck.reason ??
-                    "Destructive overwrite blocked; use edit_file for existing files.";
+                let isExistingDir = false;
+                try {
+                  isExistingDir = fs.existsSync(finalPath) && fs.statSync(finalPath).isDirectory();
+                } catch {
+                  isExistingDir = false;
+                }
+                if (isExistingDir) {
+                  writeError = `Path '${finalPath}' is a directory, not a file. Specify a concrete filename inside it (e.g. '${path.join(finalPath, "script.lua")}').`;
                 } else {
-                  await recordFileCheckpointSnapshot({
-                    checkpointId: turnCheckpointId,
-                    cwd: currentLocalCwd,
+                  const existing = readLocalFile(finalPath, currentLocalCwd);
+                  originalContent = existing.content ?? "";
+                  const overwriteCheck = validateDestructiveOverwrite({
                     targetPath: finalPath,
-                    label: "Auto snapshot before write_file",
+                    existingContent: originalContent,
+                    proposedContent,
                   });
-                  try {
-                    finalPath = writeLocalFile(finalPath, proposedContent, currentLocalCwd);
-                  } catch (err) {
-                    writeError = err instanceof Error ? err.message : "Gagal menulis file lokal";
+                  if (!overwriteCheck.allowed) {
+                    writeError =
+                      overwriteCheck.reason ??
+                      "Destructive overwrite blocked; use edit_file for existing files.";
+                  } else {
+                    await recordFileCheckpointSnapshot({
+                      checkpointId: turnCheckpointId,
+                      cwd: currentLocalCwd,
+                      targetPath: finalPath,
+                      label: "Auto snapshot before write_file",
+                    });
+                    try {
+                      finalPath = writeLocalFile(finalPath, proposedContent, currentLocalCwd);
+                    } catch (err) {
+                      writeError = err instanceof Error ? err.message : "Gagal menulis file lokal";
+                    }
                   }
                 }
               } else {

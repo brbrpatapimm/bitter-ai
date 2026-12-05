@@ -755,6 +755,18 @@ function extractText(content: unknown): string {
 
 export const MAX_CLI_TOOL_BRIDGE_SIGNATURES = 220;
 
+function summarizeMcpToolDescription(rawDesc: string | undefined, maxLen = 110): string {
+  if (!rawDesc) return "";
+  const cleaned = rawDesc
+    .replace(/^\[MCP:[^\]]+\]\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  const firstSentenceMatch = /^([^.!?\n]{12,110}[.!?])(?:\s|$)/.exec(cleaned);
+  if (firstSentenceMatch) return firstSentenceMatch[1].trim();
+  return cleaned.length <= maxLen ? cleaned : `${cleaned.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
 export function buildToolBridgeDirective(
   tools: OpenAI.Chat.Completions.ChatCompletionTool[] | undefined
 ): string {
@@ -764,17 +776,37 @@ export function buildToolBridgeDirective(
     ...tools.filter((t) => t?.type === "function" && !t.function?.name?.startsWith("mcp__")),
     ...tools.filter((t) => t?.type === "function" && t.function?.name?.startsWith("mcp__")),
   ];
-  const signatures: string[] = [];
+  const coreSignatures: string[] = [];
+  const mcpSignatures: string[] = [];
+  let totalCount = 0;
   for (const tool of orderedTools) {
     if (!tool || tool.type !== "function" || !tool.function?.name) continue;
     const props = (
       tool.function.parameters as { properties?: Record<string, unknown> } | undefined
     )?.properties;
     const paramNames = props && typeof props === "object" ? Object.keys(props) : [];
-    signatures.push(`${tool.function.name}(${paramNames.join(", ")})`);
-    if (signatures.length >= MAX_CLI_TOOL_BRIDGE_SIGNATURES) break;
+    const sig = `${tool.function.name}(${paramNames.join(", ")})`;
+    if (tool.function.name.startsWith("mcp__")) {
+      const desc = summarizeMcpToolDescription(tool.function.description);
+      mcpSignatures.push(desc ? `${sig} — ${desc}` : sig);
+    } else {
+      coreSignatures.push(sig);
+    }
+    totalCount += 1;
+    if (totalCount >= MAX_CLI_TOOL_BRIDGE_SIGNATURES) break;
   }
-  if (signatures.length === 0) return "";
+  if (totalCount === 0) return "";
+  const toolLines = [
+    ...(coreSignatures.length > 0
+      ? [`6. Declared Bitter AI tools: ${coreSignatures.join(", ")}`]
+      : []),
+    ...(mcpSignatures.length > 0
+      ? [
+          "7. Declared MCP tools (call via the exact same XML <tool_call> format):",
+          ...mcpSignatures.map((line) => `   - ${line}`),
+        ]
+      : []),
+  ];
   return [
     "[Bitter AI CLI Tool Bridge — MANDATORY OVERRIDE]",
     "You are running inside Bitter AI through a headless CLI bridge.",
@@ -784,7 +816,7 @@ export function buildToolBridgeDirective(
     "<tool_call><function=TOOL_NAME><parameter=PARAM_NAME>VALUE</parameter></function></tool_call>",
     "4. SPEED & EFFICIENCY: Minimize total turns! You CAN emit multiple independent <tool_call> blocks in a SINGLE turn. For browser/desktop automation with control_device, prefer 'batch' or 'eval_js' to complete multi-step sequences in 1 call instead of 1 action per turn. Do NOT repeat checks when a tool result already confirmed success.",
     "5. Emit ONLY the <tool_call> block(s) starting at character 1 with ZERO introductory sentence or prose before `<tool_call>` (especially on Claude models — writing prose then calling a host tool will reject and abort your turn!). When giving your final answer, emit ONLY clear Markdown with NO <tool_call> blocks (especially NEVER append `<tool_call><function=update_plan>` at the end of a final answer — Bitter AI automatically marks remaining plan steps done when your final answer completes).",
-    `6. Declared Bitter AI tools: ${signatures.join(", ")}`,
+    ...toolLines,
   ].join("\n");
 }
 
@@ -854,9 +886,9 @@ function formatMessagesToPrompt(
   const full = sections.join("\n\n");
   if (full.length <= maxChars) return full;
 
-  // Preserve compact system + bridge directive + active user request + most recent tool turns within budget
+  // Preserve full system prompt (including memory & official MCP server instructions) + bridge + active user request
   const sysPart = sections[0]?.startsWith("[System]")
-    ? `${sections[0].slice(0, 3200)}\n\n`
+    ? `${sections[0].slice(0, 16_000)}\n\n`
     : "";
   const bridgePart = bridge ? `${bridge}\n\n` : "";
   const lastUserSection = [...sections].reverse().find((s) => s.startsWith("[User]\n")) || "";
@@ -1298,7 +1330,7 @@ async function* streamAgyAcpAttempt(
     !prev.busy &&
     prev.modelId === activeKeyModel &&
     messages.length > prev.sentCount &&
-    Date.now() - prev.lastUsedAt < 180_000 &&
+    Date.now() - prev.lastUsedAt < 600_000 &&
     currentAnchorHash === prev.anchorHash
   ) {
     reusedSession = true;
@@ -1348,7 +1380,7 @@ async function* streamAgyAcpAttempt(
       }
     }
 
-    const basePromptText = formatMessagesToPrompt(messages, tools, 64_000);
+    const basePromptText = formatMessagesToPrompt(messages, tools, 120_000);
     const promptText = options?.recoveryNotice
       ? `${basePromptText}\n\n${options.recoveryNotice}`
       : basePromptText;

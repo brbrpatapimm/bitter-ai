@@ -1,5 +1,5 @@
 import "server-only";
-import { spawn } from "child_process";
+import { spawn, type ChildProcess } from "child_process";
 import { readMcpServers, type McpServerConfig } from "@/lib/mcp-store";
 
 export interface McpToolDefinition {
@@ -14,8 +14,15 @@ export interface McpInspectionResult {
   tools: McpToolDefinition[];
   serverName?: string;
   protocolVersion?: string;
+  instructions?: string;
   latencyMs: number;
   error?: string;
+}
+
+interface McpInitMetadata {
+  serverName?: string;
+  protocolVersion?: string;
+  instructions?: string;
 }
 
 interface JsonRpcResponse {
@@ -25,16 +32,42 @@ interface JsonRpcResponse {
   error?: { code?: number; message?: string; data?: unknown };
 }
 
-const MCP_PROTOCOL_VERSION = "2024-11-05";
+interface PendingRpcEntry {
+  resolve: (val: unknown) => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
+}
 
-// Cache server tool lists for 60s so chat turns stay snappy
+interface PersistentStdioSession {
+  serverId: string;
+  fingerprint: string;
+  child: ChildProcess;
+  nextId: number;
+  closed: boolean;
+  stdoutBuf: Buffer;
+  stderrText: string;
+  pending: Map<number, PendingRpcEntry>;
+  initMeta: McpInitMetadata;
+  readyPromise: Promise<void>;
+  idleTimer: NodeJS.Timeout | null;
+  request: (method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>;
+  close: () => void;
+}
+
+const MCP_PROTOCOL_VERSION = "2024-11-05";
+const MAX_SERVER_INSTRUCTIONS_CHARS = 4_000;
+const STDIO_SESSION_IDLE_MS = 10 * 60_000;
+
 interface CachedToolsEntry {
   result: McpInspectionResult;
   fetchedAt: number;
 }
+
 const gMcp = globalThis as unknown as {
   __bitterMcpToolsCache?: Map<string, CachedToolsEntry>;
   __bitterMcpInFlight?: Map<string, Promise<McpInspectionResult>>;
+  __bitterMcpStdioSessions?: Map<string, PersistentStdioSession>;
+  __bitterMcpShutdownHooked?: boolean;
 };
 if (!gMcp.__bitterMcpToolsCache) {
   gMcp.__bitterMcpToolsCache = new Map<string, CachedToolsEntry>();
@@ -42,8 +75,12 @@ if (!gMcp.__bitterMcpToolsCache) {
 if (!gMcp.__bitterMcpInFlight) {
   gMcp.__bitterMcpInFlight = new Map<string, Promise<McpInspectionResult>>();
 }
+if (!gMcp.__bitterMcpStdioSessions) {
+  gMcp.__bitterMcpStdioSessions = new Map<string, PersistentStdioSession>();
+}
 const toolsCache = gMcp.__bitterMcpToolsCache;
 const inspectInFlight = gMcp.__bitterMcpInFlight;
+const stdioSessions = gMcp.__bitterMcpStdioSessions;
 const TOOLS_CACHE_TTL_MS = 15 * 60_000;
 const FAILED_CACHE_TTL_MS = 10 * 60_000;
 
@@ -68,9 +105,68 @@ function quoteWindowsArg(arg: string): string {
   return `"${arg.replace(/"/g, '\\"')}"`;
 }
 
+function extractInitMetadata(rawInit: unknown): McpInitMetadata {
+  if (!rawInit || typeof rawInit !== "object") return {};
+  const rec = rawInit as {
+    protocolVersion?: unknown;
+    instructions?: unknown;
+    serverInfo?: { name?: unknown };
+  };
+  const serverName =
+    typeof rec.serverInfo?.name === "string" && rec.serverInfo.name.trim()
+      ? rec.serverInfo.name.trim()
+      : undefined;
+  const protocolVersion =
+    typeof rec.protocolVersion === "string" && rec.protocolVersion.trim()
+      ? rec.protocolVersion.trim()
+      : undefined;
+  const rawInstructions =
+    typeof rec.instructions === "string" ? rec.instructions.trim() : "";
+  const instructions = rawInstructions
+    ? rawInstructions.length > MAX_SERVER_INSTRUCTIONS_CHARS
+      ? `${rawInstructions.slice(0, MAX_SERVER_INSTRUCTIONS_CHARS)}\n...`
+      : rawInstructions
+    : undefined;
+  return { serverName, protocolVersion, instructions };
+}
+
+function buildStdioFingerprint(server: McpServerConfig): string {
+  const sortedEnv = server.env
+    ? Object.keys(server.env)
+        .sort()
+        .map((k) => [k, server.env![k]])
+    : [];
+  return JSON.stringify([server.command?.trim() ?? "", server.args ?? [], sortedEnv]);
+}
+
+export function closeMcpStdioSession(serverId?: string): void {
+  if (serverId) {
+    const existing = stdioSessions.get(serverId);
+    if (existing) {
+      stdioSessions.delete(serverId);
+      existing.close();
+    }
+    return;
+  }
+  for (const [id, session] of stdioSessions.entries()) {
+    stdioSessions.delete(id);
+    session.close();
+  }
+}
+
+if (!gMcp.__bitterMcpShutdownHooked) {
+  gMcp.__bitterMcpShutdownHooked = true;
+  process.once("exit", () => closeMcpStdioSession());
+}
+
 export function invalidateMcpToolsCache(serverId?: string): void {
-  if (serverId) toolsCache.delete(serverId);
-  else toolsCache.clear();
+  if (serverId) {
+    toolsCache.delete(serverId);
+    closeMcpStdioSession(serverId);
+  } else {
+    toolsCache.clear();
+    closeMcpStdioSession();
+  }
 }
 
 export function buildMcpFunctionName(serverId: string, toolName: string): string {
@@ -122,7 +218,10 @@ function parseSseOrJsonRpc(text: string, expectedId?: number): JsonRpcResponse |
 
 async function runHttpMcpSequence<T>(
   server: McpServerConfig,
-  action: (call: (method: string, params?: Record<string, unknown>) => Promise<unknown>) => Promise<T>,
+  action: (
+    call: (method: string, params?: Record<string, unknown>) => Promise<unknown>,
+    initMeta: McpInitMetadata
+  ) => Promise<T>,
   timeoutMs = 12_000
 ): Promise<T> {
   const targetUrl = server.url?.trim();
@@ -181,23 +280,23 @@ async function runHttpMcpSequence<T>(
     }
   };
 
-  await sendRequest("initialize", {
+  const rawInit = await sendRequest("initialize", {
     protocolVersion: MCP_PROTOCOL_VERSION,
     capabilities: {},
     clientInfo: { name: "bitter-ai", version: "0.1.0" },
   });
+  const initMeta = extractInitMetadata(rawInit);
 
   // Best-effort initialized notification
   await sendRequest("notifications/initialized", undefined, true).catch(() => {});
 
-  return await action((method, params) => sendRequest(method, params, false));
+  return await action((method, params) => sendRequest(method, params, false), initMeta);
 }
 
-async function runStdioMcpSequence<T>(
+function createPersistentStdioSession(
   server: McpServerConfig,
-  action: (call: (method: string, params?: Record<string, unknown>) => Promise<unknown>) => Promise<T>,
-  timeoutMs = 14_000
-): Promise<T> {
+  initTimeoutMs = 14_000
+): PersistentStdioSession {
   const command = server.command?.trim();
   if (!command) throw new Error("Missing MCP stdio command");
 
@@ -216,19 +315,15 @@ async function runStdioMcpSequence<T>(
         },
       })
     : isWin
-      ? spawn(
-          quoteWindowsArg(command),
-          args.map(quoteWindowsArg),
-          {
-            stdio: ["pipe", "pipe", "pipe"],
-            shell: true,
-            windowsHide: true,
-            env: {
-              ...process.env,
-              ...(server.env ?? {}),
-            },
-          }
-        )
+      ? spawn(quoteWindowsArg(command), args.map(quoteWindowsArg), {
+          stdio: ["pipe", "pipe", "pipe"],
+          shell: true,
+          windowsHide: true,
+          env: {
+            ...process.env,
+            ...(server.env ?? {}),
+          },
+        })
       : spawn(command, args, {
           stdio: ["pipe", "pipe", "pipe"],
           shell: false,
@@ -238,25 +333,60 @@ async function runStdioMcpSequence<T>(
           },
         });
 
-  let stdoutBuf = Buffer.alloc(0);
-  let stderrText = "";
-  let nextId = 1;
-  let closed = false;
-
-  const pending = new Map<
-    number,
-    {
-      resolve: (val: unknown) => void;
-      reject: (err: Error) => void;
-      timer: NodeJS.Timeout;
-    }
-  >();
+  const session: PersistentStdioSession = {
+    serverId: server.id,
+    fingerprint: buildStdioFingerprint(server),
+    child,
+    nextId: 1,
+    closed: false,
+    stdoutBuf: Buffer.alloc(0),
+    stderrText: "",
+    pending: new Map<number, PendingRpcEntry>(),
+    initMeta: {},
+    readyPromise: Promise.resolve(),
+    idleTimer: null,
+    request: async () => null,
+    close: () => {},
+  };
 
   const failAll = (reason: string) => {
-    for (const [id, entry] of pending.entries()) {
+    for (const [id, entry] of session.pending.entries()) {
       clearTimeout(entry.timer);
       entry.reject(new Error(reason));
-      pending.delete(id);
+      session.pending.delete(id);
+    }
+  };
+
+  const touchIdleTimer = () => {
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    if (session.closed) return;
+    session.idleTimer = setTimeout(() => {
+      if (session.pending.size > 0) {
+        touchIdleTimer();
+        return;
+      }
+      if (stdioSessions.get(server.id) === session) {
+        stdioSessions.delete(server.id);
+      }
+      session.close();
+    }, STDIO_SESSION_IDLE_MS);
+    session.idleTimer.unref?.();
+  };
+
+  session.close = () => {
+    if (session.closed) return;
+    session.closed = true;
+    if (session.idleTimer) {
+      clearTimeout(session.idleTimer);
+      session.idleTimer = null;
+    }
+    failAll(`MCP stdio session "${server.name}" closed`);
+    try {
+      child.stdin?.end();
+      child.kill();
+      terminateProcessTree(child.pid);
+    } catch {
+      // Ignore cleanup errors
     }
   };
 
@@ -265,10 +395,11 @@ async function runStdioMcpSequence<T>(
     if (!trimmed.startsWith("{")) return;
     try {
       const msg = JSON.parse(trimmed) as JsonRpcResponse;
-      if (typeof msg.id === "number" && pending.has(msg.id)) {
-        const entry = pending.get(msg.id)!;
+      if (typeof msg.id === "number" && session.pending.has(msg.id)) {
+        const entry = session.pending.get(msg.id)!;
         clearTimeout(entry.timer);
-        pending.delete(msg.id);
+        session.pending.delete(msg.id);
+        touchIdleTimer();
         if (msg.error) {
           entry.reject(new Error(msg.error.message || `MCP error ${msg.error.code ?? ""}`));
         } else {
@@ -281,66 +412,75 @@ async function runStdioMcpSequence<T>(
   };
 
   const drainStdout = () => {
-    while (stdoutBuf.length > 0) {
-      const textView = stdoutBuf.toString("utf8");
-      // Support both LSP/Content-Length framing and newline-delimited JSON-RPC
+    while (session.stdoutBuf.length > 0) {
+      const textView = session.stdoutBuf.toString("utf8");
       const clMatch = /^Content-Length:\s*(\d+)\r?\n\r?\n/i.exec(textView);
       if (clMatch) {
         const contentLen = Number.parseInt(clMatch[1], 10);
         const headerByteLen = Buffer.byteLength(clMatch[0], "utf8");
-        if (stdoutBuf.length < headerByteLen + contentLen) break;
-        const body = stdoutBuf.subarray(headerByteLen, headerByteLen + contentLen).toString("utf8");
-        stdoutBuf = stdoutBuf.subarray(headerByteLen + contentLen);
+        if (session.stdoutBuf.length < headerByteLen + contentLen) break;
+        const body = session.stdoutBuf
+          .subarray(headerByteLen, headerByteLen + contentLen)
+          .toString("utf8");
+        session.stdoutBuf = session.stdoutBuf.subarray(headerByteLen + contentLen);
         handleMessage(body);
         continue;
       }
 
-      const nlIdx = stdoutBuf.indexOf(0x0a);
+      const nlIdx = session.stdoutBuf.indexOf(0x0a);
       if (nlIdx === -1) break;
-      const line = stdoutBuf.subarray(0, nlIdx).toString("utf8").replace(/\r$/, "");
-      stdoutBuf = stdoutBuf.subarray(nlIdx + 1);
+      const line = session.stdoutBuf.subarray(0, nlIdx).toString("utf8").replace(/\r$/, "");
+      session.stdoutBuf = session.stdoutBuf.subarray(nlIdx + 1);
       if (line.trim()) handleMessage(line);
     }
   };
 
   child.stdout?.on("data", (chunk: Buffer) => {
-    stdoutBuf = Buffer.concat([stdoutBuf, chunk]);
+    session.stdoutBuf = Buffer.concat([session.stdoutBuf, chunk]);
     drainStdout();
   });
 
   child.stderr?.on("data", (chunk: Buffer) => {
-    if (stderrText.length < 2000) {
-      stderrText += chunk.toString("utf8");
+    if (session.stderrText.length < 2000) {
+      session.stderrText += chunk.toString("utf8");
     }
   });
 
   child.on("error", (err) => {
-    closed = true;
+    session.closed = true;
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    if (stdioSessions.get(server.id) === session) stdioSessions.delete(server.id);
     failAll(`Failed to spawn MCP server "${command}": ${err.message}`);
   });
 
   child.on("exit", (code) => {
-    closed = true;
-    const hint = stderrText.trim() ? ` (${stderrText.trim().slice(0, 200)})` : "";
+    session.closed = true;
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    if (stdioSessions.get(server.id) === session) stdioSessions.delete(server.id);
+    const hint = session.stderrText.trim()
+      ? ` (${session.stderrText.trim().slice(0, 200)})`
+      : "";
     failAll(`MCP process exited with code ${code ?? "null"}${hint}`);
   });
 
-  const sendRequest = (
+  const sendRaw = (
     method: string,
     params?: Record<string, unknown>,
+    timeoutMs = initTimeoutMs,
     isNotification = false
   ): Promise<unknown> => {
-    if (closed || !child.stdin?.writable) {
+    if (session.closed || !child.stdin?.writable) {
       return Promise.reject(new Error("MCP stdio process is not running"));
     }
 
+    touchIdleTimer();
     if (isNotification) {
       const msg = JSON.stringify({ jsonrpc: "2.0", method, ...(params ? { params } : {}) });
       child.stdin.write(`${msg}\n`);
       return Promise.resolve(null);
     }
 
-    const id = nextId++;
+    const id = session.nextId++;
     const payload = JSON.stringify({
       jsonrpc: "2.0",
       id,
@@ -350,31 +490,100 @@ async function runStdioMcpSequence<T>(
 
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error(`MCP request "${method}" timed out after ${Math.round(timeoutMs / 1000)}s`));
+        session.pending.delete(id);
+        reject(
+          new Error(`MCP request "${method}" timed out after ${Math.round(timeoutMs / 1000)}s`)
+        );
       }, timeoutMs);
 
-      pending.set(id, { resolve, reject, timer });
+      session.pending.set(id, { resolve, reject, timer });
       child.stdin!.write(`${payload}\n`);
     });
   };
 
-  try {
-    await sendRequest("initialize", {
-      protocolVersion: MCP_PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: "bitter-ai", version: "0.1.0" },
-    });
-    await sendRequest("notifications/initialized", undefined, true);
-    return await action((method, params) => sendRequest(method, params, false));
-  } finally {
+  session.request = (method, params, timeoutMs = 25_000) =>
+    sendRaw(method, params, timeoutMs, false);
+
+  session.readyPromise = (async () => {
     try {
-      child.stdin?.end();
-      child.kill();
-      terminateProcessTree(child.pid);
-    } catch {
-      // Ignore cleanup errors
+      const rawInit = await sendRaw(
+        "initialize",
+        {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: { name: "bitter-ai", version: "0.1.0" },
+        },
+        initTimeoutMs,
+        false
+      );
+      session.initMeta = extractInitMetadata(rawInit);
+      await sendRaw("notifications/initialized", undefined, initTimeoutMs, true);
+      touchIdleTimer();
+    } catch (err) {
+      if (stdioSessions.get(server.id) === session) stdioSessions.delete(server.id);
+      session.close();
+      throw err;
     }
+  })();
+
+  return session;
+}
+
+async function getOrCreateStdioSession(
+  server: McpServerConfig,
+  initTimeoutMs = 14_000
+): Promise<PersistentStdioSession> {
+  const fingerprint = buildStdioFingerprint(server);
+  const existing = stdioSessions.get(server.id);
+  if (existing && !existing.closed && existing.fingerprint === fingerprint) {
+    try {
+      await existing.readyPromise;
+      if (!existing.closed) return existing;
+    } catch {
+      // Fall through and create a fresh session
+    }
+  } else if (existing) {
+    stdioSessions.delete(server.id);
+    existing.close();
+  }
+
+  const created = createPersistentStdioSession(server, initTimeoutMs);
+  stdioSessions.set(server.id, created);
+  await created.readyPromise;
+  return created;
+}
+
+async function runStdioMcpSequence<T>(
+  server: McpServerConfig,
+  action: (
+    call: (method: string, params?: Record<string, unknown>) => Promise<unknown>,
+    initMeta: McpInitMetadata
+  ) => Promise<T>,
+  timeoutMs = 14_000
+): Promise<T> {
+  let session = await getOrCreateStdioSession(server, Math.min(timeoutMs, 14_000));
+  try {
+    return await action(
+      (method, params) => session.request(method, params, timeoutMs),
+      session.initMeta
+    );
+  } catch (err) {
+    // If a warm persistent process died unexpectedly mid-call, respawn cleanly once and retry
+    const msg = err instanceof Error ? err.message : "";
+    const looksLikeDeadSession =
+      session.closed ||
+      /not running|exited with code|session .* closed/i.test(msg);
+    if (!looksLikeDeadSession) throw err;
+
+    if (stdioSessions.get(server.id) === session) {
+      stdioSessions.delete(server.id);
+    }
+    session.close();
+    session = await getOrCreateStdioSession(server, Math.min(timeoutMs, 14_000));
+    return await action(
+      (method, params) => session.request(method, params, timeoutMs),
+      session.initMeta
+    );
   }
 }
 
@@ -397,9 +606,9 @@ export async function inspectMcpServer(
     const t0 = Date.now();
     try {
       const runner = server.transport === "http" ? runHttpMcpSequence : runStdioMcpSequence;
-      const rawTools = await runner(
+      const { rawTools, initMeta } = await runner(
         server,
-        async (call) => {
+        async (call, meta) => {
           const res = (await call("tools/list", {})) as {
             tools?: Array<{
               name: string;
@@ -407,7 +616,10 @@ export async function inspectMcpServer(
               inputSchema?: Record<string, unknown>;
             }>;
           };
-          return Array.isArray(res?.tools) ? res.tools : [];
+          return {
+            rawTools: Array.isArray(res?.tools) ? res.tools : [],
+            initMeta: meta,
+          };
         },
         12_000
       );
@@ -425,6 +637,9 @@ export async function inspectMcpServer(
         serverId: server.id,
         ok: true,
         tools,
+        serverName: initMeta.serverName,
+        protocolVersion: initMeta.protocolVersion,
+        instructions: initMeta.instructions,
         latencyMs: Date.now() - t0,
       };
       toolsCache.set(server.id, { result, fetchedAt: Date.now() });
@@ -491,7 +706,10 @@ export async function callMcpServerTool(
     const fallbackText = JSON.stringify(res ?? {});
     return {
       ok: true,
-      output: fallbackText.length > 24_000 ? fallbackText.slice(0, 24_000) + "\n... (truncated)" : fallbackText,
+      output:
+        fallbackText.length > 24_000
+          ? fallbackText.slice(0, 24_000) + "\n... (truncated)"
+          : fallbackText,
     };
   } catch (err) {
     return {
@@ -506,6 +724,7 @@ export interface ActiveMcpToolBinding {
   functionName: string;
   server: McpServerConfig;
   tool: McpToolDefinition;
+  serverInstructions?: string;
 }
 
 export const MAX_ACTIVE_MCP_SERVERS = 12;
@@ -513,10 +732,8 @@ export const MAX_MCP_TOOLS_PER_SERVER = 120;
 export const MAX_TOTAL_MCP_TOOLS = 240;
 
 /**
- * Loads tool schemas from all currently enabled MCP servers in parallel.
- * Uses cached schemas in 0ms and bounds cold/slow server startup by `maxWaitMs`
- * so chat turns NEVER freeze 12s waiting on a hanging MCP server (slow servers
- * finish warming in the background for the next turn).
+ * Loads tool schemas and official server `instructions` from all currently enabled MCP servers
+ * in parallel. Uses cached schemas in 0ms and bounds cold/slow server startup by `maxWaitMs`.
  */
 export async function loadActiveMcpToolBindings(options?: {
   maxWaitMs?: number;
@@ -571,7 +788,12 @@ export async function loadActiveMcpToolBindings(options?: {
         fnName = `${fnName.slice(0, 60)}_${suffix++}`;
       }
       usedNames.add(fnName);
-      bindings.push({ functionName: fnName, server, tool });
+      bindings.push({
+        functionName: fnName,
+        server,
+        tool,
+        ...(result.instructions ? { serverInstructions: result.instructions } : {}),
+      });
       if (bindings.length >= MAX_TOTAL_MCP_TOOLS) return bindings;
     }
   }
@@ -585,4 +807,12 @@ export function getCachedMcpStatusMap(): Record<string, McpInspectionResult> {
     out[id] = entry.result;
   }
   return out;
+}
+
+export function getActiveStdioMcpSessionCount(): number {
+  let count = 0;
+  for (const s of stdioSessions.values()) {
+    if (!s.closed) count++;
+  }
+  return count;
 }

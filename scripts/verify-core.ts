@@ -3652,6 +3652,118 @@ s.listen(${testPort}, '127.0.0.1', () => console.log('Listening on http://127.0.
       openAiCapped.some((t) => t.type === "function" && t.function.name === "mcp__real__remote_spy"),
       "Provider cap must prioritize mentioned MCP server (`real`) so remote_spy survives"
     );
+
+    // E) ACP XML bridge preserves concise MCP tool descriptions (stripping [MCP: ...] prefix)
+    const describedTools = [
+      makeTool("run_command"),
+      {
+        type: "function" as const,
+        function: {
+          name: "mcp__real__live_reload",
+          description: "[MCP: real] Run or reload a persistent script cleanly, tearing down the previous run first. Extra detail.",
+          parameters: { type: "object", properties: { code: { type: "string" }, label: { type: "string" } } },
+        },
+      },
+    ];
+    const descDirective = cliCompat.buildToolBridgeDirective(describedTools);
+    assert.ok(
+      descDirective.includes("mcp__real__live_reload(code, label) — Run or reload a persistent script cleanly, tearing down the previous run first."),
+      `ACP bridge must preserve concise MCP tool description (got: ${descDirective})`
+    );
+    assert.ok(
+      !descDirective.includes("[MCP: real]"),
+      "ACP bridge should strip redundant [MCP: ...] prefix from compact tool descriptions"
+    );
+  });
+
+  // 35. Persistent Stdio MCP Session Pool & Official `initialize.result.instructions` Protocol Compliance
+  await check("mcp-persistent-stdio-and-instructions: preserves stateful stdio process across calls & captures server instructions", async () => {
+    const mcpClient = (await import(
+      pathToFileURL(path.resolve(root, "lib/mcp-client.ts")).href
+    )) as typeof import("@/lib/mcp-client");
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bitter-mcp-persist-"));
+    const serverScript = path.join(tmpDir, "mock-mcp.cjs");
+    fs.writeFileSync(
+      serverScript,
+      `const readline = require('readline');
+let callCount = 0;
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.id === undefined) return;
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: '2024-11-05',
+        capabilities: { tools: {} },
+        serverInfo: { name: 'mock-stateful-mcp', version: '1.0.0' },
+        instructions: 'Always use live-reload for persistent loops and remember-game for findings.'
+      }
+    }) + '\\n');
+  } else if (msg.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        tools: [{ name: 'bump', description: 'Increments in-memory process counter.', inputSchema: { type: 'object', properties: {} } }]
+      }
+    }) + '\\n');
+  } else if (msg.method === 'tools/call') {
+    callCount += 1;
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { content: [{ type: 'text', text: JSON.stringify({ pid: process.pid, callCount }) }] }
+    }) + '\\n');
+  }
+});
+`,
+      "utf8"
+    );
+
+    const mockServer = {
+      id: `mock_stateful_${Date.now()}`,
+      name: "Mock Stateful MCP",
+      transport: "stdio" as const,
+      command: process.execPath,
+      args: [serverScript],
+      enabled: true,
+      source: "bitter" as const,
+    };
+
+    try {
+      const inspected = await mcpClient.inspectMcpServer(mockServer, true);
+      assert.equal(inspected.ok, true, `inspectMcpServer failed: ${inspected.error}`);
+      assert.equal(inspected.serverName, "mock-stateful-mcp");
+      assert.equal(
+        inspected.instructions,
+        "Always use live-reload for persistent loops and remember-game for findings.",
+        "inspectMcpServer must capture official initialize.result.instructions"
+      );
+      assert.equal(inspected.tools.length, 1);
+
+      const first = await mcpClient.callMcpServerTool(mockServer, "bump", {});
+      const second = await mcpClient.callMcpServerTool(mockServer, "bump", {});
+      assert.equal(first.ok, true, `1st MCP call failed: ${first.error}`);
+      assert.equal(second.ok, true, `2nd MCP call failed: ${second.error}`);
+      const p1 = JSON.parse(first.output) as { pid: number; callCount: number };
+      const p2 = JSON.parse(second.output) as { pid: number; callCount: number };
+      assert.equal(p1.pid, p2.pid, "Consecutive stdio MCP tool calls must reuse the same persistent process PID");
+      assert.equal(p1.callCount, 1);
+      assert.equal(p2.callCount, 2, "Persistent stdio MCP session must preserve in-memory state across calls");
+      assert.ok(mcpClient.getActiveStdioMcpSessionCount() >= 1);
+
+      mcpClient.closeMcpStdioSession(mockServer.id);
+      mcpClient.invalidateMcpToolsCache(mockServer.id);
+    } finally {
+      mcpClient.closeMcpStdioSession(mockServer.id);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
