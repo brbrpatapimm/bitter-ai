@@ -40,11 +40,11 @@ export interface GuardToolCallCheck {
 }
 
 const READONLY_SHELL_DISCOVERY_RE =
-  /^\s*\(?\s*(?:Get-ChildItem|gci|dir|ls|Get-Content|gc|cat|Select-String|sls|node\s+-v|npm\s+-v|npm\s+ls|npm\s+view|Write-Host|Select-Object|Where-Object)\b/i;
+  /(?:^|[;(\s=])\s*(?:Get-ChildItem|gci|dir|ls|Get-Content|gc|cat|Select-String|sls|node\s+-v|npm\s+-v|npm\s+ls|npm\s+view)\b/i;
 const NODE_MODULES_INSPECT_RE =
   /node_modules[\\/].*(?:Get-Content|Select-String|cat|head|tail|require\()/i;
 const SHELL_MUTATION_OR_TEST_RE =
-  /\b(npm\s+(?:install|i|ci|test|run\s+(?:build|test|lint|typecheck|dev))|npx\s+(?:tsc|vitest|eslint|jest|next)|vitest|jest|cargo\s+(?:build|test|check)|pytest|git\s+(?:init|add|commit)|New-Item|Set-Content|Remove-Item|Move-Item|Copy-Item|mkdir)\b/i;
+  /\b(npm\s+(?:install|i|ci|test|run\s+(?:build|test|lint|typecheck|dev))|npx\s+(?:tsc|vitest|eslint|jest|next)|vitest|jest|cargo\s+(?:build|test|check)|pytest|python\b|git\s+(?:init|add|commit)|New-Item|Set-Content|Add-Content|Out-File|Remove-Item|Move-Item|Copy-Item|mkdir|Start-Process|Stop-Process|taskkill)\b/i;
 
 /**
  * Prevents repetitive identical tool invocations, excessive churn editing the same file,
@@ -97,12 +97,15 @@ export class ToolLoopBreaker {
         this.consecutiveShellDiscovery += 1;
         const limit = isNodeModulesInspect ? 3 : this.maxConsecutiveDiscovery;
         if (this.consecutiveShellDiscovery > limit) {
+          const isReReadingFile = /\b(?:Get-Content|gc|cat)\b/i.test(cmdStr);
           return {
             allowed: false,
             reason: "discovery_loop",
             message: isNodeModulesInspect
               ? `LOOP BREAKER: You have inspected internal \`node_modules\` files ${this.consecutiveShellDiscovery} times in a row. Stop dissecting third-party internals — immediately fix this at the app/dependency-version layer (e.g. pin a proven stable LTS package version like \`next@15.5.12\` + \`typescript@5.8.3\`, or adjust project config) and re-run the build.`
-              : `LOOP BREAKER: You have executed ${this.consecutiveShellDiscovery} consecutive read-only shell listing/inspection commands without making progress. You already know the workspace files — stop re-listing directories and immediately write/edit the missing files or run tests/build.`,
+              : isReReadingFile
+                ? `LOOP BREAKER: You have run ${this.consecutiveShellDiscovery} consecutive \`Get-Content\` shell reads. Stop slicing files via PowerShell \`Get-Content\` loops — use \`read_file\` only if truly needed, or immediately edit/polish/deliver your file now.`
+                : `LOOP BREAKER: You have executed ${this.consecutiveShellDiscovery} consecutive read-only shell listing/inspection commands without making progress. You already know the workspace files — stop re-listing directories and immediately write/edit the missing files or run tests/build.`,
           };
         }
       } else {

@@ -2854,6 +2854,29 @@ async function runTests(): Promise<void> {
     assert.equal(fourthNm.allowed, false);
     assert.equal(fourthNm.reason, "discovery_loop");
     assert.match(fourthNm.message || "", /node_modules/i);
+
+    // 5. Prefixed PowerShell Get-Content loops (`[Console]::OutputEncoding = ...; $lines = Get-Content ...`) must also be caught
+    const psBreaker = new bg.ToolLoopBreaker();
+    for (let k = 0; k < 4; k++) {
+      assert.equal(
+        psBreaker.checkAndRecord(
+          "run_command",
+          JSON.stringify({
+            command: `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $lines = Get-Content -Path "C:\\Demo\\index.html" -Encoding UTF8; for ($i = ${k * 200}; $i -lt ${(k + 1) * 200}; $i++) { $lines[$i] }`,
+          })
+        ).allowed,
+        true
+      );
+    }
+    const fifthPs = psBreaker.checkAndRecord(
+      "run_command",
+      JSON.stringify({
+        command: `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $lines = Get-Content -Path "C:\\Demo\\index.html" -Encoding UTF8; Write-Host $lines.Count`,
+      })
+    );
+    assert.equal(fifthPs.allowed, false);
+    assert.equal(fifthPs.reason, "discovery_loop");
+    assert.match(fifthPs.message || "", /Get-Content/i);
   });
 
   // 29. Editable PPTX Initiative, Heavy-OCR Self-Healing, Weak-Model Demotion & Clean Partial Checkpoints
