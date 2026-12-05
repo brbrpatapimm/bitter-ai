@@ -3332,6 +3332,48 @@ async function runTests(): Promise<void> {
     assert.equal(acpVis.includes("bitter_acp_native_tool_rejected"), false, "Marker must never leak into visible chat");
     assert.equal(acpSan.rawText.includes(sg.ACP_NATIVE_TOOL_REJECTED_MARKER), true, "rawText must preserve rejection marker for route recovery");
 
+    // Native ACP tool-call translator converts Claude native write_file / edit_file / run_command / search_web cleanly
+    const allowedSet = new Set(["write_file", "edit_file", "read_file", "run_command", "web_search"]);
+    const trWrite = cpc.translateAcpNativeToolCall(
+      {
+        toolCallId: "toolu_vrtx_01abc",
+        name: "write_file",
+        args: { Path: "C:\\Demo\\index.html", Content: "<h1>OK</h1>" },
+      },
+      allowedSet
+    );
+    assert.ok(trWrite && trWrite.name === "write_file");
+    assert.deepEqual(JSON.parse(trWrite!.arguments), { path: "C:\\Demo\\index.html", content: "<h1>OK</h1>" });
+
+    const trBatchEdit = cpc.translateAcpNativeToolCall(
+      {
+        name: "edit_file",
+        rawInput: {
+          Path: "C:\\Demo\\index.html",
+          Edits: [{ Target: "<h1>OK</h1>", Replacement: "<h1>NEW</h1>" }],
+        },
+      },
+      allowedSet
+    );
+    assert.ok(trBatchEdit && trBatchEdit.name === "edit_file");
+    assert.deepEqual(JSON.parse(trBatchEdit!.arguments), {
+      path: "C:\\Demo\\index.html",
+      edits: [{ target: "<h1>OK</h1>", replacement: "<h1>NEW</h1>" }],
+    });
+
+    const trCmd = cpc.translateAcpNativeToolCall(
+      { name: "run_command", args: { CommandLine: "npm test" } },
+      allowedSet
+    );
+    assert.ok(trCmd && trCmd.name === "run_command");
+    assert.deepEqual(JSON.parse(trCmd!.arguments), { command: "npm test" });
+
+    const trBlocked = cpc.translateAcpNativeToolCall(
+      { name: "write_file", args: { Path: "a.txt", Content: "x" } },
+      new Set(["web_search"])
+    );
+    assert.equal(trBlocked, null, "Must never translate tools not in declaredToolNames");
+
     // A) Media-Hunt Loop Breaker stops excessive generate_image/inspect_image loops after 6 calls
     const mediaBreaker = new hermes.ToolLoopBreaker();
     for (let i = 0; i < 6; i++) {

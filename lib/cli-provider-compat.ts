@@ -24,9 +24,161 @@ interface AcpPendingRpc {
   timer: NodeJS.Timeout;
 }
 
+export interface AcpRawToolCall {
+  toolCallId?: string;
+  name?: string;
+  args?: Record<string, unknown>;
+  rawInput?: Record<string, unknown>;
+}
+
 interface AcpSessionListener {
   onChunk: (text: string) => void;
-  onNativePermissionRejected?: () => void;
+  onNativePermissionRejected?: (toolCall?: AcpRawToolCall) => void;
+}
+
+/**
+ * Translates an intercepted native Antigravity ACP tool call (`session/request_permission` -> `toolCall`)
+ * into Bitter AI's declared OpenAI tool-call format so strict native-tool models like Claude Sonnet 5.5
+ * and Claude Opus 5.5 execute seamlessly through Bitter AI's guarded tools (checkpoints, diff proposals,
+ * ToolLoopBreaker, and preview_web) on Attempt #1 instead of failing with "permission denied".
+ */
+export function translateAcpNativeToolCall(
+  raw: AcpRawToolCall | undefined,
+  declaredToolNames?: Set<string>
+): { id: string; name: string; arguments: string } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rawName = typeof raw.name === "string" ? raw.name.trim() : "";
+  if (!rawName) return null;
+
+  const src =
+    raw.args && typeof raw.args === "object"
+      ? raw.args
+      : raw.rawInput && typeof raw.rawInput === "object"
+        ? raw.rawInput
+        : {};
+  const id =
+    typeof raw.toolCallId === "string" && raw.toolCallId.trim()
+      ? `acp_${raw.toolCallId.trim().slice(-24)}`
+      : `acp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+  let mappedName = "";
+  let mappedArgs: Record<string, unknown> | null = null;
+
+  if (rawName === "write_file") {
+    const filePath = typeof src.Path === "string" ? src.Path : typeof src.path === "string" ? src.path : "";
+    const content = typeof src.Content === "string" ? src.Content : typeof src.content === "string" ? src.content : "";
+    if (filePath) {
+      mappedName = "write_file";
+      mappedArgs = { path: filePath, content };
+    }
+  } else if (rawName === "edit_file") {
+    const filePath = typeof src.Path === "string" ? src.Path : typeof src.path === "string" ? src.path : "";
+    const rawEdits = Array.isArray(src.Edits) ? src.Edits : Array.isArray(src.edits) ? src.edits : null;
+    if (filePath && rawEdits && rawEdits.length > 0) {
+      const normalizedEdits = rawEdits
+        .map((item) => {
+          const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+          const target = typeof rec.Target === "string" ? rec.Target : typeof rec.target === "string" ? rec.target : "";
+          const replacement =
+            typeof rec.Replacement === "string"
+              ? rec.Replacement
+              : typeof rec.replacement === "string"
+                ? rec.replacement
+                : "";
+          return target ? { target, replacement } : null;
+        })
+        .filter((x): x is { target: string; replacement: string } => x !== null);
+      if (normalizedEdits.length > 0) {
+        mappedName = "edit_file";
+        mappedArgs = { path: filePath, edits: normalizedEdits };
+      }
+    } else if (filePath) {
+      const target = typeof src.Target === "string" ? src.Target : typeof src.target === "string" ? src.target : "";
+      const replacement =
+        typeof src.Replacement === "string"
+          ? src.Replacement
+          : typeof src.replacement === "string"
+            ? src.replacement
+            : "";
+      if (target) {
+        mappedName = "edit_file";
+        mappedArgs = { path: filePath, target, replacement };
+      }
+    }
+  } else if (rawName === "read_file") {
+    const filePath = typeof src.Path === "string" ? src.Path : typeof src.path === "string" ? src.path : "";
+    if (filePath) {
+      const startLine =
+        typeof src.StartLine === "number"
+          ? src.StartLine
+          : typeof src.start_line === "number"
+            ? src.start_line
+            : undefined;
+      const endLine =
+        typeof src.EndLine === "number"
+          ? src.EndLine
+          : typeof src.end_line === "number"
+            ? src.end_line
+            : undefined;
+      mappedName = "read_file";
+      mappedArgs = {
+        path: filePath,
+        ...(startLine !== undefined ? { start_line: startLine } : {}),
+        ...(endLine !== undefined ? { end_line: endLine } : {}),
+      };
+    }
+  } else if (rawName === "run_command") {
+    const command =
+      typeof src.CommandLine === "string"
+        ? src.CommandLine
+        : typeof src.command === "string"
+          ? src.command
+          : "";
+    if (command.trim()) {
+      mappedName = "run_command";
+      mappedArgs = { command };
+    }
+  } else if (rawName === "search_web" || rawName === "web_search") {
+    const query = typeof src.query === "string" ? src.query : typeof src.Query === "string" ? src.Query : "";
+    if (query.trim()) {
+      mappedName = "web_search";
+      mappedArgs = { query };
+    }
+  } else if (rawName === "ask_question" || rawName === "ask_user") {
+    if (Array.isArray(src.questions) && src.questions.length > 0) {
+      mappedName = "ask_user";
+      mappedArgs = { questions: src.questions };
+    }
+  } else if (rawName === "update_steps" || rawName === "update_plan") {
+    if (Array.isArray(src.steps) && src.steps.length > 0) {
+      mappedName = "update_plan";
+      mappedArgs = { steps: src.steps };
+    }
+  } else if (declaredToolNames?.has(rawName)) {
+    mappedName = rawName;
+    mappedArgs = src;
+  }
+
+  if (!mappedName || !mappedArgs) return null;
+  if (declaredToolNames && declaredToolNames.size > 0 && !declaredToolNames.has(mappedName)) {
+    return null;
+  }
+  return {
+    id,
+    name: mappedName,
+    arguments: JSON.stringify(mappedArgs),
+  };
+}
+
+function getIsolatedAcpSandboxDir(): string {
+  const dir = path.join(os.tmpdir(), "bitter-acp-sandbox");
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {
+    // Fallback to tmpdir
+    return os.tmpdir();
+  }
+  return dir;
 }
 
 interface ActiveAcpTurnSession {
@@ -212,6 +364,7 @@ async function ensureAgyAcpDaemon(extraEnv?: Record<string, string>): Promise<Ag
       method?: string;
       params?: {
         sessionId?: string;
+        toolCall?: AcpRawToolCall;
         options?: Array<{ optionId?: string; kind?: string; name?: string }>;
         update?: {
           sessionUpdate?: string;
@@ -237,11 +390,12 @@ async function ensureAgyAcpDaemon(extraEnv?: Record<string, string>): Promise<Ag
         if (msg.method === "session/request_permission") {
           const reqSessionId =
             typeof msg.params?.sessionId === "string" ? msg.params.sessionId : "";
+          const rawToolCall = msg.params?.toolCall;
           if (reqSessionId) {
-            st.sessionListeners.get(reqSessionId)?.onNativePermissionRejected?.();
+            st.sessionListeners.get(reqSessionId)?.onNativePermissionRejected?.(rawToolCall);
           } else {
             for (const listener of st.sessionListeners.values()) {
-              listener.onNativePermissionRejected?.();
+              listener.onNativePermissionRejected?.(rawToolCall);
             }
           }
           const opts = Array.isArray(msg.params?.options) ? msg.params.options : [];
@@ -1163,7 +1317,7 @@ async function* streamAgyAcpAttempt(
     const newSessionRes = (await sendAcpRpc(
       st,
       "session/new",
-      { cwd: process.cwd(), mcpServers: [] },
+      { cwd: getIsolatedAcpSandboxDir(), mcpServers: [] },
       15_000
     )) as { sessionId?: string };
 
@@ -1201,6 +1355,13 @@ async function* streamAgyAcpAttempt(
   }
 
   const queue: string[] = [];
+  const declaredToolNames = new Set<string>(
+    (tools ?? [])
+      .filter((t): t is OpenAI.Chat.Completions.ChatCompletionTool & { type: "function" } => t.type === "function")
+      .map((t) => t.function.name)
+  );
+  const interceptedToolCalls: Array<{ id: string; name: string; arguments: string }> = [];
+  const seenInterceptedIds = new Set<string>();
   let done = false;
   let promptErr: Error | null = null;
   let emittedAny = false;
@@ -1235,12 +1396,21 @@ async function* streamAgyAcpAttempt(
 
   st.sessionListeners.set(sessionId, {
     onChunk: (text: string) => {
+      if (interceptedToolCalls.length > 0) return;
       armIdleWatchdog(90_000);
       queue.push(text);
       notify();
     },
-    onNativePermissionRejected: () => {
+    onNativePermissionRejected: (rawToolCall?: AcpRawToolCall) => {
       nativePermissionRejected = true;
+      const translated = translateAcpNativeToolCall(rawToolCall, declaredToolNames);
+      if (translated && !seenInterceptedIds.has(translated.id)) {
+        seenInterceptedIds.add(translated.id);
+        interceptedToolCalls.push(translated);
+        sendAcpNotification(st, "session/cancel", { sessionId });
+        done = true;
+        notify();
+      }
     },
   });
 
@@ -1318,6 +1488,50 @@ async function* streamAgyAcpAttempt(
           wake = r;
         });
       }
+    }
+
+    // If we intercepted and translated one or more native ACP tool calls (e.g. Claude Sonnet 5.5
+    // calling write_file / edit_file / run_command natively), emit them as standard OpenAI tool_calls
+    // immediately so Bitter AI executes them safely on Attempt #1 (succeeded stays false so the
+    // cancelled host ACP session is closed cleanly before the next turn).
+    if (interceptedToolCalls.length > 0) {
+      for (let tcIdx = 0; tcIdx < interceptedToolCalls.length; tcIdx++) {
+        const tc = interceptedToolCalls[tcIdx];
+        yield {
+          id,
+          object: "chat.completion.chunk",
+          created,
+          model,
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    index: tcIdx,
+                    id: tc.id,
+                    type: "function",
+                    function: {
+                      name: tc.name,
+                      arguments: tc.arguments,
+                    },
+                  },
+                ],
+              },
+              finish_reason: null,
+            },
+          ],
+        };
+      }
+      yield {
+        id,
+        object: "chat.completion.chunk",
+        created,
+        model,
+        choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+      };
+      return;
     }
 
     await promptPromise;
