@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type OpenAI from "openai";
+import { ACP_NATIVE_TOOL_REJECTED_MARKER } from "@/lib/stream-guard";
 
 export type CliProviderKind = "antigravity" | "gemini-cli" | "claude-cli" | "codex-cli";
 
@@ -468,6 +469,25 @@ export function sanitizeAcpSlashCommands(text: string): string {
   return text.replace(AGY_NATIVE_SLASH_COMMAND_RE, "$1$2-mode");
 }
 
+/**
+ * Rewrites OpenAI-native JSON tool rules inside system prompts when routing through the
+ * Antigravity / CLI XML tool bridge so strict models like Claude Sonnet/Opus never receive
+ * a contradictory "native JSON only / no <tool_call>" command alongside the XML bridge.
+ */
+export function sanitizeAcpBridgePromptText(text: string): string {
+  let out = sanitizeAcpSlashCommands(text);
+  if (!out) return out;
+  out = out.replace(
+    /Call declared tools via native JSON only[^\n.]*\./gi,
+    "Call Bitter AI's declared tools ONLY via Bitter AI XML `<tool_call><function=NAME><parameter=KEY>VALUE</parameter></function></tool_call>` blocks — NEVER invoke native host CLI tools."
+  );
+  out = out.replace(
+    /\b(?:invoke|call)\s+(?:the\s+required\s+)?native\s+JSON\s+tools?\b/gi,
+    "emit Bitter AI XML `<tool_call>` blocks"
+  );
+  return out;
+}
+
 function formatDeltaMessagesForReuse(deltaMessages: unknown[]): {
   text: string;
   images: AcpImageBlock[];
@@ -492,7 +512,7 @@ function formatDeltaMessagesForReuse(deltaMessages: unknown[]): {
     } else if (rec.role === "user") {
       parts.push(`[User]\n${text}`);
     } else if (rec.role === "system") {
-      parts.push(`[System Update]\n${sanitizeAcpSlashCommands(text)}`);
+      parts.push(`[System Update]\n${sanitizeAcpBridgePromptText(text)}`);
     }
   }
   if (parts.length === 0) {
@@ -607,7 +627,7 @@ export function buildToolBridgeDirective(
     "3. Whenever you need to read/write/edit files, control desktop/browser apps, run commands, search the web, ask a question, or call an MCP tool, emit ONLY Bitter AI XML tool calls in this exact format (this overrides any earlier rule against <tool_call> tags):",
     "<tool_call><function=TOOL_NAME><parameter=PARAM_NAME>VALUE</parameter></function></tool_call>",
     "4. SPEED & EFFICIENCY: Minimize total turns! You CAN emit multiple independent <tool_call> blocks in a SINGLE turn. For browser/desktop automation with control_device, prefer 'batch' or 'eval_js' to complete multi-step sequences in 1 call instead of 1 action per turn. Do NOT repeat checks when a tool result already confirmed success.",
-    "5. Emit ONLY the <tool_call> block(s) with no extra prose when calling a tool. When giving your final answer, emit ONLY clear Markdown with NO <tool_call> blocks (especially NEVER append `<tool_call><function=update_plan>` at the end of a final answer — Bitter AI automatically marks remaining plan steps done when your final answer completes).",
+    "5. Emit ONLY the <tool_call> block(s) starting at character 1 with ZERO introductory sentence or prose before `<tool_call>` (especially on Claude models — writing prose then calling a host tool will reject and abort your turn!). When giving your final answer, emit ONLY clear Markdown with NO <tool_call> blocks (especially NEVER append `<tool_call><function=update_plan>` at the end of a final answer — Bitter AI automatically marks remaining plan steps done when your final answer completes).",
     `6. Declared Bitter AI tools: ${signatures.join(", ")}`,
   ].join("\n");
 }
@@ -635,7 +655,7 @@ function formatMessagesToPrompt(
     const text = extractText(rec.content).trim();
 
     if (rec.role === "system") {
-      if (text) sections.push(`[System]\n${sanitizeAcpSlashCommands(text)}`);
+      if (text) sections.push(`[System]\n${sanitizeAcpBridgePromptText(text)}`);
       if (bridge && !insertedBridge) {
         sections.push(bridge);
         insertedBridge = true;
@@ -1261,6 +1281,7 @@ async function* streamAgyAcpAttempt(
     });
 
   let succeeded = false;
+  let emittedText = "";
   let quotaErrorText: string | null = null;
   const QUOTA_TEXT_RE =
     /\b(individual quota reached|quota exceeded|rate limit(?:ed)?|too many requests|resource_exhausted|upgrade your subscription to increase your limits)\b/i;
@@ -1277,6 +1298,7 @@ async function* streamAgyAcpAttempt(
           continue;
         }
         emittedAny = true;
+        emittedText += text;
         yield {
           id,
           object: "chat.completion.chunk",
@@ -1304,11 +1326,36 @@ async function* streamAgyAcpAttempt(
       throw new Error(`429 Antigravity quota reached: ${quotaErrorText}`);
     }
 
+    const hasXmlToolCall = /<tool_call\b|<function\s*=/i.test(emittedText);
+
     if (promptErr) {
       if (nativePermissionRejected && !emittedAny) {
         throw Object.assign(new Error("Antigravity native tool call rejected"), {
           recoverableNativeToolReject: true,
         });
+      }
+      if (nativePermissionRejected && emittedAny && !hasXmlToolCall) {
+        yield {
+          id,
+          object: "chat.completion.chunk",
+          created,
+          model,
+          choices: [
+            {
+              index: 0,
+              delta: { role: "assistant", content: `\n${ACP_NATIVE_TOOL_REJECTED_MARKER}` },
+              finish_reason: null,
+            },
+          ],
+        };
+        yield {
+          id,
+          object: "chat.completion.chunk",
+          created,
+          model,
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        };
+        return;
       }
       throw promptErr;
     }
@@ -1322,6 +1369,30 @@ async function* streamAgyAcpAttempt(
         ),
         { recoverableNativeToolReject: true }
       );
+    }
+
+    if (nativePermissionRejected && !hasXmlToolCall) {
+      yield {
+        id,
+        object: "chat.completion.chunk",
+        created,
+        model,
+        choices: [
+          {
+            index: 0,
+            delta: { role: "assistant", content: `\n${ACP_NATIVE_TOOL_REJECTED_MARKER}` },
+            finish_reason: null,
+          },
+        ],
+      };
+      yield {
+        id,
+        object: "chat.completion.chunk",
+        created,
+        model,
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      };
+      return;
     }
 
     succeeded = true;

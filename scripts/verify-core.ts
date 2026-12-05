@@ -3311,6 +3311,27 @@ async function runTests(): Promise<void> {
       true
     );
 
+    // ACP Claude bridge prompt sanitizer removes contradictory "native JSON only / no <tool_call>" rule
+    const cpc = (await import(
+      pathToFileURL(path.resolve(root, "lib/cli-provider-compat.ts")).href
+    )) as typeof import("@/lib/cli-provider-compat");
+    const rewrittenSys = cpc.sanitizeAcpBridgePromptText(
+      "4. WINDOWS & TOOL HYGIENE: Call declared tools via native JSON only — no internal self-talk or raw `<tool_call>`/`<think>` text."
+    );
+    assert.equal(rewrittenSys.includes("native JSON only"), false, "Must strip contradictory native JSON rule for ACP bridge");
+    assert.ok(rewrittenSys.includes("<tool_call>"), "Must direct ACP models to Bitter XML <tool_call>");
+
+    // StreamSanitizer hides ACP_NATIVE_TOOL_REJECTED_MARKER from visible UI while keeping it in rawText
+    const acpSan = new sg.StreamSanitizer();
+    const acpPayload = `Saya akan langsung membuatnya.\n${sg.ACP_NATIVE_TOOL_REJECTED_MARKER}`;
+    let acpVis = "";
+    for (let i = 0; i < acpPayload.length; i += 5) {
+      acpVis += acpSan.push(acpPayload.slice(i, i + 5));
+    }
+    acpVis += acpSan.flush();
+    assert.equal(acpVis.includes("bitter_acp_native_tool_rejected"), false, "Marker must never leak into visible chat");
+    assert.equal(acpSan.rawText.includes(sg.ACP_NATIVE_TOOL_REJECTED_MARKER), true, "rawText must preserve rejection marker for route recovery");
+
     // A) Media-Hunt Loop Breaker stops excessive generate_image/inspect_image loops after 6 calls
     const mediaBreaker = new hermes.ToolLoopBreaker();
     for (let i = 0; i < 6; i++) {

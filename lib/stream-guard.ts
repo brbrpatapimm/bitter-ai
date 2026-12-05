@@ -20,7 +20,11 @@ export interface ParsedToolCall {
 const DSML_PREFIX = "<\\s*(?:[｜|]\\s*){1,2}DSML\\s*(?:[｜|]\\s*){1,2}";
 const DSML_CLOSE_PREFIX = "<\\/\\s*(?:[｜|]\\s*){1,2}DSML\\s*(?:[｜|]\\s*){1,2}";
 
+export const ACP_NATIVE_TOOL_REJECTED_MARKER =
+  "<bitter_acp_native_tool_rejected></bitter_acp_native_tool_rejected>";
+
 const HIDDEN_BLOCK_PAIRS: Array<{ open: RegExp; close: RegExp }> = [
+  { open: /<bitter_acp_native_tool_rejected\b[^>]*>/i, close: /<\/bitter_acp_native_tool_rejected>/i },
   { open: /<think\b[^>]*>/i, close: /<\/think>/i },
   { open: /<thought\b[^>]*>/i, close: /<\/thought>/i },
   { open: /<reasoning\b[^>]*>/i, close: /<\/reasoning>/i },
@@ -43,11 +47,13 @@ const HIDDEN_BLOCK_PAIRS: Array<{ open: RegExp; close: RegExp }> = [
 ];
 
 const STRAY_CONTROL_TAG_RE = new RegExp(
-  `<\\/?\\s*(?:(?:[｜|]\\s*){1,2}DSML\\s*(?:[｜|]\\s*){1,2}(?:function_calls|calls|invoke|parameter)|(?:think|thought|reasoning|tool_call|function_call|function|parameter|invoke))\\b[^>]*>`,
+  `<\\/?\\s*(?:(?:[｜|]\\s*){1,2}DSML\\s*(?:[｜|]\\s*){1,2}(?:function_calls|calls|invoke|parameter)|(?:bitter_acp_native_tool_rejected|think|thought|reasoning|tool_call|function_call|function|parameter|invoke))\\b[^>]*>`,
   "gi"
 );
 
 const PARTIAL_OPEN_PREFIXES = [
+  "<bitter_acp",
+  "</bitter_acp",
   "<think",
   "<thought",
   "<reasoning",

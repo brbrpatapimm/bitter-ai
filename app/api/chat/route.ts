@@ -172,6 +172,7 @@ import {
   readAgentPreferences,
 } from "@/lib/agent-context";
 import {
+  ACP_NATIVE_TOOL_REJECTED_MARKER,
   detectMonologueLoop,
   extractFallbackToolCalls,
   extractImplicitUserQuestion,
@@ -2938,6 +2939,7 @@ export async function POST(request: Request) {
         let exitedByLimit = false;
         let passiveDeferralNudged = false;
         let unfulfilledAnnouncementNudged = false;
+        let acpNativeToolRecoveries = 0;
         let consecutiveBlockedSteps = 0;
         let totalBlockedSteps = 0;
         let lastDraftSignature = "";
@@ -3002,6 +3004,7 @@ export async function POST(request: Request) {
 
           const assistantTextBeforeStep = assistantText;
           let stepText = "";
+          let stepAcpNativeToolRejected = false;
           const toolCallMap = new Map<
             number,
             { id: string; name: string; arguments: string }
@@ -3083,6 +3086,7 @@ export async function POST(request: Request) {
               const assistantTextBeforeAttempt = assistantText;
               const sanitizer = new StreamSanitizer();
               stepText = "";
+              stepAcpNativeToolRejected = false;
               toolCallMap.clear();
 
               const isPinnedPrimary = isExplicitModelSelection && mIdx === 0;
@@ -3464,6 +3468,10 @@ export async function POST(request: Request) {
                     send("delta", { text: flushed });
                   }
                 }
+
+                stepAcpNativeToolRejected = sanitizer.rawText.includes(
+                  ACP_NATIVE_TOOL_REJECTED_MARKER
+                );
 
                 // Fallback XML / JSON tool-call recovery:
                 // If model emitted `<tool_call><function=write_file>...` as text, parse & execute it cleanly!
@@ -3910,6 +3918,24 @@ export async function POST(request: Request) {
 
           if (
             calls.length === 0 &&
+            !isPlanMode &&
+            !isFinalWrapUpStep &&
+            acpNativeToolRecoveries < 2 &&
+            stepAcpNativeToolRejected
+          ) {
+            acpNativeToolRecoveries += 1;
+            assistantText = assistantTextBeforeStep;
+            send("replace_text", { text: assistantText });
+            chatMessages.push({
+              role: "system",
+              content:
+                "<acp_native_tool_recovery>\nCRITICAL: Your previous attempt streamed an intro sentence and then tried to call a native Antigravity/host tool, which was REJECTED in Bitter AI headless bridge mode and cancelled your turn!\nNEVER invoke native host tools and NEVER write an intro sentence before a tool call. Output ONLY raw Bitter AI XML starting immediately at character 1:\n<tool_call><function=TOOL_NAME><parameter=PARAM_NAME>VALUE</parameter></function></tool_call>\nFor example, to create a file, start immediately with `<tool_call><function=write_file><parameter=path>index.html</parameter><parameter=content>...</parameter></function></tool_call>` right now.\n</acp_native_tool_recovery>",
+            });
+            continue;
+          }
+
+          if (
+            calls.length === 0 &&
             canUseLocalFs &&
             !isPlanMode &&
             !isFinalWrapUpStep &&
@@ -3925,10 +3951,13 @@ export async function POST(request: Request) {
               role: "assistant",
               content: stepText.trim(),
             });
+            const isCliXmlBridgeModel =
+              /^(?:antigravity|gemini-cli|claude-cli|codex-cli)::/i.test(modelUsed || "");
             chatMessages.push({
               role: "system",
-              content:
-                "<proactive_follow_through>\nYou announced what you are about to create/do without executing any tool calls (`write_file`, `edit_file`, `generate_image`, `run_command`). Do NOT stop with narration alone — immediately invoke the required native JSON tools right now to actually write the files to disk and verify them via `preview_web` / `run_verification` in this SAME turn.\n</proactive_follow_through>",
+              content: isCliXmlBridgeModel
+                ? "<proactive_follow_through>\nYou announced what you are about to create/do without emitting any Bitter AI XML `<tool_call>` block. Do NOT stop with narration alone and NEVER call native host tools — start your next output IMMEDIATELY at character 1 with `<tool_call><function=write_file><parameter=path>...</parameter><parameter=content>...</parameter></function></tool_call>` (or `generate_image`/`edit_file`/`preview_web`) to actually build and verify the files on disk in this SAME turn.\n</proactive_follow_through>"
+                : "<proactive_follow_through>\nYou announced what you are about to create/do without executing any tool calls (`write_file`, `edit_file`, `generate_image`, `run_command`). Do NOT stop with narration alone — immediately invoke the required declared tools right now to actually write the files to disk and verify them via `preview_web` / `run_verification` in this SAME turn.\n</proactive_follow_through>",
             });
             continue;
           }
