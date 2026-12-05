@@ -115,7 +115,7 @@ const VIRTUAL_SLOT_IDS = new Set([
 ]);
 
 const NON_AGENT_OR_LOW_QUALITY_RE =
-  /(?:guard|heretic|stheno|uncensored|hauhaucs|safeword|bloodmoon|behemoth|magidonia|cydonia|skyfall|eclipse|magnum|lotus|nymphaea|impish|super-nova|thea-rp|-rp-|pythia|cerebras-gpt-111m|embed|whisper|tts|audio|moderation|koboldcpp|horde|roleplay|mythalion|noromaid|fimbulvetr|rocinante|lumimaid|wayfarer|mythomax|airoboros|euryale|midnight-miqu)/i;
+  /(?:guard|heretic|stheno|uncensored|hauhaucs|safeword|bloodmoon|behemoth|magidonia|cydonia|skyfall|eclipse|magnum|lotus|nymphaea|impish|super-nova|thea-rp|-rp-|pythia|cerebras-gpt-111m|scaledown|embed|whisper|tts|audio|moderation|koboldcpp|horde|roleplay|mythalion|noromaid|fimbulvetr|rocinante|lumimaid|wayfarer|mythomax|airoboros|euryale|midnight-miqu)/i;
 
 export function stripProviderNamespace(id: string): string {
   return id.replace(

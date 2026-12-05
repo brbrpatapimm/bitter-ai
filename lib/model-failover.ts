@@ -98,7 +98,7 @@ export function hasSubstantiveProgress(
 
 export function buildPartialAssistantContent(
   assistantText: string,
-  toolItems: Array<{ kind?: string; name?: string; path?: string; status?: string }>,
+  toolItems: Array<{ kind?: string; name?: string; path?: string; command?: string; status?: string }>,
   reason: string,
   planSteps?: Array<{ title: string; status: string }>
 ): string {
@@ -147,15 +147,24 @@ export function buildPartialAssistantContent(
     return "";
   }
 
-  const lines = substantiveTools.slice(0, 8).map((item) => {
+  const rawLines = substantiveTools.slice(0, 12).map((item) => {
     const label = item.name || item.kind || "step";
-    const target = item.path ? ` \`${item.path}\`` : "";
+    const rawTarget = item.path || (item.command ? item.command.replace(/\s+/g, " ").trim().slice(0, 64) : "");
+    const target = rawTarget ? ` \`${rawTarget}\`` : "";
     const status = item.status ? ` (${item.status})` : "";
     return `- \`${label}\`${target}${status}`;
   });
+  // Collapse consecutive identical summary lines so interrupted logs stay crisp
+  const lines: string[] = [];
+  for (const line of rawLines) {
+    const prev = lines[lines.length - 1];
+    if (prev === line) continue;
+    lines.push(line);
+    if (lines.length >= 8) break;
+  }
 
-  if (substantiveTools.length > 8) {
-    lines.push(`- ...and ${substantiveTools.length - 8} more step(s)`);
+  if (substantiveTools.length > 12) {
+    lines.push(`- ...and ${substantiveTools.length - 12} more step(s)`);
   }
 
   const body = lines.length > 0 ? `${lines.join("\n")}${checkpointBlock}` : checkpointBlock.trim();

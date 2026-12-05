@@ -2846,6 +2846,60 @@ async function runTests(): Promise<void> {
     assert.equal(breaker.checkAndRecord("run_command", JSON.stringify({ command: "Get-ChildItem src" })).allowed, true);
   });
 
+  // 29. Editable PPTX Initiative, Heavy-OCR Self-Healing, Weak-Model Demotion & Clean Partial Checkpoints
+  await check("pdf-ocr-initiative-and-clean-checkpoints: blocks heavy OCR pip timeouts, demotes scaledown & deduplicates partial checkpoints", async () => {
+    const hiq = (await import(
+      pathToFileURL(path.resolve(root, "lib/harness-iq.ts")).href
+    )) as typeof import("@/lib/harness-iq");
+    const mdl = (await import(
+      pathToFileURL(path.resolve(root, "lib/models.ts")).href
+    )) as typeof import("@/lib/models");
+    const mf = (await import(
+      pathToFileURL(path.resolve(root, "lib/model-failover.ts")).href
+    )) as typeof import("@/lib/model-failover");
+
+    const prompt = hiq.buildHighIqLocalSystemPrompt({
+      localCwd: "C:\\Demo",
+      controlDeviceAuthorized: true,
+      hasEnabledSkills: true,
+      autoSubagentsEnabled: true,
+    });
+    assert.ok(prompt.length < 2900, `Core prompt must stay < 2900 chars (got ${prompt.length})`);
+    assert.ok(/editable native slides/i.test(prompt), "Core prompt must enforce editable slides over PNG dumps");
+
+    const ocrRecovery = hiq.withToolRecovery(
+      "run_command",
+      { command: "pip install paddlepaddle --quiet" },
+      { exitCode: 124, output: "Command timed out" }
+    );
+    assert.ok(
+      ocrRecovery.suggestedRecovery && /Windows\.Media\.Ocr/i.test(ocrRecovery.suggestedRecovery),
+      "Heavy OCR pip timeout must pivot immediately to Windows native WinRT OCR"
+    );
+
+    assert.equal(
+      mdl.isNonAgentOrLowQualityModel("openrouter::scaledown/toolcall:free"),
+      true,
+      "Weak scaledown router model must be excluded from auto agent pool"
+    );
+
+    const partial = mf.buildPartialAssistantContent(
+      "",
+      [
+        { kind: "run_command", command: "pip install pymupdf", status: "executed" },
+        { kind: "run_command", command: "pip install pymupdf", status: "executed" },
+        { kind: "run_command", command: "python convert.py", status: "executed" },
+      ],
+      "Interrupted by gateway error."
+    );
+    assert.ok(partial.includes("pip install pymupdf"), "Partial checkpoint must include actual command");
+    assert.equal(
+      (partial.match(/pip install pymupdf/g) ?? []).length,
+      1,
+      "Consecutive duplicate partial checkpoint lines must be collapsed"
+    );
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
 }
 

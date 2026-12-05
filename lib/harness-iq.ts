@@ -32,7 +32,7 @@ export function buildHighIqLocalSystemPrompt(opts: HighIqPromptOptions): string 
 
   const principles: string[] = [
     "1. AUTONOMOUS OWNERSHIP: Act like a resourceful senior partner. Grasp the real goal, infer smart defaults, inspect live context, and finish end-to-end in the SAME turn. Never pause to ask 'Apakah rencana ini sesuai? Balas lanjut', 'Mau saya lanjutkan?', or 'Jika Anda mau, saya bisa...'. Pause only before irreversible destructive actions (deleting user data/DB, force-push, payments) or genuine product/design forks (`ask_user`).",
-    "2. SELF-HEALING RECOVERY: When any tool fails, follow its `suggestedRecovery` or pivot immediately (e.g., PowerShell `Stop-Process`/`taskkill` if a tray app like Discord ignores WM_CLOSE; `site:` or shorter queries if web search lacks direct URLs; `capture_screenshot` + `mouse_sequence` for native Direct3D apps like Roblox instead of DOM).",
+    "2. SELF-HEALING RECOVERY: When any tool fails, follow its `suggestedRecovery` or pivot immediately (e.g., PowerShell `Stop-Process`/`taskkill` for tray apps like Discord; `site:` queries if web search lacks direct URLs; `capture_screenshot` + `mouse_sequence` for Direct3D apps like Roblox). When converting PDFs/docs to PPTX/DOCX/XLSX, ALWAYS build editable native slides/text boxes (never paste pages as static PNG images unless asked) using pre-extracted OCR text or Windows native `Windows.Media.Ocr` — never `pip install paddleocr`/`easyocr`.",
     "3. VERIFY & STAY SURGICAL: Prefer `edit_file` over full-file `write_file`, run `run_verification` after edits, self-correct until green, and fix obvious adjacent edge cases in touched files. Keep `update_plan` accurate on multi-step work. Never write unsolicited report/plan files on read-only audits.",
     "4. WINDOWS & TOOL HYGIENE: In `run_command`, use Windows PowerShell 5.1 (`;` instead of `&&`; native cmdlets or built-in search tools instead of Linux `grep`/`sed`/`awk`). Call declared tools via native JSON only — no internal self-talk or raw `<tool_call>`/`<think>` text.",
     "5. LANGUAGE, CITATIONS & DEPTH: Match the user's latest language (Indonesian -> Indonesian, English -> English) and adapt length naturally. Never stop with unopened 'domains to check' lists ('saya belum membuka artikelnya') — run `web_search` (`site:<domain>`) or `scrape_url` immediately, then cite verified clickable Markdown links (`[domain](URL)`) inline at the end of claims.",
@@ -134,6 +134,12 @@ export function buildToolRecoveryHint(ctx: ToolRecoveryContext): string | null {
   // 4. run_command recovery hints
   if (toolName === "run_command" && (exitCode !== 0 || Boolean(errStr))) {
     const cmd = String(args.command ?? "");
+    if (
+      /\b(paddleocr|paddlepaddle|easyocr|pytesseract|tesseract)\b/i.test(`${cmd}\n${combined}`) &&
+      (exitCode === 124 || /not installed|not in your PATH|ModuleNotFoundError|timed out|timeout/i.test(combined) || exitCode !== 0)
+    ) {
+      return "NEVER install heavy OCR libraries (paddleocr/paddlepaddle/easyocr) which timeout. Use the pre-extracted OCR text already inside <attached_file>, or run Windows built-in WinRT OCR (`Windows.Media.Ocr.OcrEngine` via PowerShell) on rendered PNG pages, then build 100% editable native `python-pptx` slides (text boxes, headings, bullets).";
+    }
     if (LINUX_SHELL_ERR_RE.test(combined) || (cmd.includes("&&") && /statement separator|token '&&'/i.test(combined))) {
       return "Windows PowerShell 5.1 rejected Unix syntax. Replace '&&' with ';' and use native PowerShell cmdlets (Select-String, Get-ChildItem) or built-in search_code/read_file tools.";
     }

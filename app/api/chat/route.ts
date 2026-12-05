@@ -33,7 +33,7 @@ import {
 } from "@/lib/command-policy";
 import { normalizeWorkspacePath, persistWorkspaceFile } from "@/lib/workspace-files";
 import { executeWorkspaceCommand } from "@/lib/workspace-command";
-import { extractDocumentFromBuffer } from "@/lib/doc-extract";
+import { extractDocumentFromBuffer, saveAttachmentToLocalCache } from "@/lib/doc-extract";
 import {
   resolveRedirectUrlsInMarkdown,
   reverseImageSearch,
@@ -2043,24 +2043,31 @@ export async function POST(request: Request) {
       .filter((a) => a.kind === "file")
       .map((a) => {
         let extractedText = a.textContent;
-        if (!extractedText && a.dataUrl && a.dataUrl.includes(",")) {
+        let savedPath = "";
+        if (a.dataUrl && a.dataUrl.includes(",")) {
           try {
             const b64 = a.dataUrl.slice(a.dataUrl.indexOf(",") + 1);
             const buf = Buffer.from(b64, "base64");
-            const docText = extractDocumentFromBuffer(a.name, buf);
-            if (docText) {
-              extractedText =
-                docText.length > 120_000
-                  ? docText.slice(0, 120_000) + "\n... (truncated)"
-                  : docText;
+            if (canUseLocalFs && buf.length > 0) {
+              savedPath = saveAttachmentToLocalCache(a.name, buf);
+            }
+            if (!extractedText) {
+              const docText = extractDocumentFromBuffer(a.name, buf);
+              if (docText) {
+                extractedText =
+                  docText.length > 120_000
+                    ? docText.slice(0, 120_000) + "\n... (truncated)"
+                    : docText;
+              }
             }
           } catch {
             // Keep metadata fallback
           }
         }
+        const pathAttr = savedPath ? ` saved_path="${savedPath}"` : "";
         return extractedText
-          ? `<attached_file name="${a.name}" mime="${a.mimeType}">\n${extractedText}\n</attached_file>`
-          : `<attached_file name="${a.name}" mime="${a.mimeType}" size="${a.size}">(binary file attached without extractable text)</attached_file>`;
+          ? `<attached_file name="${a.name}" mime="${a.mimeType}"${pathAttr}>\n${extractedText}\n</attached_file>`
+          : `<attached_file name="${a.name}" mime="${a.mimeType}" size="${a.size}"${pathAttr}>(binary file attached without extractable text)</attached_file>`;
       });
 
     const imageAttachments = attachments.filter(
@@ -2131,6 +2138,7 @@ export async function POST(request: Request) {
             kind: typeof rec.kind === "string" ? rec.kind : undefined,
             name: typeof rec.name === "string" ? rec.name : undefined,
             path: typeof rec.path === "string" ? rec.path : undefined,
+            command: typeof rec.command === "string" ? rec.command : undefined,
             status: typeof rec.status === "string" ? rec.status : undefined,
           };
         });
@@ -2152,6 +2160,17 @@ export async function POST(request: Request) {
           planForCheckpoint
         );
         if (!partialContent) return null;
+        // Demote any stuck `in_progress` plan step to `pending` before saving interrupted turn
+        const sanitizedToolItems = collectedToolItems.map((item) =>
+          item.kind === "plan"
+            ? {
+                ...item,
+                steps: item.steps.map((s) =>
+                  s.status === "in_progress" ? { ...s, status: "pending" as const } : s
+                ),
+              }
+            : item
+        );
         try {
           const { data: savedPartial } = await auth.db
             .from("messages")
@@ -2159,7 +2178,7 @@ export async function POST(request: Request) {
               conversation_id: activeConversationId,
               role: "assistant",
               content: partialContent,
-              tool_calls: collectedToolItems.length > 0 ? collectedToolItems : null,
+              tool_calls: sanitizedToolItems.length > 0 ? sanitizedToolItems : null,
               model_used: modelUsed || null,
             })
             .select(
