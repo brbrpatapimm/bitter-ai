@@ -35,7 +35,7 @@ export function validateDestructiveOverwrite(options: {
 
 export interface GuardToolCallCheck {
   allowed: boolean;
-  reason?: "exact_repeat" | "file_churn" | "discovery_loop" | "media_loop";
+  reason?: "exact_repeat" | "file_churn" | "discovery_loop" | "media_loop" | "search_loop";
   message?: string;
 }
 
@@ -58,21 +58,25 @@ export class ToolLoopBreaker {
   private consecutiveShellDiscovery = 0;
   private consecutiveShellFileReads = 0;
   private mediaHuntCalls = 0;
+  private consecutiveWebSearches = 0;
   private readonly maxExactRepeats: number;
   private readonly maxFileChurn: number;
   private readonly maxConsecutiveDiscovery: number;
   private readonly maxMediaHuntCalls: number;
+  private readonly maxConsecutiveWebSearches: number;
 
   constructor(
     maxExactRepeats = 3,
     maxFileChurn = 8,
     maxConsecutiveDiscovery = 4,
-    maxMediaHuntCalls = 6
+    maxMediaHuntCalls = 6,
+    maxConsecutiveWebSearches = 8
   ) {
     this.maxExactRepeats = maxExactRepeats;
     this.maxFileChurn = maxFileChurn;
     this.maxConsecutiveDiscovery = maxConsecutiveDiscovery;
     this.maxMediaHuntCalls = maxMediaHuntCalls;
+    this.maxConsecutiveWebSearches = maxConsecutiveWebSearches;
   }
 
   private resetVerificationRepeatCounts(): void {
@@ -99,6 +103,25 @@ export class ToolLoopBreaker {
         reason: "exact_repeat",
         message: `LOOP BREAKER: Tool '${toolName}' was called ${nextExact} times with identical arguments. Stop repeating the exact same call and inspect what already succeeded or switch strategy.`,
       };
+    }
+
+    if (toolName === "web_search") {
+      this.consecutiveWebSearches += 1;
+      if (this.consecutiveWebSearches > this.maxConsecutiveWebSearches) {
+        return {
+          allowed: false,
+          reason: "search_loop",
+          message: `LOOP BREAKER: You have run ${this.consecutiveWebSearches} consecutive \`web_search\` queries without opening or reading any source page. Stop repeating search query tweaks — immediately call \`scrape_url\` on the best URL(s) already returned or synthesize your verified findings now.`,
+        };
+      }
+    } else if (
+      toolName === "scrape_url" ||
+      toolName === "deep_research" ||
+      toolName === "write_file" ||
+      toolName === "edit_file" ||
+      toolName === "run_command"
+    ) {
+      this.consecutiveWebSearches = 0;
     }
 
     if (toolName === "run_command") {

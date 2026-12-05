@@ -67,7 +67,11 @@ import {
   scanProposedCodeQuality,
 } from "@/lib/code-quality";
 import { createAutomation } from "@/lib/automations-store";
-import { listAllSkills, matchAutoTriggeredSkills } from "@/lib/skills-store";
+import {
+  isReadmeInstallStubSkill,
+  listAllSkills,
+  matchAutoTriggeredSkills,
+} from "@/lib/skills-store";
 import {
   buildDependencyGraph,
   editLocalFileBatch,
@@ -2202,8 +2206,12 @@ export async function POST(request: Request) {
       } else {
         const invokedSkill = directInvokedSkill;
         if (invokedSkill) {
+          const isStubReadme = isReadmeInstallStubSkill(invokedSkill);
+          const stubNotice = isStubReadme
+            ? `[NOTE: The installed file for "/${invokedSkill.slug}" is a repository README/CLI install guide rather than an active design/workflow skill. Do NOT get stuck running \`npx ... install\` unless the user explicitly asked to install that CLI package — directly build the requested workspace files with high-craft non-generic UI and verify via \`preview_web\`.]\n\n`
+            : "";
           extraContextBlocks.push(
-            `<invoked_skill name="${invokedSkill.name}" slug="${invokedSkill.slug}">\n${invokedSkill.content.slice(0, 14_000)}\n</invoked_skill>`
+            `<invoked_skill name="${invokedSkill.name}" slug="${invokedSkill.slug}">\n${stubNotice}${invokedSkill.content.slice(0, 14_000)}\n</invoked_skill>`
           );
           effectiveUserText =
             restPrompt ||
@@ -6770,7 +6778,7 @@ export async function POST(request: Request) {
           if (calls.length > 0 && blockedCallsInStep === calls.length) {
             consecutiveBlockedSteps += 1;
             totalBlockedSteps += 1;
-            if (consecutiveBlockedSteps >= 2 || totalBlockedSteps >= 4) {
+            if (consecutiveBlockedSteps >= 4 || totalBlockedSteps >= 8) {
               if (assistantText.trim().length >= 80) {
                 break;
               }

@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { getFreeLlmApiKey, getFreeLlmBaseUrl } from "@/lib/llm";
 import { getSearchApiKey } from "@/lib/search-keys";
+import { extractDocumentFromBuffer } from "@/lib/doc-extract";
 
 export interface WebSearchResult {
   title: string;
@@ -1747,7 +1748,7 @@ export async function scrapeWebUrl(
   structuredData?: Array<Record<string, unknown>>;
   headings?: string[];
   tables?: string[];
-  renderedVia?: "direct" | "jina-reader" | "live-browser-cdp" | "social-api";
+  renderedVia?: "direct" | "jina-reader" | "live-browser-cdp" | "social-api" | "pdf-extract";
   error?: string;
 }> {
   let targetUrl = rawUrl.trim();
@@ -1809,6 +1810,54 @@ export async function scrapeWebUrl(
 
     if (res.ok) {
       const contentType = (res.headers.get("content-type") || "").toLowerCase();
+      const finalUrl = res.url || parsed.toString();
+      const looksLikePdf =
+        contentType.includes("application/pdf") || /\.pdf(?:$|\?|#)/i.test(finalUrl);
+
+      if (looksLikePdf) {
+        const contentLen = Number(res.headers.get("content-length") || "0");
+        if (contentLen > 12_000_000) {
+          return {
+            url: finalUrl,
+            error: `Remote PDF is too large (${Math.round(contentLen / 1_048_576)} MB; max 12 MB).`,
+          };
+        }
+        const pdfBuf = Buffer.from(await res.arrayBuffer());
+        if (pdfBuf.length > 12_000_000) {
+          return {
+            url: finalUrl,
+            error: "Remote PDF exceeds 12 MB extraction limit.",
+          };
+        }
+        const isPdfMagic = pdfBuf.subarray(0, 5).toString("ascii").startsWith("%PDF");
+        if (contentType.includes("application/pdf") || isPdfMagic) {
+          const pdfFileName =
+            decodeURIComponent(path.basename(new URL(finalUrl).pathname || "document.pdf")) ||
+            "document.pdf";
+          const extractedPdf = extractDocumentFromBuffer(
+            pdfFileName.toLowerCase().endsWith(".pdf") ? pdfFileName : `${pdfFileName}.pdf`,
+            pdfBuf
+          );
+          const pdfText = (extractedPdf || "").trim();
+          if (pdfText) {
+            return {
+              url: finalUrl,
+              title: pdfFileName,
+              content:
+                pdfText.length > MAX_CHARS
+                  ? `${pdfText.slice(0, MAX_CHARS)}\n... (truncated)`
+                  : pdfText,
+              renderedVia: "pdf-extract",
+            };
+          }
+          return {
+            url: finalUrl,
+            title: pdfFileName,
+            error: "Remote PDF contained no extractable text.",
+          };
+        }
+      }
+
       const rawBody = await res.text();
 
       if (mode === "raw" || contentType.includes("application/json") || contentType.startsWith("text/plain")) {

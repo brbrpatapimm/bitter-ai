@@ -3374,6 +3374,30 @@ async function runTests(): Promise<void> {
     );
     assert.equal(trBlocked, null, "Must never translate tools not in declaredToolNames");
 
+    // Web-search spam loop breaker halts 9th consecutive web_search without scrape_url & resets after scrape_url
+    const searchBreaker = new hermes.ToolLoopBreaker();
+    for (let i = 0; i < 8; i++) {
+      assert.equal(
+        searchBreaker.checkAndRecord("web_search", JSON.stringify({ query: `person query ${i}` })).allowed,
+        true
+      );
+    }
+    const blockedSearch = searchBreaker.checkAndRecord(
+      "web_search",
+      JSON.stringify({ query: "person query 9" })
+    );
+    assert.equal(blockedSearch.allowed, false, "9th consecutive web_search must trigger search_loop");
+    assert.equal(blockedSearch.reason, "search_loop");
+    assert.equal(
+      searchBreaker.checkAndRecord("scrape_url", JSON.stringify({ url: "https://example.org/profile" })).allowed,
+      true
+    );
+    assert.equal(
+      searchBreaker.checkAndRecord("web_search", JSON.stringify({ query: "follow-up query" })).allowed,
+      true,
+      "scrape_url must reset consecutiveWebSearches"
+    );
+
     // A) Media-Hunt Loop Breaker stops excessive generate_image/inspect_image loops after 6 calls
     const mediaBreaker = new hermes.ToolLoopBreaker();
     for (let i = 0; i < 6; i++) {
