@@ -841,6 +841,19 @@ export function formatAutoStepForTool(
         groupKey: "generate_image",
         title: args.save_path ? `Generate visual ${shortFile(args.save_path)}` : "Generate visual asset",
       };
+    case "manage_dev_server": {
+      const act = String(args.action ?? "start");
+      if (act === "stop") {
+        return { groupKey: "dev_server", title: "Stop background dev server" };
+      }
+      if (act === "logs" || act === "status" || act === "list") {
+        return { groupKey: "dev_server", title: "Inspect dev server status/logs" };
+      }
+      return {
+        groupKey: "dev_server",
+        title: args.command ? `Start dev server (${clip(args.command, 28)})` : "Start background dev server",
+      };
+    }
     case "capture_screenshot":
       return {
         groupKey: "screenshot",

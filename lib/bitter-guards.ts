@@ -35,7 +35,7 @@ export function validateDestructiveOverwrite(options: {
 
 export interface GuardToolCallCheck {
   allowed: boolean;
-  reason?: "exact_repeat" | "file_churn" | "discovery_loop";
+  reason?: "exact_repeat" | "file_churn" | "discovery_loop" | "media_loop";
   message?: string;
 }
 
@@ -57,14 +57,22 @@ export class ToolLoopBreaker {
   private writeCounts = new Map<string, number>();
   private consecutiveShellDiscovery = 0;
   private consecutiveShellFileReads = 0;
+  private mediaHuntCalls = 0;
   private readonly maxExactRepeats: number;
   private readonly maxFileChurn: number;
   private readonly maxConsecutiveDiscovery: number;
+  private readonly maxMediaHuntCalls: number;
 
-  constructor(maxExactRepeats = 3, maxFileChurn = 8, maxConsecutiveDiscovery = 4) {
+  constructor(
+    maxExactRepeats = 3,
+    maxFileChurn = 8,
+    maxConsecutiveDiscovery = 4,
+    maxMediaHuntCalls = 6
+  ) {
     this.maxExactRepeats = maxExactRepeats;
     this.maxFileChurn = maxFileChurn;
     this.maxConsecutiveDiscovery = maxConsecutiveDiscovery;
+    this.maxMediaHuntCalls = maxMediaHuntCalls;
   }
 
   private resetVerificationRepeatCounts(): void {
@@ -145,11 +153,21 @@ export class ToolLoopBreaker {
     } else if (toolName === "write_file" || toolName === "edit_file") {
       this.consecutiveShellDiscovery = 0;
       this.consecutiveShellFileReads = 0;
+      this.mediaHuntCalls = Math.max(0, this.mediaHuntCalls - 3);
       this.resetVerificationRepeatCounts();
     } else if (toolName === "preview_web") {
       // Visual verification after edits represents real iterative polish, not blind churn
       for (const [p, count] of Array.from(this.writeCounts.entries())) {
         this.writeCounts.set(p, Math.max(0, count - 2));
+      }
+    } else if (toolName === "generate_image" || toolName === "inspect_image") {
+      this.mediaHuntCalls += 1;
+      if (this.mediaHuntCalls > this.maxMediaHuntCalls) {
+        return {
+          allowed: false,
+          reason: "media_loop",
+          message: `LOOP BREAKER: You have already run ${this.mediaHuntCalls} image generation/inspection calls in this turn. Stop hunting for more photos — use the best local visual assets you already have and immediately build/edit your code and verify with \`preview_web\`.`,
+        };
       }
     }
 
@@ -556,6 +574,9 @@ export function compressConversationHistory<T extends ChatCompressionMessage>(
   const droppedGroups = groups.slice(0, droppedCount);
   const summaryLines: string[] = [];
   const touchedFiles = new Set<string>();
+  const generatedAssets = new Set<string>();
+  const verificationOutcomes: string[] = [];
+  const activeServers: string[] = [];
   let lastDroppedUserMsg: T | null = null;
   for (const grp of droppedGroups) {
     for (const item of grp.items) {
@@ -582,6 +603,25 @@ export function compressConversationHistory<T extends ChatCompressionMessage>(
         } else if (typeof item.content === "string" && item.content.trim()) {
           summaryLines.push(`- Assistant: ${item.content.replace(/\s+/g, " ").slice(0, 120)}`);
         }
+      } else if (item.role === "tool" && typeof item.content === "string" && item.content.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(item.content) as Record<string, unknown>;
+          if (typeof parsed.relativePath === "string" && parsed.provider) {
+            generatedAssets.add(`${parsed.relativePath} (${String(parsed.provider)})`);
+          }
+          if (typeof parsed.summary === "string" && Array.isArray(parsed.viewports)) {
+            verificationOutcomes.push(`preview_web(${String(parsed.targetUrl ?? "")}): ${parsed.summary}`);
+          } else if (typeof parsed.command === "string" && typeof parsed.exitCode === "number" && "ok" in parsed) {
+            verificationOutcomes.push(
+              `verify(${parsed.command}): exit=${parsed.exitCode}${parsed.ok ? " OK" : " FAIL"}`
+            );
+          }
+          if (typeof parsed.serverId === "string" && parsed.running === true && typeof parsed.url === "string") {
+            activeServers.push(`${parsed.serverId} @ ${parsed.url}`);
+          }
+        } catch {
+          // Ignore non-JSON tool payloads
+        }
       }
     }
   }
@@ -596,10 +636,26 @@ export function compressConversationHistory<T extends ChatCompressionMessage>(
           touchedFiles
         ).join(", ")}`
       : "";
+  const assetsBlock =
+    generatedAssets.size > 0
+      ? `\nVisual assets ALREADY saved locally (reuse these, do NOT re-generate): ${Array.from(
+          generatedAssets
+        )
+          .slice(-8)
+          .join(", ")}`
+      : "";
+  const verifyBlock =
+    verificationOutcomes.length > 0
+      ? `\nRecent verification outcomes: ${verificationOutcomes.slice(-4).join(" | ")}`
+      : "";
+  const serversBlock =
+    activeServers.length > 0
+      ? `\nBackground dev servers started: ${activeServers.slice(-3).join(", ")}`
+      : "";
 
   const digestMessage = {
     role: "system",
-    content: `[Context Compressor Digest: compacted ${droppedCount} earlier step groups to fit context budget]${manifestBlock}\n${summaryLines
+    content: `[Context Compressor Digest: compacted ${droppedCount} earlier step groups to fit context budget]${manifestBlock}${assetsBlock}${verifyBlock}${serversBlock}\n${summaryLines
       .slice(-16)
       .join("\n")}`,
   } as T;
@@ -613,4 +669,37 @@ export function compressConversationHistory<T extends ChatCompressionMessage>(
     compressed.push(...grp.items);
   }
   return compressed;
+}
+
+/**
+ * Builds a structured Semantic Continuation Checkpoint injected a few steps before the
+ * step limit so the model finishes pending builds/verifications cleanly instead of stopping mid-task.
+ */
+export function buildSemanticContinuationNudge(opts: {
+  remainingSteps: number;
+  touchedFiles: string[];
+  hadPreviewOrVerify: boolean;
+  runningServerUrls: string[];
+}): string {
+  const parts: string[] = [
+    `[Semantic Checkpoint — ${opts.remainingSteps} tool step(s) remaining in this turn]`,
+  ];
+  if (opts.touchedFiles.length > 0) {
+    parts.push(`Files already written/edited: ${opts.touchedFiles.slice(-8).join(", ")}.`);
+  }
+  if (opts.runningServerUrls.length > 0) {
+    parts.push(
+      `Active background dev server(s): ${opts.runningServerUrls.join(", ")} (remember to stop them via manage_dev_server(action='stop') when done).`
+    );
+  }
+  if (opts.touchedFiles.length > 0 && !opts.hadPreviewOrVerify) {
+    parts.push(
+      "PRIORITY: Stop all further exploration or image hunting now. Immediately run `preview_web` (for HTML/web pages) or `run_verification` now, fix any critical issue in ONE batch `edit_file(path, edits=[...])`, and deliver your final verified summary."
+    );
+  } else {
+    parts.push(
+      "PRIORITY: Stop broad exploration and finalize any remaining polish in ONE batch `edit_file` call, then deliver your complete, well-structured final response in the user's language."
+    );
+  }
+  return parts.join(" ");
 }

@@ -3250,6 +3250,181 @@ async function runTests(): Promise<void> {
     }
   });
 
+  // 33. Tier 2 Harness: Background Dev Server + Live localhost preview_web, Media-Hunt Breaker, & Semantic Compaction
+  await check("tier2-harness: background dev server lifecycle, media-hunt breaker & semantic compaction", async () => {
+    const ds = (await import(
+      pathToFileURL(path.resolve(root, "lib/dev-server.ts")).href
+    )) as typeof import("@/lib/dev-server");
+    const wp = (await import(
+      pathToFileURL(path.resolve(root, "lib/web-preview.ts")).href
+    )) as typeof import("@/lib/web-preview");
+    const sg = (await import(
+      pathToFileURL(path.resolve(root, "lib/stream-guard.ts")).href
+    )) as typeof import("@/lib/stream-guard");
+
+    assert.ok(sg.formatAutoStepForTool("manage_dev_server", { action: "start", command: "npm run dev" }).title.includes("npm run dev"));
+    assert.ok(sg.formatAutoStepForTool("manage_dev_server", { action: "stop" }).title.toLowerCase().includes("stop"));
+
+    // A) Media-Hunt Loop Breaker stops excessive generate_image/inspect_image loops after 6 calls
+    const mediaBreaker = new hermes.ToolLoopBreaker();
+    for (let i = 0; i < 6; i++) {
+      const r = mediaBreaker.checkAndRecord(
+        i % 2 === 0 ? "generate_image" : "inspect_image",
+        JSON.stringify({ prompt: `watch ${i}`, path: `assets/w${i}.jpg` })
+      );
+      assert.equal(r.allowed, true);
+    }
+    const blockedMedia = mediaBreaker.checkAndRecord(
+      "generate_image",
+      JSON.stringify({ prompt: "watch 7" })
+    );
+    assert.equal(blockedMedia.allowed, false, "7th image hunt call must be blocked");
+    assert.equal(blockedMedia.reason, "media_loop");
+    // Writing code cools media hunt budget
+    assert.equal(
+      mediaBreaker.checkAndRecord("write_file", JSON.stringify({ path: "index.html", content: "<h1>OK</h1>" }), "index.html").allowed,
+      true
+    );
+    assert.equal(
+      mediaBreaker.checkAndRecord("inspect_image", JSON.stringify({ path: "assets/final.jpg" })).allowed,
+      true
+    );
+
+    // B) Semantic Compaction Digest preserves generated visual assets, preview_web results, and active dev servers
+    const semMsgs: ChatCompressionMessage[] = [
+      { role: "system", content: "System" },
+      { role: "user", content: "Build SORA watch landing page" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "c_img",
+            type: "function",
+            function: { name: "generate_image", arguments: JSON.stringify({ prompt: "mechanical watch" }) },
+          },
+          {
+            id: "c_srv",
+            type: "function",
+            function: { name: "manage_dev_server", arguments: JSON.stringify({ action: "start", command: "npm run dev" }) },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        tool_call_id: "c_img",
+        content: JSON.stringify({ ok: true, relativePath: "assets/sora-hero.jpg", provider: "gemini-image" }),
+      },
+      {
+        role: "tool",
+        tool_call_id: "c_srv",
+        content: JSON.stringify({ ok: true, serverId: "srv_demo", running: true, url: "http://127.0.0.1:4321" }),
+      },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          {
+            id: "c_prev",
+            type: "function",
+            function: { name: "preview_web", arguments: JSON.stringify({ target: "http://127.0.0.1:4321" }) },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        tool_call_id: "c_prev",
+        content: JSON.stringify({
+          ok: true,
+          targetUrl: "http://127.0.0.1:4321",
+          summary: "Rendered cleanly across 2 viewport(s) with 0 horizontal overflow.",
+          viewports: [{ name: "desktop" }],
+        }),
+      },
+      { role: "user", content: "Tail message " + "z".repeat(1600) },
+      { role: "assistant", content: "Tail reply " + "y".repeat(1600) },
+    ];
+    const compacted = hermes.compressConversationHistory(semMsgs, 3800);
+    const digestMsg = compacted.find(
+      (m) => m.role === "system" && typeof m.content === "string" && m.content.includes("Context Compressor Digest")
+    );
+    assert.ok(digestMsg && typeof digestMsg.content === "string");
+    assert.ok(digestMsg!.content!.includes("assets/sora-hero.jpg"), "Digest must preserve generated asset path");
+    assert.ok(digestMsg!.content!.includes("http://127.0.0.1:4321"), "Digest must preserve active dev server URL");
+    assert.ok(digestMsg!.content!.includes("0 horizontal overflow"), "Digest must preserve preview_web summary");
+
+    const nudge = hermes.buildSemanticContinuationNudge({
+      remainingSteps: 3,
+      touchedFiles: ["index.html"],
+      hadPreviewOrVerify: false,
+      runningServerUrls: ["srv_demo (http://127.0.0.1:4321)"],
+    });
+    assert.ok(nudge.includes("preview_web") && nudge.includes("srv_demo"));
+
+    // C) Real Background Dev Server start -> logs -> live localhost preview_web -> clean stop
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bitter-tier2-srv-"));
+    const testPort = 18700 + Math.floor(Math.random() * 400);
+    let startedId = "";
+    try {
+      const serverScript = path.join(tmpDir, "srv.js");
+      fs.writeFileSync(
+        serverScript,
+        `const http = require('http');
+const s = http.createServer((req, res) => {
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end('<!doctype html><html><head><title>Live Dev</title></head><body><h1>Live Dev Server OK</h1><div style="height:2200px"></div><img loading="lazy" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="10" height="10"></body></html>');
+});
+s.listen(${testPort}, '127.0.0.1', () => console.log('Listening on http://127.0.0.1:${testPort}'));
+`,
+        "utf8"
+      );
+      const started = await ds.startDevServer({
+        command: `node "${serverScript}"`,
+        cwd: tmpDir,
+        port: testPort,
+        waitMs: 8000,
+      });
+      assert.equal(started.ok, true, `startDevServer failed: ${started.error}`);
+      assert.equal(started.ready, true, "Dev server must report ready=true");
+      assert.ok(started.serverId);
+      startedId = started.serverId!;
+      assert.equal(started.url, `http://127.0.0.1:${testPort}`);
+      assert.ok(ds.listDevServers().some((s) => s.serverId === startedId));
+      const logCheck = ds.getDevServerLogs(startedId, 20);
+      assert.equal(logCheck.ok, true);
+      assert.ok((logCheck.logs ?? []).some((l) => l.includes(String(testPort))));
+
+      if (wp.findInstalledChromiumBinary()) {
+        const livePrev = await wp.previewWebPage({
+          target: started.url!,
+          cwd: tmpDir,
+          viewports: [{ name: "desktop", width: 1280, height: 800, mobile: false }],
+          fullPage: true,
+          waitMs: 300,
+        });
+        assert.equal(livePrev.ok, true, `Live preview_web failed: ${livePrev.error}`);
+        assert.equal(livePrev.viewports[0]?.h1Text, "Live Dev Server OK");
+        assert.equal(livePrev.viewports[0]?.brokenImgCount, 0, "Auto-scroll must load below-the-fold lazy image");
+        for (const vp of livePrev.viewports) {
+          try {
+            if (fs.existsSync(vp.screenshotPath)) fs.unlinkSync(vp.screenshotPath);
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      const stopped = ds.stopDevServer(startedId);
+      assert.equal(stopped.ok, true);
+      assert.equal(stopped.stopped, true);
+      startedId = "";
+      assert.equal(ds.listDevServers().some((s) => s.serverId === stopped.serverId), false);
+    } finally {
+      if (startedId) ds.stopDevServer(startedId);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
 }
 

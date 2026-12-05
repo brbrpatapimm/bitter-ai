@@ -78,6 +78,12 @@ import {
 } from "@/lib/code-intel";
 import { generateVisualAsset, previewWebPage } from "@/lib/web-preview";
 import {
+  getDevServerLogs,
+  listDevServers,
+  startDevServer,
+  stopDevServer,
+} from "@/lib/dev-server";
+import {
   buildBitterMemoryPromptBlock,
   distillProceduralSkill,
   manageMemoryEntry,
@@ -178,6 +184,7 @@ import {
   StreamSanitizer,
 } from "@/lib/stream-guard";
 import {
+  buildSemanticContinuationNudge,
   compressConversationHistory,
   computeDraftSignature,
   isSubstantiveReplyWithPlanOnly,
@@ -476,6 +483,50 @@ const GENERATE_IMAGE_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
         },
       },
       required: ["prompt"],
+    },
+  },
+};
+
+const MANAGE_DEV_SERVER_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "manage_dev_server",
+    description:
+      "Start, inspect logs, list, or cleanly stop a non-blocking background dev server (e.g. `npm run dev`, `npx vite`, `python -m http.server 4173`) so you can verify live localhost web apps via `preview_web(target='http://localhost:...')` without hanging `run_command`.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["start", "status", "logs", "list", "stop"],
+          description: "Lifecycle action on a managed background dev server.",
+        },
+        command: {
+          type: "string",
+          description: "Command to launch (required for action='start', e.g. 'npm run dev').",
+        },
+        port: {
+          type: "number",
+          description: "Optional expected localhost port to probe until ready (e.g. 3000 or 5173).",
+        },
+        ready_url: {
+          type: "string",
+          description: "Optional localhost URL to probe until HTTP response arrives.",
+        },
+        wait_ms: {
+          type: "number",
+          description: "Max ms to wait for server startup before returning (1500-30000, default 14000).",
+        },
+        server_id: {
+          type: "string",
+          description: "Server ID returned by action='start' (required for logs/status/stop).",
+        },
+        tail_lines: {
+          type: "number",
+          description: "Number of recent log lines to return for action='logs' (default 50).",
+        },
+      },
+      required: ["action"],
     },
   },
 };
@@ -852,6 +903,7 @@ function buildAgentTools(
       INSPECT_VIDEO_TOOL,
       PREVIEW_WEB_TOOL,
       GENERATE_IMAGE_TOOL,
+      MANAGE_DEV_SERVER_TOOL,
       SESSION_SEARCH_TOOL,
       LSP_DIAGNOSTICS_TOOL,
       ...(autoMemoryEnabled
@@ -2876,9 +2928,9 @@ export async function POST(request: Request) {
 
         const PLAN_MODE_MAX_STEPS = 10;
         const isHeavyCodingProfile = toolProfile === "coding" || toolProfile === "full";
-        const MAX_AGENT_STEPS = isHeavyCodingProfile ? 32 : 24;
-        const HISTORY_COMPRESS_BUDGET = isHeavyCodingProfile ? 72_000 : 48_000;
-        const MAX_TURN_WALL_CLOCK_MS = 6 * 60_000;
+        const MAX_AGENT_STEPS = isHeavyCodingProfile ? 44 : 24;
+        const HISTORY_COMPRESS_BUDGET = isHeavyCodingProfile ? 76_000 : 48_000;
+        const MAX_TURN_WALL_CLOCK_MS = 7 * 60_000;
         const effectiveMaxSteps = isPlanMode ? PLAN_MODE_MAX_STEPS : MAX_AGENT_STEPS;
         const turnLoopStartedAt = Date.now();
         let forceFinalWrapUp = false;
@@ -2913,11 +2965,23 @@ export async function POST(request: Request) {
               content:
                 "Stop exploring files now. Immediately emit your structured implementation plan covering Goal, Exact Files to Create/Modify, API Contract, Security Validation, and Verification Steps, and call update_plan in the user's language.",
             });
-          } else if (!isPlanMode && step === MAX_AGENT_STEPS - 2) {
+          } else if (!isPlanMode && step === effectiveMaxSteps - 4) {
+            const touchedPaths = collectedToolItems
+              .filter((t): t is FileProposal => t.kind === "write_file")
+              .map((t) => t.path);
+            const runningUrls = listDevServers()
+              .filter((s) => s.running && s.url)
+              .map((s) => `${s.serverId} (${s.url})`);
+            const hadVerify =
+              toolsUsed.includes("preview_web") || toolsUsed.includes("run_verification");
             chatMessages.push({
               role: "system",
-              content:
-                "You are near the step limit for this turn. Stop broad exploration and prepare to deliver your complete, well-structured final answer in the user's language.",
+              content: buildSemanticContinuationNudge({
+                remainingSteps: effectiveMaxSteps - step - 1,
+                touchedFiles: Array.from(new Set(touchedPaths)),
+                hadPreviewOrVerify: hadVerify,
+                runningServerUrls: runningUrls,
+              }),
             });
           }
 
@@ -4663,6 +4727,75 @@ export async function POST(request: Request) {
                   tool_call_id: call.id,
                   content: JSON.stringify(imgOut),
                 });
+              }
+            } else if (call.name === "manage_dev_server") {
+              const action = String(args.action ?? "list");
+              if (!canUseLocalFs) {
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    ok: false,
+                    error: "Local desktop mode is required to manage background dev servers.",
+                  }),
+                });
+              } else {
+                toolsUsed.push("manage_dev_server");
+                if (action === "start") {
+                  const cmd = String(args.command ?? "").trim();
+                  const port = typeof args.port === "number" ? args.port : undefined;
+                  const readyUrl = typeof args.ready_url === "string" ? args.ready_url : undefined;
+                  const waitMs = typeof args.wait_ms === "number" ? args.wait_ms : 14_000;
+                  const startRes = await startDevServer({
+                    command: cmd,
+                    cwd: currentLocalCwd,
+                    port,
+                    readyUrl,
+                    waitMs,
+                  });
+                  send("tool_call", {
+                    name: "manage_dev_server",
+                    path: startRes.url || cmd,
+                  });
+                  chatMessages.push({
+                    role: "tool",
+                    tool_call_id: call.id,
+                    content: JSON.stringify(startRes),
+                  });
+                } else if (action === "list") {
+                  const servers = listDevServers();
+                  send("tool_call", { name: "manage_dev_server", count: servers.length });
+                  chatMessages.push({
+                    role: "tool",
+                    tool_call_id: call.id,
+                    content: JSON.stringify({ ok: true, servers }),
+                  });
+                } else if (action === "logs" || action === "status") {
+                  const serverId = String(args.server_id ?? "").trim();
+                  const tailLines = typeof args.tail_lines === "number" ? args.tail_lines : 50;
+                  const logRes = getDevServerLogs(serverId, tailLines);
+                  send("tool_call", { name: "manage_dev_server", path: serverId });
+                  chatMessages.push({
+                    role: "tool",
+                    tool_call_id: call.id,
+                    content: JSON.stringify(logRes),
+                  });
+                } else if (action === "stop") {
+                  const serverId = String(args.server_id ?? "").trim();
+                  const stopRes = stopDevServer(serverId);
+                  send("tool_call", { name: "manage_dev_server", path: serverId });
+                  chatMessages.push({
+                    role: "tool",
+                    tool_call_id: call.id,
+                    content: JSON.stringify(stopRes),
+                  });
+                } else {
+                  chatMessages.push({
+                    role: "tool",
+                    tool_call_id: call.id,
+                    content: JSON.stringify({ ok: false, error: `Unknown manage_dev_server action: ${action}` }),
+                  });
+                }
               }
             } else if (call.name === "list_files") {
               if (canUseLocalFs) {

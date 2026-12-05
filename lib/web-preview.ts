@@ -422,6 +422,42 @@ export async function previewWebPage(options: {
         // Proceed if font wait times out offline
       }
 
+      // Trigger all `loading="lazy"` images via eager flip + scroll sweep so below-the-fold photos render cleanly
+      try {
+        await cdp.send(
+          "Runtime.evaluate",
+          {
+            expression: `(async () => {
+              const imgs = Array.from(document.images || []);
+              for (const img of imgs) {
+                if (img.loading === 'lazy') img.loading = 'eager';
+              }
+              const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+              if (maxY > 0) {
+                window.scrollTo(0, Math.floor(maxY * 0.45));
+                await new Promise(r => setTimeout(r, 120));
+                window.scrollTo(0, maxY);
+                await new Promise(r => setTimeout(r, 180));
+                window.scrollTo(0, 0);
+              }
+              await Promise.race([
+                Promise.all(imgs.map(img => img.complete ? Promise.resolve() : new Promise(res => {
+                  img.addEventListener('load', res, { once: true });
+                  img.addEventListener('error', res, { once: true });
+                }))),
+                new Promise(r => setTimeout(r, 1800))
+              ]);
+              return true;
+            })()`,
+            awaitPromise: true,
+            returnByValue: true,
+          },
+          3000
+        );
+      } catch {
+        // Proceed even if lazy-image sweep times out
+      }
+
       const evalRes = await cdp.send("Runtime.evaluate", {
         expression: DOM_AUDIT_EXPRESSION,
         returnByValue: true,
@@ -817,6 +853,17 @@ export async function generateVisualAsset(options: {
           >;
         };
       };
+      const promptLower = prompt.toLowerCase();
+      const junkTerms = [
+        "map", "diagram", "flag", "logo", "icon", "coat_of_arms", "coat of arms",
+        "chart", "stamp", "bird", "wing", "feather", "tower", "cathedral",
+        "packaging", "cartoon", "drawing", "sketch", "blueprint", "patent",
+      ].filter((term) => !promptLower.includes(term.replace(/_/g, " ")));
+      const isJunkTitle = (title: string): boolean => {
+        const tl = title.toLowerCase();
+        return junkTerms.some((term) => tl.includes(term));
+      };
+
       const candidates = Object.values(json.query?.pages ?? [])
         .map((p) => {
           const info = p.imageinfo?.[0];
@@ -831,6 +878,7 @@ export async function generateVisualAsset(options: {
         .filter(
           (c) =>
             c.url &&
+            !isJunkTitle(c.title) &&
             (c.mime === "image/jpeg" || c.mime === "image/png" || c.mime === "image/webp") &&
             c.width >= 600 &&
             c.height >= 400
