@@ -1680,6 +1680,8 @@ export async function POST(request: Request) {
   }
 
   const isExistingConversation = Boolean(parsed.data.conversationId);
+  let isRegenerateRetry = false;
+  const currentTurnId = randomUUID();
   if (isExistingConversation) {
     const { data: lastMsgRow } = await auth.db
       .from("messages")
@@ -1690,8 +1692,11 @@ export async function POST(request: Request) {
       .maybeSingle();
 
     if (
-      !(lastMsgRow?.role === "user" && lastMsgRow.content === storedUserContent)
+      lastMsgRow?.role === "user" &&
+      lastMsgRow.content === storedUserContent
     ) {
+      isRegenerateRetry = true;
+    } else {
       await auth.db.from("messages").insert({
         conversation_id: conversationId,
         role: "user",
@@ -2953,7 +2958,6 @@ export async function POST(request: Request) {
         const PLAN_MODE_MAX_STEPS = 10;
         const isHeavyCodingProfile = toolProfile === "coding" || toolProfile === "full";
         const MAX_AGENT_STEPS = isHeavyCodingProfile ? 44 : 24;
-        const HISTORY_COMPRESS_BUDGET = isHeavyCodingProfile ? 76_000 : 48_000;
         const MAX_TURN_WALL_CLOCK_MS = 7 * 60_000;
         const effectiveMaxSteps = isPlanMode ? PLAN_MODE_MAX_STEPS : MAX_AGENT_STEPS;
         const turnLoopStartedAt = Date.now();
@@ -2974,9 +2978,16 @@ export async function POST(request: Request) {
           if (request.signal.aborted) break;
 
           if (step > 0) {
+            const activeTargetModel = stickyWorkingModel || modelChain[0] || "";
+            const isHighContextAcpModel = /^antigravity::/i.test(activeTargetModel);
+            const stepCompressBudget = isHighContextAcpModel
+              ? 360_000
+              : isHeavyCodingProfile
+                ? 76_000
+                : 48_000;
             const compressedHistory = compressConversationHistory(
               chatMessages as unknown as ChatCompressionMessage[],
-              HISTORY_COMPRESS_BUDGET
+              stepCompressBudget
             );
             chatMessages.splice(
               0,
@@ -3089,6 +3100,14 @@ export async function POST(request: Request) {
                       targetModel,
                       `${message}\n${recentContextText}`
                     );
+              }
+              if (targetModel.startsWith("antigravity::")) {
+                const acpReq = reqPayload as unknown as Record<string, unknown>;
+                acpReq._bitter_conversation_id = conversationId;
+                acpReq._bitter_turn_id = currentTurnId;
+                if (isRegenerateRetry && step === 0) {
+                  acpReq._bitter_force_fresh_session = true;
+                }
               }
               return reqPayload;
             };

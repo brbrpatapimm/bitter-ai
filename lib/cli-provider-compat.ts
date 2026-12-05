@@ -11,7 +11,8 @@ import { ACP_NATIVE_TOOL_REJECTED_MARKER } from "@/lib/stream-guard";
 export type CliProviderKind = "antigravity" | "gemini-cli" | "claude-cli" | "codex-cli";
 
 const BITTER_AGY_APP_DATA_DIR = "bitter-ai-agy";
-const AGY_DAEMON_IDLE_MS = 5 * 60_000;
+const AGY_DAEMON_IDLE_MS = 15 * 60_000;
+const ACP_SESSION_IDLE_MS = 15 * 60_000;
 
 interface CliCompatOptions {
   kind: CliProviderKind;
@@ -181,11 +182,17 @@ function getIsolatedAcpSandboxDir(): string {
   return dir;
 }
 
-interface ActiveAcpTurnSession {
+export interface ActiveAcpTurnSession {
   sessionId: string;
   modelId: string;
-  anchorHash: string;
+  conversationKey: string;
+  planMode: boolean;
+  mcpToolSig: string;
+  turnId: string;
   sentCount: number;
+  lastSentMsgSig: string;
+  lastUserMsgSig: string;
+  userTurnCount: number;
   lastUsedAt: number;
   busy: boolean;
 }
@@ -642,10 +649,190 @@ export function sanitizeAcpBridgePromptText(text: string): string {
   return out;
 }
 
-function formatDeltaMessagesForReuse(deltaMessages: unknown[]): {
+export function buildToolCallNameMap(messages: unknown[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const m of messages) {
+    if (!m || typeof m !== "object") continue;
+    const rec = m as {
+      role?: string;
+      tool_calls?: Array<{ id?: string; function?: { name?: string } }>;
+    };
+    if (rec.role !== "assistant" || !Array.isArray(rec.tool_calls)) continue;
+    for (const tc of rec.tool_calls) {
+      if (tc?.id && tc.function?.name) {
+        map.set(tc.id, tc.function.name);
+      }
+    }
+  }
+  return map;
+}
+
+export function computeMessageSignature(msg: unknown): string {
+  if (!msg || typeof msg !== "object") return "";
+  const rec = msg as {
+    role?: string;
+    tool_call_id?: string;
+    content?: unknown;
+    tool_calls?: Array<{ id?: string; function?: { name?: string } }>;
+  };
+  const role = rec.role || "";
+  // Tool call IDs are globally unique and immutable even if Phase-A context compression trims content
+  if (role === "tool" && typeof rec.tool_call_id === "string" && rec.tool_call_id.trim()) {
+    return `tool:${rec.tool_call_id.trim()}`;
+  }
+  const h = crypto.createHash("sha256");
+  h.update(`${role}:`);
+  const txt = extractText(rec.content).trim();
+  h.update(`${txt.length}:${txt.slice(0, 1500)}`);
+  if (Array.isArray(rec.tool_calls) && rec.tool_calls.length > 0) {
+    h.update(`|tc:${rec.tool_calls.map((c) => c.id || c.function?.name || "").join(",")}`);
+  }
+  return `${role}:${h.digest("hex").slice(0, 24)}`;
+}
+
+export function computeStableMcpToolSig(
+  tools: OpenAI.Chat.Completions.ChatCompletionTool[] | undefined
+): string | null {
+  if (!Array.isArray(tools) || tools.length === 0) return null;
+  const mcpNames: string[] = [];
+  let hasCoding = false;
+  for (const t of tools) {
+    if (t?.type !== "function" || !t.function?.name) continue;
+    const name = t.function.name;
+    if (name.startsWith("mcp__")) mcpNames.push(name);
+    if (name === "write_file" || name === "run_command") hasCoding = true;
+  }
+  mcpNames.sort();
+  return `coding=${hasCoding ? 1 : 0}|mcp=${mcpNames.length > 0 ? mcpNames.join(",") : "none"}`;
+}
+
+function extractCrossTurnSystemDeltas(messages: unknown[]): string[] {
+  const firstSys = messages.find(
+    (m) => m && typeof m === "object" && (m as { role?: string }).role === "system"
+  ) as { content?: unknown } | undefined;
+  const sysText = firstSys ? extractText(firstSys.content) : "";
+  if (!sysText) return [];
+  const deltas: string[] = [];
+  for (const tag of ["active_skill", "resume_checkpoint", "no_second_interview"]) {
+    const re = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, "i");
+    const match = re.exec(sysText);
+    if (match?.[0]) deltas.push(match[0]);
+  }
+  return deltas;
+}
+
+export function resolveAcpSessionReuse(
+  prev: ActiveAcpTurnSession | null,
+  params: {
+    messages: unknown[];
+    modelId: string;
+    conversationKey: string;
+    planMode: boolean;
+    mcpToolSig: string | null;
+    turnId: string;
+    forceFreshSession?: boolean;
+    now?: number;
+  }
+): {
+  reuse: boolean;
+  mode: "in-turn" | "cross-turn" | "fresh";
+  deltaMessages: unknown[];
+} {
+  const now = params.now ?? Date.now();
+  if (
+    params.forceFreshSession ||
+    !prev ||
+    prev.busy ||
+    prev.modelId !== params.modelId ||
+    prev.conversationKey !== params.conversationKey ||
+    prev.planMode !== params.planMode ||
+    now - prev.lastUsedAt >= ACP_SESSION_IDLE_MS
+  ) {
+    return { reuse: false, mode: "fresh", deltaMessages: [] };
+  }
+
+  // Only reset when the declared MCP tool set genuinely changes (e.g. casual "none" -> MCP server attached,
+  // or user enabled/disabled an MCP server). Never reset on wrap-up steps (`mcpToolSig === null`)
+  // or transient core toggles like `ask_user` / `control_app`.
+  if (params.mcpToolSig !== null && prev.mcpToolSig !== params.mcpToolSig) {
+    return { reuse: false, mode: "fresh", deltaMessages: [] };
+  }
+
+  const { messages } = params;
+  if (messages.length === 0) {
+    return { reuse: false, mode: "fresh", deltaMessages: [] };
+  }
+
+  const sameTurn = Boolean(params.turnId && prev.turnId && params.turnId === prev.turnId);
+  const hasToolMessages = messages.some(
+    (m) => m && typeof m === "object" && (m as { role?: string }).role === "tool"
+  );
+
+  // Mode A: In-turn continuation (tool loop, wrap-up step, or post-compression shrink)
+  if (prev.lastSentMsgSig && (sameTurn || hasToolMessages)) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (computeMessageSignature(messages[i]) === prev.lastSentMsgSig) {
+        if (i < messages.length - 1) {
+          return {
+            reuse: true,
+            mode: "in-turn",
+            deltaMessages: messages.slice(i + 1),
+          };
+        }
+        break;
+      }
+    }
+    if (sameTurn && messages.length > prev.sentCount) {
+      return {
+        reuse: true,
+        mode: "in-turn",
+        deltaMessages: messages.slice(prev.sentCount),
+      };
+    }
+  }
+
+  // Mode B: Cross-turn continuation inside the SAME conversation (DB-rebuilt chatMessages!)
+  // Preserves the live ACP session & KV cache across Turn N -> Turn N+1 even when Turn N used 40+ tools.
+  const lastMsg = messages[messages.length - 1] as { role?: string; content?: unknown } | undefined;
+  if (lastMsg?.role === "user" && !hasToolMessages) {
+    let userTurnCount = 0;
+    for (const m of messages) {
+      if (m && typeof m === "object" && (m as { role?: string }).role === "user") {
+        userTurnCount += 1;
+      }
+    }
+    const lastUserSig = computeMessageSignature(lastMsg);
+    const isNewTurn =
+      (Boolean(params.turnId && prev.turnId) && params.turnId !== prev.turnId) ||
+      (!params.turnId &&
+        (userTurnCount > prev.userTurnCount ||
+          (lastUserSig !== "" && lastUserSig !== prev.lastUserMsgSig)));
+
+    if (isNewTurn) {
+      const sysDeltas = extractCrossTurnSystemDeltas(messages).map((text) => ({
+        role: "system",
+        content: text,
+      }));
+      return {
+        reuse: true,
+        mode: "cross-turn",
+        deltaMessages: [...sysDeltas, lastMsg],
+      };
+    }
+  }
+
+  return { reuse: false, mode: "fresh", deltaMessages: [] };
+}
+
+export function formatDeltaMessagesForReuse(
+  deltaMessages: unknown[],
+  toolCallNameById?: Map<string, string>,
+  options?: { omitToolReminder?: boolean }
+): {
   text: string;
   images: AcpImageBlock[];
 } {
+  const MAX_DELTA_TOOL_CHARS = 24_000;
   const parts: string[] = [];
   const images = collectRecentImageBlocks(deltaMessages, 2);
   for (const msg of deltaMessages) {
@@ -661,8 +848,16 @@ function formatDeltaMessagesForReuse(deltaMessages: unknown[]): {
     const text = extractText(rec.content).trim();
     if (!text) continue;
     if (rec.role === "tool") {
-      const label = rec.name || rec.tool_call_id || "tool";
-      parts.push(`[Tool Result: ${label}]\n${text.slice(0, 8000)}`);
+      const label =
+        rec.name ||
+        (rec.tool_call_id ? toolCallNameById?.get(rec.tool_call_id) : undefined) ||
+        rec.tool_call_id ||
+        "tool";
+      const clipped =
+        text.length > MAX_DELTA_TOOL_CHARS
+          ? `${text.slice(0, MAX_DELTA_TOOL_CHARS)}\n... [truncated ${text.length - MAX_DELTA_TOOL_CHARS} chars — pass start_line/end_line or narrower filter if needed]`
+          : text;
+      parts.push(`[Tool Result: ${label}]\n${clipped}`);
     } else if (rec.role === "user") {
       parts.push(`[User]\n${text}`);
     } else if (rec.role === "system") {
@@ -672,9 +867,11 @@ function formatDeltaMessagesForReuse(deltaMessages: unknown[]): {
   if (parts.length === 0) {
     return { text: "Continue to the next step.", images };
   }
-  parts.push(
-    "[Reminder] Emit ONLY <tool_call><function=...>...</tool_call> (you may batch multiple calls at once or use control_app batch/mouse_sequence) if more actions are needed; otherwise give a concise final answer."
-  );
+  if (!options?.omitToolReminder) {
+    parts.push(
+      "[Reminder] Emit ONLY <tool_call><function=...>...</tool_call> (you may batch multiple calls at once or use control_app batch/mouse_sequence) if more actions are needed; otherwise give a concise final answer."
+    );
+  }
   return { text: parts.join("\n\n"), images };
 }
 
@@ -825,8 +1022,10 @@ function formatMessagesToPrompt(
   tools?: OpenAI.Chat.Completions.ChatCompletionTool[],
   maxChars = 24_000
 ): string {
+  const MAX_PROMPT_TOOL_CHARS = 16_000;
   const sections: string[] = [];
   const bridge = buildToolBridgeDirective(tools);
+  const toolCallNameById = buildToolCallNameMap(messages);
   let insertedBridge = false;
 
   for (const msg of messages) {
@@ -866,8 +1065,16 @@ function formatMessagesToPrompt(
       }
     } else if (rec.role === "tool") {
       if (text) {
-        const label = rec.name || rec.tool_call_id || "tool";
-        sections.push(`[Tool Result: ${label}]\n${text.slice(0, 6000)}`);
+        const label =
+          rec.name ||
+          (rec.tool_call_id ? toolCallNameById.get(rec.tool_call_id) : undefined) ||
+          rec.tool_call_id ||
+          "tool";
+        const clipped =
+          text.length > MAX_PROMPT_TOOL_CHARS
+            ? `${text.slice(0, MAX_PROMPT_TOOL_CHARS)}\n... [truncated ${text.length - MAX_PROMPT_TOOL_CHARS} chars]`
+            : text;
+        sections.push(`[Tool Result: ${label}]\n${clipped}`);
       }
     } else if (text) {
       sections.push(`[User]\n${text}`);
@@ -1291,7 +1498,12 @@ async function* streamAgyAcpAttempt(
   reasoningEffort: string | undefined,
   extraEnv?: Record<string, string>,
   signal?: AbortSignal | null,
-  options?: { forceFreshSession?: boolean; recoveryNotice?: string }
+  options?: {
+    forceFreshSession?: boolean;
+    recoveryNotice?: string;
+    conversationId?: string;
+    turnId?: string;
+  }
 ): AsyncGenerator<OpenAI.Chat.Completions.ChatCompletionChunk> {
   const id = `chatcmpl-antigravity-${Date.now()}`;
   const created = Math.floor(Date.now() / 1000);
@@ -1302,42 +1514,42 @@ async function* streamAgyAcpAttempt(
   const originalSafeModel = sanitizeCliModelArg(model);
   const activeKeyModel = preferredModel || originalSafeModel || "auto";
 
-  // Check if we can reuse the active ACP session (multi-step tool loop / continuation)
+  // Check if we can reuse the active ACP session (both in-turn tool loop AND cross-turn continuation)
   let reusedSession = false;
   let sessionId = "";
   let promptBlocks: AcpPromptBlock[] = [];
-  const toolSig = Array.isArray(tools)
-    ? tools
-        .map((t) =>
-          t.type === "function" ? t.function?.name || "" : ""
-        )
-        .filter(Boolean)
-        .sort()
-        .join(",")
-    : "";
+  const currentMcpToolSig = computeStableMcpToolSig(tools);
   const firstSysMsg = messages.find(
     (m) => m && typeof m === "object" && (m as { role?: string }).role === "system"
   ) as { content?: unknown } | undefined;
   const sysIsPlanMode =
     typeof firstSysMsg?.content === "string" &&
     firstSysMsg.content.includes("<plan_mode>");
-  const currentAnchorHash = `${computeConversationAnchor(messages)}|mode=${sysIsPlanMode ? "plan" : "auto"}|tools=${toolSig}`;
+  const currentConversationKey = options?.conversationId?.trim()
+    ? `conv:${options.conversationId.trim()}`
+    : `anchor:${computeConversationAnchor(messages)}`;
+  const currentTurnId = options?.turnId?.trim() || "";
 
   const prev = st.activeSession;
-  if (
-    !options?.forceFreshSession &&
-    prev &&
-    !prev.busy &&
-    prev.modelId === activeKeyModel &&
-    messages.length > prev.sentCount &&
-    Date.now() - prev.lastUsedAt < 600_000 &&
-    currentAnchorHash === prev.anchorHash
-  ) {
+  const reuseDecision = resolveAcpSessionReuse(prev, {
+    messages,
+    modelId: activeKeyModel,
+    conversationKey: currentConversationKey,
+    planMode: sysIsPlanMode,
+    mcpToolSig: currentMcpToolSig,
+    turnId: currentTurnId,
+    forceFreshSession: options?.forceFreshSession,
+  });
+
+  if (reuseDecision.reuse && prev) {
     reusedSession = true;
     sessionId = prev.sessionId;
     prev.busy = true;
     prev.lastUsedAt = Date.now();
-    const delta = formatDeltaMessagesForReuse(messages.slice(prev.sentCount));
+    const toolCallNameById = buildToolCallNameMap(messages);
+    const delta = formatDeltaMessagesForReuse(reuseDecision.deltaMessages, toolCallNameById, {
+      omitToolReminder: !tools || tools.length === 0,
+    });
     promptBlocks = [{ type: "text", text: delta.text }, ...delta.images];
   } else {
     // Close any idle prior session cleanly before opening a fresh one
@@ -1663,11 +1875,31 @@ async function* streamAgyAcpAttempt(
     st.sessionListeners.delete(sessionId);
 
     if (succeeded && (!st.activeSession || reusedSession || !st.activeSession.busy)) {
+      const lastUserMsg = [...messages]
+        .reverse()
+        .find((m) => m && typeof m === "object" && (m as { role?: string }).role === "user");
+      const currentLastUserSig = lastUserMsg
+        ? computeMessageSignature(lastUserMsg)
+        : prev?.lastUserMsgSig ?? "";
+      const currentUserCount = messages.filter(
+        (m) => m && typeof m === "object" && (m as { role?: string }).role === "user"
+      ).length;
+      const lastMsg = messages[messages.length - 1];
+      const currentLastSentSig = lastMsg ? computeMessageSignature(lastMsg) : "";
+      const effectiveMcpToolSig =
+        currentMcpToolSig ?? (reusedSession && prev ? prev.mcpToolSig : "none");
+
       st.activeSession = {
         sessionId,
         modelId: activeKeyModel,
-        anchorHash: currentAnchorHash,
+        conversationKey: currentConversationKey,
+        planMode: sysIsPlanMode,
+        mcpToolSig: effectiveMcpToolSig,
+        turnId: currentTurnId,
         sentCount: messages.length,
+        lastSentMsgSig: currentLastSentSig,
+        lastUserMsgSig: currentLastUserSig,
+        userTurnCount: currentUserCount,
         lastUsedAt: Date.now(),
         busy: false,
       };
@@ -1687,13 +1919,20 @@ async function* streamAgyAcpAttempt(
   }
 }
 
+interface AcpSessionContextMeta {
+  conversationId?: string;
+  turnId?: string;
+  forceFreshSession?: boolean;
+}
+
 async function* streamAgyAcpChunks(
   model: string,
   messages: unknown[],
   tools: OpenAI.Chat.Completions.ChatCompletionTool[] | undefined,
   reasoningEffort: string | undefined,
   extraEnv?: Record<string, string>,
-  signal?: AbortSignal | null
+  signal?: AbortSignal | null,
+  sessionMeta?: AcpSessionContextMeta
 ): AsyncGenerator<OpenAI.Chat.Completions.ChatCompletionChunk> {
   const MAX_RECOVERY_ATTEMPTS = 2;
   for (let attempt = 0; attempt <= MAX_RECOVERY_ATTEMPTS; attempt++) {
@@ -1713,8 +1952,10 @@ async function* streamAgyAcpChunks(
         extraEnv,
         signal,
         {
-          forceFreshSession: attempt > 0,
+          forceFreshSession: Boolean(sessionMeta?.forceFreshSession) || attempt > 0,
           recoveryNotice,
+          conversationId: sessionMeta?.conversationId,
+          turnId: sessionMeta?.turnId,
         }
       )) {
         yieldedAny = true;
@@ -1740,7 +1981,8 @@ async function runAgyAcpText(
   tools: OpenAI.Chat.Completions.ChatCompletionTool[] | undefined,
   reasoningEffort: string | undefined,
   extraEnv?: Record<string, string>,
-  signal?: AbortSignal | null
+  signal?: AbortSignal | null,
+  sessionMeta?: AcpSessionContextMeta
 ): Promise<string> {
   const parts: string[] = [];
   for await (const chunk of streamAgyAcpChunks(
@@ -1749,7 +1991,8 @@ async function runAgyAcpText(
     tools,
     reasoningEffort,
     extraEnv,
-    signal
+    signal,
+    sessionMeta
   )) {
     const delta = chunk.choices?.[0]?.delta?.content;
     if (typeof delta === "string" && delta) {
@@ -1765,8 +2008,18 @@ export function createCliProviderOpenAIClient(options: CliCompatOptions): OpenAI
     reqOptions?: { signal?: AbortSignal | null }
   ) => {
     const isAntigravity = options.kind === "antigravity";
-    const reasoningEffort = (params as unknown as { reasoning_effort?: string })
-      .reasoning_effort;
+    const extraParams = params as unknown as {
+      reasoning_effort?: string;
+      _bitter_conversation_id?: string;
+      _bitter_turn_id?: string;
+      _bitter_force_fresh_session?: boolean;
+    };
+    const reasoningEffort = extraParams.reasoning_effort;
+    const sessionMeta: AcpSessionContextMeta = {
+      conversationId: extraParams._bitter_conversation_id,
+      turnId: extraParams._bitter_turn_id,
+      forceFreshSession: extraParams._bitter_force_fresh_session,
+    };
     const messages = Array.isArray(params.messages) ? params.messages : [];
     const tools = Array.isArray(params.tools) ? params.tools : undefined;
     const model = params.model || "auto";
@@ -1779,7 +2032,8 @@ export function createCliProviderOpenAIClient(options: CliCompatOptions): OpenAI
           tools,
           reasoningEffort,
           options.extraEnv,
-          reqOptions?.signal
+          reqOptions?.signal,
+          sessionMeta
         );
       }
       const prompt = formatMessagesToPrompt(messages, tools, 24_000);
@@ -1799,7 +2053,8 @@ export function createCliProviderOpenAIClient(options: CliCompatOptions): OpenAI
           tools,
           reasoningEffort,
           options.extraEnv,
-          reqOptions?.signal
+          reqOptions?.signal,
+          sessionMeta
         )
       : await runCliText(
           options.kind,
