@@ -278,6 +278,23 @@ blank_layout = prs.slide_layouts[6]
 
 WATERMARK_RE = re.compile(r"^(?:gemini\s*notebook|notebooklm|notebod|noteboc)", re.I)
 
+def clean_ocr_text(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return s
+    # Common WinRT OCR glitches on curly display serif fonts
+    s = s.replace("ß", "B")
+    # Remove stray unmatched opening '(' or '|' at start of a display heading (e.g. "(Harmoni,")
+    if s.startswith("(") and ")" not in s:
+        s = s[1:].lstrip()
+    if s.startswith("|") and not s.endswith("|"):
+        s = s[1:].lstrip()
+    # Remove trailing isolated stray bullet dot at end of attribution line
+    s = re.sub(r"\s+[•·▪]\s*$", "", s)
+    # Rejoin obvious broken single-letter spacing inside a word (e.g. "Aga m a" -> "Agama")
+    s = re.sub(r"\\b([A-Za-z]{2,})\\s+([a-z])\\s+([a-z])\\b", r"\\1\\2\\3", s)
+    return s.strip()
+
 def is_corner_watermark(line, w_px, h_px):
     if not clean_wm_flag:
         return False
@@ -343,9 +360,18 @@ def sample_colors_and_mask(img_rgb, mask, line, w_px, h_px):
     else:
         local_u8 = np.array(Image.fromarray(local_u8).filter(ImageFilter.MaxFilter(7)))
 
-    mask[y0:y1, x0:x1] = np.maximum(mask[y0:y1, x0:x1], local_u8)
+    # If the surrounding border is uniform (solid/cream slide background), fill the dilated
+    # glyph mask cleanly with the exact local background color for 0% ghost halo!
+    ring_std = float(np.std(ring)) if ring_pixels else 99.0
+    if ring_std < 11.0:
+        fill_col = bg_rgb.astype(np.uint8)
+        sub = img_rgb[y0:y1, x0:x1]
+        sub[local_u8 > 0] = fill_col
+    else:
+        mask[y0:y1, x0:x1] = np.maximum(mask[y0:y1, x0:x1], local_u8)
+
     stroke_density = float(np.count_nonzero(fg_mask)) / float(max(1, roi.shape[0] * roi.shape[1]))
-    is_bold_guess = stroke_density > 0.27
+    is_bold_guess = stroke_density > 0.25
     return fg_rgb, is_bold_guess
 
 def group_lines_into_blocks(enriched_lines, w_px, h_px):
@@ -411,23 +437,36 @@ def group_lines_into_blocks(enriched_lines, w_px, h_px):
 
         avg_line_h = sum(l["h"] for l in lns) / len(lns)
         # Convert rendered pixel line height to crisp PowerPoint pt
-        est_pt = (avg_line_h / max(1.0, h_px)) * (slide_h_in * 72.0) * 0.74
+        est_pt = (avg_line_h / max(1.0, h_px)) * (slide_h_in * 72.0) * 0.72
         if lns[0].get("size_pt"):
             est_pt = float(lns[0]["size_pt"])
         est_pt = max(9.0, min(54.0, round(est_pt, 1)))
-        is_bold = bool(lns[0].get("bold")) or est_pt >= 22.0
-        font_name = "Georgia" if est_pt >= 24.0 else "Segoe UI"
+        font_name = "Georgia" if est_pt >= 22.0 else "Segoe UI"
+        line_entries = []
+        for idx_l, l in enumerate(lns):
+            # Preserve per-line bold hierarchy (e.g. bold lead heading + regular body below)
+            is_lead_heading = (
+                idx_l == 0
+                and len(lns) >= 2
+                and (l["text"].endswith(".") or l["text"].endswith(":"))
+                and len(l["text"]) <= 44
+                and l["h"] >= avg_line_h * 0.98
+            )
+            line_bold = bool(l.get("bold")) or est_pt >= 22.0 or is_lead_heading
+            line_entries.append({
+                "text": l["text"],
+                "bold": line_bold,
+                "rgb": l["rgb"],
+            })
         out_blocks.append({
-            "text": "\\n".join(l["text"] for l in lns),
+            "lines": line_entries,
             "x": blk["x0"],
             "y": blk["y0"],
             "w": bw,
             "h": bh,
             "pt": est_pt,
-            "bold": is_bold,
             "font": font_name,
             "align": align,
-            "rgb": lns[0]["rgb"],
         })
     return out_blocks
 
@@ -453,7 +492,7 @@ for pmeta in pages:
 
     enriched = []
     for ln in raw_lines:
-        txt = (ln.get("text") or "").strip()
+        txt = clean_ocr_text(ln.get("text") or "")
         if not txt:
             continue
         # Skip tiny 1-2 char symbol noise misfired on line-art drawings (e.g. "v/", "|", "~")
@@ -499,16 +538,17 @@ for pmeta in pages:
 
     blocks = group_lines_into_blocks(enriched, w_px, h_px)
     for blk in blocks:
-        pad_x = max(4.0, w_px * 0.006)
+        pad_x = max(6.0, w_px * 0.008)
         pad_y = max(2.0, h_px * 0.004)
         bx = max(0.0, blk["x"] - pad_x)
         by = max(0.0, blk["y"] - pad_y)
-        bw = min(w_px - bx, blk["w"] + pad_x * 3.0)
-        bh = min(h_px - by, blk["h"] + pad_y * 2.5)
+        # +6% width headroom prevents premature line-wrapping compared to original slide typography
+        bw = min(w_px - bx, blk["w"] * 1.06 + pad_x * 3.0)
+        bh = min(h_px - by, blk["h"] * 1.08 + pad_y * 2.5)
 
         left_in = (bx / w_px) * slide_w_in
         top_in = (by / h_px) * slide_h_in
-        width_in = max(0.5, (bw / w_px) * slide_w_in)
+        width_in = max(0.55, (bw / w_px) * slide_w_in)
         height_in = max(0.25, (bh / h_px) * slide_h_in)
 
         tb = slide.shapes.add_textbox(Inches(left_in), Inches(top_in), Inches(width_in), Inches(height_in))
@@ -521,16 +561,16 @@ for pmeta in pages:
         tf.vertical_anchor = MSO_ANCHOR.TOP
 
         align_enum = PP_ALIGN.CENTER if blk["align"] == "center" else PP_ALIGN.LEFT
-        rgb = blk["rgb"]
-        for i_line, line_txt in enumerate(blk["text"].split("\\n")):
+        for i_line, linfo in enumerate(blk["lines"]):
             p = tf.paragraphs[0] if i_line == 0 else tf.add_paragraph()
             p.alignment = align_enum
             p.line_spacing = 1.08
             run = p.add_run()
-            run.text = line_txt
+            run.text = linfo["text"]
             run.font.name = blk["font"]
             run.font.size = Pt(blk["pt"])
-            run.font.bold = blk["bold"]
+            run.font.bold = linfo["bold"]
+            rgb = linfo["rgb"]
             run.font.color.rgb = RGBColor(int(rgb[0]), int(rgb[1]), int(rgb[2]))
         total_boxes += 1
 

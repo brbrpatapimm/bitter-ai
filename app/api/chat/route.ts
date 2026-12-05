@@ -2116,6 +2116,7 @@ export async function POST(request: Request) {
     }
 
     // 3. Attached files, videos & images
+    const isDirectPdfToPptxRequest = /\b(ppt|pptx|powerpoint|slide|presentasi)\b/i.test(message);
     const videoKeyframeDataUrls: string[] = [];
     const fileContextBlocks = attachments
       .filter((a) => a.kind === "file")
@@ -2140,6 +2141,15 @@ export async function POST(request: Request) {
                   .join(", ");
                 extractedText = `Video metadata: ${vRes.width ?? "?"}x${vRes.height ?? "?"}, duration ${vRes.durationSec ?? 0}s, ${vRes.fps ?? 0} fps. ${vRes.frames.length} chronological keyframes are attached visually below (${tsList}). Analyze motion progression, UI states, and content across frames.`;
               }
+            } else if (
+              !extractedText &&
+              isDirectPdfToPptxRequest &&
+              /\.pdf$/i.test(a.name) &&
+              savedPath
+            ) {
+              // Skip slow pre-stream OCR when user directly asks for PDF -> PPTX:
+              // `convert_pdf_to_editable_pptx` runs full-box OCR + inpainting once inside the stream.
+              extractedText = `(PDF saved locally at "${savedPath}" — call convert_pdf_to_editable_pptx directly to convert with original visuals preserved and 100% editable text boxes.)`;
             } else if (!extractedText) {
               const docText = extractDocumentFromBuffer(a.name, buf);
               if (docText) {

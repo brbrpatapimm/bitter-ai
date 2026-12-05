@@ -7,6 +7,13 @@ import remarkGfm from "remark-gfm";
 
 const REMARK_PLUGINS = [remarkGfm];
 
+function encodeSpacesInFileLinks(md: string): string {
+  if (!md || !md.includes("file:///")) return md;
+  return md.replace(/\]\((file:\/\/\/[^)\r\n]+)\)/g, (_, rawUrl: string) => {
+    return `](${rawUrl.replace(/ /g, "%20")})`;
+  });
+}
+
 const MemoizedMarkdown = React.memo(function MemoizedMarkdown({
   content,
   components,
@@ -14,10 +21,11 @@ const MemoizedMarkdown = React.memo(function MemoizedMarkdown({
   content: string;
   components: Components;
 }) {
+  const safeContent = React.useMemo(() => encodeSpacesInFileLinks(content), [content]);
   return (
     <div className="bitter-prose">
       <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
-        {content}
+        {safeContent}
       </ReactMarkdown>
     </div>
   );
