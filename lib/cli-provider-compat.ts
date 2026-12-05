@@ -753,6 +753,8 @@ function extractText(content: unknown): string {
     .join("\n");
 }
 
+export const MAX_CLI_TOOL_BRIDGE_SIGNATURES = 220;
+
 export function buildToolBridgeDirective(
   tools: OpenAI.Chat.Completions.ChatCompletionTool[] | undefined
 ): string {
@@ -770,7 +772,7 @@ export function buildToolBridgeDirective(
     )?.properties;
     const paramNames = props && typeof props === "object" ? Object.keys(props) : [];
     signatures.push(`${tool.function.name}(${paramNames.join(", ")})`);
-    if (signatures.length >= 80) break;
+    if (signatures.length >= MAX_CLI_TOOL_BRIDGE_SIGNATURES) break;
   }
   if (signatures.length === 0) return "";
   return [

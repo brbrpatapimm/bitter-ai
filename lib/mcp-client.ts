@@ -508,6 +508,10 @@ export interface ActiveMcpToolBinding {
   tool: McpToolDefinition;
 }
 
+export const MAX_ACTIVE_MCP_SERVERS = 12;
+export const MAX_MCP_TOOLS_PER_SERVER = 120;
+export const MAX_TOTAL_MCP_TOOLS = 240;
+
 /**
  * Loads tool schemas from all currently enabled MCP servers in parallel.
  * Uses cached schemas in 0ms and bounds cold/slow server startup by `maxWaitMs`
@@ -523,7 +527,7 @@ export async function loadActiveMcpToolBindings(options?: {
   const maxWaitMs = options?.maxWaitMs ?? 1_800;
 
   const inspections = await Promise.all(
-    enabledServers.slice(0, 8).map(async (server) => {
+    enabledServers.slice(0, MAX_ACTIVE_MCP_SERVERS).map(async (server) => {
       const inspectPromise = inspectMcpServer(server, false);
       if (maxWaitMs <= 0) {
         return { server, result: await inspectPromise };
@@ -560,7 +564,7 @@ export async function loadActiveMcpToolBindings(options?: {
 
   for (const { server, result } of inspections) {
     if (!result.ok) continue;
-    for (const tool of result.tools.slice(0, 20)) {
+    for (const tool of result.tools.slice(0, MAX_MCP_TOOLS_PER_SERVER)) {
       let fnName = buildMcpFunctionName(server.id, tool.name);
       let suffix = 2;
       while (usedNames.has(fnName)) {
@@ -568,7 +572,7 @@ export async function loadActiveMcpToolBindings(options?: {
       }
       usedNames.add(fnName);
       bindings.push({ functionName: fnName, server, tool });
-      if (bindings.length >= 48) return bindings;
+      if (bindings.length >= MAX_TOTAL_MCP_TOOLS) return bindings;
     }
   }
 

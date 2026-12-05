@@ -3558,6 +3558,102 @@ s.listen(${testPort}, '127.0.0.1', () => console.log('Listening on http://127.0.
     }
   });
 
+  // 34. Large MCP Server Exposure (e.g. MCP `real` ~68 tools including remote-spy / inbound-spy / spy-namecall)
+  await check("large-mcp-exposure: exposes all >=68 tools per MCP server across loader, ACP XML bridge, profile router, & provider cap", async () => {
+    const mcpClient = (await import(
+      pathToFileURL(path.resolve(root, "lib/mcp-client.ts")).href
+    )) as typeof import("@/lib/mcp-client");
+    const cliCompat = (await import(
+      pathToFileURL(path.resolve(root, "lib/cli-provider-compat.ts")).href
+    )) as typeof import("@/lib/cli-provider-compat");
+    const to = (await import(
+      pathToFileURL(path.resolve(root, "lib/token-optimizer.ts")).href
+    )) as typeof import("@/lib/token-optimizer");
+    const aa = (await import(
+      pathToFileURL(path.resolve(root, "lib/app-automation.ts")).href
+    )) as typeof import("@/lib/app-automation");
+
+    // A) Loader caps must never truncate large MCP servers like `real` (~68 tools) at 20
+    assert.ok(
+      mcpClient.MAX_MCP_TOOLS_PER_SERVER >= 100,
+      `MAX_MCP_TOOLS_PER_SERVER must be >= 100 (got ${mcpClient.MAX_MCP_TOOLS_PER_SERVER})`
+    );
+    assert.ok(
+      mcpClient.MAX_TOTAL_MCP_TOOLS >= 200,
+      `MAX_TOTAL_MCP_TOOLS must be >= 200 (got ${mcpClient.MAX_TOTAL_MCP_TOOLS})`
+    );
+    assert.ok(
+      cliCompat.MAX_CLI_TOOL_BRIDGE_SIGNATURES >= 200,
+      `MAX_CLI_TOOL_BRIDGE_SIGNATURES must be >= 200 (got ${cliCompat.MAX_CLI_TOOL_BRIDGE_SIGNATURES})`
+    );
+
+    // B) ACP XML bridge includes all 40 core tools + all 70 MCP `real` tools (including rspy tools at the tail)
+    const makeTool = (name: string) => ({
+      type: "function" as const,
+      function: {
+        name,
+        description: `Tool ${name}`,
+        parameters: { type: "object", properties: { target: { type: "string" } } },
+      },
+    });
+    const coreTools = Array.from({ length: 40 }, (_, i) => makeTool(`core_tool_${i}`));
+    const realMcpTools = [
+      ...Array.from({ length: 65 }, (_, i) => makeTool(`mcp__real__tool_${String(i).padStart(2, "0")}`)),
+      makeTool("mcp__real__remote_spy"),
+      makeTool("mcp__real__inbound_spy"),
+      makeTool("mcp__real__spy_namecall"),
+      makeTool("mcp__real__spy_closure"),
+      makeTool("mcp__real__fire_remote"),
+    ];
+    const combinedTools = [...coreTools, ...realMcpTools];
+    const directive = cliCompat.buildToolBridgeDirective(combinedTools);
+    assert.ok(directive.includes("mcp__real__remote_spy(target)"), "ACP bridge must expose mcp__real__remote_spy");
+    assert.ok(directive.includes("mcp__real__inbound_spy(target)"), "ACP bridge must expose mcp__real__inbound_spy");
+    assert.ok(directive.includes("mcp__real__spy_namecall(target)"), "ACP bridge must expose mcp__real__spy_namecall");
+    assert.ok(directive.includes("mcp__real__spy_closure(target)"), "ACP bridge must expose mcp__real__spy_closure");
+    assert.ok(directive.includes("mcp__real__fire_remote(target)"), "ACP bridge must expose mcp__real__fire_remote");
+
+    // C) Roblox + rspy / MCP prompts are NOT misclassified as pure desktop control & keep all mcp__* tools
+    assert.equal(
+      aa.isPureDesktopControlTurn("buka roblox lalu jalankan remote-spy"),
+      false,
+      "Roblox + remote-spy prompt must not be treated as pure desktop control that skips MCP loading"
+    );
+    const profile = to.classifyToolProfile({
+      message: "buka roblox lalu pakai rspy dari mcp real",
+      isDesktopControlTurn: false,
+      isActiveDesktopContext: false,
+      isPlanMode: false,
+      isDeepCoding: false,
+      autoDeepResearch: false,
+      hasAttachments: false,
+      hasImageAttachments: false,
+      hasDirectSkill: false,
+      hasRelevantMcp: true,
+    });
+    assert.equal(profile, "full", "Roblox + rspy with MCP enabled must classify as full");
+    const pruned = to.pruneToolsForProfile(combinedTools, profile);
+    assert.ok(
+      pruned.some((t) => t.type === "function" && t.function.name === "mcp__real__remote_spy"),
+      "Pruned tool list for full profile must keep mcp__real__remote_spy"
+    );
+
+    // D) Provider API cap preserves full list for Antigravity ACP and prioritizes mentioned MCP server on OpenAI/OpenRouter >120 tools
+    const extraServerTools = Array.from({ length: 80 }, (_, i) => makeTool(`mcp__other__op_${i}`));
+    const hugeToolSet = [...coreTools, ...extraServerTools, ...realMcpTools]; // 40 + 80 + 70 = 190 tools
+    assert.equal(
+      to.capToolsForProviderApi(hugeToolSet, "antigravity::gemini-4-hydrogen-high", "pakai real rspy").length,
+      hugeToolSet.length,
+      "Antigravity ACP models must receive full uncapped tool list"
+    );
+    const openAiCapped = to.capToolsForProviderApi(hugeToolSet, "openrouter::gpt-4o", "pakai mcp real remote-spy");
+    assert.equal(openAiCapped.length, 120, "OpenAI-compatible providers must cap cleanly at <=120 tools");
+    assert.ok(
+      openAiCapped.some((t) => t.type === "function" && t.function.name === "mcp__real__remote_spy"),
+      "Provider cap must prioritize mentioned MCP server (`real`) so remote_spy survives"
+    );
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
 }
 

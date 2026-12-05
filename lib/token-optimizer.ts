@@ -28,6 +28,9 @@ const DESKTOP_SIGNAL_RE =
 const RESEARCH_SIGNAL_RE =
   /\b(deep\s+research|riset|research|cari(?:kan)?|search|find|look\s+up|telusuri|investigasi|scrape|scraping|berita|news|artikel|article|link|url|sumber|source|tautan|referensi|bandingkan|compare|comparison|vs\.?|versus|tren|trend|terbaru|latest|harga|price|cuaca|weather|kurs|saham|crypto|siapa\s+(?:itu\s+)?|who\s+is|profil|profile|sosmed|media\s+sosial|social\s+media|reddit|bluesky|tiktok|instagram|twitter|facebook|youtube|linkedin|foto|photo|gambar|image|reverse\s+image|mirip\s+dengan\s+ini|asal\s+(?:foto|gambar)|cekin|cek\s+(?:berita|fakta|info|informasi))\b|https?:\/\//i;
 
+const MCP_TOOL_INTENT_RE =
+  /\b(mcp|rspy|remote[-_ ]?spy|inbound[-_ ]?spy|spy[-_ ]?namecall|spy[-_ ]?closure|fire[-_ ]?remote|find[-_ ]?remote|gc[-_ ]?scan|script[-_ ]?grep|dump[-_ ]?anticheat|get[-_ ]?app[-_ ]?log|luau|lua|decompile|inject|hook|closure|namecall)\b/i;
+
 const DESKTOP_TOOL_WHITELIST = new Set([
   "control_app",
   "inspect_app_ui",
@@ -76,8 +79,6 @@ const CODING_EXCLUDED_TOOLS = new Set([
  * on turns that don't need them — saving 40–85% of per-request input tokens.
  */
 export function classifyToolProfile(input: ToolProfileInput): AgentToolProfile {
-  if (input.isDesktopControlTurn) return "desktop";
-
   const msg = (input.message || "").trim();
   const isSlashCommand = msg.startsWith("/");
   const isShortFollowUp =
@@ -86,10 +87,14 @@ export function classifyToolProfile(input: ToolProfileInput): AgentToolProfile {
     (SHORT_FOLLOWUP_RE.test(msg) || /\b(itu|tadi|tersebut|di atas|above|that|it|this)\b/i.test(msg));
   const signalText = isShortFollowUp ? `${msg}\n${input.recentContext!.slice(-600)}` : msg;
 
+  const hasMcpIntent = input.hasRelevantMcp && MCP_TOOL_INTENT_RE.test(signalText);
+  if (input.isDesktopControlTurn) return hasMcpIntent ? "full" : "desktop";
+
   const hasCoding =
     input.isPlanMode ||
     input.isDeepCoding ||
     input.hasDirectSkill ||
+    hasMcpIntent ||
     CODING_SIGNAL_RE.test(signalText);
   const hasDesktop = input.isActiveDesktopContext || DESKTOP_SIGNAL_RE.test(signalText);
   const hasResearch =
@@ -97,7 +102,7 @@ export function classifyToolProfile(input: ToolProfileInput): AgentToolProfile {
     input.hasImageAttachments ||
     RESEARCH_SIGNAL_RE.test(signalText);
 
-  // Mixed coding + desktop control or explicit slash command with MCP -> keep full capabilities
+  // Mixed coding/MCP + desktop control or explicit slash command with MCP -> keep full capabilities
   if (hasCoding && hasDesktop) return "full";
   if (isSlashCommand && !hasResearch) return hasDesktop ? "full" : "coding";
   if (hasDesktop) return "desktop";
@@ -194,4 +199,47 @@ export function estimateToolsTokenFootprint(
     chars,
     approxTokens: Math.ceil(chars / 4),
   };
+}
+
+const CLI_BRIDGE_MODEL_RE = /^(?:antigravity|gemini-cli|claude-cli|codex-cli)::/i;
+
+/**
+ * Ensures OpenAI-compatible JSON tool-calling APIs (OpenAI, OpenRouter, Groq, etc.)
+ * never exceed their 128-tool hard limit when multiple large MCP servers are enabled,
+ * while letting CLI-bridge models (Antigravity ACP, Gemini/Claude/Codex CLI) receive
+ * the full tool list (e.g. all ~68 tools of MCP `real`) untouched.
+ */
+export function capToolsForProviderApi(
+  tools: OpenAI.Chat.Completions.ChatCompletionTool[],
+  targetModel: string,
+  promptHint = "",
+  maxNonCliTools = 120
+): OpenAI.Chat.Completions.ChatCompletionTool[] {
+  if (CLI_BRIDGE_MODEL_RE.test(targetModel) || tools.length <= maxNonCliTools) {
+    return tools;
+  }
+
+  const normalizedHint = promptHint.toLowerCase();
+  const coreTools: OpenAI.Chat.Completions.ChatCompletionTool[] = [];
+  const mentionedMcpTools: OpenAI.Chat.Completions.ChatCompletionTool[] = [];
+  const otherMcpTools: OpenAI.Chat.Completions.ChatCompletionTool[] = [];
+
+  for (const tool of tools) {
+    if (tool.type !== "function" || !tool.function.name.startsWith("mcp__")) {
+      coreTools.push(tool);
+      continue;
+    }
+    const serverSegment = tool.function.name.slice(5).split("__")[0]?.toLowerCase() ?? "";
+    const serverPattern =
+      serverSegment.length >= 2
+        ? new RegExp(`\\b${serverSegment.replace(/_/g, "[-_ ]?")}\\b`, "i")
+        : null;
+    if (serverPattern && serverPattern.test(normalizedHint)) {
+      mentionedMcpTools.push(tool);
+    } else {
+      otherMcpTools.push(tool);
+    }
+  }
+
+  return [...coreTools, ...mentionedMcpTools, ...otherMcpTools].slice(0, maxNonCliTools);
 }

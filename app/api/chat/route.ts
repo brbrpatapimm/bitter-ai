@@ -152,6 +152,7 @@ import {
   withToolRecovery,
 } from "@/lib/harness-iq";
 import {
+  capToolsForProviderApi,
   classifyToolProfile,
   compactToolSchemas,
   pruneToolsForProfile,
@@ -1739,7 +1740,10 @@ export async function POST(request: Request) {
         .order("created_at", { ascending: false })
         .limit(24),
       fetchLiveModels(),
-      isLikelyControlDevice
+      isLikelyControlDevice &&
+      !/\b(mcp|rspy|remote[-_ ]?spy|inbound[-_ ]?spy|spy[-_ ]?namecall|spy[-_ ]?closure)\b/i.test(
+        message
+      )
         ? Promise.resolve([] as ActiveMcpToolBinding[])
         : loadActiveMcpToolBindings({ maxWaitMs: 1_800 }).catch(
             () => [] as ActiveMcpToolBinding[]
@@ -3070,7 +3074,11 @@ export async function POST(request: Request) {
                       (t) =>
                         t.type === "function" && !t.function.name.startsWith("mcp__")
                     )
-                  : agentTools;
+                  : capToolsForProviderApi(
+                      agentTools,
+                      targetModel,
+                      `${message}\n${recentContextText}`
+                    );
               }
               return reqPayload;
             };
