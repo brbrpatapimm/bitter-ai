@@ -2844,6 +2844,16 @@ async function runTests(): Promise<void> {
     // Mutating write_file resets discovery counter
     assert.equal(breaker.checkAndRecord("write_file", JSON.stringify({ path: "src/app/page.tsx", content: "x" }), "src/app/page.tsx").allowed, true);
     assert.equal(breaker.checkAndRecord("run_command", JSON.stringify({ command: "Get-ChildItem src" })).allowed, true);
+
+    // 4. Node_modules rabbit-hole (including parenthesized Get-Content & Select-String) breaks after 3 calls
+    const nmBreaker = new bg.ToolLoopBreaker();
+    assert.equal(nmBreaker.checkAndRecord("run_command", JSON.stringify({ command: '(Get-Content "node_modules\\next\\dist\\build\\index.js")[839..905]' })).allowed, true);
+    assert.equal(nmBreaker.checkAndRecord("run_command", JSON.stringify({ command: 'Select-String -Path "node_modules\\next\\dist\\server\\config.js" -Pattern "distDirRoot"' })).allowed, true);
+    assert.equal(nmBreaker.checkAndRecord("run_command", JSON.stringify({ command: '(Get-Content "node_modules\\next\\dist\\server\\config.js")[1149..1219]' })).allowed, true);
+    const fourthNm = nmBreaker.checkAndRecord("run_command", JSON.stringify({ command: 'Select-String -Path "node_modules\\next\\dist\\server\\config.js" -Pattern "assignDefaults"' }));
+    assert.equal(fourthNm.allowed, false);
+    assert.equal(fourthNm.reason, "discovery_loop");
+    assert.match(fourthNm.message || "", /node_modules/i);
   });
 
   // 29. Editable PPTX Initiative, Heavy-OCR Self-Healing, Weak-Model Demotion & Clean Partial Checkpoints

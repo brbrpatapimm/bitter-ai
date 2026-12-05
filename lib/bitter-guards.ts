@@ -40,7 +40,9 @@ export interface GuardToolCallCheck {
 }
 
 const READONLY_SHELL_DISCOVERY_RE =
-  /^\s*(?:Get-ChildItem|gci|dir|ls|Get-Content|gc|cat|node\s+-v|npm\s+-v|npm\s+ls|Write-Host|Select-Object|Where-Object)\b/i;
+  /^\s*\(?\s*(?:Get-ChildItem|gci|dir|ls|Get-Content|gc|cat|Select-String|sls|node\s+-v|npm\s+-v|npm\s+ls|npm\s+view|Write-Host|Select-Object|Where-Object)\b/i;
+const NODE_MODULES_INSPECT_RE =
+  /node_modules[\\/].*(?:Get-Content|Select-String|cat|head|tail|require\()/i;
 const SHELL_MUTATION_OR_TEST_RE =
   /\b(npm\s+(?:install|i|ci|test|run\s+(?:build|test|lint|typecheck|dev))|npx\s+(?:tsc|vitest|eslint|jest|next)|vitest|jest|cargo\s+(?:build|test|check)|pytest|git\s+(?:init|add|commit)|New-Item|Set-Content|Remove-Item|Move-Item|Copy-Item|mkdir)\b/i;
 
@@ -84,17 +86,23 @@ export class ToolLoopBreaker {
       } catch {
         cmdStr = rawArgs;
       }
+      const isNodeModulesInspect =
+        NODE_MODULES_INSPECT_RE.test(cmdStr) ||
+        (/node_modules[\\/]/i.test(cmdStr) && READONLY_SHELL_DISCOVERY_RE.test(cmdStr));
       if (
         cmdStr &&
-        READONLY_SHELL_DISCOVERY_RE.test(cmdStr) &&
+        (READONLY_SHELL_DISCOVERY_RE.test(cmdStr) || isNodeModulesInspect) &&
         !SHELL_MUTATION_OR_TEST_RE.test(cmdStr)
       ) {
         this.consecutiveShellDiscovery += 1;
-        if (this.consecutiveShellDiscovery > this.maxConsecutiveDiscovery) {
+        const limit = isNodeModulesInspect ? 3 : this.maxConsecutiveDiscovery;
+        if (this.consecutiveShellDiscovery > limit) {
           return {
             allowed: false,
             reason: "discovery_loop",
-            message: `LOOP BREAKER: You have executed ${this.consecutiveShellDiscovery} consecutive read-only shell listing/inspection commands without making progress. You already know the workspace files — stop re-listing directories and immediately write/edit the missing files or run tests/build.`,
+            message: isNodeModulesInspect
+              ? `LOOP BREAKER: You have inspected internal \`node_modules\` files ${this.consecutiveShellDiscovery} times in a row. Stop dissecting third-party internals — immediately fix this at the app/dependency-version layer (e.g. pin a proven stable LTS package version like \`next@15.5.12\` + \`typescript@5.8.3\`, or adjust project config) and re-run the build.`
+              : `LOOP BREAKER: You have executed ${this.consecutiveShellDiscovery} consecutive read-only shell listing/inspection commands without making progress. You already know the workspace files — stop re-listing directories and immediately write/edit the missing files or run tests/build.`,
           };
         }
       } else {

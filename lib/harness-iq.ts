@@ -149,6 +149,12 @@ export function buildToolRecoveryHint(ctx: ToolRecoveryContext): string | null {
     if (/EADDRINUSE|address already in use/i.test(combined)) {
       return "Port is already in use. Inspect listening process with `Get-NetTCPConnection` or pick a free port.";
     }
+    if (
+      /\bnext\b/i.test(`${cmd}\n${combined}`) &&
+      (/ERR_INVALID_ARG_TYPE|distDirRoot|node_modules[\\/]next[\\/]/i.test(combined))
+    ) {
+      return "Next.js internal build crash detected (often caused by bleeding-edge Next 16.x + Node 26). Do NOT dissect `node_modules/next` internals — pin proven stable LTS (`npm install next@15.5.12 react@19.1.0 react-dom@19.1.0 typescript@5.8.3 --no-audit --no-fund`) and re-run `npm run build`.";
+    }
     if (exitCode !== 0) {
       return `Command exited with code ${exitCode}. Diagnose the exact error line above and run a corrected command or fix the underlying file directly.`;
     }
