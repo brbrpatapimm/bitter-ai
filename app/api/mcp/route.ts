@@ -1,4 +1,7 @@
 import { NextResponse } from "next/server";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import {
   executeLocalShellCommand,
   getDefaultLocalCwd,
@@ -240,7 +243,72 @@ const BITTER_MCP_TOOLS = [
       },
     },
   },
+  {
+    name: "bitter_send_prompt",
+    description:
+      "Send a prompt directly to Bitter AI's local /api/chat conversation engine, wait for completion, and return conversationId, modelUsed, response text, plan steps, and tools called. Enables local end-to-end testing & delegation from Antigravity to Bitter AI.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", description: "User prompt to send to Bitter AI" },
+        conversation_id: {
+          type: "string",
+          description: "Optional existing conversation UUID to continue (omit to start a new conversation)",
+        },
+        cwd: {
+          type: "string",
+          description: "Optional local workspace folder path for Bitter AI to work in",
+        },
+        model_preset: {
+          type: "string",
+          description: "Optional model preset or exact model ID (default 'balanced')",
+        },
+        execution_mode: {
+          type: "string",
+          enum: ["auto", "plan"],
+          description: "Execution mode: 'auto' (default) or 'plan' (read-only planning)",
+        },
+        cli_token: {
+          type: "string",
+          description: "Optional Bitter AI CLI token (btr_...); auto-discovered from ~/.bitter/config.json or ~/.bitter-ai/local-mcp-token.json when omitted",
+        },
+      },
+      required: ["prompt"],
+    },
+  },
 ];
+
+function resolveLocalBitterCliToken(explicitToken?: string, authHeader?: string | null): string {
+  const direct = (explicitToken || "").trim();
+  if (direct.startsWith("btr_")) return direct;
+
+  if (authHeader?.startsWith("Bearer ")) {
+    const hdrToken = authHeader.slice(7).trim();
+    if (hdrToken.startsWith("btr_")) return hdrToken;
+  }
+
+  for (const envKey of ["BITTER_TOKEN", "BITTER_CLI_TOKEN"] as const) {
+    const v = (process.env[envKey] || "").trim();
+    if (v.startsWith("btr_")) return v;
+  }
+
+  const candidateFiles = [
+    path.join(getBitterDataDir(), "local-mcp-token.json"),
+    path.join(os.homedir(), ".bitter", "config.json"),
+  ];
+  for (const filePath of candidateFiles) {
+    try {
+      if (!fs.existsSync(filePath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { token?: unknown };
+      if (typeof parsed.token === "string" && parsed.token.trim().startsWith("btr_")) {
+        return parsed.token.trim();
+      }
+    } catch {
+      // Ignore malformed token file
+    }
+  }
+  return "";
+}
 
 function isLoopbackOrigin(origin: string): boolean {
   try {
@@ -618,6 +686,149 @@ export async function POST(request: Request) {
           maxResults,
         });
         return textResult(res, !res.ok);
+      }
+
+      if (toolName === "bitter_send_prompt") {
+        const prompt = String(args.prompt ?? "").trim();
+        if (!prompt) {
+          return textResult({ ok: false, error: "prompt is required for bitter_send_prompt" }, true);
+        }
+        const token = resolveLocalBitterCliToken(
+          typeof args.cli_token === "string" ? args.cli_token : undefined,
+          request.headers.get("authorization")
+        );
+        const cookieHdr = request.headers.get("cookie") || "";
+        if (!token && !cookieHdr) {
+          return textResult(
+            {
+              ok: false,
+              needsAuth: true,
+              error:
+                "No local Bitter AI CLI token found. Open Bitter AI -> Settings -> Tokens and click Create Token once (it auto-saves locally for MCP), or pass `cli_token: 'btr_...'`.",
+            },
+            true
+          );
+        }
+
+        const origin = new URL(request.url).origin;
+        const targetCwd =
+          typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : defaultCwd;
+        const executionMode = args.execution_mode === "plan" ? "plan" : "auto";
+        const payload: Record<string, unknown> = {
+          message: prompt,
+          executionMode,
+          localContext: { enabled: true, cwd: targetCwd },
+        };
+        if (typeof args.conversation_id === "string" && args.conversation_id.trim()) {
+          payload.conversationId = args.conversation_id.trim();
+        }
+        if (typeof args.model_preset === "string" && args.model_preset.trim()) {
+          payload.modelPreset = args.model_preset.trim();
+        }
+
+        const startedAt = Date.now();
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 300_000);
+        try {
+          const chatRes = await fetch(`${origin}/api/chat`, {
+            method: "POST",
+            signal: controller.signal,
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "text/event-stream",
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+              ...(cookieHdr ? { Cookie: cookieHdr } : {}),
+            },
+            body: JSON.stringify(payload),
+          });
+
+          if (!chatRes.ok) {
+            const errBody = await chatRes.text().catch(() => "");
+            return textResult(
+              {
+                ok: false,
+                status: chatRes.status,
+                error: errBody.slice(0, 400) || `HTTP ${chatRes.status} from /api/chat`,
+              },
+              true
+            );
+          }
+
+          let responseText = "";
+          let conversationIdOut: string | null = null;
+          let modelUsedOut: string | null = null;
+          let planSteps: Array<{ title: string; status: string }> = [];
+          const toolsCalled: Array<{ name: string; path?: string }> = [];
+          let streamError: string | null = null;
+
+          const reader = chatRes.body?.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+
+          const handleSseBlock = (block: string) => {
+            const lines = block.split(/\r?\n/);
+            let eventName = "";
+            const dataLines: string[] = [];
+            for (const line of lines) {
+              if (line.startsWith("event:")) eventName = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+            }
+            if (dataLines.length === 0) return;
+            let data: Record<string, unknown>;
+            try {
+              data = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+            } catch {
+              return;
+            }
+            if (eventName === "delta" && typeof data.text === "string") {
+              responseText += data.text;
+            } else if (eventName === "replace_text" && typeof data.text === "string") {
+              responseText = data.text;
+            } else if (eventName === "tool_call" && typeof data.name === "string") {
+              toolsCalled.push({
+                name: data.name,
+                path: typeof data.path === "string" ? data.path : undefined,
+              });
+            } else if (eventName === "plan" && Array.isArray(data.steps)) {
+              planSteps = data.steps
+                .filter((s): s is { title: string; status: string } => Boolean(s && typeof s === "object"))
+                .map((s) => ({ title: String(s.title ?? ""), status: String(s.status ?? "pending") }));
+            } else if (eventName === "done" || eventName === "partial_saved") {
+              if (typeof data.conversationId === "string") conversationIdOut = data.conversationId;
+              if (typeof data.modelUsed === "string") modelUsedOut = data.modelUsed;
+            } else if (eventName === "error" && typeof data.message === "string") {
+              streamError = data.message;
+            }
+          };
+
+          if (reader) {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const blocks = buffer.split(/\r?\n\r?\n/);
+              buffer = blocks.pop() ?? "";
+              for (const b of blocks) handleSseBlock(b);
+            }
+            if (buffer.trim()) handleSseBlock(buffer);
+          }
+
+          return textResult(
+            {
+              ok: !streamError,
+              conversationId: conversationIdOut,
+              modelUsed: modelUsedOut,
+              durationMs: Date.now() - startedAt,
+              response: responseText.trim(),
+              planSteps,
+              toolsCalled: toolsCalled.slice(0, 40),
+              ...(streamError ? { error: streamError } : {}),
+            },
+            Boolean(streamError && !responseText.trim())
+          );
+        } finally {
+          clearTimeout(timer);
+        }
       }
 
       return rpcError(id, -32602, `Unknown tool: ${toolName}`);

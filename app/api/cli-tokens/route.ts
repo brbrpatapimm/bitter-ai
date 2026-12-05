@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { randomBytes } from "crypto";
+import fs from "fs";
+import path from "path";
 import { z } from "zod";
 import { hashCliToken, resolveAuth } from "@/lib/auth";
+import { getBitterDataDir } from "@/lib/mcp-store";
 
 const createTokenSchema = z.object({
   name: z.string().trim().min(1).max(60).default("CLI"),
@@ -55,6 +58,19 @@ export async function POST(request: Request) {
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+
+  // Mirror newly minted CLI token locally in ~/.bitter-ai so local MCP `bitter_send_prompt`
+  // works seamlessly without extra manual copy-paste on the same PC.
+  try {
+    const tokenFile = path.join(getBitterDataDir(), "local-mcp-token.json");
+    fs.writeFileSync(
+      tokenFile,
+      JSON.stringify({ token: rawToken, id: data?.id, updatedAt: new Date().toISOString() }, null, 2),
+      "utf8"
+    );
+  } catch {
+    // Non-fatal local cache
   }
 
   return NextResponse.json({
