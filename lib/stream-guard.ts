@@ -819,6 +819,13 @@ export function formatAutoStepForTool(
           ? `Reverse image search ${clip(args.image_url, 26)}`
           : "Reverse image search (public web)",
       };
+    case "convert_pdf_to_editable_pptx":
+      return {
+        groupKey: "convert_pdf_to_editable_pptx",
+        title: args.output_pptx
+          ? `Convert PDF to editable PPTX (${shortFile(args.output_pptx)})`
+          : "Convert PDF to visual-preserving editable PPTX",
+      };
     case "capture_screenshot":
       return {
         groupKey: "screenshot",

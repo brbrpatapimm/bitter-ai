@@ -26,6 +26,7 @@ import { readAgentPreferences, readMemoryContent } from "@/lib/agent-context";
 import { buildBitterMemoryPromptBlock } from "@/lib/bitter-memory";
 import { getMaskedSearchKeysStatus } from "@/lib/search-keys";
 import { extractPdfWithLocalOcr } from "@/lib/doc-extract";
+import { convertPdfToVisualEditablePptx } from "@/lib/visual-doc";
 import { fetchLiveModels, getFreeLlmBaseUrl } from "@/lib/llm";
 import { getBitterDataDir } from "@/lib/mcp-store";
 
@@ -228,6 +229,20 @@ const BITTER_MCP_TOOLS = [
         max_pages: { type: "number", description: "Max pages to extract (1-50, default 30)" },
       },
       required: ["path"],
+    },
+  },
+  {
+    name: "bitter_pdf_to_pptx",
+    description:
+      "Convert any local PDF (including scanned / NotebookLM / Canva visual slide decks) into a visually-faithful, 100% text-editable PowerPoint (.pptx) using OpenCV glyph inpainting + native TextBoxes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        input_pdf: { type: "string", description: "Absolute or relative path to the input PDF" },
+        output_pptx: { type: "string", description: "Absolute or relative path to the output .pptx file" },
+        max_pages: { type: "number", description: "Optional max pages (1-60, default 30)" },
+      },
+      required: ["input_pdf", "output_pptx"],
     },
   },
   {
@@ -673,6 +688,25 @@ export async function POST(request: Request) {
         }
         const pageCount = (text.match(/--- Page \d+/g) || []).length;
         return textResult({ ok: true, path: resolved, pagesExtracted: pageCount, text });
+      }
+
+      if (toolName === "bitter_pdf_to_pptx") {
+        const rawIn = String(args.input_pdf ?? "").trim();
+        const rawOut = String(args.output_pptx ?? "").trim();
+        if (!rawIn || !rawOut) {
+          return textResult(
+            { ok: false, error: "input_pdf and output_pptx are required for bitter_pdf_to_pptx" },
+            true
+          );
+        }
+        const resolvedIn = resolveLocalPath(rawIn, defaultCwd);
+        const resolvedOut = resolveLocalPath(
+          rawOut.endsWith(".pptx") ? rawOut : `${rawOut}.pptx`,
+          defaultCwd
+        );
+        const maxPages = typeof args.max_pages === "number" ? args.max_pages : 30;
+        const res = convertPdfToVisualEditablePptx(resolvedIn, resolvedOut, { maxPages });
+        return textResult(res, !res.ok);
       }
 
       if (toolName === "bitter_reverse_image_search") {

@@ -34,6 +34,7 @@ import {
 import { normalizeWorkspacePath, persistWorkspaceFile } from "@/lib/workspace-files";
 import { executeWorkspaceCommand } from "@/lib/workspace-command";
 import { extractDocumentFromBuffer, saveAttachmentToLocalCache } from "@/lib/doc-extract";
+import { convertPdfToVisualEditablePptx } from "@/lib/visual-doc";
 import { recordLocalSessionMessage } from "@/lib/local-sessions";
 import {
   resolveRedirectUrlsInMarkdown,
@@ -341,6 +342,37 @@ const REVERSE_IMAGE_SEARCH_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
           description: "Maximum matches to return (1-20, default 10).",
         },
       },
+    },
+  },
+};
+
+const CONVERT_PDF_TO_PPTX_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "convert_pdf_to_editable_pptx",
+    description:
+      "Convert any local PDF (including scanned / NotebookLM / Canva visual slide decks) into a visually-faithful, 100% text-editable PowerPoint (.pptx). Preserves all original photos, illustrations, diagrams, and colors via OpenCV inpainting while placing native editable TextBoxes at exact coordinates.",
+    parameters: {
+      type: "object",
+      properties: {
+        input_pdf: {
+          type: "string",
+          description: "Path to the input PDF (e.g. the `saved_path` from `<attached_file>` or a local PDF path).",
+        },
+        output_pptx: {
+          type: "string",
+          description: "Output `.pptx` path inside the active workspace (e.g. 'Paparan_Editable.pptx').",
+        },
+        max_pages: {
+          type: "number",
+          description: "Optional max pages to convert (1-60, default 30).",
+        },
+        clean_watermark: {
+          type: "boolean",
+          description: "Erase tiny bottom-right slide generator watermarks (default true).",
+        },
+      },
+      required: ["input_pdf", "output_pptx"],
     },
   },
 };
@@ -713,6 +745,7 @@ function buildAgentTools(
       WEB_SEARCH_TOOL,
       SCRAPE_URL_TOOL,
       REVERSE_IMAGE_SEARCH_TOOL,
+      CONVERT_PDF_TO_PPTX_TOOL,
       SESSION_SEARCH_TOOL,
       LSP_DIAGNOSTICS_TOOL,
       ...(autoMemoryEnabled
@@ -4044,6 +4077,44 @@ export async function POST(request: Request) {
                 tool_call_id: call.id,
                 content: JSON.stringify(imgSearchRes),
               });
+            } else if (call.name === "convert_pdf_to_editable_pptx") {
+              const rawInput = String(args.input_pdf ?? "").trim();
+              const rawOutput = String(args.output_pptx ?? "").trim();
+              if (!canUseLocalFs) {
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    ok: false,
+                    error: "Local desktop mode is required to convert local PDF files to PPTX.",
+                  }),
+                });
+              } else {
+                const resolvedIn = resolveLocalPath(rawInput, currentLocalCwd);
+                const resolvedOut = resolveLocalPath(
+                  rawOutput.endsWith(".pptx") ? rawOutput : `${rawOutput}.pptx`,
+                  currentLocalCwd
+                );
+                const maxPages =
+                  typeof args.max_pages === "number" ? args.max_pages : 30;
+                const cleanWatermark =
+                  typeof args.clean_watermark === "boolean" ? args.clean_watermark : true;
+                const convRes = convertPdfToVisualEditablePptx(resolvedIn, resolvedOut, {
+                  maxPages,
+                  cleanCornerWatermark: cleanWatermark,
+                });
+                toolsUsed.push("convert_pdf_to_editable_pptx");
+                send("tool_call", {
+                  name: "convert_pdf_to_editable_pptx",
+                  path: convRes.outputPptx || resolvedOut,
+                  count: convRes.slidesCount,
+                });
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify(convRes),
+                });
+              }
             } else if (call.name === "inspect_image") {
               const rawPath = String(args.path ?? "").trim();
               const question =

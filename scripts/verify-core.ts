@@ -2865,7 +2865,14 @@ async function runTests(): Promise<void> {
       autoSubagentsEnabled: true,
     });
     assert.ok(prompt.length < 2900, `Core prompt must stay < 2900 chars (got ${prompt.length})`);
-    assert.ok(/editable native slides/i.test(prompt), "Core prompt must enforce editable slides over PNG dumps");
+    assert.ok(/convert_pdf_to_editable_pptx/i.test(prompt), "Core prompt must direct PDF->PPTX to convert_pdf_to_editable_pptx");
+
+    const vd = (await import(
+      pathToFileURL(path.resolve(root, "lib/visual-doc.ts")).href
+    )) as typeof import("@/lib/visual-doc");
+    const missingPdf = vd.convertPdfToVisualEditablePptx("C:\\nonexistent_file_12345.pdf", "C:\\out.pptx");
+    assert.equal(missingPdf.ok, false);
+    assert.match(missingPdf.error || "", /not found/i);
 
     const ocrRecovery = hiq.withToolRecovery(
       "run_command",
