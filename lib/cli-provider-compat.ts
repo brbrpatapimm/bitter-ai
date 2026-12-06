@@ -34,6 +34,8 @@ export interface AcpRawToolCall {
 
 interface AcpSessionListener {
   onChunk: (text: string) => void;
+  onThought?: (text: string) => void;
+  onActivity?: () => void;
   onNativePermissionRejected?: (toolCall?: AcpRawToolCall) => void;
 }
 
@@ -462,14 +464,26 @@ async function ensureAgyAcpDaemon(extraEnv?: Record<string, string>): Promise<Ag
     if (msg.method === "session/update" && msg.params?.sessionId) {
       const listener = st.sessionListeners.get(msg.params.sessionId);
       const upd = msg.params.update;
-      if (
-        listener &&
-        upd?.sessionUpdate === "agent_message_chunk" &&
-        upd.content?.type === "text" &&
-        typeof upd.content.text === "string" &&
-        upd.content.text.length > 0
-      ) {
-        listener.onChunk(upd.content.text);
+      if (listener && upd) {
+        const updateKind = upd.sessionUpdate;
+        if (
+          updateKind === "agent_message_chunk" &&
+          upd.content?.type === "text" &&
+          typeof upd.content.text === "string" &&
+          upd.content.text.length > 0
+        ) {
+          listener.onChunk(upd.content.text);
+        } else if (
+          (updateKind === "agent_thought_chunk" ||
+            updateKind === "thought_chunk" ||
+            updateKind === "reasoning_chunk") &&
+          typeof upd.content?.text === "string" &&
+          upd.content.text.length > 0
+        ) {
+          listener.onThought?.(upd.content.text);
+        } else {
+          listener.onActivity?.();
+        }
       }
     }
   };
@@ -1636,7 +1650,7 @@ async function* streamAgyAcpAttempt(
     promptBlocks = [{ type: "text", text: promptText || "Hello" }, ...initialImages];
   }
 
-  const queue: string[] = [];
+  const queue: Array<{ kind: "content" | "thought"; text: string }> = [];
   const declaredToolNames = new Set<string>(
     (tools ?? [])
       .filter((t): t is OpenAI.Chat.Completions.ChatCompletionTool & { type: "function" } => t.type === "function")
@@ -1673,15 +1687,25 @@ async function* streamAgyAcpAttempt(
       notify();
     }, ms);
   };
-  // Allow up to 150s for deep thinking before first token, then 90s between chunks
+  // Allow up to 150s for deep thinking before first token, then 120s between chunks
   armIdleWatchdog(150_000);
 
   st.sessionListeners.set(sessionId, {
     onChunk: (text: string) => {
       if (interceptedToolCalls.length > 0) return;
-      armIdleWatchdog(90_000);
-      queue.push(text);
+      armIdleWatchdog(120_000);
+      queue.push({ kind: "content", text });
       notify();
+    },
+    onThought: (text: string) => {
+      if (interceptedToolCalls.length > 0) return;
+      armIdleWatchdog(120_000);
+      queue.push({ kind: "thought", text });
+      notify();
+    },
+    onActivity: () => {
+      if (interceptedToolCalls.length > 0) return;
+      armIdleWatchdog(120_000);
     },
     onNativePermissionRejected: (rawToolCall?: AcpRawToolCall) => {
       nativePermissionRejected = true;
@@ -1740,7 +1764,30 @@ async function* streamAgyAcpAttempt(
   try {
     while (!done || queue.length > 0) {
       while (queue.length > 0) {
-        const text = queue.shift()!;
+        const item = queue.shift()!;
+        if (item.kind === "thought") {
+          // Stream reasoning chunks using OpenAI-compatible `reasoning_content` so first-token
+          // liveness checks know the model is actively thinking without leaking internal thoughts
+          // into user-facing text or breaking quota/native-tool-reject detection.
+          yield {
+            id,
+            object: "chat.completion.chunk",
+            created,
+            model,
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  role: "assistant",
+                  reasoning_content: item.text,
+                } as unknown as OpenAI.Chat.Completions.ChatCompletionChunk.Choice.Delta,
+                finish_reason: null,
+              },
+            ],
+          };
+          continue;
+        }
+        const text = item.text;
         if (!emittedAny && QUOTA_TEXT_RE.test(text)) {
           quotaErrorText = text.trim().slice(0, 260);
           continue;

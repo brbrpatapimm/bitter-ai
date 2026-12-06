@@ -51,6 +51,7 @@ export interface TurnTraceRecord {
   tools: TurnToolTraceEntry[];
   recoveredErrors: number;
   unrecoveredErrors: number;
+  errorSummary?: string;
 }
 
 export interface NoToolHallucinationCheckInput {
@@ -190,6 +191,7 @@ export class TurnTraceRecorder {
     outcome: TurnTraceRecord["outcome"];
     assistantChars: number;
     modelUsed?: string;
+    errorSummary?: string;
   }): TurnTraceRecord {
     if (params.modelUsed) this.modelUsed = params.modelUsed;
     const finishedAtMs = Date.now();
@@ -228,6 +230,7 @@ export class TurnTraceRecorder {
       tools: [...this.tools],
       recoveredErrors,
       unrecoveredErrors,
+      ...(params.errorSummary ? { errorSummary: params.errorSummary.slice(0, 260) } : {}),
     };
   }
 }

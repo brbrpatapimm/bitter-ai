@@ -27,6 +27,7 @@ import {
   compactToolItemsForDb,
   getFirstTokenTimeoutMs,
   hasSubstantiveProgress,
+  isReasoningOrDeepThinkingModel,
   prioritizeFailoverCandidates,
   shouldLaunchHedgedBackup,
 } from "@/lib/model-failover";
@@ -1890,6 +1891,7 @@ export async function POST(request: Request) {
               return reqPayload;
             };
 
+            const explicitPrimaryModel = isExplicitModelSelection ? rawCandidates[0] : null;
             for (let mIdx = 0; mIdx < candidates.length; mIdx++) {
               const candidateModel = candidates[mIdx];
               if (skippedAfterHedge.has(candidateModel)) continue;
@@ -1912,19 +1914,34 @@ export async function POST(request: Request) {
               stepAcpNativeToolRejected = false;
               toolCallMap.clear();
 
-              const isPinnedPrimary = isExplicitModelSelection && mIdx === 0;
+              const isPinnedPrimary = Boolean(
+                explicitPrimaryModel && candidateModel === explicitPrimaryModel
+              );
+              const isCandidateReasoning = isReasoningOrDeepThinkingModel(
+                candidateModel,
+                liveCatalogById.get(candidateModel)?.supportsReasoning
+              );
+              const isNextReasoning = Boolean(
+                nextCandidate &&
+                  isReasoningOrDeepThinkingModel(
+                    nextCandidate,
+                    liveCatalogById.get(nextCandidate)?.supportsReasoning
+                  )
+              );
               const baseTimeoutMs = getFirstTokenTimeoutMs(
                 mIdx,
                 isDeepOrPlan,
-                isDesktopControlTurn
+                isDesktopControlTurn,
+                isCandidateReasoning
               );
               const primaryTimeoutMs = isPinnedPrimary
-                ? Math.max(baseTimeoutMs, 25_000)
+                ? Math.max(baseTimeoutMs, isCandidateReasoning ? 90_000 : 30_000)
                 : baseTimeoutMs;
               const backupTimeoutMs = getFirstTokenTimeoutMs(
                 mIdx + 1,
                 isDeepOrPlan,
-                isDesktopControlTurn
+                isDesktopControlTurn,
+                isNextReasoning
               );
               const desktopHedgeDelayMs = isDesktopControlTurn
                 ? HEDGE_DELAY_DESKTOP_MS
@@ -1984,7 +2001,7 @@ export async function POST(request: Request) {
                 abortCtrl: AbortController
               ): Promise<StartedStream> => {
                 const clientMeta = getClientForModel(targetModel);
-                if (isExplicitModelSelection) {
+                if (isExplicitModelSelection && targetModel === explicitPrimaryModel) {
                   const rlState = getProviderRateLimitState(clientMeta.providerId, clientMeta.apiKey);
                   if (rlState.limited) {
                     const waitSec = Math.max(1, Math.ceil(rlState.remainingMs / 1000));
@@ -2127,8 +2144,8 @@ export async function POST(request: Request) {
                 winningModel = winner.model;
                 modelUsed = winningModel;
                 let reportedResolvedModel = false;
-                if (winner.role === "backup" || mIdx > 0 || fallbackFrom) {
-                  fallbackFrom = fallbackFrom || candidates[0];
+                if (winner.role === "backup" || winningModel !== rawCandidates[0] || fallbackFrom) {
+                  fallbackFrom = fallbackFrom || rawCandidates[0];
                   send("meta", {
                     conversationId: activeConversationId,
                     model: modelUsed,
@@ -3945,10 +3962,20 @@ export async function POST(request: Request) {
               const rawPath = String(
                 args.path ?? args.filePath ?? args.file_path ?? args.filename ?? args.Path ?? ""
               ).trim();
-              const startLine =
-                typeof args.start_line === "number" ? args.start_line : undefined;
-              const endLine =
-                typeof args.end_line === "number" ? args.end_line : undefined;
+              const parseLineArg = (v: unknown): number | undefined => {
+                if (typeof v === "number" && Number.isFinite(v) && v >= 1) return Math.floor(v);
+                if (typeof v === "string" && /^\s*\d+\s*$/.test(v)) {
+                  const n = Number(v.trim());
+                  if (Number.isFinite(n) && n >= 1) return Math.floor(n);
+                }
+                return undefined;
+              };
+              const startLine = parseLineArg(
+                args.start_line ?? args.startLine ?? args.StartLine
+              );
+              const endLine = parseLineArg(
+                args.end_line ?? args.endLine ?? args.EndLine
+              );
               let resultText = "";
               if (canUseLocalFs) {
                 const readRes = readLocalFile(rawPath, currentLocalCwd);
@@ -6200,6 +6227,20 @@ export async function POST(request: Request) {
       } catch (err) {
         if (request.signal.aborted) {
           await persistPartialOnInterrupt("Stopped by user.");
+          try {
+            if (fallbackFrom && fallbackFrom !== modelUsed) {
+              traceRecorder.recordFailover(fallbackFrom, modelUsed, "runtime_failover");
+            }
+            const abortedTrace = traceRecorder.finalize({
+              outcome: "aborted",
+              assistantChars: assistantText.length,
+              modelUsed,
+              errorSummary: "Aborted by client/user",
+            });
+            persistTurnTrace(abortedTrace);
+          } catch {
+            // Non-fatal trace failure
+          }
         } else {
           const info = isRateLimitOrRetryableError(err);
           const safeDetail = redactSecrets(info.message, knownSecrets);
@@ -6229,6 +6270,27 @@ export async function POST(request: Request) {
             rateLimited: info.rateLimited,
             partialSaved,
           });
+
+          try {
+            if (fallbackFrom && fallbackFrom !== modelUsed) {
+              traceRecorder.recordFailover(fallbackFrom, modelUsed, "runtime_failover");
+            }
+            const errTrace = traceRecorder.finalize({
+              outcome: "error",
+              assistantChars: assistantText.length,
+              modelUsed,
+              errorSummary: shortMsg.slice(0, 260),
+            });
+            persistTurnTrace(errTrace);
+            if (agentPrefs.autoMemoryEnabled && message.trim()) {
+              reflectAndLearnFromTurn(errTrace, {
+                userMessage: message,
+                assistantReply: assistantText,
+              });
+            }
+          } catch {
+            // Non-fatal trace/learning failure
+          }
         }
       } finally {
         controller.close();

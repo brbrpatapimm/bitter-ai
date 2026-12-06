@@ -85,6 +85,7 @@ export class ToolLoopBreaker {
         key.startsWith("preview_web::") ||
         key.startsWith("run_verification::") ||
         key.startsWith("lsp_diagnostics::") ||
+        key.startsWith("read_file::") ||
         /^mcp__[^_]+__(?:execute(?:_file)?|live_reload|get_console_output|dump_visible_ui|screenshot_window)::/i.test(
           key
         )

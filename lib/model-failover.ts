@@ -3,11 +3,29 @@ import { stripMetaSelfTalk } from "@/lib/stream-guard";
 export const HEDGE_DELAY_MS = 4_000;
 export const HEDGE_DELAY_DESKTOP_MS = 3_000;
 
+export function isReasoningOrDeepThinkingModel(
+  modelId: string,
+  supportsReasoning?: boolean
+): boolean {
+  if (supportsReasoning) return true;
+  const id = (modelId || "").toLowerCase();
+  if (!id) return false;
+  if (id.startsWith("antigravity::")) return true;
+  return /(?:thinking|reasoner|hydrogen|opus|deepseek-r1|qwq|\bo[134](?:-|$)|-high\b)/i.test(id);
+}
+
 export function getFirstTokenTimeoutMs(
   attemptIndex: number,
   isDeepOrPlan: boolean,
-  isDesktopFast = false
+  isDesktopFast = false,
+  isReasoningModel = false
 ): number {
+  if (isReasoningModel && !isDesktopFast) {
+    if (isDeepOrPlan) {
+      return attemptIndex <= 0 ? 75_000 : 45_000;
+    }
+    return attemptIndex <= 0 ? 45_000 : 30_000;
+  }
   if (isDeepOrPlan) {
     if (attemptIndex <= 0) return 11_000;
     if (attemptIndex === 1) return 7_500;

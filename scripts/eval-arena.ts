@@ -36,6 +36,11 @@ import {
   sanitizeAcpBridgePromptText,
 } from "../lib/cli-provider-compat";
 import { extractFallbackToolCalls, normalizeToolCalls } from "../lib/stream-guard";
+import { ToolLoopBreaker } from "../lib/bitter-guards";
+import {
+  getFirstTokenTimeoutMs,
+  isReasoningOrDeepThinkingModel,
+} from "../lib/model-failover";
 import { isDeepResearchPrompt } from "../lib/deep-research";
 import { listAllSkills, matchAutoTriggeredSkills } from "../lib/skills-store";
 import {
@@ -697,6 +702,78 @@ async function main() {
           "Bandingkan SQLite FTS5 vs PostgreSQL pgvector untuk memori AI agent lokal terbaru 2026"
         );
         return !isPrefRule && isRealResearch;
+      },
+    },
+    {
+      id: "AR-GOD-01",
+      pillar: "ACP & Stream Bridge",
+      name: "normalizeToolCalls preserves start_line/end_line on read_file & options on search_code/run_command",
+      run: () => {
+        const xml = [
+          `<tool_call><function=read_file><parameter=path>C:\\proj\\compiler.mjs</parameter><parameter=start_line>401</parameter><parameter=end_line>800</parameter></function></tool_call>`,
+          `<tool_call><function=view_file><parameter=filePath>C:\\proj\\vm.mjs</parameter><parameter=startLine>10</parameter><parameter=endLine>50</parameter></function></tool_call>`,
+          `<tool_call><function=grep_search><parameter=pattern>compileFn</parameter><parameter=path>src</parameter><parameter=extension>.mjs</parameter><parameter=regex>true</parameter></function></tool_call>`,
+        ].join("\n");
+        const norm = normalizeToolCalls(extractFallbackToolCalls(xml));
+        const a0 = JSON.parse(norm[0]?.arguments || "{}");
+        const a1 = JSON.parse(norm[1]?.arguments || "{}");
+        const a2 = JSON.parse(norm[2]?.arguments || "{}");
+        return (
+          norm.length === 3 &&
+          a0.start_line === 401 &&
+          a0.end_line === 800 &&
+          a1.start_line === 10 &&
+          a1.end_line === 50 &&
+          norm[2]?.name === "search_code" &&
+          a2.extension === ".mjs" &&
+          a2.regex === true
+        );
+      },
+    },
+    {
+      id: "AR-GOD-02",
+      pillar: "Guardrails & State",
+      name: "ToolLoopBreaker allows paginated read_file slices and resets read_file counts after edit_file",
+      run: () => {
+        const lb = new ToolLoopBreaker(3);
+        const slices = [
+          lb.checkAndRecord("read_file", JSON.stringify({ path: "compiler.mjs", start_line: 1, end_line: 400 }), "compiler.mjs"),
+          lb.checkAndRecord("read_file", JSON.stringify({ path: "compiler.mjs", start_line: 401, end_line: 800 }), "compiler.mjs"),
+          lb.checkAndRecord("read_file", JSON.stringify({ path: "compiler.mjs", start_line: 801, end_line: 1200 }), "compiler.mjs"),
+          lb.checkAndRecord("read_file", JSON.stringify({ path: "compiler.mjs", start_line: 1201, end_line: 1600 }), "compiler.mjs"),
+        ];
+        // Re-reading exact same slice 3 times then editing should reset exact read_file count
+        lb.checkAndRecord("read_file", JSON.stringify({ path: "compiler.mjs", start_line: 1, end_line: 100 }), "compiler.mjs");
+        lb.checkAndRecord("read_file", JSON.stringify({ path: "compiler.mjs", start_line: 1, end_line: 100 }), "compiler.mjs");
+        lb.checkAndRecord("read_file", JSON.stringify({ path: "compiler.mjs", start_line: 1, end_line: 100 }), "compiler.mjs");
+        lb.checkAndRecord("edit_file", JSON.stringify({ path: "compiler.mjs", target: "a", replacement: "b" }), "compiler.mjs");
+        const afterEditRead = lb.checkAndRecord(
+          "read_file",
+          JSON.stringify({ path: "compiler.mjs", start_line: 1, end_line: 100 }),
+          "compiler.mjs"
+        );
+        return slices.every((s) => s.allowed) && afterEditRead.allowed;
+      },
+    },
+    {
+      id: "AR-GOD-03",
+      pillar: "Boss Stress Hardening",
+      name: "Reasoning/Antigravity models receive >=75s deep first-token timeout while fast models keep tight bounds",
+      run: () => {
+        const isHydrogen = isReasoningOrDeepThinkingModel("antigravity::gemini-4-hydrogen-high", false);
+        const isClaudeThinking = isReasoningOrDeepThinkingModel("antigravity::claude-opus-4-6-thinking", true);
+        const isFastNonReasoner = isReasoningOrDeepThinkingModel("groq::llama-3.3-70b-versatile", false);
+        const tReasoningDeep = getFirstTokenTimeoutMs(0, true, false, isHydrogen);
+        const tFast = getFirstTokenTimeoutMs(0, false, false, isFastNonReasoner);
+        const tDesktop = getFirstTokenTimeoutMs(0, false, true, isHydrogen);
+        return (
+          isHydrogen &&
+          isClaudeThinking &&
+          !isFastNonReasoner &&
+          tReasoningDeep >= 75_000 &&
+          tFast === 8_000 &&
+          tDesktop === 6_500
+        );
       },
     },
   ];

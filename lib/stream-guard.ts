@@ -624,13 +624,36 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
       continue;
     }
 
-    // Read file aliases
+    // Read file aliases — MUST preserve start_line / end_line so paginated reads work cleanly
+    // and distinct line slices never collide in ToolLoopBreaker's exact_repeat detector.
     if (
       lowerName === "read_file" ||
       lowerName === "view_file" ||
       lowerName === "open_file" ||
       lowerName === "get_file"
     ) {
+      const toPositiveInt = (v: unknown): number | undefined => {
+        if (typeof v === "number" && Number.isFinite(v) && v >= 1) return Math.floor(v);
+        if (typeof v === "string" && /^\s*\d+\s*$/.test(v)) {
+          const n = Number(v.trim());
+          if (Number.isFinite(n) && n >= 1) return Math.floor(n);
+        }
+        return undefined;
+      };
+      const startLine = toPositiveInt(
+        parsedArgs.start_line ??
+          parsedArgs.startLine ??
+          parsedArgs.StartLine ??
+          parsedArgs.from_line ??
+          parsedArgs.start
+      );
+      const endLine = toPositiveInt(
+        parsedArgs.end_line ??
+          parsedArgs.endLine ??
+          parsedArgs.EndLine ??
+          parsedArgs.to_line ??
+          parsedArgs.end
+      );
       expanded.push({
         id: call.id,
         name: "read_file",
@@ -638,6 +661,8 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
           path: String(
             parsedArgs.path ?? parsedArgs.filePath ?? parsedArgs.file_path ?? parsedArgs.AbsolutePath ?? ""
           ),
+          ...(startLine !== undefined ? { start_line: startLine } : {}),
+          ...(endLine !== undefined ? { end_line: endLine } : {}),
         }),
       });
       continue;
@@ -658,6 +683,8 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
           ...(parsedArgs.path || parsedArgs.SearchPath
             ? { path: String(parsedArgs.path ?? parsedArgs.SearchPath) }
             : {}),
+          ...(parsedArgs.extension ? { extension: String(parsedArgs.extension) } : {}),
+          ...(parsedArgs.regex !== undefined ? { regex: Boolean(parsedArgs.regex) } : {}),
         }),
       });
       continue;
@@ -671,11 +698,20 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
       lowerName === "shell" ||
       lowerName === "powershell"
     ) {
+      const timeoutMsRaw = parsedArgs.timeout_ms ?? parsedArgs.timeoutMs;
+      const timeoutMs =
+        typeof timeoutMsRaw === "number" && Number.isFinite(timeoutMsRaw)
+          ? timeoutMsRaw
+          : typeof timeoutMsRaw === "string" && /^\s*\d+\s*$/.test(timeoutMsRaw)
+            ? Number(timeoutMsRaw.trim())
+            : undefined;
       expanded.push({
         id: call.id,
         name: "run_command",
         arguments: JSON.stringify({
           command: String(parsedArgs.command ?? parsedArgs.cmd ?? parsedArgs.CommandLine ?? ""),
+          ...(parsedArgs.cwd ? { cwd: String(parsedArgs.cwd) } : {}),
+          ...(timeoutMs !== undefined ? { timeout_ms: timeoutMs } : {}),
         }),
       });
       continue;
