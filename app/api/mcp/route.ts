@@ -789,7 +789,7 @@ export async function POST(request: Request) {
 
         const startedAt = Date.now();
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 300_000);
+        const timer = setTimeout(() => controller.abort(), 420_000);
         try {
           const chatRes = await fetch(`${origin}/api/chat`, {
             method: "POST",

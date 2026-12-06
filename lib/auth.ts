@@ -1,8 +1,16 @@
 import "server-only";
 import { createHash } from "crypto";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { createClient as createSupabaseClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import {
+  findLocalCliTokenBinding,
+  needsLocalCliBindingRefresh,
+  readMirroredLocalMcpToken,
+  removeLocalCliTokenBinding,
+  saveLocalCliTokenBinding,
+} from "@/lib/local-cli-auth";
 
 export interface AuthContext {
   userId: string;
@@ -15,6 +23,51 @@ export function hashCliToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
+async function syncMirroredTokenIfNeeded(
+  supabase: SupabaseClient,
+  userId: string,
+  email: string | null
+): Promise<void> {
+  if (!isLocalDesktopRuntime()) return;
+  const mirrored = readMirroredLocalMcpToken();
+  if (!mirrored || !mirrored.id) return;
+  if (!needsLocalCliBindingRefresh(mirrored.token, userId)) return;
+
+  try {
+    const [{ data: sess }, { data: ownedRow }] = await Promise.all([
+      supabase.auth.getSession(),
+      supabase
+        .from("cli_tokens")
+        .select("id, token_prefix")
+        .eq("id", mirrored.id)
+        .eq("user_id", userId)
+        .maybeSingle(),
+    ]);
+    const session = sess?.session;
+    if (
+      ownedRow &&
+      session?.access_token &&
+      session.refresh_token
+    ) {
+      saveLocalCliTokenBinding({
+        id: ownedRow.id,
+        rawToken: mirrored.token,
+        tokenPrefix:
+          ownedRow.token_prefix ||
+          `${mirrored.token.slice(0, 10)}...${mirrored.token.slice(-4)}`,
+        userId,
+        email,
+        session: {
+          access_token: session.access_token,
+          refresh_token: session.refresh_token,
+        },
+      });
+    }
+  } catch {
+    // Non-fatal local binding sync
+  }
+}
+
 export async function resolveAuth(request?: Request): Promise<AuthContext | null> {
   const supabase = await createClient();
   const {
@@ -22,6 +75,7 @@ export async function resolveAuth(request?: Request): Promise<AuthContext | null
   } = await supabase.auth.getUser();
 
   if (user) {
+    await syncMirroredTokenIfNeeded(supabase, user.id, user.email ?? null);
     return {
       userId: user.id,
       email: user.email ?? null,
@@ -37,26 +91,86 @@ export async function resolveAuth(request?: Request): Promise<AuthContext | null
   if (!rawToken.startsWith("btr_")) return null;
 
   const admin = createAdminClient();
-  if (!admin) return null;
+  if (admin) {
+    const tokenHash = hashCliToken(rawToken);
+    const { data: tokenRow, error } = await admin
+      .from("cli_tokens")
+      .select("id, user_id")
+      .eq("token_hash", tokenHash)
+      .maybeSingle();
 
-  const tokenHash = hashCliToken(rawToken);
-  const { data: tokenRow, error } = await admin
-    .from("cli_tokens")
-    .select("id, user_id")
-    .eq("token_hash", tokenHash)
-    .maybeSingle();
+    if (!error && tokenRow) {
+      await admin
+        .from("cli_tokens")
+        .update({ last_used_at: new Date().toISOString() })
+        .eq("id", tokenRow.id);
 
-  if (error || !tokenRow) return null;
+      return {
+        userId: tokenRow.user_id,
+        email: null,
+        db: admin,
+        via: "cli",
+      };
+    }
+  }
 
-  await admin
-    .from("cli_tokens")
-    .update({ last_used_at: new Date().toISOString() })
-    .eq("id", tokenRow.id);
+  // Standalone Windows desktop installs intentionally omit SUPABASE_SERVICE_ROLE_KEY.
+  // Resolve local CLI/MCP tokens via DPAPI-encrypted user session + live RLS verification.
+  if (isLocalDesktopRuntime()) {
+    const matched = findLocalCliTokenBinding(rawToken);
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (matched && url && anonKey) {
+      const cliClient = createSupabaseClient(url, anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const { data: sessData, error: sessErr } = await cliClient.auth.setSession({
+        access_token: matched.session.access_token,
+        refresh_token: matched.session.refresh_token,
+      });
 
-  return {
-    userId: tokenRow.user_id,
-    email: null,
-    db: admin,
-    via: "cli",
-  };
+      const resolvedUser = sessData?.user;
+      if (!sessErr && resolvedUser?.id === matched.binding.userId) {
+        const { data: ownedTokenRow } = await cliClient
+          .from("cli_tokens")
+          .select("id")
+          .eq("id", matched.binding.id)
+          .eq("user_id", resolvedUser.id)
+          .maybeSingle();
+
+        if (!ownedTokenRow) {
+          removeLocalCliTokenBinding(matched.binding.id);
+          return null;
+        }
+
+        if (sessData.session?.access_token && sessData.session?.refresh_token) {
+          saveLocalCliTokenBinding({
+            id: matched.binding.id,
+            tokenHash: matched.binding.tokenHash,
+            tokenPrefix: matched.binding.tokenPrefix,
+            userId: resolvedUser.id,
+            email: resolvedUser.email ?? matched.binding.email,
+            session: {
+              access_token: sessData.session.access_token,
+              refresh_token: sessData.session.refresh_token,
+            },
+          });
+        }
+
+        await cliClient
+          .from("cli_tokens")
+          .update({ last_used_at: new Date().toISOString() })
+          .eq("id", matched.binding.id);
+
+        return {
+          userId: resolvedUser.id,
+          email: resolvedUser.email ?? matched.binding.email ?? null,
+          db: cliClient,
+          via: "cli",
+        };
+      }
+    }
+  }
+
+  return null;
 }

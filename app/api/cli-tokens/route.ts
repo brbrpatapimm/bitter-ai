@@ -5,6 +5,10 @@ import path from "path";
 import { z } from "zod";
 import { hashCliToken, resolveAuth } from "@/lib/auth";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import {
+  removeLocalCliTokenBinding,
+  saveLocalCliTokenBinding,
+} from "@/lib/local-cli-auth";
 
 const createTokenSchema = z.object({
   name: z.string().trim().min(1).max(60).default("CLI"),
@@ -61,7 +65,8 @@ export async function POST(request: Request) {
   }
 
   // Mirror newly minted CLI token locally in ~/.bitter-ai so local MCP `bitter_send_prompt`
-  // works seamlessly without extra manual copy-paste on the same PC.
+  // works seamlessly without extra manual copy-paste on the same PC, and also bind encrypted
+  // user session so desktop installs without SUPABASE_SERVICE_ROLE_KEY can authenticate `btr_...` via RLS.
   try {
     const tokenFile = path.join(getBitterDataDir(), "local-mcp-token.json");
     fs.writeFileSync(
@@ -69,6 +74,21 @@ export async function POST(request: Request) {
       JSON.stringify({ token: rawToken, id: data?.id, updatedAt: new Date().toISOString() }, null, 2),
       "utf8"
     );
+    const { data: sessData } = await auth.db.auth.getSession();
+    const sess = sessData?.session;
+    if (data?.id && sess?.access_token && sess.refresh_token) {
+      saveLocalCliTokenBinding({
+        id: data.id,
+        rawToken,
+        tokenPrefix,
+        userId: auth.userId,
+        email: auth.email,
+        session: {
+          access_token: sess.access_token,
+          refresh_token: sess.refresh_token,
+        },
+      });
+    }
   } catch {
     // Non-fatal local cache
   }
@@ -101,5 +121,6 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
+  removeLocalCliTokenBinding(id);
   return NextResponse.json({ ok: true });
 }

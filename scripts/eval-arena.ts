@@ -52,6 +52,12 @@ import {
   unwrapSearchRedirectUrl,
 } from "../lib/web-tools";
 import { getBitterDataDir } from "../lib/mcp-store";
+import {
+  findLocalCliTokenBinding,
+  needsLocalCliBindingRefresh,
+  removeLocalCliTokenBinding,
+  saveLocalCliTokenBinding,
+} from "../lib/local-cli-auth";
 
 interface ArenaCase {
   id: string;
@@ -589,6 +595,38 @@ async function main() {
           5
         );
         return ddg === "https://nextjs.org/blog/next-15" && fused[0]?.url === "https://example.com/shared";
+      },
+    },
+    {
+      id: "AR-BOS-04",
+      pillar: "Boss Stress Hardening",
+      name: "Desktop CLI/MCP token binding encrypts session at rest, matches hashed token & revokes cleanly",
+      run: () => {
+        const fakeToken = "btr_1234567890abcdef1234567890abcdef1234567890abcd";
+        const saved = saveLocalCliTokenBinding(
+          {
+            id: "tok-id-1",
+            rawToken: fakeToken,
+            tokenPrefix: "btr_123456...abcd",
+            userId: "user-uuid-1",
+            email: "test@bitter.local",
+            session: { access_token: "acc-jwt-123", refresh_token: "ref-tok-456" },
+          },
+          tmpDataDir
+        );
+        const found = findLocalCliTokenBinding(fakeToken, tmpDataDir);
+        const rawDisk = fs.readFileSync(path.join(tmpDataDir, "local-cli-auth.json"), "utf8");
+        const noRefresh = !needsLocalCliBindingRefresh(fakeToken, "user-uuid-1", 60_000, tmpDataDir);
+        removeLocalCliTokenBinding("tok-id-1", tmpDataDir);
+        const afterRemove = findLocalCliTokenBinding(fakeToken, tmpDataDir);
+        return (
+          saved &&
+          Boolean(found) &&
+          found?.session.access_token === "acc-jwt-123" &&
+          !rawDisk.includes("acc-jwt-123") &&
+          noRefresh &&
+          afterRemove === null
+        );
       },
     },
   ];
