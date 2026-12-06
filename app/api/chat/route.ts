@@ -2957,8 +2957,11 @@ export async function POST(request: Request) {
 
         const PLAN_MODE_MAX_STEPS = 10;
         const isHeavyCodingProfile = toolProfile === "coding" || toolProfile === "full";
-        const MAX_AGENT_STEPS = isHeavyCodingProfile ? 44 : 24;
-        const MAX_TURN_WALL_CLOCK_MS = 7 * 60_000;
+        const isUnlimitedCodingTurn = isHeavyCodingProfile && !isPlanMode;
+        const MAX_AGENT_STEPS = isUnlimitedCodingTurn ? Number.POSITIVE_INFINITY : 24;
+        const MAX_TURN_WALL_CLOCK_MS = isUnlimitedCodingTurn
+          ? Number.POSITIVE_INFINITY
+          : 7 * 60_000;
         const effectiveMaxSteps = isPlanMode ? PLAN_MODE_MAX_STEPS : MAX_AGENT_STEPS;
         const turnLoopStartedAt = Date.now();
         let forceFinalWrapUp = false;
@@ -6773,7 +6776,8 @@ export async function POST(request: Request) {
               const mcpRes = await callMcpServerTool(
                 binding.server,
                 binding.tool.name,
-                args
+                args,
+                binding.tool.inputSchema
               );
               send("tool_call", {
                 name: "mcp_tool",

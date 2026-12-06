@@ -666,19 +666,80 @@ export async function inspectMcpServer(
   return task;
 }
 
+const MCP_ARG_ALIAS_GROUPS: string[][] = [
+  ["path", "filepath", "file", "filename", "targetpath"],
+  ["content", "code", "source", "script", "text"],
+  ["query", "pattern", "search", "q"],
+];
+
+/**
+ * Schema-driven argument normalization for MCP tools: maps snake_case/camelCase mismatches
+ * (e.g. `name_filter` -> `nameFilter`) and unambiguous aliases (e.g. `path` -> `filePath`)
+ * strictly against the target tool's declared `inputSchema.properties`.
+ */
+export function normalizeMcpToolArgs(
+  args: Record<string, unknown>,
+  inputSchema?: Record<string, unknown>
+): Record<string, unknown> {
+  if (!args || typeof args !== "object" || !inputSchema || typeof inputSchema !== "object") {
+    return args;
+  }
+  const props = (inputSchema as { properties?: Record<string, unknown> }).properties;
+  if (!props || typeof props !== "object") return args;
+
+  const propKeys = Object.keys(props);
+  if (propKeys.length === 0) return args;
+
+  const propSet = new Set(propKeys);
+  const compactToProp = new Map<string, string>();
+  for (const pk of propKeys) {
+    compactToProp.set(pk.toLowerCase().replace(/[^a-z0-9]/g, ""), pk);
+  }
+
+  const normalized: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args)) {
+    if (propSet.has(k)) {
+      normalized[k] = v;
+      continue;
+    }
+    const compact = k.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const directMatch = compactToProp.get(compact);
+    if (directMatch && !(directMatch in args) && !(directMatch in normalized)) {
+      normalized[directMatch] = v;
+      continue;
+    }
+    let mappedAlias: string | null = null;
+    for (const group of MCP_ARG_ALIAS_GROUPS) {
+      if (!group.includes(compact)) continue;
+      for (const candidate of group) {
+        const schemaKey = compactToProp.get(candidate);
+        if (schemaKey && !(schemaKey in args) && !(schemaKey in normalized)) {
+          mappedAlias = schemaKey;
+          break;
+        }
+      }
+      if (mappedAlias) break;
+    }
+    normalized[mappedAlias ?? k] = v;
+  }
+  return normalized;
+}
+
 export async function callMcpServerTool(
   server: McpServerConfig,
   toolName: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  inputSchema?: Record<string, unknown>
 ): Promise<{ ok: boolean; output: string; error?: string }> {
   try {
+    const effectiveArgs = normalizeMcpToolArgs(args, inputSchema);
     const runner = server.transport === "http" ? runHttpMcpSequence : runStdioMcpSequence;
     const res = (await runner(
       server,
       async (call) => {
         return await call("tools/call", {
           name: toolName,
-          arguments: args,
+          arguments: effectiveArgs,
         });
       },
       25_000

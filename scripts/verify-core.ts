@@ -3760,6 +3760,30 @@ rl.on('line', (line) => {
 
       mcpClient.closeMcpStdioSession(mockServer.id);
       mcpClient.invalidateMcpToolsCache(mockServer.id);
+
+      // Schema-driven MCP argument normalization (`path` -> `filePath`, `name_filter` -> `nameFilter`)
+      const normExec = mcpClient.normalizeMcpToolArgs(
+        { path: "C:\\scripts\\auto.luau", name_filter: "World" },
+        { properties: { filePath: { type: "string" }, nameFilter: { type: "string" } } }
+      );
+      assert.equal(normExec.filePath, "C:\\scripts\\auto.luau", "normalizeMcpToolArgs must map path -> filePath");
+      assert.equal(normExec.nameFilter, "World", "normalizeMcpToolArgs must map snake_case -> camelCase");
+      assert.equal("path" in normExec, false);
+
+      // Long live trial-and-error cycles (edit -> mcp__real__live_reload -> edit) must never hit artificial file_churn
+      const iterBreaker = new hermes.ToolLoopBreaker();
+      for (let cycle = 0; cycle < 16; cycle++) {
+        const ed = iterBreaker.checkAndRecord(
+          "edit_file",
+          JSON.stringify({ path: "auto.luau", target: `a${cycle}`, replacement: `b${cycle}` }),
+          "C:\\scripts\\auto.luau"
+        );
+        assert.equal(ed.allowed, true, `Iterative live-test edit cycle ${cycle} must stay allowed`);
+        assert.equal(
+          iterBreaker.checkAndRecord("mcp__real__live_reload", JSON.stringify({ filePath: "auto.luau", label: "pnb" })).allowed,
+          true
+        );
+      }
     } finally {
       mcpClient.closeMcpStdioSession(mockServer.id);
       fs.rmSync(tmpDir, { recursive: true, force: true });

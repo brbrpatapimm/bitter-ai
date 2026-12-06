@@ -67,7 +67,7 @@ export class ToolLoopBreaker {
 
   constructor(
     maxExactRepeats = 3,
-    maxFileChurn = 8,
+    maxFileChurn = 12,
     maxConsecutiveDiscovery = 4,
     maxMediaHuntCalls = 6,
     maxConsecutiveWebSearches = 8
@@ -84,7 +84,10 @@ export class ToolLoopBreaker {
       if (
         key.startsWith("preview_web::") ||
         key.startsWith("run_verification::") ||
-        key.startsWith("lsp_diagnostics::")
+        key.startsWith("lsp_diagnostics::") ||
+        /^mcp__[^_]+__(?:execute(?:_file)?|live_reload|get_console_output|dump_visible_ui|screenshot_window)::/i.test(
+          key
+        )
       ) {
         this.exactCounts.delete(key);
       }
@@ -178,8 +181,12 @@ export class ToolLoopBreaker {
       this.consecutiveShellFileReads = 0;
       this.mediaHuntCalls = Math.max(0, this.mediaHuntCalls - 3);
       this.resetVerificationRepeatCounts();
-    } else if (toolName === "preview_web") {
-      // Visual verification after edits represents real iterative polish, not blind churn
+    } else if (
+      toolName === "preview_web" ||
+      toolName === "run_verification" ||
+      /^mcp__[^_]+__(?:execute(?:_file)?|live_reload|eval|start_job)$/.test(toolName)
+    ) {
+      // Visual, build, or live runtime testing between edits represents real iterative polish, not blind churn
       for (const [p, count] of Array.from(this.writeCounts.entries())) {
         this.writeCounts.set(p, Math.max(0, count - 2));
       }
