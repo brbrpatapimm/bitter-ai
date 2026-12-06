@@ -121,6 +121,7 @@ import {
   evaluateAppControlSafety,
   inspectAppUi,
   isPureDesktopControlTurn,
+  NON_DESKTOP_RESEARCH_OR_INFO_RE,
   tryDirectDesktopFastPath,
   warmAppAutomationWorker,
   type ControlAppParams,
@@ -1813,6 +1814,31 @@ export async function POST(request: Request) {
     .map((r) => String(r.content || ""))
     .join("\n")
     .slice(0, 1400);
+  // Only inspect prior USER prompts (never assistant research prose) + explicit desktop disambiguation cards
+  // so research/Q&A replies mentioning "browser", "WhatsApp", or "kontak" never hijack follow-ups into Desktop mode.
+  const recentUserContextText = (historyRows ?? [])
+    .slice(1, 7)
+    .filter((r) => r.role === "user")
+    .slice(0, 2)
+    .map((r) => String(r.content || ""))
+    .join("\n")
+    .slice(0, 800);
+  const prevAssistantForDesktop = (historyRows ?? [])
+    .slice(1)
+    .find((r) => r.role === "assistant");
+  const prevToolItems = Array.isArray(prevAssistantForDesktop?.tool_calls)
+    ? (prevAssistantForDesktop.tool_calls as Array<{ id?: string; kind?: string; name?: string }>)
+    : [];
+  const previousTurnUsedDesktopTools = prevToolItems.some((item) => {
+    const k = String(item?.kind || item?.name || "");
+    const id = String(item?.id || "");
+    return (
+      k === "control_app" ||
+      k === "inspect_app_ui" ||
+      k === "get_screen_activity" ||
+      id.startsWith("ask_wa_")
+    );
+  });
 
   const controlCmd = parseControlDeviceCommand(message);
   const chronologicalHistory = [...(historyRows ?? [])]
@@ -1837,8 +1863,9 @@ export async function POST(request: Request) {
     (controlCmd.invoked ||
       isPureDesktopControlTurn(
         controlCmd.instruction,
-        recentContextText,
-        attachments.length > 0
+        recentUserContextText,
+        attachments.length > 0,
+        { previousTurnUsedDesktopTools }
       ));
   const isActiveDesktopContext = isDesktopControlTurn || isExplicitControlSession;
 
@@ -2147,14 +2174,14 @@ export async function POST(request: Request) {
       ? isDesktopControlTurn
         ? [
             "You are Bitter AI running in Windows Desktop & Computer Use mode (Full Auto-Initiative active).",
-            "Active desktop & CLI tools (execute IMMEDIATELY via native JSON tool calls, zero permission needed):",
+            "Active desktop & CLI tools (execute IMMEDIATELY, zero permission needed):",
             "- control_app(app?, action, ...): launch/focus/close apps, mouse_position, smooth mouse_move/mouse_click/mouse_drag, atomic mouse_sequence (move, click, drag, scroll, wait, type, press_key), type_text, press_key, scroll (up/down/left/right), media, and CDP browser automation.",
             "- run_command(command): full Windows PowerShell 5.1 CLI — proactively use CLI (e.g. `Stop-Process -Name Discord -Force`, `taskkill /IM Discord.exe /F`, `Start-Process`) whenever closing/managing background or tray apps (like Discord, Spotify, Steam) where CLI is faster and guarantees full exit!",
             "- capture_screenshot(app?, question?): captures live window/desktop with a 0-100% red/cyan grid and returns target (x_pct, y_pct) coordinates.",
             "- inspect_app_ui(app, search?) & get_screen_activity(): inspects Windows UI trees and active windows.",
             "- web_search(query), scrape_url(url), ask_user(questions).",
             "RULES:",
-            "1. Invoke native JSON tools directly without preamble or <tool_call>/<think> tags.",
+            "1. Call declared tools via native JSON only — no preamble, self-talk, or raw `<tool_call>`/`<think>` text.",
             "2. NEVER stop with manual click/type instructions when target coordinates or CLI commands are available — execute until the goal is achieved.",
             "3. ADAPTIVE INITIATIVE: Pick the fastest reliable method (CLI `run_command` or `control_app`). If a GUI close leaves a tray app like Discord running, immediately fall back to `run_command` (`Stop-Process` / `taskkill`) and verify it exited. If one click/selector doesn't respond, proactively try an alternative control, shortcut, or fresh screenshot.",
             "4. LANGUAGE LOCK: ALWAYS reply and ask questions in the exact language of the user's latest prompt (Indonesian -> Indonesian, English -> English).",
@@ -4022,8 +4049,14 @@ export async function POST(request: Request) {
               /\b(selesai\.|terkirim|sudah dikirim|berhasil dikirim|sudah dibuka|sudah diputar|telah dikirim|masih ada \d+ kontak|sent successfully|has been sent)\b/i.test(
                 trimmedStep
               );
+            const isHonestNegativeOrQuestionReply =
+              /\?$/.test(trimmedStep) ||
+              /^(?:\*\*)?(?:tidak|belum|maaf|gambarnya belum|file(?:nya)? belum)/i.test(trimmedStep);
             const desktopSilentSkip =
-              isDesktopControlTurn && trimmedStep.length > 0 && !/\?$/.test(trimmedStep);
+              isDesktopControlTurn &&
+              !NON_DESKTOP_RESEARCH_OR_INFO_RE.test(message) &&
+              trimmedStep.length > 0 &&
+              !isHonestNegativeOrQuestionReply;
 
             if (falseCompletionClaim || desktopSilentSkip) {
               noToolGuardTriggered = true;
