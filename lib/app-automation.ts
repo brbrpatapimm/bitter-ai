@@ -2,7 +2,10 @@ import "server-only";
 import fs from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
-import { spawn, type ChildProcessWithoutNullStreams } from "child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "child_process";
+import { promisify } from "util";
+
+const execFileAsync = promisify(execFile);
 import { getBitterDataDir } from "@/lib/mcp-store";
 import {
   captureDesktopSnapshot,
@@ -2434,11 +2437,109 @@ export async function controlDesktopApp(
         tabs: st.tabs,
       };
     }
+
+    // Tier 2 Fallback: Native Windows UIAutomation tab scan (no browser restart or CDP port needed!)
+    if (process.platform === "win32") {
+      try {
+        const preferred = (params.app || "").trim().toLowerCase();
+        const candidates = preferred.includes("edge")
+          ? ["msedge", "brave", "chrome"]
+          : preferred.includes("chrome")
+            ? ["chrome", "brave", "msedge"]
+            : ["brave", "chrome", "msedge"];
+        const procListLiteral = candidates.map((c) => `'${c}'`).join(",");
+        const uiaScript = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$names = @(${procListLiteral})
+$targetProc = $null
+$browserName = ''
+foreach ($n in $names) {
+  $p = Get-Process -Name $n -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+  if ($p) { $targetProc = $p; $browserName = $n; break }
+}
+if (-not $targetProc) { Write-Output '{"ok":false,"error":"No open Chromium browser window found."}'; exit 0 }
+$win = [System.Windows.Automation.AutomationElement]::FromHandle($targetProc.MainWindowHandle)
+$tabCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
+$tabEls = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+$activeUrl = ''
+try {
+  $editCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+  $edits = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editCond)
+  foreach ($e in $edits) {
+    $en = ($e.Current.Name + '')
+    if ($en -match 'Address|Alamat|Search bar|URL') {
+      $vp = $null
+      if ($e.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+        $activeUrl = ($vp.Current.Value + '').Trim()
+        if ($activeUrl -and $activeUrl -notmatch '^https?://') { $activeUrl = 'https://' + $activeUrl }
+        break
+      }
+    }
+  }
+} catch {}
+$tabs = @()
+$idx = 1
+foreach ($t in $tabEls) {
+  $title = ($t.Current.Name + '').Trim()
+  if (-not $title) { continue }
+  $isSel = $false
+  try {
+    $sp = $null
+    if ($t.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sp)) {
+      $isSel = [bool]$sp.Current.IsSelected
+    }
+  } catch {}
+  $tabs += [PSCustomObject]@{
+    id = "uia_tab_$idx"
+    title = $title
+    url = $(if ($isSel -and $activeUrl) { $activeUrl } else { '' })
+    active = $isSel
+  }
+  $idx++
+}
+[PSCustomObject]@{ ok = $true; browser = $browserName; windowTitle = $targetProc.MainWindowTitle; activeUrl = $activeUrl; tabs = $tabs } | ConvertTo-Json -Depth 5 -Compress
+`;
+        const encoded = Buffer.from(uiaScript, "utf16le").toString("base64");
+        const { stdout } = await execFileAsync(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
+          { timeout: 10_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }
+        );
+        const raw = (stdout || "").trim();
+        const jStart = raw.indexOf("{");
+        if (jStart >= 0) {
+          const parsed = JSON.parse(raw.slice(jStart)) as {
+            ok?: boolean;
+            browser?: string;
+            windowTitle?: string;
+            activeUrl?: string;
+            tabs?: Array<{ id: string; title: string; url: string; active?: boolean }>;
+          };
+          if (parsed.ok && Array.isArray(parsed.tabs) && parsed.tabs.length > 0) {
+            return {
+              ok: true,
+              method: "uia_list_tabs",
+              app: parsed.browser || "brave",
+              detail: `Read ${parsed.tabs.length} open tab(s) from ${parsed.browser || "browser"} via native Windows UIAutomation (CDP port 9222 not required; active tab URL included).`,
+              tabs: parsed.tabs.slice(0, 30).map((t) => ({
+                id: t.id,
+                title: t.title,
+                url: t.url || "",
+              })),
+            };
+          }
+        }
+      } catch {
+        // Fall through to helpful CDP message below
+      }
+    }
+
     return {
       ok: false,
       method: "cdp_list_tabs",
       error:
-        "Browser Background Control (CDP port 9222) is not enabled yet. Click 'Enable Brave Background Control' in Settings -> Monitor (or call control_app(action='enable_browser_cdp', app='brave')) to inspect and control all tabs in the background.",
+        "Browser Background Control (CDP port 9222) is not enabled and no Chromium browser window tabs could be read via UIAutomation. Open Brave/Chrome/Edge or call control_app(action='enable_browser_cdp', app='brave').",
     };
   }
 

@@ -1,5 +1,5 @@
 import "server-only";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -400,9 +400,90 @@ export function detectUnsupportedBashInWindows(cmd: string): string | null {
   return null;
 }
 
+const HEAVY_COMMAND_TIMEOUT_RE =
+  /\b(?:(?:npm|pnpm|yarn|bun)\s+(?:install|i|ci|add|create|update|upgrade|run\s+(?:build|test|tauri(?::build)?))|npx\s+(?:--yes\s+)?(?:create-|shadcn|next\s+build|vite\s+build|vitest|jest|tsc|tauri)|(?:pip|pip3|uv)\s+(?:install|sync|add)|python\s+-m\s+pip\s+install|cargo\s+(?:build|test|check|run|install)|next\s+build|vite\s+build|pytest|git\s+clone|winget\s+install|choco\s+install)\b/i;
+
+/**
+ * Computes an adaptive command timeout so heavy package installs / builds never die
+ * at 25s while quick shell lookups remain bounded.
+ */
+export function resolveAdaptiveCommandTimeoutMs(
+  command: string,
+  explicitTimeoutMs?: number
+): number {
+  if (typeof explicitTimeoutMs === "number" && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
+    return Math.min(300_000, Math.max(5_000, Math.floor(explicitTimeoutMs)));
+  }
+  return HEAVY_COMMAND_TIMEOUT_RE.test(command) ? 180_000 : 45_000;
+}
+
+/**
+ * Strips Bitter AI's own standalone Next.js server env vars (`NODE_ENV=production`,
+ * `PORT=3000`, `HOSTNAME`, `__NEXT_PRIVATE_*`) so user project installs (`npm install`
+ * devDependencies) and dev servers never collide with Bitter AI's host process.
+ */
+export function buildSanitizedChildEnv(
+  overrides?: Record<string, string | undefined>
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  const stripKeys = [
+    "NODE_ENV",
+    "PORT",
+    "HOSTNAME",
+    "NEXT_RUNTIME",
+    "NEXT_DEPLOYMENT_ID",
+    "__NEXT_PRIVATE_ORIGIN",
+    "__NEXT_PRIVATE_RENDER_WORKER",
+    "__NEXT_PRIVATE_STANDALONE_CONFIG",
+    "__NEXT_PRIVATE_PREBUNDLED_REACT",
+    "BITTER_LOCAL_MODE",
+    "BITTER_SERVER_PORT",
+  ];
+  for (const key of stripKeys) {
+    delete env[key];
+  }
+  env.CI = "1";
+  env.FORCE_COLOR = "0";
+  env.NO_COLOR = "1";
+  env.npm_config_yes = "true";
+  env.npm_config_audit = "false";
+  env.npm_config_fund = "false";
+  env.NEXT_TELEMETRY_DISABLED = "1";
+  env.DO_NOT_TRACK = "1";
+  env.PYTHONIOENCODING = "utf-8";
+  env.PYTHONUTF8 = "1";
+
+  if (overrides) {
+    for (const [k, v] of Object.entries(overrides)) {
+      if (v === undefined) delete env[k];
+      else env[k] = v;
+    }
+  }
+  return env;
+}
+
+function killCommandProcessTree(pid: number | undefined, proc: ReturnType<typeof spawn>): void {
+  if (process.platform === "win32" && typeof pid === "number" && pid > 0) {
+    try {
+      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        windowsHide: true,
+        timeout: 4000,
+      });
+    } catch {
+      // Fallback to direct kill below
+    }
+  }
+  try {
+    proc.kill("SIGKILL");
+  } catch {
+    // Ignore kill failure
+  }
+}
+
 export async function executeLocalShellCommand(
   command: string,
-  cwd: string
+  cwd: string,
+  options?: { timeoutMs?: number }
 ): Promise<{ output: string; exitCode: number; cwd: string }> {
   const trimmed = command.trim();
   const activeDir = cwd && fs.existsSync(cwd) ? cwd : getDefaultLocalCwd();
@@ -442,10 +523,15 @@ export async function executeLocalShellCommand(
     }
   }
   const effectiveCmd = isWin ? normalizeWindowsPowerShellCommand(trimmed) : trimmed;
+  const utf8PrefixedCmd = isWin
+    ? `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${effectiveCmd}`
+    : effectiveCmd;
   const bin = isWin ? "powershell.exe" : "sh";
   const args = isWin
-    ? ["-NoProfile", "-NonInteractive", "-Command", effectiveCmd]
-    : ["-c", effectiveCmd];
+    ? ["-NoProfile", "-NonInteractive", "-Command", utf8PrefixedCmd]
+    : ["-c", utf8PrefixedCmd];
+  const timeoutMs = resolveAdaptiveCommandTimeoutMs(trimmed, options?.timeoutMs);
+  const childEnv = buildSanitizedChildEnv();
 
   return await new Promise((resolve) => {
     const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
@@ -461,12 +547,13 @@ export async function executeLocalShellCommand(
       resolve({ output, exitCode, cwd: activeDir });
     };
 
-    let proc;
+    let proc: ReturnType<typeof spawn>;
     try {
       proc = spawn(bin, args, {
         cwd: activeDir,
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
+        env: childEnv,
       });
     } catch (err) {
       finish(err instanceof Error ? err.message : "Failed to spawn command", 1);
@@ -475,19 +562,16 @@ export async function executeLocalShellCommand(
 
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        proc.kill();
-      } catch {
-        // Ignore kill failure
-      }
+      killCommandProcessTree(proc.pid, proc);
+      const secs = Math.round(timeoutMs / 1000);
       const partial = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n");
       finish(
         partial
-          ? `${partial.slice(0, 24_000)}\n... (command timed out after 25s)`
-          : "Command timed out after 25s.",
+          ? `${partial.slice(0, 24_000)}\n... (command timed out after ${secs}s; child process tree terminated cleanly)`
+          : `Command timed out after ${secs}s (child process tree terminated cleanly).`,
         124
       );
-    }, 25_000);
+    }, timeoutMs);
 
     proc.stdout?.on("data", (chunk: Buffer) => {
       if (stdout.length < MAX_CAPTURE_BYTES) {

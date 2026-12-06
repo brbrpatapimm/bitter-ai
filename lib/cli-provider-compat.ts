@@ -1723,7 +1723,7 @@ async function* streamAgyAcpAttempt(
   let emittedText = "";
   let quotaErrorText: string | null = null;
   const QUOTA_TEXT_RE =
-    /\b(individual quota reached|quota exceeded|rate limit(?:ed)?|too many requests|resource_exhausted|upgrade your subscription to increase your limits)\b/i;
+    /\b(individual quota reached|quota(?:\s+has\s+been)?\s+(?:reached|exceeded|exhausted)|out of quota|no quota|model quota|usage limit|capacity exhausted|rate limit(?:ed)?|too many requests|resource_exhausted|credit balance|upgrade your subscription to increase your limits|limit reached for this model)\b/i;
   try {
     while (!done || queue.length > 0) {
       while (queue.length > 0) {
@@ -1806,12 +1806,22 @@ async function* streamAgyAcpAttempt(
     await promptPromise;
 
     if (quotaErrorText) {
-      throw new Error(`429 Antigravity quota reached: ${quotaErrorText}`);
+      throw Object.assign(new Error(`429 Antigravity quota reached: ${quotaErrorText}`), {
+        status: 429,
+      });
     }
 
     const hasXmlToolCall = /<tool_call\b|<function\s*=/i.test(emittedText);
 
     if (promptErr) {
+      const errObj = promptErr as unknown;
+      const errMsg =
+        errObj instanceof Error ? errObj.message : String(errObj);
+      if (QUOTA_TEXT_RE.test(errMsg)) {
+        throw Object.assign(new Error(`429 Antigravity quota reached: ${errMsg.slice(0, 260)}`), {
+          status: 429,
+        });
+      }
       if (nativePermissionRejected && !emittedAny) {
         throw Object.assign(new Error("Antigravity native tool call rejected"), {
           recoverableNativeToolReject: true,

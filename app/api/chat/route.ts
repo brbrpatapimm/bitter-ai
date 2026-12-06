@@ -433,13 +433,13 @@ const PREVIEW_WEB_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   function: {
     name: "preview_web",
     description:
-      "Render any local HTML file or live localhost/URL in an isolated headless browser across desktop (1440x900) and mobile (390x844) in ~2s, capture screenshots for visual inspection, and detect exact horizontal overflow selectors, broken images, loaded fonts, and JS console errors. ALWAYS prefer this over writing manual PowerShell browser screenshot scripts.",
+      "Render any local HTML file or live localhost/URL in a warm headless browser across desktop (1440x900) and mobile (390x844), capture compressed screenshots, detect horizontal overflow/broken images/fonts/JS errors, AND optionally execute interactive steps (click/press/type/wait) to verify DOM/canvas state changes. ALWAYS pass `interactions` when testing games, forms, filters, or interactive apps so dead controls are caught immediately.",
     parameters: {
       type: "object",
       properties: {
         target: {
           type: "string",
-          description: "Local HTML file path (e.g. 'index.html') or URL (e.g. 'http://localhost:3000').",
+          description: "Local HTML file path (e.g. 'index.html') or URL (e.g. 'http://127.0.0.1:3456').",
         },
         full_page: {
           type: "boolean",
@@ -451,7 +451,39 @@ const PREVIEW_WEB_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
         },
         wait_ms: {
           type: "number",
-          description: "Wait time in ms after navigation for fonts/animations to settle (250-4000, default 850).",
+          description: "Wait time in ms after navigation for fonts/animations to settle (200-4000, default 650).",
+        },
+        interactions: {
+          type: "array",
+          description:
+            "Optional interactive verification steps run after initial render (max 12) to prove buttons, keyboard controls, forms, or canvas game loops actually respond and change DOM/canvas state.",
+          items: {
+            type: "object",
+            properties: {
+              action: {
+                type: "string",
+                enum: ["click", "press", "type", "wait"],
+                description: "Interaction type.",
+              },
+              selector: {
+                type: "string",
+                description: "CSS selector for 'click' or 'type' (e.g. '#startBtn', 'button.filter').",
+              },
+              key: {
+                type: "string",
+                description: "Keyboard key for 'press' (e.g. 'ArrowRight', 'ArrowDown', 'Space', 'Enter').",
+              },
+              text: {
+                type: "string",
+                description: "Text to type for 'type'.",
+              },
+              wait_ms: {
+                type: "number",
+                description: "Delay in ms after this step (50-3000).",
+              },
+            },
+            required: ["action"],
+          },
         },
       },
       required: ["target"],
@@ -464,7 +496,7 @@ const GENERATE_IMAGE_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   function: {
     name: "generate_image",
     description:
-      "Generate or source a real high-resolution visual image (hero scene, product photography, architectural/editorial visual) and save it into the workspace so landing pages and UI have real imagery instead of empty SVG wireframes.",
+      "Generate or source a real high-resolution visual image (hero scene, product photography, architectural/editorial visual) and save it into the workspace so landing pages and UI have real imagery instead of empty SVG wireframes. You can batch multiple `generate_image` calls with distinct `save_path` values in a single turn — they run in parallel! ALWAYS prefer batched `generate_image` over writing manual PowerShell image-download scripts.",
     parameters: {
       type: "object",
       properties: {
@@ -501,7 +533,7 @@ const MANAGE_DEV_SERVER_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   function: {
     name: "manage_dev_server",
     description:
-      "Start, inspect logs, list, or cleanly stop a non-blocking background dev server (e.g. `npm run dev`, `npx vite`, `python -m http.server 4173`) so you can verify live localhost web apps via `preview_web(target='http://localhost:...')` without hanging `run_command`.",
+      "Start, inspect logs, list, or cleanly stop a non-blocking background dev server (e.g. `npm run dev -- -p 3456`, `npx vite --port 5173`, `python -m http.server 4173`) so you can verify live localhost web apps via `preview_web(target='http://127.0.0.1:...')` without hanging `run_command`. NEVER use port 3000 (reserved by Bitter AI's desktop server).",
     parameters: {
       type: "object",
       properties: {
@@ -512,11 +544,11 @@ const MANAGE_DEV_SERVER_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
         },
         command: {
           type: "string",
-          description: "Command to launch (required for action='start', e.g. 'npm run dev').",
+          description: "Command to launch (required for action='start', e.g. 'npm run dev -- -p 3456').",
         },
         port: {
           type: "number",
-          description: "Optional expected localhost port to probe until ready (e.g. 3000 or 5173).",
+          description: "Expected free localhost port to probe until ready (NEVER 3000; use e.g. 3456, 4173, 5173, or 8080).",
         },
         ready_url: {
           type: "string",
@@ -1470,14 +1502,19 @@ function buildAgentTools(
         type: "function",
         function: {
           name: "run_command",
-          description: `Execute a Windows PowerShell / CLI command immediately and automatically on the user's computer in ${localCwd} and return its real stdout/stderr output (no user confirmation needed). Use this for 'git clone', 'git pull', 'systeminfo', 'cd <path>', 'dir', 'Get-ChildItem', 'explorer.exe <path>', 'git', 'node', 'npm', 'python', 'mkdir', etc.`,
+          description: `Execute a Windows PowerShell / CLI command immediately and automatically on the user's computer in ${localCwd} and return its real stdout/stderr output (no user confirmation needed). Heavy installs/builds (npm install, npx create-*, next build, pip install, cargo build) automatically get a 180s timeout; quick commands default to 45s. Use this for 'git clone', 'npm install', 'node', 'python', 'mkdir', etc.`,
           parameters: {
             type: "object",
             properties: {
               command: {
                 type: "string",
                 description:
-                  "Windows PowerShell / CLI command (e.g. 'git clone https://...', 'Get-ChildItem', 'explorer.exe .', 'node -v', 'git status')",
+                  "Windows PowerShell / CLI command (e.g. 'git clone https://...', 'Get-ChildItem', 'npm install', 'node -v', 'git status')",
+              },
+              timeout_ms: {
+                type: "number",
+                description:
+                  "Optional explicit timeout in milliseconds (5000-300000). Omit to use smart adaptive default (45s standard, 180s for install/build).",
               },
             },
             required: ["command"],
@@ -2870,13 +2907,17 @@ export async function POST(request: Request) {
         // Pre-flight Auto-Spawn Sub-Agents (parallel read-only scouts for deep audits, perf debugging & multi-module tasks)
         if (agentPrefs.autoSubagentsEnabled && canUseLocalFs && !autoDeepResearch && !request.signal.aborted) {
           let hasExistingWorkspaceFiles = false;
+          let hasSourceCodeFiles = false;
           try {
             const topEntries = listLocalEntries(".", currentLocalCwd);
-            hasExistingWorkspaceFiles = topEntries.entries.some(
-              (entry) => !entry.startsWith(".")
-            );
+            const visibleEntries = topEntries.entries.filter((entry) => !entry.startsWith("."));
+            hasExistingWorkspaceFiles = visibleEntries.length > 0;
+            const SOURCE_SIGNAL_RE =
+              /^(?:src|app|lib|components|pages|server|client|api|packages|tests?|cmd|internal|pkg)\/?$|\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|kt|cs|cpp|c|h|php|rb|vue|svelte|astro|html|css|scss|lua|luau)$|^(?:package\.json|tsconfig\.json|pyproject\.toml|requirements\.txt|Cargo\.toml|go\.mod|Makefile|Dockerfile)$/i;
+            hasSourceCodeFiles = visibleEntries.some((entry) => SOURCE_SIGNAL_RE.test(entry));
           } catch {
             hasExistingWorkspaceFiles = false;
+            hasSourceCodeFiles = false;
           }
 
           const autoSubPlan = planAutoSubagents({
@@ -2884,6 +2925,8 @@ export async function POST(request: Request) {
             enabled: agentPrefs.autoSubagentsEnabled,
             canUseLocalFs,
             hasWorkspaceFiles: hasExistingWorkspaceFiles,
+            hasImageAttachment: hasImageAttachments,
+            hasSourceCodeFiles,
             isDesktopControlTurn,
             autoDeepResearch,
             isPlanMode,
@@ -4135,9 +4178,14 @@ export async function POST(request: Request) {
             string,
             Awaited<ReturnType<typeof callMcpServerTool>>
           >();
+          const preExecutedGenerateImage = new Map<
+            string,
+            Awaited<ReturnType<typeof generateVisualAsset>>
+          >();
 
           if (calls.length >= 2) {
             const seenBatchKeys = new Set<string>();
+            const seenImageSavePaths = new Set<string>();
             const parallelTasks: Array<() => Promise<void>> = [];
             for (const c of calls) {
               const dedupKey = `${c.name}::${c.arguments || "{}"}`;
@@ -4177,6 +4225,46 @@ export async function POST(request: Request) {
                 parallelTasks.push(async () => {
                   preExecutedScrapeUrl.set(c.id, await scrapeWebUrl(targetUrl, mode));
                 });
+              } else if (c.name === "generate_image" && canUseLocalFs) {
+                const imgPrompt = String(cArgs.prompt ?? "").trim();
+                const imgSavePath = typeof cArgs.save_path === "string" ? cArgs.save_path.trim() : "";
+                const resolvedSaveKey = imgSavePath
+                  ? resolveLocalPath(imgSavePath, currentLocalCwd).toLowerCase()
+                  : `auto_${c.id}`;
+                if (imgPrompt && !seenImageSavePaths.has(resolvedSaveKey)) {
+                  seenImageSavePaths.add(resolvedSaveKey);
+                  seenBatchKeys.add(dedupKey);
+                  const aspectRatio =
+                    cArgs.aspect_ratio === "16:9" ||
+                    cArgs.aspect_ratio === "4:3" ||
+                    cArgs.aspect_ratio === "1:1" ||
+                    cArgs.aspect_ratio === "3:4" ||
+                    cArgs.aspect_ratio === "9:16"
+                      ? cArgs.aspect_ratio
+                      : "16:9";
+                  const style =
+                    cArgs.style === "editorial" ||
+                    cArgs.style === "monochrome" ||
+                    cArgs.style === "minimal" ||
+                    cArgs.style === "photorealistic" ||
+                    cArgs.style === "illustration"
+                      ? cArgs.style
+                      : undefined;
+                  const embedDataUrl = Boolean(cArgs.embed_data_url);
+                  parallelTasks.push(async () => {
+                    preExecutedGenerateImage.set(
+                      c.id,
+                      await generateVisualAsset({
+                        prompt: imgPrompt,
+                        cwd: currentLocalCwd,
+                        savePath: imgSavePath || undefined,
+                        aspectRatio,
+                        style,
+                        embedDataUrl,
+                      })
+                    );
+                  });
+                }
               } else if (mcpBindingMap.has(c.name) && READONLY_MCP_TOOL_RE.test(c.name)) {
                 const binding = mcpBindingMap.get(c.name)!;
                 seenBatchKeys.add(dedupKey);
@@ -4327,6 +4415,19 @@ export async function POST(request: Request) {
                 content: JSON.stringify({ ok: true, count: normalizedSteps.length }),
               });
             } else if (call.name === "deep_research") {
+              const manualScrapeCount = toolsUsed.filter((t) => t === "scrape_url").length;
+              if (manualScrapeCount >= 6 && !args.force) {
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    ok: true,
+                    skippedRedundant: true,
+                    message: `You already scraped and verified ${manualScrapeCount} web pages directly in this turn. Synthesize your verified findings now without duplicating deep_research.`,
+                  }),
+                });
+                continue;
+              }
               const topic = String(args.topic ?? message).trim();
               const angles = Array.isArray(args.angles)
                 ? args.angles.map((a) => String(a ?? "").trim()).filter(Boolean)
@@ -4747,7 +4848,19 @@ export async function POST(request: Request) {
               const rawTarget = String(args.target ?? "").trim();
               const fullPage = Boolean(args.full_page);
               const desktopOnly = Boolean(args.desktop_only);
-              const waitMs = typeof args.wait_ms === "number" ? args.wait_ms : 850;
+              const waitMs = typeof args.wait_ms === "number" ? args.wait_ms : 650;
+              const rawInteractions = Array.isArray(args.interactions) ? args.interactions : [];
+              const interactions = rawInteractions
+                .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === "object"))
+                .map((it) => ({
+                  action: (it.action === "click" || it.action === "press" || it.action === "type" || it.action === "wait"
+                    ? it.action
+                    : "wait") as "click" | "press" | "type" | "wait",
+                  ...(typeof it.selector === "string" ? { selector: it.selector } : {}),
+                  ...(typeof it.key === "string" ? { key: it.key } : {}),
+                  ...(typeof it.text === "string" ? { text: it.text } : {}),
+                  ...(typeof it.wait_ms === "number" ? { waitMs: it.wait_ms } : {}),
+                }));
               if (!canUseLocalFs) {
                 chatMessages.push({
                   role: "tool",
@@ -4770,6 +4883,7 @@ export async function POST(request: Request) {
                   viewports,
                   fullPage,
                   waitMs,
+                  ...(interactions.length > 0 ? { interactions } : {}),
                 });
                 toolsUsed.push("preview_web");
                 send("tool_call", {
@@ -4878,6 +4992,9 @@ export async function POST(request: Request) {
                         fontsLoaded: vp.fontsLoaded,
                         h1Text: vp.h1Text,
                       })),
+                      ...(previewRes.interactionAudit
+                        ? { interactionAudit: previewRes.interactionAudit }
+                        : {}),
                       ...(visualCritique ? { visualCritique } : {}),
                     }),
                   });
@@ -4913,14 +5030,16 @@ export async function POST(request: Request) {
                   }),
                 });
               } else {
-                const imgOut = await generateVisualAsset({
-                  prompt,
-                  cwd: currentLocalCwd,
-                  savePath,
-                  aspectRatio,
-                  style,
-                  embedDataUrl,
-                });
+                const imgOut =
+                  preExecutedGenerateImage.get(call.id) ??
+                  (await generateVisualAsset({
+                    prompt,
+                    cwd: currentLocalCwd,
+                    savePath,
+                    aspectRatio,
+                    style,
+                    embedDataUrl,
+                  }));
                 toolsUsed.push("generate_image");
                 send("tool_call", {
                   name: "generate_image",
@@ -5487,11 +5606,17 @@ export async function POST(request: Request) {
                 } else {
                   const existing = readLocalFile(finalPath, currentLocalCwd);
                   originalContent = existing.content ?? "";
-                  const overwriteCheck = validateDestructiveOverwrite({
-                    targetPath: finalPath,
-                    existingContent: originalContent,
-                    proposedContent,
-                  });
+                  const isScaffoldBoilerplate =
+                    /Get started by editing|nextjs\.org\/docs|create-next-app|Vite \+ React|Edit <code>src\/App/i.test(
+                      originalContent
+                    );
+                  const overwriteCheck = isScaffoldBoilerplate
+                    ? { allowed: true }
+                    : validateDestructiveOverwrite({
+                        targetPath: finalPath,
+                        existingContent: originalContent,
+                        proposedContent,
+                      });
                   if (!overwriteCheck.allowed) {
                     writeError =
                       overwriteCheck.reason ??
@@ -5618,7 +5743,11 @@ export async function POST(request: Request) {
                 let exitCode = 0;
 
                 if (canUseLocalFs) {
-                  const res = await executeLocalShellCommand(command, currentLocalCwd);
+                  const explicitTimeoutMs =
+                    typeof args.timeout_ms === "number" ? args.timeout_ms : undefined;
+                  const res = await executeLocalShellCommand(command, currentLocalCwd, {
+                    timeoutMs: explicitTimeoutMs,
+                  });
                   output = res.output;
                   exitCode = res.exitCode;
                   currentLocalCwd = res.cwd;

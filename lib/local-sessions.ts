@@ -59,7 +59,12 @@ function summarizeToolCallsForLocalMirror(
   rawToolCalls: unknown
 ): LocalSessionMessage["toolSummary"] {
   if (!Array.isArray(rawToolCalls) || rawToolCalls.length === 0) return undefined;
-  return rawToolCalls.slice(0, 60).map((item) => {
+  const MAX_TOOL_SUMMARY = 120;
+  const sliced =
+    rawToolCalls.length <= MAX_TOOL_SUMMARY
+      ? rawToolCalls
+      : [...rawToolCalls.slice(0, 75), ...rawToolCalls.slice(-(MAX_TOOL_SUMMARY - 75))];
+  return sliced.map((item) => {
     const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
     const summary: NonNullable<LocalSessionMessage["toolSummary"]>[number] = {
       kind: typeof rec.kind === "string" ? rec.kind : undefined,

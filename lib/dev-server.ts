@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { evaluateLocalCommandPolicy } from "@/lib/command-policy";
+import { buildSanitizedChildEnv } from "@/lib/local-fs";
 
 export interface DevServerPublicInfo {
   serverId: string;
@@ -152,12 +153,34 @@ export async function startDevServer(options: {
     };
   }
 
+  const requestedPort =
+    typeof options.port === "number" && Number.isFinite(options.port)
+      ? Math.floor(options.port)
+      : null;
+  const targetsReservedBitterPort =
+    requestedPort === 3000 ||
+    (options.readyUrl && /:(?:3000)(?:\/|$)/i.test(options.readyUrl.trim())) ||
+    /(?:--port|-p)\s+3000\b|\bPORT=3000\b/i.test(command);
+  if (targetsReservedBitterPort) {
+    return {
+      ok: false,
+      error:
+        "Port 3000 is reserved by Bitter AI's own desktop server. Start your dev server on a free port instead (e.g. 3456, 4173, 5173, or 8080).",
+    };
+  }
+
   const explicitUrl =
     options.readyUrl && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?/i.test(options.readyUrl.trim())
       ? options.readyUrl.trim()
-      : typeof options.port === "number" && Number.isFinite(options.port) && options.port >= 1024 && options.port <= 65535
-        ? `http://127.0.0.1:${Math.floor(options.port)}`
+      : requestedPort !== null && requestedPort >= 1024 && requestedPort <= 65535
+        ? `http://127.0.0.1:${requestedPort}`
         : null;
+
+  const devServerEnv = buildSanitizedChildEnv(
+    requestedPort !== null && requestedPort >= 1024 && requestedPort <= 65535
+      ? { PORT: String(requestedPort) }
+      : undefined
+  );
 
   const serverId = `srv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const child =
@@ -166,12 +189,12 @@ export async function startDevServer(options: {
           cwd,
           windowsHide: true,
           stdio: ["ignore", "pipe", "pipe"],
-          env: { ...process.env, FORCE_COLOR: "0", CI: "1" },
+          env: devServerEnv,
         })
       : spawn("sh", ["-c", command], {
           cwd,
           stdio: ["ignore", "pipe", "pipe"],
-          env: { ...process.env, FORCE_COLOR: "0", CI: "1" },
+          env: devServerEnv,
         });
 
   const nowIso = new Date().toISOString();

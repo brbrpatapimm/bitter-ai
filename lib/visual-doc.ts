@@ -166,7 +166,7 @@ export function convertPdfToVisualEditablePptx(
 ): VisualPdfToPptxResult {
   const startedAt = Date.now();
   const maxPages = Math.min(Math.max(options.maxPages ?? 30, 1), 60);
-  const dpi = Math.min(Math.max(options.dpi ?? 180, 120), 240);
+  const dpi = Math.min(Math.max(options.dpi ?? 240, 150), 300);
   const cleanCornerWatermark = options.cleanCornerWatermark !== false;
 
   if (!inputPdfPath || !fs.existsSync(inputPdfPath)) {
@@ -213,7 +213,9 @@ for idx in range(total):
             c = int(dom.get("color", 0))
             rgb = [(c >> 16) & 255, (c >> 8) & 255, c & 255]
             flags = int(dom.get("flags", 0))
-            is_bold = bool(flags & 16) or ("bold" in (dom.get("font", "").lower()))
+            raw_font = str(dom.get("font", "") or "")
+            is_bold = bool(flags & 16) or ("bold" in raw_font.lower())
+            is_italic = bool(flags & 2) or ("italic" in raw_font.lower()) or ("oblique" in raw_font.lower())
             text_lines.append({
                 "text": txt,
                 "x": round(x0 * sx, 1),
@@ -222,6 +224,8 @@ for idx in range(total):
                 "h": round((y1 - y0) * sy, 1),
                 "size_pt": round(float(dom.get("size", 14.0)), 1),
                 "bold": is_bold,
+                "italic": is_italic,
+                "pdf_font": raw_font,
                 "rgb": rgb,
             })
     total_chars = sum(len(l["text"]) for l in text_lines)
@@ -276,7 +280,34 @@ prs.slide_width = Inches(slide_w_in)
 prs.slide_height = Inches(slide_h_in)
 blank_layout = prs.slide_layouts[6]
 
-WATERMARK_RE = re.compile(r"^(?:gemini\s*notebook|notebooklm|notebod|noteboc)", re.I)
+WATERMARK_RE = re.compile(r"^(?:gemini\\s*notebook|notebooklm|notebod|noteboc)", re.I)
+NUMERIC_TOKEN_RE = re.compile(r"^[+-]?\\d{1,5}(?:[.,]\\d{1,3})?%?$")
+
+def is_ocr_hallucination(raw: str) -> bool:
+    """Detect OCR misfires on decorative patterns / blueprint grids (e.g. 'ugguuuu', 'ppuuuu', 'uuuuuuu')."""
+    s = (raw or "").strip()
+    if not s:
+        return True
+    letters = [c.lower() for c in s if c.isalpha()]
+    alnum = [c for c in s if c.isalnum()]
+    if not alnum:
+        return True
+    if len(letters) >= 5:
+        freq = {}
+        for ch in letters:
+            freq[ch] = freq.get(ch, 0) + 1
+        top_counts = sorted(freq.values(), reverse=True)
+        # Single repeated letter dominates (e.g. "uuuuuuu", "ugguuuu", "ppuuuu")
+        if top_counts[0] / len(letters) >= 0.58:
+            return True
+        # Two characters make up >=88% of a long gibberish token (e.g. "ugguuuu", "mmnnmm")
+        if len(top_counts) >= 2 and (top_counts[0] + top_counts[1]) / len(letters) >= 0.88 and len(letters) >= 6:
+            # Allow real short repeated words? Real words of len>=6 almost never have <=2 unique letters
+            return True
+    # Any single char repeated 4+ times consecutively (e.g. "uuuu", "gggg", "oooo")
+    if re.search(r"(.)\\1{3,}", s.lower()):
+        return True
+    return False
 
 def clean_ocr_text(raw: str) -> str:
     s = (raw or "").strip()
@@ -290,10 +321,39 @@ def clean_ocr_text(raw: str) -> str:
     if s.startswith("|") and not s.endswith("|"):
         s = s[1:].lstrip()
     # Remove trailing isolated stray bullet dot at end of attribution line
-    s = re.sub(r"\s+[•·▪]\s*$", "", s)
-    # Rejoin obvious broken single-letter spacing inside a word (e.g. "Aga m a" -> "Agama")
+    s = re.sub(r"\\s+[•·▪]\\s*$", "", s)
+    # Rejoin obvious broken single-letter spacing inside lowercase words (e.g. "Aga m a" -> "Agama")
     s = re.sub(r"\\b([A-Za-z]{2,})\\s+([a-z])\\s+([a-z])\\b", r"\\1\\2\\3", s)
+    # Rejoin wide-tracked ALL-CAPS splits (e.g. "MEN JAGA A DAT, MER AWAT SY ARIA T." -> "MENJAGA ADAT, MERAWAT SYARIAT.")
+    if s == s.upper() and sum(1 for c in s if c.isalpha()) >= 8:
+        # Join single uppercase letter followed or preceded by uppercase fragment (e.g. "A DAT" -> "ADAT", "ARIA T" -> "ARIAT")
+        s = re.sub(r"\\b([A-Z])\\s+([A-Z]{2,})\\b", r"\\1\\2", s)
+        s = re.sub(r"\\b([A-Z]{3,})\\s+([A-Z])(?=\\b|[.,!?])", r"\\1\\2", s)
+        # Join common 2-3 letter prefix splits in wide-tracked caps (e.g. "MEN JAGA", "MER AWAT", "SY ARIAT")
+        s = re.sub(r"\\b(MEN|MER|MEM|BER|PER|TER|PEN|PEM|SY|PR|TR|KR)\\s+([A-Z]{3,})\\b", r"\\1\\2", s)
+    # Fix stray space inside digits (e.g. "1 1" -> "11" only when exact standalone 2-digit number)
+    if re.match(r"^\\d\\s+\\d$", s):
+        s = s.replace(" ", "")
     return s.strip()
+
+def map_pdf_font_name(raw_font: str, est_pt: float, is_numeric: bool = False) -> str:
+    if is_numeric:
+        return "Segoe UI"
+    rf = (raw_font or "").lower()
+    if rf:
+        # Remove PDF subset prefix like "ABCDEF+PlayfairDisplay-Bold"
+        if "+" in rf:
+            rf = rf.split("+", 1)[1]
+        if any(k in rf for k in ("mono", "consola", "courier", "jetbrains", "fira code", "code")):
+            return "Consolas"
+        if any(k in rf for k in ("playfair", "merriweather", "lora", "garamond", "palatino", "baskerville", "crimson", "libre", "cinzel", "serif", "cambria", "georgia", "times")):
+            return "Palatino Linotype"
+        if any(k in rf for k in ("inter", "jakarta", "poppins", "montserrat", "roboto", "lato", "open sans", "dm sans", "manrope", "helvetica", "arial", "calibri", "segoe", "sans")):
+            return "Segoe UI"
+    # Visual fallback for OCR-only slides:
+    # Tall editorial serif (Palatino Linotype) matches NotebookLM/Canva display headings far better
+    # than squat wide Georgia; clean Segoe UI matches modern body & numbers.
+    return "Palatino Linotype" if est_pt >= 23.0 else "Segoe UI"
 
 def is_corner_watermark(line, w_px, h_px):
     if not clean_wm_flag:
@@ -436,12 +496,24 @@ def group_lines_into_blocks(enriched_lines, w_px, h_px):
             align = "center" if (0.38 <= cx_ratio <= 0.62 and bw > w_px * 0.25) else "left"
 
         avg_line_h = sum(l["h"] for l in lns) / len(lns)
+        all_numeric = all(bool(NUMERIC_TOKEN_RE.match(l["text"].strip())) for l in lns)
         # Convert rendered pixel line height to crisp PowerPoint pt
-        est_pt = (avg_line_h / max(1.0, h_px)) * (slide_h_in * 72.0) * 0.72
+        est_pt = (avg_line_h / max(1.0, h_px)) * (slide_h_in * 72.0) * 0.70
         if lns[0].get("size_pt"):
             est_pt = float(lns[0]["size_pt"])
-        est_pt = max(9.0, min(54.0, round(est_pt, 1)))
-        font_name = "Georgia" if est_pt >= 22.0 else "Segoe UI"
+        est_pt = max(8.5, min(52.0, round(est_pt, 1)))
+        # Width-aware calibration: prevent wide PowerPoint substitute fonts from wrapping lines unexpectedly
+        longest_chars = max((len(l["text"]) for l in lns), default=1)
+        if longest_chars >= 2 and bw > 0:
+            box_w_pt = (bw / max(1.0, w_px)) * (slide_w_in * 72.0)
+            # Average glyph advance ratio (~0.52 for sans/Palatino, ~0.58 for bold)
+            adv_ratio = 0.56 if est_pt >= 23.0 else 0.50
+            max_fit_pt = (box_w_pt * 1.10) / max(1.0, longest_chars * adv_ratio)
+            if max_fit_pt < est_pt and max_fit_pt >= 8.5:
+                est_pt = round(max(8.5, max_fit_pt), 1)
+        font_name = map_pdf_font_name(lns[0].get("pdf_font", ""), est_pt, is_numeric=all_numeric)
+        if all_numeric and len(lns) == 1:
+            align = "center"
         line_entries = []
         for idx_l, l in enumerate(lns):
             # Preserve per-line bold hierarchy (e.g. bold lead heading + regular body below)
@@ -452,10 +524,11 @@ def group_lines_into_blocks(enriched_lines, w_px, h_px):
                 and len(l["text"]) <= 44
                 and l["h"] >= avg_line_h * 0.98
             )
-            line_bold = bool(l.get("bold")) or est_pt >= 22.0 or is_lead_heading
+            line_bold = False if all_numeric else (bool(l.get("bold")) or est_pt >= 24.0 or is_lead_heading)
             line_entries.append({
                 "text": l["text"],
                 "bold": line_bold,
+                "italic": bool(l.get("italic", False)),
                 "rgb": l["rgb"],
             })
         out_blocks.append({
@@ -467,6 +540,7 @@ def group_lines_into_blocks(enriched_lines, w_px, h_px):
             "pt": est_pt,
             "font": font_name,
             "align": align,
+            "is_numeric": all_numeric,
         })
     return out_blocks
 
@@ -493,10 +567,13 @@ for pmeta in pages:
     enriched = []
     for ln in raw_lines:
         txt = clean_ocr_text(ln.get("text") or "")
-        if not txt:
+        if not txt or is_ocr_hallucination(txt):
             continue
         # Skip tiny 1-2 char symbol noise misfired on line-art drawings (e.g. "v/", "|", "~")
         if len(txt) <= 2 and not re.match(r"^(?:\\d+\\.?|[a-zA-Z]{2})$", txt):
+            continue
+        # Skip ultra-tiny micro-labels inside architectural blueprints/diagrams (<1.1% of slide height)
+        if pmeta["mode"] == "windows_ocr" and float(ln.get("h", 0)) < h_px * 0.011:
             continue
         if is_corner_watermark(ln, w_px, h_px):
             # Erase tiny corner watermark cleanly from background and skip textbox
@@ -516,6 +593,8 @@ for pmeta in pages:
             "h": float(ln["h"]),
             "rgb": rgb,
             "size_pt": ln.get("size_pt"),
+            "pdf_font": ln.get("pdf_font", ""),
+            "italic": bool(ln.get("italic", False)),
             "bold": ln.get("bold", bold_guess),
         })
 
@@ -540,20 +619,27 @@ for pmeta in pages:
     for blk in blocks:
         pad_x = max(6.0, w_px * 0.008)
         pad_y = max(2.0, h_px * 0.004)
-        bx = max(0.0, blk["x"] - pad_x)
+        is_num_blk = bool(blk.get("is_numeric"))
+        if is_num_blk and len(blk["lines"]) == 1:
+            # Center numeric badges generously around original center so 2-digit numbers (10, 11) never wrap!
+            cx = blk["x"] + blk["w"] / 2.0
+            bw = max(blk["w"] * 1.8 + pad_x * 4.0, w_px * 0.065)
+            bx = max(0.0, min(w_px - bw, cx - bw / 2.0))
+        else:
+            bx = max(0.0, blk["x"] - pad_x)
+            # +10% width headroom prevents premature line-wrapping compared to original slide typography
+            bw = min(w_px - bx, blk["w"] * 1.10 + pad_x * 3.0)
         by = max(0.0, blk["y"] - pad_y)
-        # +6% width headroom prevents premature line-wrapping compared to original slide typography
-        bw = min(w_px - bx, blk["w"] * 1.06 + pad_x * 3.0)
-        bh = min(h_px - by, blk["h"] * 1.08 + pad_y * 2.5)
+        bh = min(h_px - by, blk["h"] * 1.12 + pad_y * 2.5)
 
         left_in = (bx / w_px) * slide_w_in
         top_in = (by / h_px) * slide_h_in
-        width_in = max(0.55, (bw / w_px) * slide_w_in)
-        height_in = max(0.25, (bh / h_px) * slide_h_in)
+        width_in = max(0.75 if is_num_blk else 0.55, (bw / w_px) * slide_w_in)
+        height_in = max(0.28, (bh / h_px) * slide_h_in)
 
         tb = slide.shapes.add_textbox(Inches(left_in), Inches(top_in), Inches(width_in), Inches(height_in))
         tf = tb.text_frame
-        tf.word_wrap = True
+        tf.word_wrap = not (is_num_blk and len(blk["lines"]) == 1)
         tf.margin_left = Inches(0.02)
         tf.margin_right = Inches(0.02)
         tf.margin_top = Inches(0.01)
@@ -570,6 +656,8 @@ for pmeta in pages:
             run.font.name = blk["font"]
             run.font.size = Pt(blk["pt"])
             run.font.bold = linfo["bold"]
+            if linfo.get("italic"):
+                run.font.italic = True
             rgb = linfo["rgb"]
             run.font.color.rgb = RGBColor(int(rgb[0]), int(rgb[1]), int(rgb[2]))
         total_boxes += 1

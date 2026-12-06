@@ -143,7 +143,7 @@ function buildActionContract(
     case "modify_ui":
       return "Locate the exact UI component, preserve the design system while proactively elevating polish/spacing/responsiveness/states, apply clean surgical edits, and verify types/lint.";
     case "build_create":
-      return "Think like a product-minded engineer: infer smart defaults from the active workspace stack, build a cohesive working implementation immediately on attempt #1 (only use ask_user if genuinely blocked on a major irreversible choice), and verify it runs cleanly.";
+      return "Think like a product-minded engineer: infer smart defaults from the active workspace stack, honor any explicitly requested folder name, reply & label UI in the user's language, build a cohesive working implementation immediately on attempt #1 (only use ask_user if genuinely blocked on a major irreversible choice), and verify both render AND interactive controls (use preview_web with `interactions` for games/interactive UIs).";
     case "desktop_control":
       return "Execute the target desktop/browser action directly with minimal calls, adapting automatically to alternative controls/shortcuts if the first step doesn't respond.";
     case "research":

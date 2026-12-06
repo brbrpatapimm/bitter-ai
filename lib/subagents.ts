@@ -60,6 +60,8 @@ export interface AutoSubagentPlanInput {
   enabled: boolean;
   canUseLocalFs: boolean;
   hasWorkspaceFiles: boolean;
+  hasImageAttachment?: boolean;
+  hasSourceCodeFiles?: boolean;
   isDesktopControlTurn: boolean;
   autoDeepResearch: boolean;
   isPlanMode?: boolean;
@@ -115,9 +117,21 @@ export function planAutoSubagents(input: AutoSubagentPlanInput): AutoSubagentPla
   if (input.isDesktopControlTurn || input.autoDeepResearch) {
     return null;
   }
+  if (input.hasImageAttachment || input.hasSourceCodeFiles === false) {
+    return null;
+  }
 
   const trimmed = input.message.trim();
   if (trimmed.length < 22) {
+    return null;
+  }
+
+  // Never spawn codebase scouts for visual screenshot / single-image / PDF / slide audits
+  if (
+    /\b(audit\s+visual|screenshot|tangkapan\s+layar|gambar\s+ini|foto\s+ini|pdf\s+ini|slide\s+ini|pptx)\b/i.test(
+      trimmed
+    )
+  ) {
     return null;
   }
 

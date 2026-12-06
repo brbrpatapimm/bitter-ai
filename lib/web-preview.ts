@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { resolveLocalPath } from "@/lib/local-fs";
 import { listCloudProviderConfigs } from "@/lib/cloud-providers";
@@ -42,6 +42,23 @@ export interface ViewportAuditResult {
   h1Text: string;
 }
 
+export interface PreviewInteractionStep {
+  action: "click" | "press" | "type" | "wait";
+  selector?: string;
+  key?: string;
+  text?: string;
+  waitMs?: number;
+}
+
+export interface InteractionAuditResult {
+  stepsExecuted: number;
+  domChanged: boolean;
+  canvasChanged: boolean | null;
+  anyStateChanged: boolean;
+  details: string[];
+  errors: string[];
+}
+
 export interface PreviewWebPageResult {
   ok: boolean;
   targetUrl: string;
@@ -50,6 +67,7 @@ export interface PreviewWebPageResult {
   consoleErrors: string[];
   pageErrors: string[];
   viewports: ViewportAuditResult[];
+  interactionAudit?: InteractionAuditResult;
   summary: string;
   error?: string;
 }
@@ -122,6 +140,268 @@ function getPreviewOutputDir(): string {
   const dir = path.join(os.homedir(), ".bitter-ai", "previews");
   fs.mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+const PREVIEW_MAX_FILES = 36;
+const CACHE_SCRIPT_MAX_AGE_MS = 60 * 60_000;
+
+/**
+ * Non-blocking LRU cleanup for `~/.bitter-ai/previews` (keep latest 36 files)
+ * and stale `~/.bitter-ai/cache/screen-cap-*.ps1` (>1h old).
+ */
+export function pruneBitterTempArtifacts(): void {
+  try {
+    const previewDir = path.join(os.homedir(), ".bitter-ai", "previews");
+    if (fs.existsSync(previewDir)) {
+      const files = fs
+        .readdirSync(previewDir)
+        .map((name) => {
+          const full = path.join(previewDir, name);
+          try {
+            const st = fs.statSync(full);
+            return st.isFile() ? { full, mtimeMs: st.mtimeMs } : null;
+          } catch {
+            return null;
+          }
+        })
+        .filter((f): f is { full: string; mtimeMs: number } => f !== null)
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const stale of files.slice(PREVIEW_MAX_FILES)) {
+        try {
+          fs.unlinkSync(stale.full);
+        } catch {
+          // Ignore file-in-use errors
+        }
+      }
+    }
+
+    const cacheDir = path.join(os.homedir(), ".bitter-ai", "cache");
+    if (fs.existsSync(cacheDir)) {
+      const cutoff = Date.now() - CACHE_SCRIPT_MAX_AGE_MS;
+      for (const name of fs.readdirSync(cacheDir)) {
+        if (!/^screen-cap-.*\.(?:ps1|png|jpg)$/i.test(name)) continue;
+        const full = path.join(cacheDir, name);
+        try {
+          const st = fs.statSync(full);
+          if (st.isFile() && st.mtimeMs < cutoff) {
+            fs.unlinkSync(full);
+          }
+        } catch {
+          // Ignore
+        }
+      }
+    }
+  } catch {
+    // Non-critical housekeeping
+  }
+}
+
+interface WarmPreviewBrowserState {
+  exe: string;
+  port: number;
+  child: ChildProcess;
+  profileDir: string;
+  activeTabs: number;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+}
+
+const WARM_BROWSER_GLOBAL_KEY = "__bitterWarmPreviewBrowser__";
+const WARM_BROWSER_IDLE_MS = 10 * 60_000;
+
+function getWarmBrowserSlot(): {
+  state: WarmPreviewBrowserState | null;
+  starting: Promise<WarmPreviewBrowserState> | null;
+} {
+  const g = globalThis as unknown as Record<
+    string,
+    { state: WarmPreviewBrowserState | null; starting: Promise<WarmPreviewBrowserState> | null } | undefined
+  >;
+  if (!g[WARM_BROWSER_GLOBAL_KEY]) {
+    g[WARM_BROWSER_GLOBAL_KEY] = { state: null, starting: null };
+  }
+  return g[WARM_BROWSER_GLOBAL_KEY]!;
+}
+
+function shutdownWarmBrowser(st: WarmPreviewBrowserState): void {
+  if (st.idleTimer) {
+    clearTimeout(st.idleTimer);
+    st.idleTimer = null;
+  }
+  const slot = getWarmBrowserSlot();
+  if (slot.state === st) {
+    slot.state = null;
+  }
+  if (process.platform === "win32" && typeof st.child.pid === "number" && st.child.pid > 0) {
+    try {
+      spawnSync("taskkill", ["/PID", String(st.child.pid), "/T", "/F"], {
+        windowsHide: true,
+        timeout: 3000,
+      });
+    } catch {
+      // fallback below
+    }
+  }
+  try {
+    st.child.kill("SIGKILL");
+  } catch {
+    // ignore
+  }
+  setTimeout(() => {
+    try {
+      fs.rmSync(st.profileDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }, 400);
+}
+
+function scheduleWarmBrowserIdleShutdown(st: WarmPreviewBrowserState): void {
+  if (st.idleTimer) clearTimeout(st.idleTimer);
+  st.idleTimer = setTimeout(() => {
+    if (st.activeTabs <= 0) {
+      shutdownWarmBrowser(st);
+    }
+  }, WARM_BROWSER_IDLE_MS);
+  st.idleTimer.unref?.();
+}
+
+async function isWarmBrowserAlive(port: number): Promise<boolean> {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 900);
+    const res = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: ctrl.signal });
+    clearTimeout(t);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function acquireWarmChromiumBrowser(exe: string): Promise<WarmPreviewBrowserState> {
+  const slot = getWarmBrowserSlot();
+  if (slot.state && slot.state.exe === exe && !slot.state.child.killed) {
+    if (await isWarmBrowserAlive(slot.state.port)) {
+      if (slot.state.idleTimer) {
+        clearTimeout(slot.state.idleTimer);
+        slot.state.idleTimer = null;
+      }
+      slot.state.activeTabs += 1;
+      return slot.state;
+    }
+    shutdownWarmBrowser(slot.state);
+  }
+
+  if (slot.starting) {
+    const st = await slot.starting;
+    st.activeTabs += 1;
+    return st;
+  }
+
+  slot.starting = (async () => {
+    const port = 19300 + Math.floor(Math.random() * 600);
+    const profileDir = path.join(
+      os.tmpdir(),
+      `bitter_preview_warm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+    );
+    fs.mkdirSync(profileDir, { recursive: true });
+
+    const child = spawn(
+      exe,
+      [
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--mute-audio",
+        `--remote-debugging-port=${port}`,
+        `--user-data-dir=${profileDir}`,
+        "about:blank",
+      ],
+      { stdio: "ignore", windowsHide: true }
+    );
+
+    let ready = false;
+    for (let attempt = 0; attempt < 45; attempt++) {
+      await new Promise((r) => setTimeout(r, 120));
+      if (await isWarmBrowserAlive(port)) {
+        ready = true;
+        break;
+      }
+    }
+    if (!ready) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      try {
+        fs.rmSync(profileDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+      throw new Error("Headless browser failed to expose CDP debugger port within timeout.");
+    }
+
+    const st: WarmPreviewBrowserState = {
+      exe,
+      port,
+      child,
+      profileDir,
+      activeTabs: 0,
+      idleTimer: null,
+    };
+    child.unref();
+    process.once("exit", () => shutdownWarmBrowser(st));
+    child.on("exit", () => {
+      if (slot.state === st) slot.state = null;
+    });
+    slot.state = st;
+    return st;
+  })();
+
+  try {
+    const st = await slot.starting;
+    st.activeTabs += 1;
+    return st;
+  } finally {
+    slot.starting = null;
+  }
+}
+
+async function openWarmPreviewTab(port: number): Promise<{ id: string; wsUrl: string }> {
+  // Chrome 115+ prefers PUT /json/new; older builds accept GET
+  for (const method of ["PUT", "GET"] as const) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method });
+      if (res.ok) {
+        const tab = (await res.json()) as { id?: string; webSocketDebuggerUrl?: string };
+        if (tab.id && tab.webSocketDebuggerUrl) {
+          return { id: tab.id, wsUrl: tab.webSocketDebuggerUrl };
+        }
+      }
+    } catch {
+      // try fallback
+    }
+  }
+  const listRes = await fetch(`http://127.0.0.1:${port}/json/list`);
+  if (listRes.ok) {
+    const list = (await listRes.json()) as Array<{ id?: string; type?: string; webSocketDebuggerUrl?: string }>;
+    const page = list.find((item) => item.type === "page" && item.id && item.webSocketDebuggerUrl);
+    if (page?.id && page.webSocketDebuggerUrl) {
+      return { id: page.id, wsUrl: page.webSocketDebuggerUrl };
+    }
+  }
+  throw new Error("Failed to open CDP tab in warm headless browser.");
+}
+
+async function closeWarmPreviewTab(port: number, tabId: string): Promise<void> {
+  try {
+    await fetch(`http://127.0.0.1:${port}/json/close/${encodeURIComponent(tabId)}`);
+  } catch {
+    // ignore close errors
+  }
 }
 
 interface CdpMessage {
@@ -296,10 +576,165 @@ const DOM_AUDIT_EXPRESSION = `(() => {
   });
 })()`;
 
+const STATE_SNAPSHOT_EXPRESSION = `(() => {
+  const bodyText = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 2000);
+  const inputs = Array.from(document.querySelectorAll('input,textarea,select')).slice(0, 20).map(el => el.value || '').join('|');
+  const overlays = Array.from(document.querySelectorAll('[class*="overlay"],[class*="modal"],[role="dialog"]'))
+    .map(el => {
+      const st = window.getComputedStyle(el);
+      return (el.id || el.className) + ':' + st.display + ':' + st.visibility + ':' + st.opacity;
+    }).join('|');
+  let canvasHash = null;
+  const canvases = Array.from(document.querySelectorAll('canvas'));
+  if (canvases.length > 0) {
+    try {
+      let h = 2166136261;
+      for (const c of canvases.slice(0, 3)) {
+        const ctx = c.getContext('2d');
+        if (!ctx || c.width <= 0 || c.height <= 0) continue;
+        const data = ctx.getImageData(0, 0, c.width, c.height).data;
+        const step = Math.max(4, Math.floor(data.length / 4096) * 4);
+        for (let i = 0; i < data.length; i += step) {
+          h = Math.imul(h ^ data[i] ^ (data[i + 1] << 8) ^ (data[i + 2] << 16), 16777619) >>> 0;
+        }
+      }
+      canvasHash = String(h);
+    } catch {
+      canvasHash = 'tainted';
+    }
+  }
+  return JSON.stringify({ domSig: bodyText + '||' + inputs + '||' + overlays, canvasHash });
+})()`;
+
+const KEY_CODE_MAP: Record<string, { code: string; keyCode: number }> = {
+  ArrowUp: { code: "ArrowUp", keyCode: 38 },
+  ArrowDown: { code: "ArrowDown", keyCode: 40 },
+  ArrowLeft: { code: "ArrowLeft", keyCode: 37 },
+  ArrowRight: { code: "ArrowRight", keyCode: 39 },
+  Enter: { code: "Enter", keyCode: 13 },
+  Escape: { code: "Escape", keyCode: 27 },
+  Space: { code: "Space", keyCode: 32 },
+  " ": { code: "Space", keyCode: 32 },
+  Tab: { code: "Tab", keyCode: 9 },
+};
+
+async function runPreviewInteractions(
+  cdp: EphemeralCdpClient,
+  steps: PreviewInteractionStep[]
+): Promise<InteractionAuditResult> {
+  const details: string[] = [];
+  const errors: string[] = [];
+  const evalState = async (): Promise<{ domSig: string; canvasHash: string | null }> => {
+    try {
+      const r = await cdp.send("Runtime.evaluate", {
+        expression: STATE_SNAPSHOT_EXPRESSION,
+        returnByValue: true,
+      });
+      const raw = (r.result as { value?: unknown } | undefined)?.value;
+      if (typeof raw === "string") {
+        return JSON.parse(raw) as { domSig: string; canvasHash: string | null };
+      }
+    } catch {
+      // ignore
+    }
+    return { domSig: "", canvasHash: null };
+  };
+
+  const before = await evalState();
+  let executed = 0;
+
+  for (const step of steps.slice(0, 12)) {
+    try {
+      if (step.action === "wait") {
+        const ms = Math.max(50, Math.min(3000, Number(step.waitMs) || 350));
+        await new Promise((r) => setTimeout(r, ms));
+        details.push(`wait(${ms}ms)`);
+        executed += 1;
+      } else if (step.action === "click" && step.selector) {
+        const selJson = JSON.stringify(step.selector);
+        const r = await cdp.send("Runtime.evaluate", {
+          expression: `(() => {
+            const el = document.querySelector(${selJson});
+            if (!el) return 'NOT_FOUND';
+            el.scrollIntoView({ block: 'center' });
+            el.click();
+            return 'CLICKED:' + el.tagName.toLowerCase();
+          })()`,
+          returnByValue: true,
+        });
+        const val = String((r.result as { value?: unknown } | undefined)?.value || "");
+        if (val === "NOT_FOUND") {
+          errors.push(`click(${step.selector}): element not found`);
+        } else {
+          details.push(`click(${step.selector}) -> ${val}`);
+          executed += 1;
+        }
+        await new Promise((r) => setTimeout(r, Math.max(80, Math.min(1500, Number(step.waitMs) || 220))));
+      } else if (step.action === "press" && step.key) {
+        const rawKey = step.key === "Space" ? " " : step.key;
+        const meta = KEY_CODE_MAP[step.key] || KEY_CODE_MAP[rawKey] || {
+          code: rawKey.length === 1 ? `Key${rawKey.toUpperCase()}` : rawKey,
+          keyCode: rawKey.length === 1 ? rawKey.toUpperCase().charCodeAt(0) : 0,
+        };
+        await cdp.send("Input.dispatchKeyEvent", {
+          type: "keyDown",
+          key: rawKey,
+          code: meta.code,
+          windowsVirtualKeyCode: meta.keyCode,
+          nativeVirtualKeyCode: meta.keyCode,
+        });
+        await cdp.send("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key: rawKey,
+          code: meta.code,
+          windowsVirtualKeyCode: meta.keyCode,
+          nativeVirtualKeyCode: meta.keyCode,
+        });
+        details.push(`press(${step.key})`);
+        executed += 1;
+        await new Promise((r) => setTimeout(r, Math.max(120, Math.min(1500, Number(step.waitMs) || 300))));
+      } else if (step.action === "type" && step.text !== undefined) {
+        if (step.selector) {
+          const selJson = JSON.stringify(step.selector);
+          await cdp.send("Runtime.evaluate", {
+            expression: `(() => { const el = document.querySelector(${selJson}); if (el) { el.focus(); } })()`,
+          });
+        }
+        await cdp.send("Input.insertText", { text: String(step.text) });
+        details.push(`type(${step.selector || "focused"}, len=${String(step.text).length})`);
+        executed += 1;
+        await new Promise((r) => setTimeout(r, Math.max(80, Math.min(1500, Number(step.waitMs) || 180))));
+      }
+    } catch (err) {
+      errors.push(`${step.action}: ${err instanceof Error ? err.message : "failed"}`);
+    }
+  }
+
+  // Wait briefly for requestAnimationFrame / state updates to render
+  await new Promise((r) => setTimeout(r, 380));
+  const after = await evalState();
+  const domChanged = before.domSig !== after.domSig;
+  const canvasChanged =
+    before.canvasHash !== null && after.canvasHash !== null && before.canvasHash !== "tainted"
+      ? before.canvasHash !== after.canvasHash
+      : null;
+  const anyStateChanged = domChanged || canvasChanged === true;
+
+  return {
+    stepsExecuted: executed,
+    domChanged,
+    canvasChanged,
+    anyStateChanged,
+    details,
+    errors,
+  };
+}
+
 /**
- * Renders a local HTML file or live URL in an ephemeral headless Chromium browser
- * with an isolated `--user-data-dir`, captures desktop + mobile screenshots, and returns
- * exact horizontal-overflow, broken-image, loaded-font, and console/page-error diagnostics.
+ * Renders a local HTML file or live URL in a warm persistent headless Chromium browser
+ * using an isolated CDP tab, captures compressed desktop + mobile screenshots, runs
+ * optional interactive click/keypress verification, and returns exact overflow, broken-image,
+ * loaded-font, and console/page-error diagnostics.
  */
 export async function previewWebPage(options: {
   target: string;
@@ -307,6 +742,7 @@ export async function previewWebPage(options: {
   viewports?: PreviewViewportSpec[];
   fullPage?: boolean;
   waitMs?: number;
+  interactions?: PreviewInteractionStep[];
 }): Promise<PreviewWebPageResult> {
   const t0 = Date.now();
   const normalized = normalizePreviewTargetUrl(options.target, options.cwd);
@@ -343,119 +779,91 @@ export async function previewWebPage(options: {
       ? options.viewports.slice(0, 3)
       : DEFAULT_VIEWPORTS;
   const fullPage = Boolean(options.fullPage);
-  const waitMs = Math.max(250, Math.min(4000, Number(options.waitMs) || 850));
+  const waitMs = Math.max(200, Math.min(4000, Number(options.waitMs) || 650));
 
-  const port = 19300 + Math.floor(Math.random() * 600);
-  const profileDir = path.join(
-    os.tmpdir(),
-    `bitter_preview_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
-  );
-  fs.mkdirSync(profileDir, { recursive: true });
-
-  const child = spawn(
-    exe,
-    [
-      "--headless=new",
-      "--disable-gpu",
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--disable-extensions",
-      "--disable-background-networking",
-      "--mute-audio",
-      `--remote-debugging-port=${port}`,
-      `--user-data-dir=${profileDir}`,
-      "about:blank",
-    ],
-    { stdio: "ignore", windowsHide: true }
-  );
-
+  let browser: WarmPreviewBrowserState | null = null;
+  let tabId: string | null = null;
   let cdp: EphemeralCdpClient | null = null;
   try {
-    let wsUrl = "";
-    for (let attempt = 0; attempt < 45; attempt++) {
-      await new Promise((r) => setTimeout(r, 150));
-      try {
-        const res = await fetch(`http://127.0.0.1:${port}/json/list`);
-        if (res.ok) {
-          const list = (await res.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
-          const page = list.find((item) => item.type === "page" && item.webSocketDebuggerUrl);
-          if (page?.webSocketDebuggerUrl) {
-            wsUrl = page.webSocketDebuggerUrl;
-            break;
-          }
-        }
-      } catch {
-        // Browser still warming up
-      }
-    }
+    browser = await acquireWarmChromiumBrowser(exe);
+    const tab = await openWarmPreviewTab(browser.port);
+    tabId = tab.id;
 
-    if (!wsUrl) {
-      throw new Error("Headless browser failed to expose CDP debugger port within timeout.");
-    }
-
-    cdp = await EphemeralCdpClient.connect(wsUrl);
+    cdp = await EphemeralCdpClient.connect(tab.wsUrl);
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
 
     const outDir = getPreviewOutputDir();
     const stamp = Date.now();
     const results: ViewportAuditResult[] = [];
+    let navigatedOnce = false;
 
     for (const vp of viewports) {
       await cdp.send("Emulation.setDeviceMetricsOverride", {
         width: vp.width,
         height: vp.height,
-        deviceScaleFactor: vp.mobile ? 2 : 1,
+        deviceScaleFactor: vp.mobile ? 1.25 : 1,
         mobile: vp.mobile,
       });
 
-      await cdp.send("Page.navigate", { url: normalized.url });
-      // Wait for fonts & layout settle
-      await new Promise((r) => setTimeout(r, waitMs));
-      try {
-        await cdp.send("Runtime.evaluate", {
-          expression: "document.fonts ? document.fonts.ready.then(() => true) : true",
-          awaitPromise: true,
-          returnByValue: true,
-        }, 2500);
-      } catch {
-        // Proceed if font wait times out offline
-      }
-
-      // Trigger all `loading="lazy"` images via eager flip + scroll sweep so below-the-fold photos render cleanly
-      try {
-        await cdp.send(
-          "Runtime.evaluate",
-          {
-            expression: `(async () => {
-              const imgs = Array.from(document.images || []);
-              for (const img of imgs) {
-                if (img.loading === 'lazy') img.loading = 'eager';
-              }
-              const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-              if (maxY > 0) {
-                window.scrollTo(0, Math.floor(maxY * 0.45));
-                await new Promise(r => setTimeout(r, 120));
-                window.scrollTo(0, maxY);
-                await new Promise(r => setTimeout(r, 180));
-                window.scrollTo(0, 0);
-              }
-              await Promise.race([
-                Promise.all(imgs.map(img => img.complete ? Promise.resolve() : new Promise(res => {
-                  img.addEventListener('load', res, { once: true });
-                  img.addEventListener('error', res, { once: true });
-                }))),
-                new Promise(r => setTimeout(r, 1800))
-              ]);
-              return true;
-            })()`,
+      if (!navigatedOnce) {
+        await cdp.send("Page.navigate", { url: normalized.url });
+        navigatedOnce = true;
+        await new Promise((r) => setTimeout(r, waitMs));
+        try {
+          await cdp.send("Runtime.evaluate", {
+            expression: "document.fonts ? document.fonts.ready.then(() => true) : true",
             awaitPromise: true,
             returnByValue: true,
-          },
-          3000
-        );
-      } catch {
-        // Proceed even if lazy-image sweep times out
+          }, 2200);
+        } catch {
+          // Proceed if font wait times out offline
+        }
+      } else {
+        // Resize in-place without reloading Google Fonts or external assets twice!
+        await cdp.send("Runtime.evaluate", {
+          expression: "window.dispatchEvent(new Event('resize')); window.scrollTo(0, 0); true;",
+          returnByValue: true,
+        });
+        await new Promise((r) => setTimeout(r, 260));
+      }
+
+      // Trigger all `loading="lazy"` images via eager flip + quick scroll sweep on first pass
+      if (results.length === 0) {
+        try {
+          await cdp.send(
+            "Runtime.evaluate",
+            {
+              expression: `(async () => {
+                const imgs = Array.from(document.images || []);
+                for (const img of imgs) {
+                  if (img.loading === 'lazy') img.loading = 'eager';
+                }
+                const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+                if (maxY > 0 && imgs.length > 0) {
+                  window.scrollTo(0, Math.floor(maxY * 0.5));
+                  await new Promise(r => setTimeout(r, 90));
+                  window.scrollTo(0, maxY);
+                  await new Promise(r => setTimeout(r, 120));
+                  window.scrollTo(0, 0);
+                }
+                await Promise.race([
+                  Promise.all(imgs.map(img => img.complete ? Promise.resolve() : new Promise(res => {
+                    img.addEventListener('load', res, { once: true });
+                    img.addEventListener('error', res, { once: true });
+                  }))),
+                  new Promise(r => setTimeout(r, 1500))
+                ]);
+                return true;
+              })()`,
+              awaitPromise: true,
+              returnByValue: true,
+            },
+            2500
+          );
+        } catch {
+          // Proceed even if lazy-image sweep times out
+        }
       }
 
       const evalRes = await cdp.send("Runtime.evaluate", {
@@ -475,7 +883,7 @@ export async function previewWebPage(options: {
 
       const shotRes = await cdp.send("Page.captureScreenshot", {
         format: "jpeg",
-        quality: 88,
+        quality: 74,
         captureBeyondViewport: fullPage,
       });
       const base64Data = typeof shotRes.data === "string" ? shotRes.data : "";
@@ -508,6 +916,25 @@ export async function previewWebPage(options: {
       });
     }
 
+    // Run optional interactive verification on desktop viewport
+    let interactionAudit: InteractionAuditResult | undefined;
+    if (Array.isArray(options.interactions) && options.interactions.length > 0) {
+      const desktopVp = viewports[0] || DEFAULT_VIEWPORTS[0];
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: desktopVp.width,
+        height: desktopVp.height,
+        deviceScaleFactor: 1,
+        mobile: desktopVp.mobile,
+      });
+      // Allow any debounced window resize handlers (typically 150-300ms) to finish BEFORE snapshotting baseline state
+      await cdp.send("Runtime.evaluate", {
+        expression: "window.dispatchEvent(new Event('resize')); true;",
+        returnByValue: true,
+      });
+      await new Promise((r) => setTimeout(r, 420));
+      interactionAudit = await runPreviewInteractions(cdp, options.interactions);
+    }
+
     const issues: string[] = [];
     for (const r of results) {
       if (r.horizontalOverflowPx > 0) {
@@ -524,11 +951,27 @@ export async function previewWebPage(options: {
     if (cdp.pageErrors.length > 0) {
       issues.push(`${cdp.pageErrors.length} uncaught page error(s)`);
     }
+    if (interactionAudit) {
+      if (interactionAudit.errors.length > 0) {
+        issues.push(`interaction error(s): ${interactionAudit.errors.join(", ")}`);
+      }
+      if (interactionAudit.stepsExecuted > 0 && !interactionAudit.anyStateChanged) {
+        issues.push(
+          `INTERACTION WARNING: Executed ${interactionAudit.stepsExecuted} interaction(s) (${interactionAudit.details.join(" -> ")}) but NEITHER DOM NOR <canvas> changed — controls/game loop may not be wired or started!`
+        );
+      }
+    }
 
     const summary =
       issues.length === 0
-        ? `Rendered cleanly across ${results.length} viewport(s) with 0 horizontal overflow, 0 broken images, and 0 JS errors.`
+        ? `Rendered cleanly across ${results.length} viewport(s) with 0 horizontal overflow, 0 broken images, and 0 JS errors.${
+            interactionAudit
+              ? ` Interactive check PASSED (${interactionAudit.stepsExecuted} step(s), domChanged=${interactionAudit.domChanged}, canvasChanged=${interactionAudit.canvasChanged}).`
+              : ""
+          }`
         : `Rendered ${results.length} viewport(s). Issues detected: ${issues.join("; ")}.`;
+
+    pruneBitterTempArtifacts();
 
     return {
       ok: true,
@@ -538,6 +981,7 @@ export async function previewWebPage(options: {
       consoleErrors: cdp.consoleErrors,
       pageErrors: cdp.pageErrors,
       viewports: results,
+      ...(interactionAudit ? { interactionAudit } : {}),
       summary,
     };
   } catch (err) {
@@ -555,16 +999,14 @@ export async function previewWebPage(options: {
     };
   } finally {
     cdp?.close();
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      // ignore kill error
+    if (browser && tabId) {
+      await closeWarmPreviewTab(browser.port, tabId);
     }
-    await new Promise((r) => setTimeout(r, 150));
-    try {
-      fs.rmSync(profileDir, { recursive: true, force: true });
-    } catch {
-      // ignore cleanup error
+    if (browser) {
+      browser.activeTabs = Math.max(0, browser.activeTabs - 1);
+      if (browser.activeTabs === 0) {
+        scheduleWarmBrowserIdleShutdown(browser);
+      }
     }
   }
 }
@@ -890,29 +1332,32 @@ export async function generateVisualAsset(options: {
           return b.width * b.height - a.width * a.height;
         });
 
-      const best = candidates[0];
-      if (!best) continue;
-
-      const dlCtrl = new AbortController();
-      const dlTimer = setTimeout(() => dlCtrl.abort(), 12_000);
-      const imgRes = await fetch(best.url, {
-        headers: { "User-Agent": "BitterAI/0.1 (local desktop coding assistant)" },
-        signal: dlCtrl.signal,
-      });
-      clearTimeout(dlTimer);
-      if (!imgRes.ok) continue;
-      const buf = Buffer.from(await imgRes.arrayBuffer());
-      if (buf.length < 4096) continue;
-      const mime = imgRes.headers.get("content-type")?.split(";")[0]?.trim() || best.mime || "image/jpeg";
-      const saved = writeAssetFile(buf, mime, options.savePath, options.cwd, embedDataUrl);
-      return {
-        ok: true,
-        ...saved,
-        mimeType: mime,
-        bytes: buf.length,
-        provider: "wikimedia-commons-photo",
-        attribution: `Wikimedia Commons (${best.title.replace(/^File:/i, "")})`,
-      };
+      for (const best of candidates.slice(0, 3)) {
+        try {
+          const dlCtrl = new AbortController();
+          const dlTimer = setTimeout(() => dlCtrl.abort(), 10_000);
+          const imgRes = await fetch(best.url, {
+            headers: { "User-Agent": "BitterAI/0.1 (local desktop coding assistant)" },
+            signal: dlCtrl.signal,
+          });
+          clearTimeout(dlTimer);
+          if (!imgRes.ok) continue;
+          const buf = Buffer.from(await imgRes.arrayBuffer());
+          if (buf.length < 4096) continue;
+          const mime = imgRes.headers.get("content-type")?.split(";")[0]?.trim() || best.mime || "image/jpeg";
+          const saved = writeAssetFile(buf, mime, options.savePath, options.cwd, embedDataUrl);
+          return {
+            ok: true,
+            ...saved,
+            mimeType: mime,
+            bytes: buf.length,
+            provider: "wikimedia-commons-photo",
+            attribution: `Wikimedia Commons (${best.title.replace(/^File:/i, "")})`,
+          };
+        } catch {
+          // Try next candidate
+        }
+      }
     }
     return {
       ok: false,
