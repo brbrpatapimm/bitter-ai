@@ -37,12 +37,139 @@ export interface VisualPdfToPptxResult {
   error?: string;
 }
 
-interface RawOcrLine {
+export interface RawOcrLine {
   text: string;
   x: number;
   y: number;
   w: number;
   h: number;
+}
+
+const VALID_EMAIL_TOKEN_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+
+/**
+ * Detects WinRT OCR glitch tokens caused by decorative swoosh lines, glare, or dark-slide gradients
+ * (e.g. `ApgK@Wypng`, `P~k`, `xkjqvz`, repeated-letter hallucinations like `ugguuuu`).
+ */
+export function isSuspiciousOcrLine(rawText: string): boolean {
+  const s = (rawText || "").trim();
+  if (!s) return true;
+  const tokens = s.split(/\s+/).filter(Boolean);
+  for (const tok of tokens) {
+    const cleanTok = tok.replace(/^[("'[{]+|[)"'\]}.,:;!?]+$/g, "");
+    if (!cleanTok) continue;
+    // Embedded symbol inside letters (excluding legitimate email addresses)
+    if (/[A-Za-z][@~^|\\][A-Za-z]/.test(cleanTok) && !VALID_EMAIL_TOKEN_RE.test(cleanTok)) {
+      return true;
+    }
+    // Erratic alternating case inside a single word (e.g. `ApgKWypng`, `hElLo`)
+    if (/[a-z][A-Z][a-z][A-Z]/.test(cleanTok)) {
+      return true;
+    }
+    // 6+ consecutive ASCII consonants (almost never a valid Indonesian or English word)
+    if (/[bcdfghjklmnpqrstvwxyz]{6,}/i.test(cleanTok)) {
+      return true;
+    }
+    // 4+ identical consecutive characters (e.g. `uuuu`, `gggg`)
+    if (/(.)\1{3,}/i.test(cleanTok)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function hasSuspiciousOcrOutput(lines: RawOcrLine[]): boolean {
+  if (!Array.isArray(lines) || lines.length === 0) return true;
+  const totalAlnum = lines.reduce(
+    (sum, ln) => sum + ((ln.text || "").match(/[A-Za-z0-9]/g)?.length ?? 0),
+    0
+  );
+  if (totalAlnum < 25) return true;
+  return lines.some((ln) => isSuspiciousOcrLine(ln.text));
+}
+
+export function scoreOcrLineQuality(rawText: string): number {
+  const s = (rawText || "").trim();
+  if (!s) return -100;
+  const tokens = s.split(/\s+/).filter(Boolean);
+  let score = 0;
+  for (const tok of tokens) {
+    const clean = tok.replace(/^[("'[{]+|[)"'\]}.,:;!?]+$/g, "");
+    if (!clean) continue;
+    if (/^[A-Za-z0-9.,:%+-]+$/.test(clean)) {
+      score += Math.min(clean.length, 10);
+    } else {
+      score -= 8;
+    }
+    if (/[A-Za-z][@~^|\\][A-Za-z]/.test(clean) && !VALID_EMAIL_TOKEN_RE.test(clean)) {
+      score -= 25;
+    }
+    if (/[a-z][A-Z][a-z][A-Z]/.test(clean)) {
+      score -= 20;
+    }
+    if (/[bcdfghjklmnpqrstvwxyz]{6,}/i.test(clean)) {
+      score -= 18;
+    }
+    if (/(.)\1{3,}/i.test(clean)) {
+      score -= 25;
+    }
+  }
+  return score;
+}
+
+function boxesOverlapSignificantly(a: RawOcrLine, b: RawOcrLine): boolean {
+  const ix0 = Math.max(a.x, b.x);
+  const iy0 = Math.max(a.y, b.y);
+  const ix1 = Math.min(a.x + a.w, b.x + b.w);
+  const iy1 = Math.min(a.y + a.h, b.y + b.h);
+  if (ix1 <= ix0 || iy1 <= iy0) return false;
+  const inter = (ix1 - ix0) * (iy1 - iy0);
+  const minArea = Math.max(1, Math.min(a.w * a.h, b.w * b.h));
+  return inter / minArea >= 0.35;
+}
+
+/**
+ * Merges pass-1 (raw RGB) and pass-2 (high-contrast CLAHE / inverted dark-slide) WinRT OCR lines:
+ * preserves clean pass-1 lines untouched, replaces suspicious pass-1 lines when pass-2 scores higher,
+ * and recovers lines missed entirely on pass-1.
+ */
+export function mergeDualPassOcrLines(
+  primary: RawOcrLine[],
+  enhanced: RawOcrLine[]
+): RawOcrLine[] {
+  if (!Array.isArray(enhanced) || enhanced.length === 0) return primary;
+  if (!Array.isArray(primary) || primary.length === 0) {
+    return enhanced.filter((ln) => !isSuspiciousOcrLine(ln.text) && scoreOcrLineQuality(ln.text) > 0);
+  }
+
+  const merged = primary.map((p) => ({ ...p }));
+  const extras: RawOcrLine[] = [];
+
+  for (const enh of enhanced) {
+    const enhScore = scoreOcrLineQuality(enh.text);
+    const enhSuspicious = isSuspiciousOcrLine(enh.text);
+    let matchedIdx = -1;
+    for (let i = 0; i < merged.length; i++) {
+      if (boxesOverlapSignificantly(merged[i], enh)) {
+        matchedIdx = i;
+        break;
+      }
+    }
+    if (matchedIdx >= 0) {
+      const cur = merged[matchedIdx];
+      const curSuspicious = isSuspiciousOcrLine(cur.text);
+      const curScore = scoreOcrLineQuality(cur.text);
+      if (curSuspicious && !enhSuspicious && enhScore > curScore) {
+        merged[matchedIdx] = { ...enh };
+      } else if (curSuspicious && enhScore >= curScore + 12) {
+        merged[matchedIdx] = { ...enh };
+      }
+    } else if (!enhSuspicious && enhScore >= 4) {
+      extras.push({ ...enh });
+    }
+  }
+
+  return [...merged, ...extras].sort((a, b) => a.y - b.y || a.x - b.x);
 }
 
 /**
@@ -698,8 +825,78 @@ print(json.dumps({
     const ocrObj: Record<string, RawOcrLine[]> = {};
     if (needsOcr) {
       const boxMap = runWindowsBatchOcrWithBoxes(pagesDir);
-      for (const [pageNum, lines] of boxMap.entries()) {
-        ocrObj[String(pageNum)] = lines;
+      const suspiciousPages: number[] = [];
+      for (const p of metaData.pages ?? []) {
+        if (p.mode !== "windows_ocr") continue;
+        const lines = boxMap.get(p.page) ?? [];
+        ocrObj[String(p.page)] = lines;
+        if (hasSuspiciousOcrOutput(lines)) {
+          suspiciousPages.push(p.page);
+        }
+      }
+
+      // 2b. Targeted 2nd-pass high-contrast LAB+CLAHE (+ dark-slide inversion) OCR ONLY on pages
+      // with decorative swoosh/glare OCR glitches or sparse text, keeping clean pages fast.
+      if (suspiciousPages.length > 0) {
+        const enhancedDir = path.join(tmpDir, "enhanced");
+        fs.mkdirSync(enhancedDir, { recursive: true });
+        const enhancePy = `
+import os, sys
+import numpy as np
+from PIL import Image
+
+pages_dir, out_dir = sys.argv[1], sys.argv[2]
+page_nums = [int(x) for x in sys.argv[3].split(",") if x.strip()]
+try:
+    import cv2
+    has_cv2 = True
+except Exception:
+    has_cv2 = False
+
+for pnum in page_nums:
+    src = os.path.join(pages_dir, f"page_{pnum:03d}.png")
+    dst = os.path.join(out_dir, f"page_{pnum:03d}.png")
+    if not os.path.exists(src):
+        continue
+    if has_cv2:
+        bgr = cv2.imread(src)
+        if bgr is None:
+            continue
+        lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+        l_ch, a_ch, b_ch = cv2.split(lab)
+        clahe = cv2.createCLAHE(clipLimit=3.2, tileGridSize=(8, 8))
+        l_enh = clahe.apply(l_ch)
+        # Invert dark slides so bright/gold text becomes crisp dark ink on white background for WinRT OCR
+        if float(np.mean(l_enh)) < 115.0:
+            l_enh = 255 - l_enh
+        den = cv2.bilateralFilter(l_enh, 5, 40, 40)
+        blur = cv2.GaussianBlur(den, (0, 0), 1.4)
+        sharp = cv2.addWeighted(den, 1.55, blur, -0.55, 0)
+        cv2.imwrite(dst, sharp)
+    else:
+        im = Image.open(src).convert("L")
+        arr = np.array(im, dtype=np.uint8)
+        if float(np.mean(arr)) < 115.0:
+            arr = 255 - arr
+        Image.fromarray(arr).save(dst)
+`;
+        const enhProc = spawnSync(
+          "python",
+          ["-c", enhancePy, pagesDir, enhancedDir, suspiciousPages.join(",")],
+          { encoding: "utf8", windowsHide: true, timeout: 45_000, maxBuffer: 4 * 1024 * 1024 }
+        );
+        if (enhProc.status === 0) {
+          const enhMap = runWindowsBatchOcrWithBoxes(enhancedDir);
+          for (const pnum of suspiciousPages) {
+            const enhancedLines = enhMap.get(pnum) ?? [];
+            if (enhancedLines.length > 0) {
+              ocrObj[String(pnum)] = mergeDualPassOcrLines(
+                ocrObj[String(pnum)] ?? [],
+                enhancedLines
+              );
+            }
+          }
+        }
       }
     }
     fs.writeFileSync(ocrJsonPath, JSON.stringify(ocrObj), "utf8");

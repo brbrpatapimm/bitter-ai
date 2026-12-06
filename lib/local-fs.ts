@@ -524,7 +524,7 @@ export async function executeLocalShellCommand(
   }
   const effectiveCmd = isWin ? normalizeWindowsPowerShellCommand(trimmed) : trimmed;
   const utf8PrefixedCmd = isWin
-    ? `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${effectiveCmd}`
+    ? `$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${effectiveCmd}`
     : effectiveCmd;
   const bin = isWin ? "powershell.exe" : "sh";
   const args = isWin

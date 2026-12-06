@@ -157,7 +157,7 @@ export function recordLocalSessionMessage(opts: {
     const entry: LocalSessionMessage = {
       id: msgId,
       role: opts.message.role,
-      content: (opts.message.content || "").slice(0, 24_000),
+      content: (opts.message.content || "").slice(0, 64_000),
       ...(opts.message.modelUsed !== undefined ? { modelUsed: opts.message.modelUsed } : {}),
       toolSummary: summarizeToolCallsForLocalMirror(opts.message.toolCalls),
       createdAt: now,

@@ -2460,8 +2460,32 @@ foreach ($n in $names) {
 }
 if (-not $targetProc) { Write-Output '{"ok":false,"error":"No open Chromium browser window found."}'; exit 0 }
 $win = [System.Windows.Automation.AutomationElement]::FromHandle($targetProc.MainWindowHandle)
+$winRect = $win.Current.BoundingRectangle
 $tabCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
-$tabEls = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+$tabStripCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Tab)
+$tabStrips = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabStripCond)
+$tabEls = $null
+foreach ($ts in $tabStrips) {
+  try {
+    $tr = $ts.Current.BoundingRectangle
+    # Browser top tab bar sits in the upper chrome strip (within ~140px of window top)
+    if ($tr.Width -gt 0 -and ($tr.Top - $winRect.Top) -lt 140) {
+      $cand = $ts.FindAll([System.Windows.Automation.TreeScope]::Children, $tabCond)
+      if ($cand -and $cand.Count -gt 0) { $tabEls = $cand; break }
+    }
+  } catch {}
+}
+if (-not $tabEls -or $tabEls.Count -eq 0) {
+  # Fallback: filter TabItem descendants to the top 140px browser chrome band (excludes PDF/web page TabItems!)
+  $allTabEls = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+  $tabEls = @()
+  foreach ($el in $allTabEls) {
+    try {
+      $er = $el.Current.BoundingRectangle
+      if ($er.Width -gt 0 -and ($er.Top - $winRect.Top) -lt 140) { $tabEls += $el }
+    } catch {}
+  }
+}
 $activeUrl = ''
 try {
   $editCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)

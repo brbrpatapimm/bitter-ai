@@ -226,6 +226,7 @@ if (isFirstInstall && !process.env.FREEAPI_CONFIG_JSON) {
       { platform: "ovh", label: "OVH Free" },
       { platform: "aihorde", label: "AI Horde Free" },
       { platform: "parallel", label: "Parallel Search Free" },
+      { platform: "keenable", label: "Keenable Search Free" },
     ],
     routing: { strategy: "smartest" },
   });
@@ -241,6 +242,14 @@ const writeGatewayFile = async () => {
     const dbMod = await import("./dist/db/index.js");
     const apiKey = dbMod.getUnifiedApiKey();
     if (!apiKey) return false;
+    // Ensure FreeLLMAPI's local /mcp search endpoint is enabled out-of-the-box for Bitter AI
+    try {
+      if (typeof dbMod.setSetting === "function" && dbMod.getSetting?.("enable_mcp") !== "1") {
+        dbMod.setSetting("enable_mcp", "1");
+      }
+    } catch {
+      // Ignore setting write failure
+    }
     const payload = {
       baseUrl: \`http://127.0.0.1:\${port}/v1\`,
       dashboardUrl: \`http://127.0.0.1:\${port}\`,

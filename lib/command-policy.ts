@@ -158,7 +158,7 @@ const LOCAL_DENY_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   },
 ];
 
-const MAX_LOCAL_COMMAND_LENGTH = 16_000;
+const MAX_LOCAL_COMMAND_LENGTH = 24_000;
 
 export function evaluateLocalCommandPolicy(rawCommand: string): CommandCheckResult {
   const command = rawCommand.trim();

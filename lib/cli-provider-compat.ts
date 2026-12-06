@@ -1019,7 +1019,10 @@ export function buildToolBridgeDirective(
   ].join("\n");
 }
 
-function formatMessagesToPrompt(
+export const NO_TOOLS_ACP_DIRECTIVE =
+  "[Bitter AI Direct Response Mode — NO TOOLS]\nNo tools are declared for this call. NEVER invoke any native CLI, shell, filesystem, or MCP tools (any native tool call will be rejected and cancel this turn). Answer directly and concisely from the prompt and any attached image(s) only.";
+
+export function formatMessagesToPrompt(
   messages: unknown[],
   tools?: OpenAI.Chat.Completions.ChatCompletionTool[],
   maxChars = 24_000
@@ -1090,6 +1093,8 @@ function formatMessagesToPrompt(
     sections.push(
       "[CRITICAL TOOL REMINDER] NEVER invoke native Antigravity/CLI tools and NEVER write `implementation_plan.md` or files under `.gemini/.../brain/`. When asked to build/create, immediately write the real project files inside the user's active workspace using Bitter AI XML <tool_call><function=TOOL_NAME><parameter=PARAM>VALUE</parameter></function></tool_call> blocks."
     );
+  } else {
+    sections.unshift(NO_TOOLS_ACP_DIRECTIVE);
   }
 
   const full = sections.join("\n\n");

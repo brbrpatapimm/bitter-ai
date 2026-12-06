@@ -1872,9 +1872,32 @@ export async function POST(request: Request) {
   const isExplicitModelSelection =
     parsedSelection.preset === "custom" && Boolean(parsedSelection.customModel);
 
+  const buildExplicitWithFailoverChain = (primaryModel: string): string[] => {
+    const backups = resolveModelChain("smartest", liveCatalog.models).filter(
+      (id) => id !== primaryModel
+    );
+    const isPrimaryAntigravity = primaryModel.startsWith("antigravity::");
+    const isPrimaryClaude = /claude/i.test(primaryModel);
+    // Keep user's explicit model strictly first; if it hits hard quota/429 or fails after retry,
+    // fail over cleanly to healthy sibling models (e.g. Antigravity Claude quota -> Gemini 4 Hydrogen -> OpenRouter)
+    const orderedBackups = [...backups].sort((a, b) => {
+      const score = (id: string) => {
+        if (isPrimaryAntigravity && id.startsWith("antigravity::")) {
+          // If Claude quota is exhausted, prefer non-Claude Antigravity models (e.g. Gemini 4 Hydrogen) first
+          if (isPrimaryClaude && /claude/i.test(id)) return 5;
+          return 0;
+        }
+        if (id.startsWith("antigravity::")) return 1;
+        return 2;
+      };
+      return score(a) - score(b);
+    });
+    return [primaryModel, ...orderedBackups.slice(0, 6)];
+  };
+
   const baseModelChain =
     isExplicitModelSelection && parsedSelection.customModel
-      ? [parsedSelection.customModel]
+      ? buildExplicitWithFailoverChain(parsedSelection.customModel)
       : hasImageAttachments
         ? resolveVisionModelChain(effectivePreset, liveIds)
         : isDeepCoding && (effectivePreset === "balanced" || effectivePreset === "auto")
@@ -3046,6 +3069,7 @@ export async function POST(request: Request) {
         const loadedSkillSlugs = new Set<string>(
           autoTriggeredSkills.map((s) => s.slug.toLowerCase())
         );
+        const cleanPreviewCounts = new Map<string, number>();
 
         for (let step = 0; !request.signal.aborted && step < effectiveMaxSteps; step++) {
           if (request.signal.aborted) break;
@@ -3134,6 +3158,7 @@ export async function POST(request: Request) {
               isOnCooldown: (id) => isModelOnCooldown(id) || isProviderRateLimited(id),
             });
             const skippedAfterHedge = new Set<string>();
+            const transientRetriedModels = new Set<string>();
 
             const buildReqPayload = (
               targetModel: string
@@ -3778,33 +3803,55 @@ export async function POST(request: Request) {
 
                 const info = isRateLimitOrRetryableError(lastErr);
                 const failedMeta = getClientForModel(winningModel);
-                if (info.rateLimited) {
-                  const rlRec = recordProviderRateLimit(
+                const isHardQuotaError =
+                  /\b(individual quota reached|quota(?:\s+has\s+been)?\s+(?:reached|exceeded|exhausted)|out of quota|no quota|model quota|usage limit|credit balance|upgrade your subscription|limit reached for this model)\b/i.test(
+                    errMsg
+                  );
+                const isPerModelAntigravityQuota =
+                  winningModel.startsWith("antigravity::") && (info.rateLimited || isHardQuotaError);
+
+                // For transient rate-limit / gateway errors (NOT hard quota exhaustion), retry the user's
+                // chosen model ONCE after a short 2.2s backoff before failing over so marathon turns don't break.
+                if (
+                  !isHardQuotaError &&
+                  (info.retryable || info.rateLimited || timedOutBeforeFirstToken) &&
+                  !transientRetriedModels.has(winningModel) &&
+                  !request.signal.aborted
+                ) {
+                  transientRetriedModels.add(winningModel);
+                  const retryWaitMs = Math.min(3_000, Math.max(1_500, info.retryAfterMs ?? 2_200));
+                  send("status", {
+                    message: `Transient ${info.rateLimited ? "rate limit" : "gateway hiccup"} · retrying ${(liveCatalogById.get(winningModel)?.name || winningModel).replace("::", " / ")}...`,
+                  });
+                  await new Promise((r) => setTimeout(r, retryWaitMs));
+                  mIdx -= 1;
+                  continue;
+                }
+
+                if (info.rateLimited && !isPerModelAntigravityQuota) {
+                  recordProviderRateLimit(
                     failedMeta.providerId,
                     failedMeta.apiKey,
                     info.retryAfterMs
                   );
-                  if (isExplicitModelSelection) {
-                    const waitSec = Math.max(1, Math.ceil(rlRec.waitMs / 1000));
-                    lastErr = Object.assign(
-                      new Error(
-                        `Rate limited by ${failedMeta.providerName}. Wait ${waitSec}s or switch model.`
-                      ),
-                      { status: 429 }
-                    );
-                    return;
-                  }
                 }
-                if (timedOutBeforeFirstToken || info.retryable) {
+                if (timedOutBeforeFirstToken || info.retryable || isHardQuotaError) {
                   markModelTemporarilyUnavailable(
                     winningModel,
-                    info.rateLimited ? 60_000 : 90_000
+                    isHardQuotaError ? 300_000 : info.rateLimited ? 60_000 : 90_000
                   );
+                  // If an Antigravity Claude model hits hard quota, also cool down sibling Claude variants so failover jumps directly to Gemini
+                  if (isPerModelAntigravityQuota && isHardQuotaError && /claude/i.test(winningModel)) {
+                    for (const cid of candidates) {
+                      if (cid !== winningModel && cid.startsWith("antigravity::") && /claude/i.test(cid)) {
+                        markModelTemporarilyUnavailable(cid, 300_000);
+                      }
+                    }
+                  }
                 }
 
                 if (
-                  isExplicitModelSelection ||
-                  (!info.retryable && !lacksVision && !timedOutBeforeFirstToken) ||
+                  (!info.retryable && !lacksVision && !timedOutBeforeFirstToken && !isHardQuotaError) ||
                   !hasFollowUp
                 ) {
                   return;
@@ -3815,11 +3862,14 @@ export async function POST(request: Request) {
                   const rawMeta = liveCatalogById.get(followUpCandidate);
                   const followMeta = getClientForModel(followUpCandidate);
                   const nextLabel = (rawMeta?.name || followUpCandidate).replace("::", " / ");
-                  const statusNote = info.rateLimited
-                    ? `Rate limited · switched to ${followMeta.providerName}`
-                    : timedOutBeforeFirstToken
-                      ? `Slow response · switched to ${nextLabel}`
-                      : `Busy · switched to ${nextLabel}`;
+                  const failedLabel = (liveCatalogById.get(winningModel)?.name || winningModel).replace("::", " / ");
+                  const statusNote = isHardQuotaError
+                    ? `${failedLabel} quota reached · auto-switched to ${nextLabel}`
+                    : info.rateLimited
+                      ? `Rate limited · switched to ${nextLabel} (${followMeta.providerName})`
+                      : timedOutBeforeFirstToken
+                        ? `Slow response · switched to ${nextLabel}`
+                        : `Busy · switched to ${nextLabel}`;
                   send("status", {
                     message: statusNote,
                     fromModel: winningModel,
@@ -4966,6 +5016,20 @@ export async function POST(request: Request) {
                     }
                   }
 
+                  const previewIsClean =
+                    previewRes.consoleErrors.length === 0 &&
+                    previewRes.pageErrors.length === 0 &&
+                    previewRes.viewports.every((vp) => vp.horizontalOverflowPx === 0 && vp.brokenImgCount === 0) &&
+                    (!previewRes.interactionAudit || previewRes.interactionAudit.anyStateChanged);
+                  const prevCleanCount = previewIsClean
+                    ? (cleanPreviewCounts.get(previewRes.targetUrl) ?? 0) + 1
+                    : 0;
+                  cleanPreviewCounts.set(previewRes.targetUrl, prevCleanCount);
+                  const repeatPreviewNudge =
+                    prevCleanCount >= 2
+                      ? `Verification already passed cleanly ${prevCleanCount} times on ${previewRes.targetUrl} with 0 errors and 0 overflow. Stop calling preview_web again and present your concise final summary now.`
+                      : undefined;
+
                   chatMessages.push({
                     role: "tool",
                     tool_call_id: call.id,
@@ -4995,6 +5059,7 @@ export async function POST(request: Request) {
                       ...(previewRes.interactionAudit
                         ? { interactionAudit: previewRes.interactionAudit }
                         : {}),
+                      ...(repeatPreviewNudge ? { nextStepHint: repeatPreviewNudge } : {}),
                       ...(visualCritique ? { visualCritique } : {}),
                     }),
                   });
@@ -5513,6 +5578,7 @@ export async function POST(request: Request) {
                         replaceAll
                       );
                 if (editRes.ok) {
+                  cleanPreviewCounts.clear();
                   fileTimeTracker.recordWrite(editRes.resolvedPath);
                   const proposal: FileProposal = {
                     id: call.id,
@@ -5672,6 +5738,7 @@ export async function POST(request: Request) {
                 status: writeError ? "rejected" : "applied",
               };
               if (!writeError) {
+                cleanPreviewCounts.clear();
                 hadFileEdits = true;
                 toolsUsed.push("write_file");
                 if (canUseLocalFs) {

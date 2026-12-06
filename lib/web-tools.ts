@@ -259,6 +259,190 @@ async function searchViaFreeLlmMcp(query: string, limit: number): Promise<WebSea
   }
 }
 
+/**
+ * Direct keyless Parallel Search MCP (`https://search.parallel.ai/mcp`):
+ * high-precision general web search with rich excerpts, zero API key required,
+ * resilient even when local FreeLLMAPI's `/mcp` toggle is disabled.
+ */
+async function searchParallelMcpDirect(query: string, limit: number): Promise<WebSearchResult[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 11_000);
+  try {
+    const res = await fetch("https://search.parallel.ai/mcp", {
+      method: "POST",
+      signal: controller.signal,
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "web_search",
+          arguments: {
+            objective: query,
+            search_queries: [query],
+          },
+        },
+      }),
+    });
+    if (!res.ok) return [];
+    const rawBody = await res.text();
+    let rpcText = rawBody.trim();
+    if (!rpcText.startsWith("{")) {
+      // Handle text/event-stream responses (`data: {...}`)
+      const dataLines = rawBody
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trim())
+        .filter((line) => line.startsWith("{"));
+      rpcText = dataLines[dataLines.length - 1] || "";
+    }
+    if (!rpcText) return [];
+
+    const rpc = JSON.parse(rpcText) as {
+      result?: {
+        isError?: boolean;
+        content?: Array<{ type?: string; text?: string }>;
+      };
+    };
+    if (rpc.result?.isError) return [];
+    const textPart = rpc.result?.content?.find((c) => typeof c.text === "string")?.text;
+    if (!textPart) return [];
+
+    const payload = JSON.parse(textPart) as {
+      results?: Array<{
+        title?: string;
+        url?: string;
+        excerpts?: string[];
+        snippet?: string;
+        content?: string;
+      }>;
+    };
+    if (!Array.isArray(payload.results)) return [];
+
+    const out: WebSearchResult[] = [];
+    for (const item of payload.results) {
+      if (out.length >= limit) break;
+      const url = unwrapSearchRedirectUrl((item.url || "").trim());
+      if (!url.startsWith("http")) continue;
+      try {
+        if (isBlockedPrivateHost(new URL(url).hostname)) continue;
+      } catch {
+        continue;
+      }
+      const title = (item.title || url).trim();
+      const rawSnippet = (
+        Array.isArray(item.excerpts) && item.excerpts.length > 0
+          ? item.excerpts.filter((e) => typeof e === "string").join(" … ")
+          : item.snippet || item.content || ""
+      )
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!out.some((r) => r.url === url)) {
+        out.push({
+          title,
+          url,
+          snippet: rawSnippet.slice(0, 600),
+          source: "parallel-search",
+        });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Direct keyless Keenable Public Search API (`https://api.keenable.ai/v1/search/public`):
+ * fast general web search (10 req/s, 1,000 req/hr per IP, zero API key required).
+ */
+async function searchKeenablePublic(query: string, limit: number): Promise<WebSearchResult[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_500);
+  try {
+    const res = await fetch("https://api.keenable.ai/v1/search/public", {
+      method: "POST",
+      signal: controller.signal,
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Keenable-Title": "bitter-ai",
+      },
+      body: JSON.stringify({ query, max_results: limit }),
+    });
+    if (!res.ok) return [];
+    const payload = (await res.json()) as {
+      results?: Array<{
+        title?: string;
+        url?: string;
+        snippet?: string;
+        description?: string;
+      }>;
+    };
+    if (!Array.isArray(payload.results)) return [];
+
+    const out: WebSearchResult[] = [];
+    for (const item of payload.results) {
+      if (out.length >= limit) break;
+      const url = unwrapSearchRedirectUrl((item.url || "").trim());
+      if (!url.startsWith("http")) continue;
+      try {
+        if (isBlockedPrivateHost(new URL(url).hostname)) continue;
+      } catch {
+        continue;
+      }
+      const title = (item.title || url).trim();
+      const rawSnippet = (item.snippet || item.description || "").replace(/\s+/g, " ").trim();
+      if (!out.some((r) => r.url === url)) {
+        out.push({
+          title,
+          url,
+          snippet: rawSnippet.slice(0, 500),
+          source: "keenable",
+        });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Unified primary keyless web search: prefers FreeLLMAPI's local `/mcp` search pool
+ * when enabled, and seamlessly falls back to parallel direct keyless engines
+ * (Parallel Search MCP + Keenable Public API) when `/mcp` is disabled or unavailable.
+ */
+async function searchPrimaryWebEngines(query: string, limit: number): Promise<WebSearchResult[]> {
+  const fromLocalMcp = await searchViaFreeLlmMcp(query, limit);
+  if (fromLocalMcp.length >= Math.min(limit, 3)) {
+    return fromLocalMcp;
+  }
+  const [parallelRes, keenableRes] = await Promise.allSettled([
+    searchParallelMcpDirect(query, limit),
+    searchKeenablePublic(query, limit),
+  ]);
+  const batches: WebSearchResult[][] = [];
+  if (fromLocalMcp.length > 0) batches.push(fromLocalMcp);
+  if (parallelRes.status === "fulfilled" && parallelRes.value.length > 0) {
+    batches.push(parallelRes.value);
+  }
+  if (keenableRes.status === "fulfilled" && keenableRes.value.length > 0) {
+    batches.push(keenableRes.value);
+  }
+  return fuseVaneSearchResults(batches, limit);
+}
+
 const INDONESIAN_QUERY_HINT_RE =
   /\b(yang|dan|tentang|dari|untuk|cari|nama|orang|berita|kasus|indonesia|terbaru|siapa|dimana|bagaimana|profil|biodata)\b/i;
 
@@ -291,19 +475,29 @@ async function searchGoogleNewsRss(query: string, limit: number): Promise<WebSea
 }
 
 async function searchWikipedia(query: string, limit: number): Promise<WebSearchResult[]> {
-  const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&srlimit=${limit}`;
-  const res = await fetchWithTimeout(url, 7_000, { "User-Agent": "BitterAI/0.1" });
-  if (!res.ok) return [];
-  const json = (await res.json()) as {
-    query?: { search?: Array<{ title: string; snippet?: string }> };
-  };
-  const items = json.query?.search ?? [];
-  return items.map((item) => ({
-    title: item.title,
-    url: `https://en.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/ /g, "_"))}`,
-    snippet: stripHtmlTags(item.snippet || ""),
-    source: "wikipedia",
-  }));
+  const langs = INDONESIAN_QUERY_HINT_RE.test(query) ? ["id", "en"] : ["en"];
+  const settled = await Promise.allSettled(
+    langs.map(async (lang) => {
+      const url = `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&srlimit=${limit}`;
+      const res = await fetchWithTimeout(url, 7_000, { "User-Agent": "BitterAI/0.1" });
+      if (!res.ok) return [] as WebSearchResult[];
+      const json = (await res.json()) as {
+        query?: { search?: Array<{ title: string; snippet?: string }> };
+      };
+      const items = json.query?.search ?? [];
+      return items.map((item) => ({
+        title: item.title,
+        url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(item.title.replace(/ /g, "_"))}`,
+        snippet: stripHtmlTags(item.snippet || ""),
+        source: lang === "id" ? "wikipedia-id" : "wikipedia",
+      }));
+    })
+  );
+  const batches: WebSearchResult[][] = [];
+  for (const r of settled) {
+    if (r.status === "fulfilled" && r.value.length > 0) batches.push(r.value);
+  }
+  return fuseVaneSearchResults(batches, limit);
 }
 
 async function searchHackerNewsAndGitHub(query: string, limit: number): Promise<WebSearchResult[]> {
@@ -941,8 +1135,8 @@ export async function searchSocialPlatforms(
     await Promise.allSettled([
       searchRedditPublic(query, perSource),
       searchBlueskyPublic(query, perSource),
-      searchViaFreeLlmMcp(videoVisualQuery, perSource),
-      searchViaFreeLlmMcp(microblogProfileQuery, perSource),
+      searchPrimaryWebEngines(videoVisualQuery, perSource),
+      searchPrimaryWebEngines(microblogProfileQuery, perSource),
       searchDuckDuckGoHtml(videoVisualQuery, Math.min(perSource, 5)),
       searchDuckDuckGoHtml(microblogProfileQuery, Math.min(perSource, 5)),
     ]);
@@ -1032,7 +1226,7 @@ export async function runWebSearch(
   } else if (source === "social") {
     const [socialRes, primaryRes] = await Promise.allSettled([
       searchSocialPlatforms(cleanQuery, limit),
-      searchViaFreeLlmMcp(cleanQuery, Math.min(limit, 6)),
+      searchPrimaryWebEngines(cleanQuery, Math.min(limit, 6)),
     ]);
     if (socialRes.status === "fulfilled" && socialRes.value.length > 0) {
       batches.push(socialRes.value);
@@ -1046,7 +1240,7 @@ export async function runWebSearch(
     const [devRes, discRes, primaryRes] = await Promise.allSettled([
       searchHackerNewsAndGitHub(cleanQuery, limit),
       searchDiscussions(cleanQuery, Math.min(limit, 5)),
-      searchViaFreeLlmMcp(cleanQuery, Math.min(limit, 6)),
+      searchPrimaryWebEngines(cleanQuery, Math.min(limit, 6)),
     ]);
     if (devRes.status === "fulfilled" && devRes.value.length > 0) batches.push(devRes.value);
     if (discRes.status === "fulfilled" && discRes.value.length > 0) batches.push(discRes.value);
@@ -1059,7 +1253,7 @@ export async function runWebSearch(
     const [gnewsRes, ddgRes, primaryRes] = await Promise.allSettled([
       searchGoogleNewsRss(cleanQuery, limit),
       searchDuckDuckGoHtml(`${cleanQuery} news`, Math.min(limit, 6)),
-      searchViaFreeLlmMcp(cleanQuery, Math.min(limit, 6)),
+      searchPrimaryWebEngines(cleanQuery, Math.min(limit, 6)),
     ]);
     if (gnewsRes.status === "fulfilled" && isResultSetRelevant(cleanQuery, gnewsRes.value)) {
       batches.push(gnewsRes.value);
@@ -1074,9 +1268,9 @@ export async function runWebSearch(
     if (fused.length > 0) return { query: cleanQuery, results: fused };
   }
 
-  // 2. Primary Web / All: FreeLLMAPI Parallel Search (verified high-accuracy web search)
+  // 2. Primary Web / All: FreeLLMAPI MCP Search + direct keyless Parallel & Keenable web search
   try {
-    const primary = await searchViaFreeLlmMcp(cleanQuery, limit);
+    const primary = await searchPrimaryWebEngines(cleanQuery, limit);
     if (primary.length > 0 && isResultSetRelevant(cleanQuery, primary)) {
       batches.push(primary);
       if (source === "web" || batches.length >= 2) {

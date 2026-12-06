@@ -258,6 +258,27 @@ function tryCoerceJsonValue(val: string): unknown {
   return val;
 }
 
+/**
+ * Decodes standard XML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`) emitted
+ * inside XML `<parameter=...>` tags for shell/path/query arguments (e.g. `2>&amp;1` -> `2>&1`),
+ * while leaving source-code `content` untouched so HTML entities inside web files are preserved.
+ */
+function decodeXmlParamEntities(key: string, val: string): string {
+  const lowerKey = key.toLowerCase();
+  if (lowerKey === "content" || lowerKey === "target" || lowerKey === "replacement") {
+    return val;
+  }
+  if (!/&(?:amp|lt|gt|quot|apos|#39|#x27);/i.test(val)) {
+    return val;
+  }
+  return val
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#39;|&#x27;/gi, "'");
+}
+
 function parseXmlParameters(body: string): Record<string, unknown> {
   const args: Record<string, unknown> = {};
   const tagHead =
@@ -277,7 +298,7 @@ function parseXmlParameters(body: string): Record<string, unknown> {
     const attrs = m[3] || "";
     const forceString = /string\s*=\s*["']?true["']?/i.test(attrs);
     if (key) {
-      const cleaned = cleanXmlParamValue(m[4]);
+      const cleaned = decodeXmlParamEntities(key, cleanXmlParamValue(m[4]));
       args[key] =
         forceString || key === "content" || key === "target" || key === "replacement"
           ? cleaned
@@ -299,8 +320,9 @@ function parseXmlParameters(body: string): Record<string, unknown> {
       `(?:${tagClose}|<\\/(?:\\s*(?:[｜|]\\s*){1,2}DSML\\s*(?:[｜|]\\s*){1,2})?(?:function|tool_call|invoke|function_calls|calls)\\s*>)\\s*$`,
       "gi"
     );
-    const cleaned = cleanXmlParamValue(
-      unclosedMatch[4].replace(trailingCloseRe, "")
+    const cleaned = decodeXmlParamEntities(
+      key,
+      cleanXmlParamValue(unclosedMatch[4].replace(trailingCloseRe, ""))
     );
     if (key && cleaned) {
       args[key] = cleaned;
