@@ -168,7 +168,7 @@ export function evaluateLocalCommandPolicy(rawCommand: string): CommandCheckResu
   if (command.length > MAX_LOCAL_COMMAND_LENGTH) {
     return {
       allowed: false,
-      reason: `Command is too long (max ${MAX_LOCAL_COMMAND_LENGTH} characters).`,
+      reason: `Command is too long (max ${MAX_LOCAL_COMMAND_LENGTH} characters). Use edit_file(path, edits=[...]) or write_file(path, content) directly instead of inline shell/python file-patching scripts.`,
     };
   }
   for (const rule of LOCAL_DENY_PATTERNS) {

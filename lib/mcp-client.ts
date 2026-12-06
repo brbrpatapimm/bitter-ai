@@ -56,7 +56,7 @@ interface PersistentStdioSession {
 
 const MCP_PROTOCOL_VERSION = "2024-11-05";
 const MAX_SERVER_INSTRUCTIONS_CHARS = 4_000;
-const STDIO_SESSION_IDLE_MS = 10 * 60_000;
+const STDIO_SESSION_IDLE_MS = 30 * 60_000;
 
 interface CachedToolsEntry {
   result: McpInspectionResult;

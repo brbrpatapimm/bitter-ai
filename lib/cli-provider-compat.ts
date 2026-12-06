@@ -11,8 +11,8 @@ import { ACP_NATIVE_TOOL_REJECTED_MARKER } from "@/lib/stream-guard";
 export type CliProviderKind = "antigravity" | "gemini-cli" | "claude-cli" | "codex-cli";
 
 const BITTER_AGY_APP_DATA_DIR = "bitter-ai-agy";
-const AGY_DAEMON_IDLE_MS = 15 * 60_000;
-const ACP_SESSION_IDLE_MS = 15 * 60_000;
+const AGY_DAEMON_IDLE_MS = 30 * 60_000;
+const ACP_SESSION_IDLE_MS = 30 * 60_000;
 
 interface CliCompatOptions {
   kind: CliProviderKind;

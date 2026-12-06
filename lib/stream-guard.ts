@@ -1186,3 +1186,22 @@ export function looksLikeUnfulfilledActionAnnouncement(
     trimmed
   );
 }
+
+const META_SELF_TALK_LINE_RE =
+  /^(?:oops|aha\s*[—–-]\s*wait|wait\s*:|whoops|let'?s\s+send\s+cleanly|let\s+me\s+(?:fix|remove|strip)\s+that\s+(?:stray|extra)|remove\s+that\s+(?:stray|extra))\b[^\n]{0,180}$/i;
+
+/**
+ * Strips stray short meta self-correction scratchpad lines emitted by reasoning models
+ * right before fixing a `<tool_call>` tag (e.g. "Oops, remove that extra ``! Let's send cleanly.")
+ * so internal formatting hiccups never leak into the user's chat bubble or saved checkpoint.
+ */
+export function stripMetaSelfTalk(text: string): string {
+  if (!text || !text.trim()) return "";
+  const lines = text.split(/\r?\n/);
+  const kept = lines.filter((line) => {
+    const t = line.trim();
+    if (!t) return true;
+    return !META_SELF_TALK_LINE_RE.test(t);
+  });
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}

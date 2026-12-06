@@ -1,3 +1,5 @@
+import { stripMetaSelfTalk } from "@/lib/stream-guard";
+
 export const HEDGE_DELAY_MS = 4_000;
 export const HEDGE_DELAY_DESKTOP_MS = 3_000;
 
@@ -102,7 +104,7 @@ export function buildPartialAssistantContent(
   reason: string,
   planSteps?: Array<{ title: string; status: string }>
 ): string {
-  const cleanText = assistantText.trim();
+  const cleanText = stripMetaSelfTalk(assistantText);
   const cleanReason = reason.trim() || "upstream interruption";
   const substantiveTools = toolItems.filter(isSubstantiveToolItem);
 

@@ -189,6 +189,7 @@ import {
   sanitizeHistoryAssistantText,
   shouldInjectResumeCheckpoint,
   StreamSanitizer,
+  stripMetaSelfTalk,
 } from "@/lib/stream-guard";
 import {
   buildSemanticContinuationNudge,
@@ -3833,7 +3834,12 @@ export async function POST(request: Request) {
             !isPlanMode
           ) {
             autoVerifyTriggered = true;
-            const autoVer = await runProjectVerification(currentLocalCwd, "auto");
+            const touchedPaths = collectedToolItems
+              .filter((t): t is FileProposal => t.kind === "write_file" && t.status !== "rejected")
+              .map((t) => t.path);
+            const autoVer = await runProjectVerification(currentLocalCwd, "auto", {
+              touchedPaths,
+            });
             const noVerifierAvailable = /no recognized package manager\/test runner/i.test(
               autoVer.output || ""
             );
@@ -4086,6 +4092,90 @@ export async function POST(request: Request) {
 
           let emittedInteractiveAskUser = false;
           let blockedCallsInStep = 0;
+
+          // Parallel pre-execution for independent read-only async I/O batches (MCP reads, web_search, scrape_url)
+          // so batched multi-tool turns run concurrently (3x-6x faster) while preserving exact deterministic order.
+          const READONLY_MCP_TOOL_RE =
+            /^mcp__[^_]+__(?:ping|list_|get_|read_|search_|recall_|find_|check_|script_grep|gc_scan|dump_|decode_)/i;
+          const preExecutedWebSearch = new Map<
+            string,
+            Awaited<ReturnType<typeof runWebSearch>>
+          >();
+          const preExecutedScrapeUrl = new Map<
+            string,
+            Awaited<ReturnType<typeof scrapeWebUrl>>
+          >();
+          const preExecutedMcp = new Map<
+            string,
+            Awaited<ReturnType<typeof callMcpServerTool>>
+          >();
+
+          if (calls.length >= 2) {
+            const seenBatchKeys = new Set<string>();
+            const parallelTasks: Array<() => Promise<void>> = [];
+            for (const c of calls) {
+              const dedupKey = `${c.name}::${c.arguments || "{}"}`;
+              if (seenBatchKeys.has(dedupKey)) continue;
+              let cArgs: Record<string, unknown> = {};
+              try {
+                cArgs = c.arguments ? JSON.parse(c.arguments) : {};
+              } catch {
+                cArgs = {};
+              }
+              if (c.name === "web_search") {
+                const q = String(cArgs.query ?? "").trim();
+                const maxResults =
+                  typeof cArgs.max_results === "number" ? cArgs.max_results : 8;
+                const rawSrc = String(cArgs.source ?? "all").toLowerCase().trim();
+                const vSrc: VaneSearchSource =
+                  rawSrc === "web" ||
+                  rawSrc === "social" ||
+                  rawSrc === "academic" ||
+                  rawSrc === "discussions" ||
+                  rawSrc === "code" ||
+                  rawSrc === "news"
+                    ? rawSrc
+                    : "all";
+                seenBatchKeys.add(dedupKey);
+                parallelTasks.push(async () => {
+                  preExecutedWebSearch.set(c.id, await runWebSearch(q, maxResults, vSrc));
+                });
+              } else if (c.name === "scrape_url") {
+                const targetUrl = String(cArgs.url ?? "").trim();
+                const rawMode = String(cArgs.mode ?? "markdown");
+                const mode: "markdown" | "links" | "raw" | "structured" =
+                  rawMode === "links" || rawMode === "raw" || rawMode === "structured"
+                    ? rawMode
+                    : "markdown";
+                seenBatchKeys.add(dedupKey);
+                parallelTasks.push(async () => {
+                  preExecutedScrapeUrl.set(c.id, await scrapeWebUrl(targetUrl, mode));
+                });
+              } else if (mcpBindingMap.has(c.name) && READONLY_MCP_TOOL_RE.test(c.name)) {
+                const binding = mcpBindingMap.get(c.name)!;
+                seenBatchKeys.add(dedupKey);
+                parallelTasks.push(async () => {
+                  preExecutedMcp.set(
+                    c.id,
+                    await callMcpServerTool(
+                      binding.server,
+                      binding.tool.name,
+                      cArgs,
+                      binding.tool.inputSchema
+                    )
+                  );
+                });
+              }
+            }
+            if (parallelTasks.length >= 2) {
+              const CONCURRENCY = 6;
+              for (let i = 0; i < parallelTasks.length; i += CONCURRENCY) {
+                if (request.signal.aborted) break;
+                await Promise.all(parallelTasks.slice(i, i + CONCURRENCY).map((fn) => fn()));
+              }
+            }
+          }
+
           for (const call of calls) {
             if (ACTION_GUARD_TOOLS.has(call.name)) {
               hadActionToolCall = true;
@@ -4328,7 +4418,9 @@ export async function POST(request: Request) {
                 rawSource === "news"
                   ? rawSource
                   : "all";
-              const searchRes = await runWebSearch(query, maxResults, vaneSource);
+              const searchRes =
+                preExecutedWebSearch.get(call.id) ??
+                (await runWebSearch(query, maxResults, vaneSource));
               send("tool_call", {
                 name: "web_search",
                 path: vaneSource !== "all" ? `[${vaneSource}] ${query}` : query,
@@ -4346,7 +4438,9 @@ export async function POST(request: Request) {
                 rawMode === "links" || rawMode === "raw" || rawMode === "structured"
                   ? rawMode
                   : "markdown";
-              const scrapeRes = await scrapeWebUrl(targetUrl, mode);
+              const scrapeRes =
+                preExecutedScrapeUrl.get(call.id) ??
+                (await scrapeWebUrl(targetUrl, mode));
               send("tool_call", {
                 name: "scrape_url",
                 path: scrapeRes.url || targetUrl,
@@ -6773,12 +6867,23 @@ export async function POST(request: Request) {
               });
             } else if (mcpBindingMap.has(call.name)) {
               const binding = mcpBindingMap.get(call.name)!;
-              const mcpRes = await callMcpServerTool(
-                binding.server,
-                binding.tool.name,
-                args,
-                binding.tool.inputSchema
-              );
+              const mcpRes =
+                preExecutedMcp.get(call.id) ??
+                (await callMcpServerTool(
+                  binding.server,
+                  binding.tool.name,
+                  args,
+                  binding.tool.inputSchema
+                ));
+              if (
+                mcpRes.ok &&
+                hadFileEdits &&
+                /(?:check[-_ ]?script|live[-_ ]?reload|execute[-_ ]?file)$/i.test(
+                  binding.tool.name
+                )
+              ) {
+                hadVerification = true;
+              }
               send("tool_call", {
                 name: "mcp_tool",
                 path: `${binding.server.name} / ${binding.tool.name}`,
@@ -6920,6 +7025,12 @@ export async function POST(request: Request) {
             // Pure Q&A with no tool calls: complete live checklist cleanly without cluttering saved history
             syncPlanToClient(false);
           }
+        }
+
+        const cleanedFinalText = stripMetaSelfTalk(assistantText);
+        if (cleanedFinalText !== assistantText.trim() && cleanedFinalText) {
+          assistantText = cleanedFinalText;
+          send("replace_text", { text: assistantText });
         }
 
         if (

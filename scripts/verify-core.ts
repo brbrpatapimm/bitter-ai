@@ -4027,6 +4027,68 @@ rl.on('line', (line) => {
     );
   });
 
+  // 37. Auto-Verification Stack Matching (No broken `python -m py_compile .` on non-Python edits) & Meta Self-Talk Stripping
+  await check("auto-verify-and-self-talk: skips unrelated Python stack on .luau/.md edits, compiles exact .py files, & strips meta self-talk", async () => {
+    const pi = (await import(
+      pathToFileURL(path.resolve(root, "lib/project-intel.ts")).href
+    )) as typeof import("@/lib/project-intel");
+    const sg = (await import(
+      pathToFileURL(path.resolve(root, "lib/stream-guard.ts")).href
+    )) as typeof import("@/lib/stream-guard");
+    const mf = (await import(
+      pathToFileURL(path.resolve(root, "lib/model-failover.ts")).href
+    )) as typeof import("@/lib/model-failover");
+    const cp = (await import(
+      pathToFileURL(path.resolve(root, "lib/command-policy.ts")).href
+    )) as typeof import("@/lib/command-policy");
+
+    const tmpPyDir = fs.mkdtempSync(path.join(os.tmpdir(), "bitter-py-verify-"));
+    try {
+      // Simulate Downloads folder containing a stray requirements.txt while user edits .luau / README.md
+      fs.writeFileSync(path.join(tmpPyDir, "requirements.txt"), "requests\n", "utf8");
+      const skipRes = await pi.runProjectVerification(tmpPyDir, "auto", {
+        touchedPaths: ["C:\\AppData\\Local\\Real\\scripts\\MCP\\SimpleElegantUI.luau", path.join(tmpPyDir, "README.md")],
+      });
+      assert.equal(skipRes.ok, true, `Auto-verify must skip unrelated Python stack on .luau/.md edits (got: ${skipRes.output})`);
+      assert.ok(/no recognized package manager\/test runner/i.test(skipRes.output));
+
+      // When an actual .py file IS edited inside cwd, compile that exact file cleanly (never `py_compile .`)
+      const goodPy = path.join(tmpPyDir, "app.py");
+      fs.writeFileSync(goodPy, "def ok():\n    return 42\n", "utf8");
+      const goodRes = await pi.runProjectVerification(tmpPyDir, "auto", { touchedPaths: [goodPy] });
+      assert.equal(goodRes.ok, true, `Valid touched .py file must verify cleanly: ${goodRes.output}`);
+      assert.ok(!goodRes.command.endsWith("py_compile ."), "Must NEVER run broken `python -m py_compile .` on a directory");
+
+      const badPy = path.join(tmpPyDir, "broken.py");
+      fs.writeFileSync(badPy, "def broken(:\n    pass\n", "utf8");
+      const badRes = await pi.runProjectVerification(tmpPyDir, "auto", { touchedPaths: [badPy] });
+      assert.equal(badRes.ok, false, "Invalid touched .py file must still be caught");
+    } finally {
+      fs.rmSync(tmpPyDir, { recursive: true, force: true });
+    }
+
+    // Meta self-talk stripping
+    const leaked = "Oops, remove that extra ``! Let's send cleanly.\n\n\nAha — wait: remove that stray `` at the end! Let's send cleanly.";
+    assert.equal(sg.stripMetaSelfTalk(leaked), "", "Meta self-talk scratchpad lines must be stripped completely");
+    assert.equal(
+      sg.stripMetaSelfTalk("Oops, remove that extra ``! Let's send cleanly.\n\nScript siap dipakai."),
+      "Script siap dipakai.",
+      "Real user-facing content after stripped self-talk must be preserved"
+    );
+    const partialClean = mf.buildPartialAssistantContent(
+      leaked,
+      [{ kind: "write_file", path: "SimpleElegantUI.luau", status: "applied" }],
+      "Stopped by user."
+    );
+    assert.ok(!partialClean.includes("Oops, remove"), "Partial checkpoint must not leak self-talk lines");
+    assert.ok(partialClean.includes("SimpleElegantUI.luau"), "Partial checkpoint must fall back to clean tool summary");
+
+    // Command-too-long policy hint directs model to edit_file
+    const tooLong = cp.evaluateLocalCommandPolicy("x".repeat(17_000));
+    assert.equal(tooLong.allowed, false);
+    assert.ok(tooLong.reason?.includes("edit_file"), "Oversized command denial must direct model to edit_file");
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
 }
 

@@ -173,13 +173,31 @@ export function inspectWorkspaceStack(cwd: string): WorkspaceStackSummary {
   };
 }
 
+const STACK_VERIFIABLE_EXTS: Record<string, Set<string>> = {
+  TypeScript: new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"]),
+  JavaScript: new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".json"]),
+  Rust: new Set([".rs", ".toml"]),
+  Python: new Set([".py", ".pyi"]),
+  Go: new Set([".go", ".mod"]),
+  StaticWeb: new Set([".html", ".htm", ".js", ".mjs", ".css"]),
+};
+
+function isPathInsideDir(filePath: string, dirPath: string): boolean {
+  const normFile = path.resolve(filePath).toLowerCase();
+  const normDir = path.resolve(dirPath).toLowerCase();
+  return normFile === normDir || normFile.startsWith(`${normDir}${path.sep}`);
+}
+
 /**
  * Auto-detects and executes the workspace's typecheck, lint, test, or build command
  * for Bitter AI's autonomous self-correction loop (edit -> check -> fix -> verify).
+ * When `options.touchedPaths` is supplied on `kind="auto"`, skips unrelated stacks
+ * (e.g. a stray requirements.txt in Downloads when only `.luau` or `README.md` was edited).
  */
 export async function runProjectVerification(
   cwd: string,
-  kind: "auto" | "typecheck" | "lint" | "test" | "build" = "auto"
+  kind: "auto" | "typecheck" | "lint" | "test" | "build" = "auto",
+  options?: { touchedPaths?: string[] }
 ): Promise<{
   ok: boolean;
   command: string;
@@ -191,10 +209,24 @@ export async function runProjectVerification(
   const pm = stack.packageManagers[0] || "npm";
   const runPrefix = pm === "npm" ? "npm run" : pm;
 
+  const touched = (options?.touchedPaths ?? []).filter((p) => typeof p === "string" && p.trim().length > 0);
+  const hasTouchedFilter = kind === "auto" && touched.length > 0;
+  const touchedMatchingStack = (stackKey: keyof typeof STACK_VERIFIABLE_EXTS): string[] => {
+    const exts = STACK_VERIFIABLE_EXTS[stackKey];
+    return touched.filter((p) => {
+      const resolved = path.isAbsolute(p) ? path.normalize(p) : path.resolve(root, p);
+      if (!isPathInsideDir(resolved, root)) return false;
+      return exts.has(path.extname(resolved).toLowerCase());
+    });
+  };
+
   let cmd = "";
   const hasScript = (name: string) => stack.scripts.includes(name);
 
-  if (stack.languages.includes("TypeScript") || stack.languages.includes("JavaScript")) {
+  if (
+    (stack.languages.includes("TypeScript") || stack.languages.includes("JavaScript")) &&
+    (!hasTouchedFilter || touchedMatchingStack("TypeScript").length > 0)
+  ) {
     const hasLocalTsc =
       fs.existsSync(path.join(root, "node_modules", ".bin", "tsc")) ||
       fs.existsSync(path.join(root, "node_modules", ".bin", "tsc.cmd"));
@@ -216,12 +248,39 @@ export async function runProjectVerification(
       else if (hasScript("test")) checks.push(`${runPrefix} test`);
       cmd = checks.length > 0 ? checks.join("; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ") : "node -v";
     }
-  } else if (stack.languages.includes("Rust")) {
+  } else if (
+    stack.languages.includes("Rust") &&
+    (!hasTouchedFilter || touchedMatchingStack("Rust").length > 0)
+  ) {
     cmd = kind === "test" ? "cargo test" : kind === "build" ? "cargo build" : "cargo check";
-  } else if (stack.languages.includes("Python")) {
-    cmd = kind === "test" ? "pytest" : "python -m py_compile .";
-  } else if (stack.languages.includes("Go")) {
+  } else if (
+    stack.languages.includes("Python") &&
+    (!hasTouchedFilter || touchedMatchingStack("Python").length > 0)
+  ) {
+    if (kind === "test") {
+      cmd = "pytest";
+    } else {
+      const pyFiles = hasTouchedFilter
+        ? touchedMatchingStack("Python")
+            .slice(0, 12)
+            .map((p) => `"${(path.isAbsolute(p) ? p : path.resolve(root, p)).replace(/"/g, '\\"')}"`)
+        : [];
+      // NOTE: `python -m py_compile .` ALWAYS fails on Windows (`PermissionError: '.'`);
+      // compile exact touched .py files or use `python -m compileall -q .` for directory checks.
+      cmd = pyFiles.length > 0 ? `python -m py_compile ${pyFiles.join(" ")}` : "python -m compileall -q .";
+    }
+  } else if (
+    stack.languages.includes("Go") &&
+    (!hasTouchedFilter || touchedMatchingStack("Go").length > 0)
+  ) {
     cmd = kind === "build" ? "go build ./..." : "go test ./...";
+  } else if (hasTouchedFilter && touchedMatchingStack("StaticWeb").length === 0) {
+    return {
+      ok: true,
+      command: "",
+      exitCode: 0,
+      output: "No recognized package manager/test runner needed for touched non-project files.",
+    };
   } else {
     // Support pure static HTML/CSS/JS workspaces gracefully (syntax check JS + structural check HTML)
     let htmlFiles: string[] = [];
