@@ -1,0 +1,167 @@
+import "server-only";
+import {
+  isPureDesktopControlTurn,
+  NON_DESKTOP_RESEARCH_OR_INFO_RE,
+} from "@/lib/app-automation";
+import {
+  isControlDeviceAuthorized,
+  parseControlDeviceCommand,
+} from "@/lib/mouse-control";
+import { isDeepCodingTurn } from "@/lib/code-quality";
+import { isDeepResearchPrompt } from "@/lib/deep-research";
+import { isVaneSearchPrompt } from "@/lib/vane-search";
+
+export type ChatTurnMode = "plan" | "desktop" | "research" | "coding" | "general";
+export type ControlDeviceParseResult = ReturnType<typeof parseControlDeviceCommand>;
+
+export interface HistoryRowLike {
+  role?: string | null;
+  content?: string | null;
+  tool_calls?: unknown;
+}
+
+export interface ChatTurnIntentInput {
+  message: string;
+  historyRows: HistoryRowLike[];
+  canUseLocalFs: boolean;
+  isPlanMode: boolean;
+  hasImageAttachments: boolean;
+  hasAnyAttachments: boolean;
+}
+
+export interface ChatTurnIntentResult {
+  turnMode: ChatTurnMode;
+  controlCmd: ControlDeviceParseResult;
+  controlDeviceAuthorized: boolean;
+  isExplicitControlSession: boolean;
+  isDesktopControlTurn: boolean;
+  isActiveDesktopContext: boolean;
+  isVaneSearchTurn: boolean;
+  autoDeepResearch: boolean;
+  isDeepCoding: boolean;
+  recentContextText: string;
+  recentUserContextText: string;
+  previousTurnUsedDesktopTools: boolean;
+  chronologicalHistory: Array<{ role: string; content: string }>;
+}
+
+/**
+ * Single-source-of-truth structural intent router for Bitter AI chat turns.
+ * Separates desktop-control commands, research/Vane queries, deep coding turns,
+ * plan mode, and general Q&A without cross-contaminating assistant research prose
+ * into desktop-control thread continuation.
+ */
+export function classifyChatTurnIntent(input: ChatTurnIntentInput): ChatTurnIntentResult {
+  const {
+    message,
+    historyRows,
+    canUseLocalFs,
+    isPlanMode,
+    hasImageAttachments,
+    hasAnyAttachments,
+  } = input;
+
+  const recentContextText = (historyRows ?? [])
+    .slice(1, 5)
+    .map((r) => String(r.content || ""))
+    .join("\n")
+    .slice(0, 1400);
+
+  // Only inspect prior USER prompts (never assistant research prose) + explicit desktop disambiguation cards
+  // so research/Q&A replies mentioning "browser", "WhatsApp", or "kontak" never hijack follow-ups into Desktop mode.
+  const recentUserContextText = (historyRows ?? [])
+    .slice(1, 7)
+    .filter((r) => r.role === "user")
+    .slice(0, 2)
+    .map((r) => String(r.content || ""))
+    .join("\n")
+    .slice(0, 800);
+
+  const prevAssistant = (historyRows ?? []).slice(1).find((r) => r.role === "assistant");
+  const prevToolItems = Array.isArray(prevAssistant?.tool_calls)
+    ? (prevAssistant.tool_calls as Array<{ id?: string; kind?: string; name?: string }>)
+    : [];
+  const previousTurnUsedDesktopTools = prevToolItems.some((item) => {
+    const k = String(item?.kind || item?.name || "");
+    const id = String(item?.id || "");
+    return (
+      k === "control_app" ||
+      k === "inspect_app_ui" ||
+      k === "get_screen_activity" ||
+      id.startsWith("ask_wa_")
+    );
+  });
+
+  const controlCmd = parseControlDeviceCommand(message);
+  const chronologicalHistory = [...(historyRows ?? [])]
+    .slice(1)
+    .reverse()
+    .map((r) => ({
+      role: String(r.role || ""),
+      content: String(r.content || ""),
+    }));
+
+  const isExplicitControlSession = isControlDeviceAuthorized({
+    message,
+    history: chronologicalHistory,
+  });
+
+  const controlDeviceAuthorized = canUseLocalFs && !isPlanMode;
+
+  const isDesktopControlTurn =
+    controlDeviceAuthorized &&
+    !hasImageAttachments &&
+    (controlCmd.invoked ||
+      isPureDesktopControlTurn(
+        controlCmd.instruction,
+        recentUserContextText,
+        hasAnyAttachments,
+        { previousTurnUsedDesktopTools }
+      ));
+
+  const isActiveDesktopContext = isDesktopControlTurn || isExplicitControlSession;
+
+  const isVaneSearchTurn =
+    !isDesktopControlTurn &&
+    !controlCmd.invoked &&
+    !isPlanMode &&
+    !hasImageAttachments &&
+    isVaneSearchPrompt(message, hasAnyAttachments);
+
+  const autoDeepResearch =
+    !isDesktopControlTurn &&
+    !controlCmd.invoked &&
+    !isPlanMode &&
+    !hasImageAttachments &&
+    (isVaneSearchTurn || isDeepResearchPrompt(message, hasAnyAttachments));
+
+  const isDeepCoding = isDeepCodingTurn(message, canUseLocalFs, isDesktopControlTurn);
+
+  const turnMode: ChatTurnMode = isPlanMode
+    ? "plan"
+    : isDesktopControlTurn
+      ? "desktop"
+      : autoDeepResearch
+        ? "research"
+        : isDeepCoding
+          ? "coding"
+          : "general";
+
+  return {
+    turnMode,
+    controlCmd,
+    controlDeviceAuthorized,
+    isExplicitControlSession,
+    isDesktopControlTurn,
+    isActiveDesktopContext,
+    isVaneSearchTurn,
+    autoDeepResearch,
+    isDeepCoding,
+    recentContextText,
+    recentUserContextText,
+    previousTurnUsedDesktopTools,
+    chronologicalHistory,
+  };
+}
+
+export { NON_DESKTOP_RESEARCH_OR_INFO_RE };

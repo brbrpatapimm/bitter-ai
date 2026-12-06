@@ -9,6 +9,7 @@
     "lint": "eslint",
     "test": "npx tsx scripts/verify-core.ts",
     "eval:initiative": "npx tsx scripts/eval-initiative.ts",
+    "eval:arena": "npx tsx --conditions=react-server scripts/eval-arena.ts",
     "build:sdk": "tsc -p packages/sdk/tsconfig.json",
     "build:cli": "npm --prefix packages/cli run build",
     "tauri": "tauri",

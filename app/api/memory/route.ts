@@ -8,6 +8,7 @@ import {
   writeAgentPreferences,
   writeMemoryContent,
 } from "@/lib/agent-context";
+import { getMemoryAndSkillStats } from "@/lib/memory-index";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -43,12 +44,14 @@ export async function GET(request: Request) {
   const globalMemory = readMemoryContent("global");
   const workspaceMemory = readMemoryContent("workspace", workspaceKey);
   const { files: instructionFiles } = loadProjectInstructions(cwd);
+  const episodicStats = getMemoryAndSkillStats();
 
   return NextResponse.json({
     preferences,
     globalMemory,
     workspaceMemory,
     instructionFiles,
+    episodicStats,
   });
 }
 

@@ -50,9 +50,8 @@ import {
   scrapeWebUrl,
   type VaneSearchSource,
 } from "@/lib/web-tools";
-import { isDeepResearchPrompt, runDeepResearch } from "@/lib/deep-research";
+import { runDeepResearch } from "@/lib/deep-research";
 import {
-  isVaneSearchPrompt,
   type VaneFocusSource,
   type VaneOptimizationMode,
 } from "@/lib/vane-search";
@@ -64,7 +63,6 @@ import {
 } from "@/lib/agent-brain";
 import {
   buildDeepCodingContextBlock,
-  isDeepCodingTurn,
   scanProposedCodeQuality,
 } from "@/lib/code-quality";
 import { createAutomation } from "@/lib/automations-store";
@@ -121,18 +119,28 @@ import {
   evaluateAppControlSafety,
   inspectAppUi,
   isPureDesktopControlTurn,
-  NON_DESKTOP_RESEARCH_OR_INFO_RE,
   tryDirectDesktopFastPath,
   warmAppAutomationWorker,
   type ControlAppParams,
 } from "@/lib/app-automation";
 import {
   ComputerUseActionGuard,
-  isControlDeviceAuthorized,
   looksLikePrematureManualTutorial,
   parseControlDeviceCommand,
   type MouseSequenceStep,
 } from "@/lib/mouse-control";
+import { buildAgentTools } from "@/lib/chat/tool-definitions";
+import { classifyChatTurnIntent } from "@/lib/chat/intent-router";
+import {
+  evaluateNoToolHallucinationGuard,
+  persistTurnTrace,
+  TurnTraceRecorder,
+} from "@/lib/chat/turn-state";
+import {
+  buildEpisodicMemoryPromptBlock,
+  getSuppressedSkillNames,
+} from "@/lib/memory-index";
+import { reflectAndLearnFromTurn } from "@/lib/self-learning";
 import {
   callMcpServerTool,
   loadActiveMcpToolBindings,
@@ -209,7 +217,6 @@ import {
   rollbackToCheckpoint,
 } from "@/lib/checkpoints";
 import type {
-  AgentExecutionMode,
   AgentToolItem,
   CommandRequest,
   EffortLevel,
@@ -258,591 +265,6 @@ const chatSchema = z
     { message: "Message or attachment is required" }
   );
 
-const UPDATE_PLAN_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "update_plan",
-    description:
-      "Show and update a live step-by-step progress checklist for the user whenever fixing bugs, refactoring, or building a project/feature. Call this right after thinking with 3-7 concise steps (first step 'in_progress', rest 'pending'), update each step to 'done' as you progress, and mark all steps 'done' before finishing.",
-    parameters: {
-      type: "object",
-      properties: {
-        steps: {
-          type: "array",
-          description: "Ordered list of task steps",
-          items: {
-            type: "object",
-            properties: {
-              title: {
-                type: "string",
-                description: "Short imperative step title (2-8 words)",
-              },
-              status: {
-                type: "string",
-                enum: ["pending", "in_progress", "done", "failed"],
-              },
-            },
-            required: ["title", "status"],
-          },
-        },
-      },
-      required: ["steps"],
-    },
-  },
-};
-
-const WEB_SEARCH_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "web_search",
-    description:
-      "Search the live internet using Bitter's Vane multi-source metasearch (Web, Social/Reddit/Bluesky/YouTube/TikTok/Instagram/X/Facebook/LinkedIn, Academic/arXiv/OpenAlex, Discussions/HN/StackOverflow/Reddit, Code/GitHub, News, optional SearXNG) and return ranked titles, URLs, and snippets.",
-    parameters: {
-      type: "object",
-      properties: {
-        query: {
-          type: "string",
-          description: "Search query (e.g. 'Next.js 15 app router docs', 'latest gold price IDR')",
-        },
-        source: {
-          type: "string",
-          enum: ["all", "web", "social", "academic", "discussions", "code", "news"],
-          description:
-            "Optional Vane focus source (default 'all'; use 'social' for Reddit, Bluesky, YouTube, TikTok, Instagram, X, Facebook, LinkedIn)",
-        },
-        max_results: {
-          type: "number",
-          description: "Number of search results to return (1-12, default 8)",
-        },
-      },
-      required: ["query"],
-    },
-  },
-};
-
-const SCRAPE_URL_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "scrape_url",
-    description:
-      "Fetch and scrape any public webpage or API endpoint (http/https) on the internet into clean Markdown, structured JSON (Schema.org JSON-LD, OpenGraph, Markdown tables, headings), extracted links, or raw text/JSON. Automatically handles JavaScript-rendered websites and already-open Brave/Chrome browser tabs.",
-    parameters: {
-      type: "object",
-      properties: {
-        url: {
-          type: "string",
-          description: "Full URL to scrape (e.g. 'https://example.com' or 'https://docs.github.com/...')",
-        },
-        mode: {
-          type: "string",
-          enum: ["markdown", "structured", "links", "raw"],
-          description:
-            "Output format: 'markdown' (clean readable content + metadata header, default), 'structured' (JSON-LD, product prices/ratings, Markdown tables, headings, metadata), 'links' (list page hyperlinks), or 'raw' (raw text/JSON)",
-        },
-      },
-      required: ["url"],
-    },
-  },
-};
-
-const REVERSE_IMAGE_SEARCH_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "reverse_image_search",
-    description:
-      "Search the public web for the origin, related news articles, products, locations, or exact/cropped copies of an image using official Google Lens (SerpAPI) and/or TinEye APIs. Automatically uses an attached image from the user's message if neither image_url nor local_path is passed.",
-    parameters: {
-      type: "object",
-      properties: {
-        image_url: {
-          type: "string",
-          description: "Public http(s):// URL of the image to look up (supported by both Google Lens and TinEye).",
-        },
-        local_path: {
-          type: "string",
-          description: "Optional local image file path in the active workspace (supported directly by TinEye API).",
-        },
-        max_results: {
-          type: "number",
-          description: "Maximum matches to return (1-20, default 10).",
-        },
-      },
-    },
-  },
-};
-
-const CONVERT_PDF_TO_PPTX_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "convert_pdf_to_editable_pptx",
-    description:
-      "Convert any local PDF (including scanned / NotebookLM / Canva visual slide decks) into a visually-faithful, 100% text-editable PowerPoint (.pptx). Preserves all original photos, illustrations, diagrams, and colors via OpenCV inpainting while placing native editable TextBoxes at exact coordinates.",
-    parameters: {
-      type: "object",
-      properties: {
-        input_pdf: {
-          type: "string",
-          description: "Path to the input PDF (e.g. the `saved_path` from `<attached_file>` or a local PDF path).",
-        },
-        output_pptx: {
-          type: "string",
-          description: "Output `.pptx` path inside the active workspace (e.g. 'Paparan_Editable.pptx').",
-        },
-        max_pages: {
-          type: "number",
-          description: "Optional max pages to convert (1-60, default 30).",
-        },
-        clean_watermark: {
-          type: "boolean",
-          description: "Erase tiny bottom-right slide generator watermarks (default true).",
-        },
-      },
-      required: ["input_pdf", "output_pptx"],
-    },
-  },
-};
-
-const INSPECT_VIDEO_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "inspect_video",
-    description:
-      "Watch and analyze any local video file (.mp4, .mov, .webm, .mkv, .avi) by sampling evenly spaced timestamped keyframes via OpenCV and inspecting them with multimodal Vision (great for UI bug screen recordings, animations, and demos).",
-    parameters: {
-      type: "object",
-      properties: {
-        path: {
-          type: "string",
-          description: "Path to the local video file (relative to workspace or absolute).",
-        },
-        question: {
-          type: "string",
-          description: "What to look for or analyze across the video frames.",
-        },
-        max_frames: {
-          type: "number",
-          description: "Number of evenly spaced keyframes to sample (2-10, default 6).",
-        },
-      },
-      required: ["path"],
-    },
-  },
-};
-
-const PREVIEW_WEB_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "preview_web",
-    description:
-      "Render any local HTML file or live localhost/URL in a warm headless browser across desktop (1440x900) and mobile (390x844), capture compressed screenshots, detect horizontal overflow/broken images/fonts/JS errors, AND optionally execute interactive steps (click/press/type/wait) to verify DOM/canvas state changes. ALWAYS pass `interactions` when testing games, forms, filters, or interactive apps so dead controls are caught immediately.",
-    parameters: {
-      type: "object",
-      properties: {
-        target: {
-          type: "string",
-          description: "Local HTML file path (e.g. 'index.html') or URL (e.g. 'http://127.0.0.1:3456').",
-        },
-        full_page: {
-          type: "boolean",
-          description: "Capture full scrollable page height (default false for above-the-fold hero).",
-        },
-        desktop_only: {
-          type: "boolean",
-          description: "Render desktop 1440x900 only instead of both desktop and mobile (default false).",
-        },
-        wait_ms: {
-          type: "number",
-          description: "Wait time in ms after navigation for fonts/animations to settle (200-4000, default 650).",
-        },
-        interactions: {
-          type: "array",
-          description:
-            "Optional interactive verification steps run after initial render (max 12) to prove buttons, keyboard controls, forms, or canvas game loops actually respond and change DOM/canvas state.",
-          items: {
-            type: "object",
-            properties: {
-              action: {
-                type: "string",
-                enum: ["click", "press", "type", "wait"],
-                description: "Interaction type.",
-              },
-              selector: {
-                type: "string",
-                description: "CSS selector for 'click' or 'type' (e.g. '#startBtn', 'button.filter').",
-              },
-              key: {
-                type: "string",
-                description: "Keyboard key for 'press' (e.g. 'ArrowRight', 'ArrowDown', 'Space', 'Enter').",
-              },
-              text: {
-                type: "string",
-                description: "Text to type for 'type'.",
-              },
-              wait_ms: {
-                type: "number",
-                description: "Delay in ms after this step (50-3000).",
-              },
-            },
-            required: ["action"],
-          },
-        },
-      },
-      required: ["target"],
-    },
-  },
-};
-
-const GENERATE_IMAGE_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "generate_image",
-    description:
-      "Generate or source a real high-resolution visual image (hero scene, product photography, architectural/editorial visual) and save it into the workspace so landing pages and UI have real imagery instead of empty SVG wireframes. You can batch multiple `generate_image` calls with distinct `save_path` values in a single turn — they run in parallel! ALWAYS prefer batched `generate_image` over writing manual PowerShell image-download scripts.",
-    parameters: {
-      type: "object",
-      properties: {
-        prompt: {
-          type: "string",
-          description: "Concise English visual description of the subject, lighting, and composition (no text overlays).",
-        },
-        save_path: {
-          type: "string",
-          description: "Optional destination path relative to workspace (e.g. 'assets/hero.jpg').",
-        },
-        aspect_ratio: {
-          type: "string",
-          enum: ["16:9", "4:3", "1:1", "3:4", "9:16"],
-          description: "Target framing aspect ratio (default '16:9').",
-        },
-        style: {
-          type: "string",
-          enum: ["editorial", "monochrome", "minimal", "photorealistic", "illustration"],
-          description: "Optional visual art-direction style.",
-        },
-        embed_data_url: {
-          type: "boolean",
-          description: "When true, also return a compact base64 dataUrl (if <=450KB) for single-file HTML embedding.",
-        },
-      },
-      required: ["prompt"],
-    },
-  },
-};
-
-const MANAGE_DEV_SERVER_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "manage_dev_server",
-    description:
-      "Start, inspect logs, list, or cleanly stop a non-blocking background dev server (e.g. `npm run dev -- -p 3456`, `npx vite --port 5173`, `python -m http.server 4173`) so you can verify live localhost web apps via `preview_web(target='http://127.0.0.1:...')` without hanging `run_command`. NEVER use port 3000 (reserved by Bitter AI's desktop server).",
-    parameters: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: ["start", "status", "logs", "list", "stop"],
-          description: "Lifecycle action on a managed background dev server.",
-        },
-        command: {
-          type: "string",
-          description: "Command to launch (required for action='start', e.g. 'npm run dev -- -p 3456').",
-        },
-        port: {
-          type: "number",
-          description: "Expected free localhost port to probe until ready (NEVER 3000; use e.g. 3456, 4173, 5173, or 8080).",
-        },
-        ready_url: {
-          type: "string",
-          description: "Optional localhost URL to probe until HTTP response arrives.",
-        },
-        wait_ms: {
-          type: "number",
-          description: "Max ms to wait for server startup before returning (1500-30000, default 14000).",
-        },
-        server_id: {
-          type: "string",
-          description: "Server ID returned by action='start' (required for logs/status/stop).",
-        },
-        tail_lines: {
-          type: "number",
-          description: "Number of recent log lines to return for action='logs' (default 50).",
-        },
-      },
-      required: ["action"],
-    },
-  },
-};
-
-const ASK_USER_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "ask_user",
-    description:
-      "Display an interactive multiple-choice question card ONLY when a complex request is genuinely ambiguous and cannot proceed without a user design/architecture choice. NEVER call ask_user for simple direct commands (git clone, npm install, build, run, read/edit a specific file) or optional add-ons ('mau sekalian npm install?') — execute the exact command immediately instead. Put the recommended choice first with '(Recommended)'. Do NOT add an 'Other' option.",
-    parameters: {
-      type: "object",
-      properties: {
-        questions: {
-          type: "array",
-          description: "1 to 4 concise questions to present to the user",
-          items: {
-            type: "object",
-            properties: {
-              question: { type: "string", description: "Clear question text in the user's language" },
-              options: {
-                type: "array",
-                description: "2 to 5 clickable answer options (unnumbered, no 'Other' option)",
-                items: { type: "string" },
-              },
-              is_multi_select: {
-                type: "boolean",
-                description: "Set true if the user can select multiple options",
-              },
-            },
-            required: ["question", "options"],
-          },
-        },
-      },
-      required: ["questions"],
-    },
-  },
-};
-
-const READ_SKILL_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "read_skill",
-    description:
-      "Read the full SKILL.md instructions for an installed skill listed in <available_skills> when that skill is relevant to the user's request.",
-    parameters: {
-      type: "object",
-      properties: {
-        name: {
-          type: "string",
-          description: "Exact skill slug or name from <available_skills>",
-        },
-      },
-      required: ["name"],
-    },
-  },
-};
-
-const SPAWN_SUBAGENTS_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "spawn_subagents",
-    description:
-      "Delegate 1 to 4 independent subtasks to isolated parallel specialist sub-agents (planner, verifier, reviewer, coder, researcher). Each sub-agent runs in its own clean context window and returns a concise factual report; verifier and reviewer can safely run run_verification without write permissions.",
-    parameters: {
-      type: "object",
-      properties: {
-        tasks: {
-          type: "array",
-          description: "List of 1 to 4 independent subtasks to execute in parallel",
-          items: {
-            type: "object",
-            properties: {
-              role: {
-                type: "string",
-                description: "Short role title (e.g. 'Plan Architect', 'Build Verifier', 'Security Reviewer', 'Frontend Coder', 'API Researcher')",
-              },
-              preset: {
-                type: "string",
-                enum: ["planner", "verifier", "reviewer", "coder", "researcher"],
-                description: "Optional specialist preset defining read/verify/write tool scope",
-              },
-              prompt: {
-                type: "string",
-                description: "Clear, self-contained instruction for this sub-agent",
-              },
-              allow_write: {
-                type: "boolean",
-                description: "Set true only if a coder sub-agent needs to edit files (ignored in Plan Mode and read-only presets)",
-              },
-            },
-            required: ["role", "prompt"],
-          },
-        },
-      },
-      required: ["tasks"],
-    },
-  },
-};
-
-const SAVE_MEMORY_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "save_memory",
-    description:
-      "Save a concise, durable lesson, user preference, coding convention, or project fact to persistent Auto-Memory so Bitter AI remembers it across future sessions.",
-    parameters: {
-      type: "object",
-      properties: {
-        note: {
-          type: "string",
-          description: "Concise factual note to remember (1-2 sentences)",
-        },
-        scope: {
-          type: "string",
-          enum: ["workspace", "global"],
-          description: "'workspace' for project-specific conventions (default), 'global' for user-wide preferences",
-        },
-      },
-      required: ["note"],
-    },
-  },
-};
-
-const MANAGE_MEMORY_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "manage_memory",
-    description:
-      "Curate Bitter Memory bounded persistent store (MEMORY.md up to 3000 chars for verified facts/conventions; USER.md up to 2000 chars for user preferences). Supports add, replace (by old_text), or remove.",
-    parameters: {
-      type: "object",
-      properties: {
-        action: { type: "string", enum: ["add", "replace", "remove"] },
-        target: { type: "string", enum: ["memory", "user"] },
-        content: { type: "string", description: "New memory entry text (for add/replace)" },
-        old_text: { type: "string", description: "Existing substring to match (for replace/remove)" },
-      },
-      required: ["action", "target"],
-    },
-  },
-};
-
-const LEARN_SKILL_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "learn_skill",
-    description:
-      "Distill a verified multi-step workflow or debugging fix into a reusable SKILL.md procedure under ~/.bitter-ai/skills so future turns can apply it automatically.",
-    parameters: {
-      type: "object",
-      properties: {
-        name: { type: "string", description: "Short kebab-case or readable skill title" },
-        description: { type: "string", description: "When to trigger this skill (1-2 sentences)" },
-        triggers: { type: "array", items: { type: "string" }, description: "Trigger keywords" },
-        procedure: { type: "array", items: { type: "string" }, description: "Ordered procedural steps" },
-        pitfalls: { type: "array", items: { type: "string" }, description: "Known pitfalls to avoid" },
-        verification: { type: "string", description: "How to verify success" },
-      },
-      required: ["name", "description", "procedure"],
-    },
-  },
-};
-
-const SESSION_SEARCH_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "session_search",
-    description:
-      "Search past conversations and decisions for keyword matches or earlier debugging context across sessions.",
-    parameters: {
-      type: "object",
-      properties: {
-        query: { type: "string", description: "Keywords or phrase to recall from previous chats" },
-        limit: { type: "number", description: "Maximum matching snippets (1-12)" },
-      },
-      required: ["query"],
-    },
-  },
-};
-
-const LSP_DIAGNOSTICS_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "lsp_diagnostics",
-    description:
-      "Inspect compiler, syntax, and type errors (TypeScript, JSON, Python, Rust, Go) for a specific file or workspace.",
-    parameters: {
-      type: "object",
-      properties: {
-        path: { type: "string", description: "File path to diagnose" },
-      },
-      required: ["path"],
-    },
-  },
-};
-
-const DEEP_RESEARCH_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "deep_research",
-    description:
-      "Run Bitter Vane + Deep Research: classifies focus sources (Web, Social, Academic, Discussions, Code, News), runs multi-angle parallel metasearch with optional recursive Round-2 follow-up queries, authority-ranks diverse domains, extracts relevance-filtered excerpts & public social metadata (Reddit/Bluesky/oEmbed + optional local workspace docs), renders citation cards (.md/PDF + follow-ups), and returns a numbered [1..N] evidence pack.",
-    parameters: {
-      type: "object",
-      properties: {
-        topic: {
-          type: "string",
-          description: "The research topic or question to investigate deeply",
-        },
-        mode: {
-          type: "string",
-          enum: ["speed", "balanced", "quality"],
-          description: "Vane optimization mode: speed (fast 2 queries), balanced (default 3 queries), quality (deep recursive 2-round)",
-        },
-        sources: {
-          type: "array",
-          items: {
-            type: "string",
-            enum: ["web", "social", "academic", "discussions", "code", "news"],
-          },
-          description: "Optional Vane focus sources (e.g. ['web', 'social', 'news'])",
-        },
-        angles: {
-          type: "array",
-          items: { type: "string" },
-          description: "Optional 2-5 specific search sub-queries / research angles",
-        },
-        max_sources: {
-          type: "number",
-          description: "Maximum unique sources to gather (4-12, default 10)",
-        },
-        depth: {
-          type: "number",
-          enum: [1, 2],
-          description: "1 = fast single parallel pass, 2 = recursive Round-2 deep follow-up",
-        },
-        include_local: {
-          type: "boolean",
-          description: "Set true to combine local workspace docs with live web sources (hybrid research)",
-        },
-      },
-      required: ["topic"],
-    },
-  },
-};
-
-const SCHEDULE_AUTOMATION_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
-  type: "function",
-  function: {
-    name: "schedule_automation",
-    description:
-      "Create a recurring scheduled background automation routine in Bitter AI (visible in the Automations sidebar) whenever the user asks to schedule or run a recurring task (e.g. daily AI news brief, periodic git/workspace check).",
-    parameters: {
-      type: "object",
-      properties: {
-        name: {
-          type: "string",
-          description: "Short routine title (e.g. 'Daily AI News Brief')",
-        },
-        prompt: {
-          type: "string",
-          description: "The instruction Bitter AI will execute on each scheduled run",
-        },
-        interval_minutes: {
-          type: "number",
-          description: "Recurrence interval in minutes (5 to 10080, e.g. 60 for hourly, 1440 for daily)",
-        },
-      },
-      required: ["name", "prompt", "interval_minutes"],
-    },
-  },
-};
-
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) {
@@ -861,744 +283,6 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-function sanitizeToolParameters(raw: unknown): OpenAI.FunctionParameters {
-  const cleanNode = (node: unknown, depth = 0): unknown => {
-    if (depth > 6 || !node || typeof node !== "object") return node;
-    if (Array.isArray(node)) return node.map((v) => cleanNode(v, depth + 1));
-    const rec = node as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(rec)) {
-      // Strip JSON Schema meta-keywords that strict OpenAI-compat providers (OVH, Mistral, etc.) reject with 400
-      if (
-        k === "$schema" ||
-        k === "$id" ||
-        k === "$defs" ||
-        k === "definitions" ||
-        k === "additionalProperties" ||
-        k === "examples" ||
-        k === "title"
-      ) {
-        continue;
-      }
-      out[k] = cleanNode(v, depth + 1);
-    }
-    return out;
-  };
-
-  if (!raw || typeof raw !== "object") {
-    return { type: "object", properties: {} };
-  }
-  const cleaned = cleanNode(raw, 0) as Record<string, unknown>;
-  if (cleaned.type !== "object") cleaned.type = "object";
-  if (!cleaned.properties || typeof cleaned.properties !== "object") {
-    cleaned.properties = {};
-  }
-  return cleaned as OpenAI.FunctionParameters;
-}
-
-function buildAgentTools(
-  isLocalMode: boolean,
-  localCwd: string,
-  hasSkills: boolean,
-  mcpBindings: ActiveMcpToolBinding[],
-  executionMode: AgentExecutionMode,
-  autoMemoryEnabled: boolean
-): OpenAI.Chat.Completions.ChatCompletionTool[] {
-  const isPlanMode = executionMode === "plan";
-  const mcpToolDefs: OpenAI.Chat.Completions.ChatCompletionTool[] = mcpBindings.map(
-    (b) => ({
-      type: "function",
-      function: {
-        name: b.functionName,
-        description: `[MCP: ${b.server.name}] ${b.tool.description}`.slice(0, 500),
-        parameters: sanitizeToolParameters(b.tool.inputSchema),
-      },
-    })
-  );
-
-  const filterForMode = (tools: OpenAI.Chat.Completions.ChatCompletionTool[]) =>
-    isPlanMode
-      ? tools.filter(
-          (t) =>
-            t.type === "function" &&
-            t.function.name !== "write_file" &&
-            t.function.name !== "edit_file" &&
-            t.function.name !== "run_command" &&
-            t.function.name !== "git_action" &&
-            t.function.name !== "run_verification" &&
-            t.function.name !== "rollback_checkpoint" &&
-            t.function.name !== "control_app"
-        )
-      : tools;
-
-  if (isLocalMode) {
-    return filterForMode([
-      UPDATE_PLAN_TOOL,
-      ASK_USER_TOOL,
-      SPAWN_SUBAGENTS_TOOL,
-      DEEP_RESEARCH_TOOL,
-      SCHEDULE_AUTOMATION_TOOL,
-      WEB_SEARCH_TOOL,
-      SCRAPE_URL_TOOL,
-      REVERSE_IMAGE_SEARCH_TOOL,
-      CONVERT_PDF_TO_PPTX_TOOL,
-      INSPECT_VIDEO_TOOL,
-      PREVIEW_WEB_TOOL,
-      GENERATE_IMAGE_TOOL,
-      MANAGE_DEV_SERVER_TOOL,
-      SESSION_SEARCH_TOOL,
-      LSP_DIAGNOSTICS_TOOL,
-      ...(autoMemoryEnabled
-        ? [SAVE_MEMORY_TOOL, MANAGE_MEMORY_TOOL, LEARN_SKILL_TOOL]
-        : []),
-      {
-        type: "function",
-        function: {
-          name: "capture_screenshot",
-          description:
-            "Capture a live screenshot of either a specific application window (e.g. 'brave', 'chrome', 'discord', 'code', 'spotify') OR the full Windows desktop screen, display the captured photo directly inside the chat UI, and visually analyze what is visible.",
-          parameters: {
-            type: "object",
-            properties: {
-              app: {
-                type: "string",
-                description:
-                  "Optional application or window name to capture specifically (e.g. 'brave', 'chrome', 'discord', 'code', 'youtube'). Omit to capture the full desktop.",
-              },
-              question: {
-                type: "string",
-                description:
-                  "What to inspect or extract from the captured screenshot (optional)",
-              },
-            },
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "get_screen_activity",
-          description:
-            "Inspect the user's current foreground app, window title, open desktop windows, and recent background monitor activity timeline.",
-          parameters: {
-            type: "object",
-            properties: {},
-          },
-        },
-      },
-      ...(hasSkills ? [READ_SKILL_TOOL] : []),
-      {
-        type: "function",
-        function: {
-          name: "inspect_image",
-          description: `Visually inspect, read text (OCR), and analyze an image file on the user's local computer (png, jpg, jpeg, webp, gif, bmp) relative to ${localCwd} or via absolute Windows path.`,
-          parameters: {
-            type: "object",
-            properties: {
-              path: {
-                type: "string",
-                description: "Local image file path (e.g. 'Bitter Logo.png' or 'C:\\Users\\Administrator\\Desktop\\screenshot.png')",
-              },
-              question: {
-                type: "string",
-                description: "Specific question or analysis instruction about the image",
-              },
-            },
-            required: ["path"],
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "list_files",
-          description: `List files and folders on the user's local Windows computer. Defaults to current directory (${localCwd}). Pass a path like 'C:\\Users\\Administrator\\Downloads', 'Desktop', or 'Documents' to browse any local folder.`,
-          parameters: {
-            type: "object",
-            properties: {
-              path: {
-                type: "string",
-                description:
-                  "Optional local folder path (e.g. 'Downloads', 'Desktop', 'C:\\Users\\Administrator\\Downloads', or '.')",
-              },
-            },
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "read_file",
-          description: `Read the contents of a file on the user's local Windows computer with 1-based line numbers (relative to ${localCwd} or absolute Windows path).`,
-          parameters: {
-            type: "object",
-            properties: {
-              path: {
-                type: "string",
-                description: "Local file path (relative or absolute Windows path)",
-              },
-              start_line: {
-                type: "number",
-                description: "Optional 1-based start line",
-              },
-              end_line: {
-                type: "number",
-                description: "Optional 1-based end line",
-              },
-            },
-            required: ["path"],
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "search_code",
-          description: `Fast ripgrep-style search across all code files in ${localCwd} (skips node_modules/.git/.next/target). Returns exact file:line matches across TypeScript, JS, Python, Rust, Go, Luau, HTML, CSS, SQL, etc.`,
-          parameters: {
-            type: "object",
-            properties: {
-              query: { type: "string", description: "Text or regex pattern to search for" },
-              path: { type: "string", description: "Optional subfolder or file path to narrow search" },
-              extension: { type: "string", description: "Optional file extension filter (e.g. 'ts', 'tsx', 'py', 'rs', 'luau')" },
-              regex: { type: "boolean", description: "Set true to treat query as a regular expression" },
-            },
-            required: ["query"],
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "find_symbol",
-          description:
-            "Find where a function, class, interface, type, struct, or variable is defined AND list all callers/references across the workspace (TS/JS, Python, Rust, Go, Java, C#, Luau).",
-          parameters: {
-            type: "object",
-            properties: {
-              symbol: { type: "string", description: "Exact symbol name (e.g. 'resolveModelChain', 'PurchaseItem')" },
-              path: { type: "string", description: "Optional subfolder path" },
-            },
-            required: ["symbol"],
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "get_dependency_graph",
-          description:
-            "Generate an import/export dependency graph across workspace files showing top hub modules, what a file imports, who imports it, and circular dependencies.",
-          parameters: {
-            type: "object",
-            properties: {
-              focus_file: { type: "string", description: "Optional relative file path to inspect its direct imports & reverse importers" },
-            },
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "git_inspect",
-          description:
-            "Inspect native Git repository state: status, unstaged diff, staged diff, recent commit log, or line-level git blame.",
-          parameters: {
-            type: "object",
-            properties: {
-              mode: { type: "string", enum: ["status", "diff", "staged", "log", "blame"] },
-              target: { type: "string", description: "Optional file path (required for blame)" },
-            },
-            required: ["mode"],
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "git_action",
-          description:
-            "Perform native Git workflow actions: stage files, unstage files, create a commit, or create a new branch.",
-          parameters: {
-            type: "object",
-            properties: {
-              action: { type: "string", enum: ["stage", "unstage", "commit", "branch"] },
-              files: { type: "array", items: { type: "string" }, description: "Optional list of file paths for stage/unstage" },
-              message: { type: "string", description: "Commit message (required for commit)" },
-              branch_name: { type: "string", description: "New branch name (required for branch)" },
-            },
-            required: ["action"],
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "edit_file",
-          description:
-            "Perform surgical exact search-and-replace edits inside an existing local file (single target+replacement OR atomic multi-hunk `edits` array in ONE call). Much faster & safer than write_file. Read the relevant lines first with read_file(path, start_line, end_line).",
-          parameters: {
-            type: "object",
-            properties: {
-              path: { type: "string", description: "Local file path" },
-              target: { type: "string", description: "Exact existing text block to replace (for single edit)" },
-              replacement: { type: "string", description: "Exact replacement text block (for single edit)" },
-              replace_all: { type: "boolean", description: "Replace all occurrences if true (default false)" },
-              edits: {
-                type: "array",
-                description: "Atomic batch of multiple { target, replacement, replace_all? } edits applied in one call.",
-                items: {
-                  type: "object",
-                  properties: {
-                    target: { type: "string" },
-                    replacement: { type: "string" },
-                    replace_all: { type: "boolean" },
-                  },
-                  required: ["target", "replacement"],
-                },
-              },
-            },
-            required: ["path"],
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "run_verification",
-          description:
-            "Auto-detect this project's package manager/language (npm/pnpm/yarn/bun, cargo, pytest, go) and run typecheck, lint, tests, or build in one call for autonomous self-correction.",
-          parameters: {
-            type: "object",
-            properties: {
-              kind: {
-                type: "string",
-                enum: ["auto", "typecheck", "lint", "test", "build"],
-                description: "Verification kind (default 'auto')",
-              },
-            },
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "list_checkpoints",
-          description:
-            "List local file checkpoints saved automatically by Bitter AI before edits in this workspace (works even without Git).",
-          parameters: {
-            type: "object",
-            properties: {},
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "rollback_checkpoint",
-          description:
-            "Rollback workspace files edited during this session using Bitter AI's local checkpoints (works even when the folder is not a Git repository).",
-          parameters: {
-            type: "object",
-            properties: {
-              checkpoint_id: {
-                type: "string",
-                description: "Optional checkpoint ID from list_checkpoints; defaults to the latest checkpoint.",
-              },
-            },
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "inspect_app_ui",
-          description:
-            "Inspect interactive UI elements (buttons, links, inputs, textareas, tabs, options, tooltips) of ANY open Windows application (e.g. 'brave', 'chrome', 'youtube', 'spotify', 'discord', 'code', 'notepad') purely in the background without stealing focus. When Brave/Chrome CDP is active, reads the live browser DOM in <50ms!",
-          parameters: {
-            type: "object",
-            properties: {
-              app: {
-                type: "string",
-                description: "Target application process name or window title substring (e.g. 'brave', 'youtube', 'spotify', 'discord')",
-              },
-              search: {
-                type: "string",
-                description: "Optional case-insensitive filter (e.g. 'play', 'pause', 'search', 'tambahkan', 'pertanyaan', 'send')",
-              },
-              tab_match: {
-                type: "string",
-                description: "Optional browser tab URL/title filter when CDP is active (e.g. 'forms', 'youtube', 'docs.google')",
-              },
-            },
-            required: ["app"],
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "control_app",
-          description:
-            "Control ANY open Windows desktop application or browser tab in the background (Brave, Chrome, Google Forms, YouTube, Spotify, Discord, VS Code, Notepad, etc.). When browser CDP is active, executes navigate_url, search_youtube, media, click_element, type_text, press_key, scroll, batch (up to 30 DOM steps in 1 call!), and eval_js 100% silently in the background in ~20-150ms. NEVER install playwright or write scripts to Downloads — use 'batch' or 'eval_js' directly!",
-          parameters: {
-            type: "object",
-            properties: {
-              app: {
-                type: "string",
-                description: "Target app name or window title substring (e.g. 'brave', 'chrome', 'youtube', 'spotify', 'discord', 'notepad')",
-              },
-              action: {
-                type: "string",
-                enum: [
-                  "list_apps",
-                  "list_tabs",
-                  "enable_browser_cdp",
-                  "search_youtube",
-                  "navigate_url",
-                  "media",
-                  "click_element",
-                  "click_xy",
-                  "mouse_position",
-                  "mouse_move",
-                  "mouse_click",
-                  "mouse_drag",
-                  "mouse_sequence",
-                  "type_text",
-                  "press_key",
-                  "scroll",
-                  "window",
-                  "launch",
-                  "batch",
-                  "eval_js",
-                  "whatsapp_send",
-                  "google_forms_build",
-                  "check_page_health",
-                  "extract_page",
-                ],
-                description:
-                  "Full Computer Use & App Control (active automatically on local Windows desktop): 'mouse_position' (inspect cursor & virtual/primary screen bounds + active window), 'mouse_move' (smooth cubic-eased move/hover), 'mouse_click' (smooth move + left/right/double/triple/middle click), 'mouse_drag' (smooth drag-and-drop), 'mouse_sequence' (Bitter Device atomic sequence of up to 12 mouse steps), 'scroll' (4-way up/down/left/right); plus 'extract_page', 'whatsapp_send', 'google_forms_build', 'batch', 'eval_js', 'search_youtube', 'navigate_url', 'list_tabs', 'enable_browser_cdp', 'list_apps', 'launch', 'media', 'click_element', 'click_xy', 'type_text', 'press_key', 'window'.",
-              },
-              screen: {
-                type: "boolean",
-                description:
-                  "Set true to target the full Windows virtual screen coordinates instead of a specific app window (for mouse_move, mouse_click, mouse_drag, mouse_sequence, scroll).",
-              },
-              contact: {
-                type: "string",
-                description: "Contact name to search and message on WhatsApp Web (for action='whatsapp_send')",
-              },
-              messages: {
-                type: "array",
-                items: { type: "string" },
-                description:
-                  "Optional list of up to 15 messages to send sequentially in a SINGLE verified whatsapp_send call (e.g. ['Test_1', 'Test_2', 'Test_3']).",
-              },
-              extract_mode: {
-                type: "string",
-                enum: ["auto", "article", "tables", "items", "forms", "links"],
-                description:
-                  "Extraction mode for action='extract_page' (default 'auto' extracts metadata, tables, repeating cards/prices, forms, and clean main text).",
-              },
-              form_title: {
-                type: "string",
-                description: "Google Form title (for action='google_forms_build')",
-              },
-              form_description: {
-                type: "string",
-                description: "Google Form description (for action='google_forms_build')",
-              },
-              questions: {
-                type: "array",
-                description: "List of up to 15 Google Form questions (for action='google_forms_build')",
-                items: {
-                  type: "object",
-                  properties: {
-                    question: { type: "string" },
-                    options: { type: "array", items: { type: "string" } },
-                  },
-                  required: ["question"],
-                },
-              },
-              search: {
-                type: "string",
-                description: "Optional app filter when action='list_apps'",
-              },
-              url: {
-                type: "string",
-                description: "Full URL to navigate to (for action='navigate_url', e.g. 'https://youtube.com/results?search_query=Tarot+Feast')",
-              },
-              open_new_tab: {
-                type: "boolean",
-                description: "For action='navigate_url': set true when the user asks to open a NEW tab (keeps existing tabs intact)",
-              },
-              query: {
-                type: "string",
-                description: "Search query for action='search_youtube' (e.g. 'Tarot Feast')",
-              },
-              autoplay: {
-                type: "boolean",
-                description: "For action='search_youtube': set true to automatically open and play the #1 search result video",
-              },
-              tab_match: {
-                type: "string",
-                description: "Optional tab URL/title filter when controlling Brave/Chrome via CDP (e.g. 'youtube', 'forms')",
-              },
-              media_action: {
-                type: "string",
-                enum: ["play", "pause", "play_pause", "next", "previous", "mute", "volume_up", "volume_down"],
-                description: "Required when action='media'",
-              },
-              element_name: {
-                type: "string",
-                description: "UI element label/text/aria-label/tooltip to click or type into (e.g. 'Tambahkan pertanyaan', 'Judul formulir', 'Play (k)')",
-              },
-              selector: {
-                type: "string",
-                description: "Optional CSS selector for precise CDP browser targeting (used by click_element / type_text)",
-              },
-              clear_first: {
-                type: "boolean",
-                description: "For action='type_text': select-all and clear existing text before typing (default true when element_name/selector is given)",
-              },
-              x: { type: "number", description: "Pixel X inside target window or virtual screen (for mouse_move, mouse_click, click_xy, scroll)" },
-              y: { type: "number", description: "Pixel Y inside target window or virtual screen (for mouse_move, mouse_click, click_xy, scroll)" },
-              x_pct: { type: "number", description: "Percentage X 0-100 inside target window or screen (for mouse_move, mouse_click, click_xy, scroll)" },
-              y_pct: { type: "number", description: "Percentage Y 0-100 inside target window or screen (for mouse_move, mouse_click, click_xy, scroll)" },
-              from_x: { type: "number", description: "Drag start pixel X (for mouse_drag)" },
-              from_y: { type: "number", description: "Drag start pixel Y (for mouse_drag)" },
-              from_x_pct: { type: "number", description: "Drag start percentage X 0-100 (for mouse_drag)" },
-              from_y_pct: { type: "number", description: "Drag start percentage Y 0-100 (for mouse_drag)" },
-              to_x: { type: "number", description: "Drag destination pixel X (for mouse_drag)" },
-              to_y: { type: "number", description: "Drag destination pixel Y (for mouse_drag)" },
-              to_x_pct: { type: "number", description: "Drag destination percentage X 0-100 (for mouse_drag)" },
-              to_y_pct: { type: "number", description: "Drag destination percentage Y 0-100 (for mouse_drag)" },
-              duration_ms: { type: "number", description: "Smooth cubic ease duration in ms (80-1500) for mouse_move/mouse_click/mouse_drag" },
-              button: { type: "string", enum: ["left", "right", "double", "triple", "middle"] },
-              text: { type: "string", description: "Text to type (for action='type_text')" },
-              press_enter: { type: "boolean", description: "Press Enter after typing text" },
-              keys: { type: "string", description: "Key or hotkey combo (e.g. 'Enter', 'Tab', 'k', 'space', 'ctrl+a', 'ctrl+t')" },
-              direction: { type: "string", enum: ["up", "down", "left", "right"] },
-              amount: { type: "number", description: "Scroll ticks 1-12" },
-              mouse_steps: {
-                type: "array",
-                description: "For action='mouse_sequence': ordered list of 1-12 atomic smooth Win32 mouse/keyboard steps ('move', 'click', 'drag', 'scroll', 'wait', 'type', 'press_key') for Bitter Device multi-step workflows.",
-                items: {
-                  type: "object",
-                  properties: {
-                    action: { type: "string", enum: ["move", "click", "drag", "scroll", "wait", "type", "press_key"] },
-                    x: { type: "number" },
-                    y: { type: "number" },
-                    x_pct: { type: "number" },
-                    y_pct: { type: "number" },
-                    from_x: { type: "number" },
-                    from_y: { type: "number" },
-                    from_x_pct: { type: "number" },
-                    from_y_pct: { type: "number" },
-                    to_x: { type: "number" },
-                    to_y: { type: "number" },
-                    to_x_pct: { type: "number" },
-                    to_y_pct: { type: "number" },
-                    button: { type: "string", enum: ["left", "right", "double", "triple", "middle"] },
-                    direction: { type: "string", enum: ["up", "down", "left", "right"] },
-                    scroll_amount: { type: "number" },
-                    duration_ms: { type: "number" },
-                    wait_ms: { type: "number" },
-                    screen: { type: "boolean" },
-                    label: { type: "string" },
-                    text: { type: "string" },
-                    clear_first: { type: "boolean" },
-                    press_enter: { type: "boolean" },
-                    keys: { type: "string" },
-                  },
-                  required: ["action"],
-                },
-              },
-              window_action: { type: "string", enum: ["focus", "minimize", "maximize", "restore", "close"] },
-              target: { type: "string", description: "App name, executable, or https:// URL (for action='launch')" },
-              script: {
-                type: "string",
-                description: "For action='eval_js': JavaScript body to run inside the browser tab via CDP (wrapped in async IIFE, use 'return ...' to get JSON results back).",
-              },
-              steps: {
-                type: "array",
-                description: "For action='batch': ordered list of 1-30 browser DOM steps to execute over a single CDP connection.",
-                items: {
-                  type: "object",
-                  properties: {
-                    action: { type: "string", enum: ["click", "type", "press_key", "scroll", "wait", "eval_js", "navigate"] },
-                    element_name: { type: "string" },
-                    selector: { type: "string" },
-                    text: { type: "string" },
-                    clear_first: { type: "boolean" },
-                    press_enter: { type: "boolean" },
-                    keys: { type: "string" },
-                    direction: { type: "string", enum: ["up", "down"] },
-                    amount: { type: "number" },
-                    wait_ms: { type: "number" },
-                    script: { type: "string" },
-                    url: { type: "string" },
-                  },
-                  required: ["action"],
-                },
-              },
-              confirmed: {
-                type: "boolean",
-                description: "Set true ONLY after the user explicitly confirmed a previously flagged sensitive action.",
-              },
-            },
-            required: ["action"],
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "compare_screenshots",
-          description:
-            "Compare two UI screenshots visually (Before vs After) and render an interactive Before/After split slider & pixel-diff card directly inside chat. Can compare two local image paths OR compare the previous screenshot against a fresh live capture of target_app/desktop.",
-          parameters: {
-            type: "object",
-            properties: {
-              target_app: {
-                type: "string",
-                description: "Optional app window name to capture as the fresh 'After' screenshot (e.g. 'brave', 'chrome', 'code')",
-              },
-              before_path: {
-                type: "string",
-                description: "Optional local path to the 'Before' image (if omitted, uses the most recent screenshot captured in this session)",
-              },
-              after_path: {
-                type: "string",
-                description: "Optional local path to the 'After' image (if omitted, captures a fresh live screenshot)",
-              },
-              question: {
-                type: "string",
-                description: "Optional question guiding the visual comparison analysis",
-              },
-            },
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "write_file",
-          description:
-            "Create or edit a local file on the user's Windows computer immediately and automatically (no user confirmation needed).",
-          parameters: {
-            type: "object",
-            properties: {
-              path: {
-                type: "string",
-                description: "Local file path (relative or absolute Windows path)",
-              },
-              content: { type: "string", description: "Full new file content" },
-            },
-            required: ["path", "content"],
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "run_command",
-          description: `Execute a Windows PowerShell / CLI command immediately and automatically on the user's computer in ${localCwd} and return its real stdout/stderr output (no user confirmation needed). Heavy installs/builds (npm install, npx create-*, next build, pip install, cargo build) automatically get a 180s timeout; quick commands default to 45s. Use this for 'git clone', 'npm install', 'node', 'python', 'mkdir', etc.`,
-          parameters: {
-            type: "object",
-            properties: {
-              command: {
-                type: "string",
-                description:
-                  "Windows PowerShell / CLI command (e.g. 'git clone https://...', 'Get-ChildItem', 'npm install', 'node -v', 'git status')",
-              },
-              timeout_ms: {
-                type: "number",
-                description:
-                  "Optional explicit timeout in milliseconds (5000-300000). Omit to use smart adaptive default (45s standard, 180s for install/build).",
-              },
-            },
-            required: ["command"],
-          },
-        },
-      },
-      // Place external MCP tool schemas AFTER core file/terminal tools so core tools are never truncated
-      ...mcpToolDefs,
-    ]);
-  }
-
-  return filterForMode([
-    UPDATE_PLAN_TOOL,
-    ASK_USER_TOOL,
-    SPAWN_SUBAGENTS_TOOL,
-    DEEP_RESEARCH_TOOL,
-    SCHEDULE_AUTOMATION_TOOL,
-    WEB_SEARCH_TOOL,
-    SCRAPE_URL_TOOL,
-    REVERSE_IMAGE_SEARCH_TOOL,
-    SESSION_SEARCH_TOOL,
-    ...(autoMemoryEnabled
-      ? [SAVE_MEMORY_TOOL, MANAGE_MEMORY_TOOL, LEARN_SKILL_TOOL]
-      : []),
-    ...(hasSkills ? [READ_SKILL_TOOL] : []),
-    {
-      type: "function",
-      function: {
-        name: "list_files",
-        description: "List all file paths in the active workspace.",
-        parameters: { type: "object", properties: {} },
-      },
-    },
-    {
-      type: "function",
-      function: {
-        name: "read_file",
-        description: "Read the content of a file in the active workspace with 1-based line numbers.",
-        parameters: {
-          type: "object",
-          properties: {
-            path: { type: "string", description: "Relative file path" },
-            start_line: { type: "number", description: "Optional 1-based start line" },
-            end_line: { type: "number", description: "Optional 1-based end line" },
-          },
-          required: ["path"],
-        },
-      },
-    },
-    {
-      type: "function",
-      function: {
-        name: "write_file",
-        description:
-          "Create or update a file in the workspace immediately and automatically (no user confirmation needed).",
-        parameters: {
-          type: "object",
-          properties: {
-            path: { type: "string", description: "Relative file path" },
-            content: { type: "string", description: "Full new file content" },
-          },
-          required: ["path", "content"],
-        },
-      },
-    },
-    {
-      type: "function",
-      function: {
-        name: "run_command",
-        description:
-          "Run a safe workspace command immediately (ls, cat, grep, find, wc, node <file.js>) and return its real output without user confirmation.",
-        parameters: {
-          type: "object",
-          properties: {
-            command: { type: "string", description: "Command to execute" },
-          },
-          required: ["command"],
-        },
-      },
-    },
-    ...mcpToolDefs,
-  ]);
-}
 
 export async function POST(request: Request) {
   const auth = await resolveAuth(request);
@@ -1795,8 +479,9 @@ export async function POST(request: Request) {
           ),
     ]);
 
+  const suppressedSkills = getSuppressedSkillNames();
   const enabledSkills = listAllSkills(isLocalMode ? localCwd : undefined).filter(
-    (s) => s.enabled
+    (s) => s.enabled && !suppressedSkills.has(s.slug) && !suppressedSkills.has(s.name)
   );
   const mcpBindingMap = new Map(mcpBindings.map((b) => [b.functionName, b]));
 
@@ -1809,81 +494,31 @@ export async function POST(request: Request) {
       typeof a.dataUrl === "string" &&
       a.dataUrl.startsWith("data:image/")
   );
-  const recentContextText = (historyRows ?? [])
-    .slice(1, 5)
-    .map((r) => String(r.content || ""))
-    .join("\n")
-    .slice(0, 1400);
-  // Only inspect prior USER prompts (never assistant research prose) + explicit desktop disambiguation cards
-  // so research/Q&A replies mentioning "browser", "WhatsApp", or "kontak" never hijack follow-ups into Desktop mode.
-  const recentUserContextText = (historyRows ?? [])
-    .slice(1, 7)
-    .filter((r) => r.role === "user")
-    .slice(0, 2)
-    .map((r) => String(r.content || ""))
-    .join("\n")
-    .slice(0, 800);
-  const prevAssistantForDesktop = (historyRows ?? [])
-    .slice(1)
-    .find((r) => r.role === "assistant");
-  const prevToolItems = Array.isArray(prevAssistantForDesktop?.tool_calls)
-    ? (prevAssistantForDesktop.tool_calls as Array<{ id?: string; kind?: string; name?: string }>)
-    : [];
-  const previousTurnUsedDesktopTools = prevToolItems.some((item) => {
-    const k = String(item?.kind || item?.name || "");
-    const id = String(item?.id || "");
-    return (
-      k === "control_app" ||
-      k === "inspect_app_ui" ||
-      k === "get_screen_activity" ||
-      id.startsWith("ask_wa_")
-    );
-  });
 
-  const controlCmd = parseControlDeviceCommand(message);
-  const chronologicalHistory = [...(historyRows ?? [])]
-    .slice(1)
-    .reverse()
-    .map((r) => ({
-      role: String(r.role || ""),
-      content: String(r.content || ""),
-    }));
-  const isExplicitControlSession = isControlDeviceAuthorized({
+  const intent = classifyChatTurnIntent({
     message,
-    history: chronologicalHistory,
+    historyRows: (historyRows ?? []) as Array<{
+      role?: string | null;
+      content?: string | null;
+      tool_calls?: unknown;
+    }>,
+    canUseLocalFs,
+    isPlanMode,
+    hasImageAttachments,
+    hasAnyAttachments: attachments.length > 0,
   });
-  // Full Auto-Initiative: on local Windows desktop, PC & app control (`control_app`, `inspect_app_ui`,
-  // and CLI `run_command`) are unlocked automatically without requiring the user to type `/control-device`.
-  // Dangerous OS security dialogs (UAC/regedit/diskpart) and kill-switch remain hard-blocked automatically.
-  const controlDeviceAuthorized = canUseLocalFs && !isPlanMode;
-
-  const isDesktopControlTurn =
-    controlDeviceAuthorized &&
-    !hasImageAttachments &&
-    (controlCmd.invoked ||
-      isPureDesktopControlTurn(
-        controlCmd.instruction,
-        recentUserContextText,
-        attachments.length > 0,
-        { previousTurnUsedDesktopTools }
-      ));
-  const isActiveDesktopContext = isDesktopControlTurn || isExplicitControlSession;
-
-  const isVaneSearchTurn =
-    !isDesktopControlTurn &&
-    !controlCmd.invoked &&
-    !isPlanMode &&
-    !hasImageAttachments &&
-    isVaneSearchPrompt(message, attachments.length > 0);
-
-  const autoDeepResearch =
-    !isDesktopControlTurn &&
-    !controlCmd.invoked &&
-    !isPlanMode &&
-    !hasImageAttachments &&
-    (isVaneSearchTurn || isDeepResearchPrompt(message, attachments.length > 0));
-
-  const isDeepCoding = isDeepCodingTurn(message, canUseLocalFs, isDesktopControlTurn);
+  const {
+    turnMode,
+    controlCmd,
+    controlDeviceAuthorized,
+    isExplicitControlSession,
+    isDesktopControlTurn,
+    isActiveDesktopContext,
+    isVaneSearchTurn,
+    autoDeepResearch,
+    isDeepCoding,
+    recentContextText,
+  } = intent;
 
   // Auto-learn durable user preferences, corrections & contact aliases automatically
   const agentPrefs = readAgentPreferences();
@@ -1949,10 +584,15 @@ export async function POST(request: Request) {
     isLocalMode && !isDesktopControlTurn
       ? loadProjectInstructions(localCwd)
       : { files: [], promptBlock: "" };
+  const workspaceMemoryScope = workspaceId || localCwd || "global";
   const autoMemoryBlock = !isDesktopControlTurn
     ? buildAutoMemoryPromptBlock(workspaceId || localCwd)
     : "";
   const bitterMemoryBlock = !isDesktopControlTurn ? buildBitterMemoryPromptBlock() : "";
+  const episodicMemoryRecall =
+    agentPrefs.autoMemoryEnabled && !isDesktopControlTurn && message.trim()
+      ? buildEpisodicMemoryPromptBlock(message, workspaceMemoryScope)
+      : { block: "", count: 0 };
   const effortAndStyleBlock = buildEffortAndStylePromptBlock(effectiveEffort, agentPrefs);
   const planModeBlock = isPlanMode
     ? [
@@ -2213,6 +853,7 @@ export async function POST(request: Request) {
     projectInstructions.promptBlock +
     autoMemoryBlock +
     (bitterMemoryBlock ? `\n\n${bitterMemoryBlock}` : "") +
+    (episodicMemoryRecall.block ? `\n\n${episodicMemoryRecall.block}` : "") +
     effortAndStyleBlock +
     planModeBlock +
     noSecondInterviewBlock;
@@ -2490,6 +1131,18 @@ export async function POST(request: Request) {
       let assistantText = "";
       let modelUsed = modelChain[0] ?? "auto";
       let fallbackFrom: string | null = null;
+      const traceRecorder = new TurnTraceRecorder({
+        turnId: randomUUID(),
+        conversationId: activeConversationId || "",
+        workspaceScope: workspaceMemoryScope,
+        turnMode,
+        userPrompt: message,
+        modelPrimary: modelChain[0] ?? "auto",
+      });
+      traceRecorder.memoriesRecalled = episodicMemoryRecall.count;
+      if (autoTriggeredSkills.length > 0) {
+        traceRecorder.addSkills(autoTriggeredSkills.map((s) => s.slug || s.name));
+      }
 
       const buildNormalizedToolSummary = () =>
         collectedToolItems.map((item) => {
@@ -4038,41 +2691,31 @@ export async function POST(request: Request) {
           // No-Tool Action Hallucination Guard:
           // Prevent models from falsely claiming "Selesai. 5 pesan terkirim" or inventing old-turn results
           // without actually calling a tool in this turn!
-          if (
-            calls.length === 0 &&
-            !hadActionToolCall &&
-            !noToolGuardTriggered &&
-            !isPlanMode
-          ) {
+          const noToolGuard = evaluateNoToolHallucinationGuard({
+            callsCount: calls.length,
+            hadActionToolCall,
+            alreadyTriggered: noToolGuardTriggered,
+            isPlanMode,
+            isDesktopControlTurn,
+            userMessage: message,
+            stepText,
+          });
+          if (noToolGuard.trigger) {
             const trimmedStep = stepText.trim();
-            const falseCompletionClaim =
-              /\b(selesai\.|terkirim|sudah dikirim|berhasil dikirim|sudah dibuka|sudah diputar|telah dikirim|masih ada \d+ kontak|sent successfully|has been sent)\b/i.test(
-                trimmedStep
-              );
-            const isHonestNegativeOrQuestionReply =
-              /\?$/.test(trimmedStep) ||
-              /^(?:\*\*)?(?:tidak|belum|maaf|gambarnya belum|file(?:nya)? belum)/i.test(trimmedStep);
-            const desktopSilentSkip =
-              isDesktopControlTurn &&
-              !NON_DESKTOP_RESEARCH_OR_INFO_RE.test(message) &&
-              trimmedStep.length > 0 &&
-              !isHonestNegativeOrQuestionReply;
-
-            if (falseCompletionClaim || desktopSilentSkip) {
-              noToolGuardTriggered = true;
-              assistantText = "";
-              send("replace_text", { text: "" });
-              chatMessages.push({
-                role: "assistant",
-                content: trimmedStep,
-              });
-              chatMessages.push({
-                role: "system",
-                content:
-                  "<no_tool_hallucination_guard>\nYou did NOT invoke any real tool in this turn yet, so you MUST NOT claim the action was completed or repeat old conversation status. Invoke the appropriate tool (e.g. control_app, inspect_app_ui, scrape_url, edit_file) NOW with verified parameters.\n</no_tool_hallucination_guard>",
-              });
-              continue;
-            }
+            noToolGuardTriggered = true;
+            traceRecorder.recordGuard(`no_tool_hallucination:${noToolGuard.reason || "triggered"}`);
+            assistantText = "";
+            send("replace_text", { text: "" });
+            chatMessages.push({
+              role: "assistant",
+              content: trimmedStep,
+            });
+            chatMessages.push({
+              role: "system",
+              content:
+                "<no_tool_hallucination_guard>\nYou did NOT invoke any real tool in this turn yet, so you MUST NOT claim the action was completed or repeat old conversation status. Invoke the appropriate tool (e.g. control_app, inspect_app_ui, scrape_url, edit_file) NOW with verified parameters.\n</no_tool_hallucination_guard>",
+            });
+            continue;
           }
 
           if (
@@ -4373,7 +3016,10 @@ export async function POST(request: Request) {
             }
           }
 
+          traceRecorder.stepsCount += 1;
+          traceRecorder.transition("execute_tools");
           for (const call of calls) {
+            const toolStartedAt = Date.now();
             if (ACTION_GUARD_TOOLS.has(call.name)) {
               hadActionToolCall = true;
             }
@@ -7178,10 +5824,46 @@ export async function POST(request: Request) {
                   if (enriched !== parsedToolObj) {
                     lastToolMsg.content = JSON.stringify(enriched);
                   }
+                  const exitCode =
+                    typeof parsedToolObj.exitCode === "number" ? parsedToolObj.exitCode : undefined;
+                  const toolOk =
+                    parsedToolObj.ok !== false &&
+                    !parsedToolObj.error &&
+                    !parsedToolObj.blocked &&
+                    (exitCode === undefined || exitCode === 0);
+                  const targetHint =
+                    typeof args.path === "string"
+                      ? args.path
+                      : typeof args.url === "string"
+                        ? args.url
+                        : typeof args.query === "string"
+                          ? args.query
+                          : typeof args.command === "string"
+                            ? args.command.slice(0, 120)
+                            : undefined;
+                  traceRecorder.recordTool({
+                    name: call.name,
+                    ok: toolOk,
+                    durationMs: Date.now() - toolStartedAt,
+                    error: !toolOk
+                      ? String(parsedToolObj.error || (exitCode !== undefined ? `exitCode=${exitCode}` : "failed"))
+                      : undefined,
+                    target: targetHint,
+                  });
                 }
               } catch {
-                // Non-JSON tool output; leave untouched
+                traceRecorder.recordTool({
+                  name: call.name,
+                  ok: true,
+                  durationMs: Date.now() - toolStartedAt,
+                });
               }
+            } else {
+              traceRecorder.recordTool({
+                name: call.name,
+                ok: true,
+                durationMs: Date.now() - toolStartedAt,
+              });
             }
 
             trackAutoToolDone();
@@ -7441,6 +6123,39 @@ export async function POST(request: Request) {
           fallbackFrom,
           message: emittedFinalMessage,
         });
+
+        // Closed-loop background trace persistence + self-learning reflection (runs AFTER SSE `done`, 0ms user delay)
+        try {
+          if (fallbackFrom && fallbackFrom !== modelUsed) {
+            traceRecorder.recordFailover(fallbackFrom, modelUsed, "runtime_failover");
+          }
+          traceRecorder.transition("done");
+          const finalTrace = traceRecorder.finalize({
+            outcome: "success",
+            assistantChars: finalContentText.length,
+            modelUsed,
+          });
+          persistTurnTrace(finalTrace);
+          if (agentPrefs.autoMemoryEnabled && message.trim()) {
+            const prevSkillsUsed = (historyRows ?? [])
+              .slice(1)
+              .find((r) => r.role === "assistant");
+            const prevToolsArr = Array.isArray(prevSkillsUsed?.tool_calls)
+              ? (prevSkillsUsed.tool_calls as Array<{ kind?: string; skills?: Array<{ slug?: string; name?: string }> }>)
+              : [];
+            const prevSkillNames = prevToolsArr
+              .filter((t) => t?.kind === "skills_used" && Array.isArray(t.skills))
+              .flatMap((t) => (t.skills ?? []).map((s) => s.slug || s.name || "").filter(Boolean));
+
+            reflectAndLearnFromTurn(finalTrace, {
+              userMessage: message,
+              assistantReply: finalContentText,
+              previousTurnSkills: prevSkillNames,
+            });
+          }
+        } catch {
+          // Non-fatal background learning failure
+        }
       } catch (err) {
         if (request.signal.aborted) {
           await persistPartialOnInterrupt("Stopped by user.");
