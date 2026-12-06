@@ -197,6 +197,8 @@ export interface ActiveAcpTurnSession {
   busy: boolean;
 }
 
+const MAX_WARM_ACP_SESSIONS = 8;
+
 interface AgyAcpDaemonState {
   child: ChildProcess | null;
   readyPromise: Promise<void> | null;
@@ -205,7 +207,7 @@ interface AgyAcpDaemonState {
   stderrTail: string;
   pending: Map<number, AcpPendingRpc>;
   sessionListeners: Map<string, AcpSessionListener>;
-  activeSession: ActiveAcpTurnSession | null;
+  sessions: Map<string, ActiveAcpTurnSession>;
   idleTimer: NodeJS.Timeout | null;
   envSignature: string;
 }
@@ -224,7 +226,7 @@ function getAgyDaemonState(): AgyAcpDaemonState {
       stderrTail: "",
       pending: new Map(),
       sessionListeners: new Map(),
-      activeSession: null,
+      sessions: new Map(),
       idleTimer: null,
       envSignature: "",
     };
@@ -244,7 +246,7 @@ export function resetAgyAcpDaemon(): void {
   }
   st.pending.clear();
   st.sessionListeners.clear();
-  st.activeSession = null;
+  st.sessions.clear();
   st.readyPromise = null;
   st.stdoutBuf = "";
   st.stderrTail = "";
@@ -492,7 +494,7 @@ async function ensureAgyAcpDaemon(extraEnv?: Record<string, string>): Promise<Ag
     if (st.child !== child) return;
     st.child = null;
     st.readyPromise = null;
-    st.activeSession = null;
+    st.sessions.clear();
     for (const [, p] of st.pending) {
       clearTimeout(p.timer);
       p.reject(new Error(reason));
@@ -1530,7 +1532,7 @@ async function* streamAgyAcpAttempt(
     : `anchor:${computeConversationAnchor(messages)}`;
   const currentTurnId = options?.turnId?.trim() || "";
 
-  const prev = st.activeSession;
+  const prev = st.sessions.get(currentConversationKey) ?? null;
   const reuseDecision = resolveAcpSessionReuse(prev, {
     messages,
     modelId: activeKeyModel,
@@ -1552,12 +1554,33 @@ async function* streamAgyAcpAttempt(
     });
     promptBlocks = [{ type: "text", text: delta.text }, ...delta.images];
   } else {
-    // Close any idle prior session cleanly before opening a fresh one
+    // Close any idle prior session for THIS conversation cleanly before opening a fresh one
     if (prev && !prev.busy) {
-      st.activeSession = null;
+      st.sessions.delete(currentConversationKey);
       void sendAcpRpc(st, "session/close", { sessionId: prev.sessionId }, 5000).catch(
         () => {}
       );
+    }
+
+    // Evict oldest idle session from other conversations only if pool exceeds MAX_WARM_ACP_SESSIONS
+    if (st.sessions.size >= MAX_WARM_ACP_SESSIONS) {
+      let oldestKey: string | null = null;
+      let oldestTime = Number.POSITIVE_INFINITY;
+      for (const [k, sess] of st.sessions.entries()) {
+        if (!sess.busy && sess.lastUsedAt < oldestTime) {
+          oldestTime = sess.lastUsedAt;
+          oldestKey = k;
+        }
+      }
+      if (oldestKey) {
+        const evicted = st.sessions.get(oldestKey);
+        st.sessions.delete(oldestKey);
+        if (evicted) {
+          void sendAcpRpc(st, "session/close", { sessionId: evicted.sessionId }, 5000).catch(
+            () => {}
+          );
+        }
+      }
     }
 
     const newSessionRes = (await sendAcpRpc(
@@ -1874,7 +1897,8 @@ async function* streamAgyAcpAttempt(
     signal?.removeEventListener("abort", onAbort);
     st.sessionListeners.delete(sessionId);
 
-    if (succeeded && (!st.activeSession || reusedSession || !st.activeSession.busy)) {
+    const currentEntry = st.sessions.get(currentConversationKey);
+    if (succeeded && (!currentEntry || reusedSession || !currentEntry.busy)) {
       const lastUserMsg = [...messages]
         .reverse()
         .find((m) => m && typeof m === "object" && (m as { role?: string }).role === "user");
@@ -1889,7 +1913,7 @@ async function* streamAgyAcpAttempt(
       const effectiveMcpToolSig =
         currentMcpToolSig ?? (reusedSession && prev ? prev.mcpToolSig : "none");
 
-      st.activeSession = {
+      st.sessions.set(currentConversationKey, {
         sessionId,
         modelId: activeKeyModel,
         conversationKey: currentConversationKey,
@@ -1902,10 +1926,10 @@ async function* streamAgyAcpAttempt(
         userTurnCount: currentUserCount,
         lastUsedAt: Date.now(),
         busy: false,
-      };
+      });
     } else {
-      if (st.activeSession?.sessionId === sessionId) {
-        st.activeSession = null;
+      if (currentEntry?.sessionId === sessionId) {
+        st.sessions.delete(currentConversationKey);
       }
       const capturedErr = promptErr as Error | null;
       if (timedOutByWatchdog || (capturedErr && /timed out/i.test(capturedErr.message))) {

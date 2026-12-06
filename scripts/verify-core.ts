@@ -4087,6 +4087,32 @@ rl.on('line', (line) => {
     const tooLong = cp.evaluateLocalCommandPolicy("x".repeat(17_000));
     assert.equal(tooLong.allowed, false);
     assert.ok(tooLong.reason?.includes("edit_file"), "Oversized command denial must direct model to edit_file");
+
+    // DB tool_calls compactor prevents multi-MB base64 image_preview blobs from silently failing Supabase insert
+    const hugeItems = [
+      { kind: "plan", steps: [{ title: "Build landing page", status: "done" }] },
+      { kind: "image_preview", id: "p1", dataUrl: "data:image/jpeg;base64," + "A".repeat(900_000) },
+      { kind: "image_preview", id: "p2", dataUrl: "data:image/jpeg;base64," + "B".repeat(900_000) },
+      { kind: "image_preview", id: "p3", dataUrl: "data:image/jpeg;base64," + "C".repeat(900_000) },
+      { kind: "image_preview", id: "p4", dataUrl: "data:image/jpeg;base64," + "D".repeat(900_000) },
+      { kind: "image_preview", id: "p5_small", dataUrl: "data:image/jpeg;base64," + "E".repeat(40_000) },
+      { kind: "write_file", id: "w1", path: "C:\\TesTis\\index.html", originalContent: "ORIG", proposedContent: "V1", status: "applied" },
+      { kind: "write_file", id: "w2", path: "C:\\TesTis\\index.html", originalContent: "V1", proposedContent: "V2_FINAL", status: "applied" },
+      { kind: "follow_up_chips", id: "c1", chips: [{ label: "Next", prompt: "Next" }] },
+    ];
+    const compactedDb = mf.compactToolItemsForDb(hugeItems, { maxTotalChars: 420_000 });
+    assert.ok(JSON.stringify(compactedDb).length <= 420_000, "Compacted DB tool_calls must stay <= 420KB");
+    const keptWrites = compactedDb.filter((x) => x.kind === "write_file");
+    assert.equal(keptWrites.length, 1, "Repeated write_file entries for same path must deduplicate");
+    assert.equal(keptWrites[0]?.originalContent, "ORIG", "Deduplicated write_file must keep initial originalContent");
+    assert.equal(keptWrites[0]?.proposedContent, "V2_FINAL", "Deduplicated write_file must keep latest proposedContent");
+    assert.ok(compactedDb.some((x) => x.kind === "plan"), "Plan must survive DB compaction");
+    assert.ok(compactedDb.some((x) => x.id === "p5_small"), "Small recent image_preview thumbnail should survive");
+    assert.ok(!compactedDb.some((x) => x.id === "p1"), "Oversized 900KB base64 image_preview must be dropped for DB persistence");
+
+    const ultraSlim = mf.compactToolItemsForDb(hugeItems, { maxTotalChars: 120_000, ultraSlim: true });
+    assert.ok(ultraSlim.some((x) => x.kind === "write_file" && x.path === "C:\\TesTis\\index.html"), "ultraSlim fallback must still preserve Modified files path");
+    assert.ok(!ultraSlim.some((x) => x.kind === "image_preview"), "ultraSlim fallback must drop all base64 previews");
   });
 
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);

@@ -285,7 +285,7 @@ export function getClientForModel(modelId: string): {
       providerId: kind,
       providerName,
       apiKey: "",
-      maxConcurrency: 2,
+      maxConcurrency: kind === "antigravity" ? 5 : 3,
       providerTier: "local",
     };
   }

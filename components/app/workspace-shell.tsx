@@ -751,7 +751,11 @@ export function WorkspaceShell({
     setSelectedModel(rawPreset === "fast" ? "balanced" : rawPreset);
     if (conv.workspace_id !== activeWorkspaceId) {
       setActiveWorkspaceId(conv.workspace_id);
-      await loadWorkspaceFiles(conv.workspace_id);
+      const nextDir = wsMetaMap[conv.workspace_id]?.localPath || defaultLocalDir;
+      if (isDesktop && nextDir) {
+        setLocalCwd(nextDir);
+      }
+      await loadWorkspaceFiles(conv.workspace_id, nextDir);
     }
   };
 
@@ -763,6 +767,10 @@ export function WorkspaceShell({
     activeDraftKeyRef.current = null;
     setActiveDraftKey(null);
     setActiveWorkspaceId(wsId);
+    const nextWsDir = wsMetaMap[wsId]?.localPath || defaultLocalDir;
+    if (isDesktop && nextWsDir) {
+      setLocalCwd(nextWsDir);
+    }
     setActiveConversationId(null);
     setMessages([]);
     setChatError(null);
@@ -1110,7 +1118,10 @@ export function WorkspaceShell({
           effort: effortLevel,
           localContext:
             isDesktop && terminalMode === "local"
-              ? { enabled: true, cwd: localCwd }
+              ? {
+                  enabled: true,
+                  cwd: wsMetaMap[targetWorkspaceId]?.localPath || localCwd || defaultLocalDir,
+                }
               : undefined,
         }),
       });

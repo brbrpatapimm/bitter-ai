@@ -24,6 +24,7 @@ import {
   HEDGE_DELAY_DESKTOP_MS,
   HEDGE_DELAY_MS,
   buildPartialAssistantContent,
+  compactToolItemsForDb,
   getFirstTokenTimeoutMs,
   hasSubstantiveProgress,
   prioritizeFailoverCandidates,
@@ -2443,20 +2444,45 @@ export async function POST(request: Request) {
               }
             : item
         );
+        const insertAssistantMessageResilient = async (
+          contentText: string,
+          rawTools: AgentToolItem[],
+          usedModel: string | null
+        ) => {
+          const attempts: Array<AgentToolItem[] | null> =
+            rawTools.length > 0
+              ? [
+                  compactToolItemsForDb(rawTools, { maxTotalChars: 420_000 }),
+                  compactToolItemsForDb(rawTools, { maxTotalChars: 120_000, ultraSlim: true }),
+                  null,
+                ]
+              : [null];
+
+          for (const candidateTools of attempts) {
+            const { data, error } = await auth.db
+              .from("messages")
+              .insert({
+                conversation_id: activeConversationId,
+                role: "assistant",
+                content: contentText,
+                tool_calls: candidateTools && candidateTools.length > 0 ? candidateTools : null,
+                model_used: usedModel,
+              })
+              .select("id, conversation_id, role, content, tool_calls, model_used, created_at")
+              .single();
+            if (!error && data) {
+              return data;
+            }
+          }
+          return null;
+        };
+
         try {
-          const { data: savedPartial } = await auth.db
-            .from("messages")
-            .insert({
-              conversation_id: activeConversationId,
-              role: "assistant",
-              content: partialContent,
-              tool_calls: sanitizedToolItems.length > 0 ? sanitizedToolItems : null,
-              model_used: modelUsed || null,
-            })
-            .select(
-              "id, conversation_id, role, content, tool_calls, model_used, created_at"
-            )
-            .single();
+          const savedPartial = await insertAssistantMessageResilient(
+            partialContent,
+            sanitizedToolItems,
+            modelUsed || null
+          );
 
           await auth.db
             .from("conversations")
@@ -7107,17 +7133,45 @@ export async function POST(request: Request) {
         const fallbackContent =
           collectedToolItems.length > 0 ? "Langkah selesai dijalankan." : "";
 
-        const { data: savedMsg } = await auth.db
-          .from("messages")
-          .insert({
-            conversation_id: activeConversationId,
-            role: "assistant",
-            content: assistantText.trim() || fallbackContent,
-            tool_calls: collectedToolItems.length > 0 ? collectedToolItems : null,
-            model_used: modelUsed,
-          })
-          .select("id, conversation_id, role, content, tool_calls, model_used, created_at")
-          .single();
+        const finalContentText = assistantText.trim() || fallbackContent;
+        const persistFinalAttempts: Array<AgentToolItem[] | null> =
+          collectedToolItems.length > 0
+            ? [
+                compactToolItemsForDb(collectedToolItems, { maxTotalChars: 420_000 }),
+                compactToolItemsForDb(collectedToolItems, {
+                  maxTotalChars: 120_000,
+                  ultraSlim: true,
+                }),
+                null,
+              ]
+            : [null];
+
+        let savedMsg: {
+          id: string;
+          conversation_id: string;
+          role: string;
+          content: string;
+          tool_calls: unknown;
+          model_used: string | null;
+          created_at: string;
+        } | null = null;
+        for (const candidateTools of persistFinalAttempts) {
+          const { data, error } = await auth.db
+            .from("messages")
+            .insert({
+              conversation_id: activeConversationId,
+              role: "assistant",
+              content: finalContentText,
+              tool_calls: candidateTools && candidateTools.length > 0 ? candidateTools : null,
+              model_used: modelUsed,
+            })
+            .select("id, conversation_id, role, content, tool_calls, model_used, created_at")
+            .single();
+          if (!error && data) {
+            savedMsg = data;
+            break;
+          }
+        }
 
         await auth.db
           .from("conversations")
@@ -7131,7 +7185,7 @@ export async function POST(request: Request) {
             message: {
               id: savedMsg?.id,
               role: "assistant",
-              content: assistantText.trim() || fallbackContent,
+              content: finalContentText,
               modelUsed,
               toolCalls: collectedToolItems,
               createdAt: savedMsg?.created_at,
@@ -7139,11 +7193,24 @@ export async function POST(request: Request) {
           });
         }
 
+        const emittedFinalMessage = savedMsg ?? {
+          id: `local_${randomUUID()}`,
+          conversation_id: activeConversationId,
+          role: "assistant",
+          content: finalContentText,
+          tool_calls:
+            collectedToolItems.length > 0
+              ? compactToolItemsForDb(collectedToolItems, { maxTotalChars: 120_000, ultraSlim: true })
+              : null,
+          model_used: modelUsed,
+          created_at: new Date().toISOString(),
+        };
+
         send("done", {
           conversationId: activeConversationId,
           modelUsed,
           fallbackFrom,
-          message: savedMsg,
+          message: emittedFinalMessage,
         });
       } catch (err) {
         if (request.signal.aborted) {
