@@ -85,8 +85,24 @@ let cachedSqliteMod: SqliteModuleLike | null | undefined;
 function loadNodeSqlite(): SqliteModuleLike | null {
   if (cachedSqliteMod !== undefined) return cachedSqliteMod;
   try {
+    // Prefer Node's built-in module loader directly so webpack/Next.js standalone never warns
+    // or fails to resolve `node:sqlite` inside bundled `.next/standalone/server.js`.
+    const getBuiltin = (
+      process as unknown as { getBuiltinModule?: (id: string) => unknown }
+    ).getBuiltinModule;
+    if (typeof getBuiltin === "function") {
+      const builtin = getBuiltin("node:sqlite") as SqliteModuleLike | undefined;
+      if (builtin && typeof builtin.DatabaseSync === "function") {
+        cachedSqliteMod = builtin;
+        return cachedSqliteMod;
+      }
+    }
+  } catch {
+    // Try secondary createRequire fallback below
+  }
+  try {
     const req = createRequire(import.meta.url);
-    const modName = "node:" + "sqlite";
+    const modName = ["node", "sqlite"].join(":");
     const mod = req(modName) as SqliteModuleLike;
     if (mod && typeof mod.DatabaseSync === "function") {
       cachedSqliteMod = mod;

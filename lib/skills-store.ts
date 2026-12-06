@@ -721,8 +721,12 @@ const BILINGUAL_SKILL_SYNONYMS: Array<{ promptRe: RegExp; skillHints: string[] }
     skillHints: ["rust", "tdd", "rtk"],
   },
   {
-    promptRe: /\b(react|next\.?js|hydration|rerender|lighthouse|bundle|performa|performance|lambat|lemot)\b/i,
-    skillHints: ["react", "performance", "next"],
+    promptRe: /\b(react|next\.?js|hydration|rerender|lighthouse|bundle)\b/i,
+    skillHints: ["react", "next", "vercel"],
+  },
+  {
+    promptRe: /\b(animasi|animation|janky|choppy|stutter|60fps|will-change|keyframes|frame\s*budget)\b/i,
+    skillHints: ["animation-performance", "animate", "review-animations"],
   },
   {
     promptRe: /\b(ai sdk|vercel ai|generateText|streamText|tool calling|mcp server)\b/i,
@@ -796,11 +800,13 @@ export function matchAutoTriggeredSkills(
   userMessage: string,
   enabledSkills: InstalledSkill[],
   maxMatches = 3,
-  recentContextText = ""
+  recentContextText = "",
+  options?: { turnMode?: "plan" | "desktop" | "research" | "coding" | "general" }
 ): InstalledSkill[] {
   const cleanMsg = userMessage.trim().toLowerCase();
   const cleanCtx = recentContextText.trim().toLowerCase();
   if (cleanMsg.length < 2 || enabledSkills.length === 0) return [];
+  const turnMode = options?.turnMode;
 
   // If the user explicitly invoked a slash skill (e.g. `/hallmark ...`, `/unslop ...`, `/impeccable ...`),
   // never silently inject competing design skills behind their back.
@@ -844,9 +850,26 @@ export function matchAutoTriggeredSkills(
   );
 
   const isCodeOrArchitecturePrompt =
-    /\b(components\/|lib\/|app\/api\/|\.tsx?|\.rs\b|route\.ts|circular dependency|dead export|modularisasi|refactor|impact analysis|worktreeState|server-only|trace alur)\b/i.test(
+    /\b(components\/|lib\/|app\/api\/|\.tsx?|\.mjs\b|\.py\b|\.rs\b|route\.ts|circular dependency|dead export|modularisasi|refactor|impact analysis|worktreeState|server-only|trace alur|preview_web)\b/i.test(
       userMessage
     ) && !/\b(brave|chrome|youtube|spotify|whatsapp|discord|google form)\b/i.test(cleanMsg);
+
+  const hasExplicitDesktopAppControl =
+    turnMode === "desktop" ||
+    /\b(brave|chrome|edge|cdp|youtube|spotify|discord|whatsapp|wa\s+web|telegram|notepad|vlc|google\s+forms?|isi\s+form|buka\s+app|buka\s+aplikasi|tutup\s+app|close\s+app)\b/i.test(
+      cleanMsg
+    );
+
+  const NON_RESEARCH_SKILL_SLUGS = new Set([
+    "windows-desktop-automation",
+    "animation-performance",
+    "performance",
+    "systematic-debugging",
+    "verification-before-completion",
+    "playwright",
+    "agent-browser",
+    "supabase",
+  ]);
 
   for (const skill of enabledSkills) {
     const slugLower = skill.slug.toLowerCase();
@@ -858,6 +881,12 @@ export function matchAutoTriggeredSkills(
       slugLower !== explicitSlashSlug &&
       /^(unslop|hallmark|impeccable|apple-design|ui-ux-pro-max|frontend-design)/.test(slugLower)
     ) {
+      continue;
+    }
+    if (turnMode === "research" && NON_RESEARCH_SKILL_SLUGS.has(slugLower)) {
+      continue;
+    }
+    if (slugLower === "windows-desktop-automation" && (!hasExplicitDesktopAppControl || isCodeOrArchitecturePrompt)) {
       continue;
     }
 
@@ -956,6 +985,11 @@ export function matchAutoTriggeredSkills(
     const isGenericExternal =
       skill.sourceKind === "external" && GENERIC_EXTERNAL_SKILL_SLUGS.has(slugLower);
 
+    const allowSlugPartsAndDesc =
+      slugLower !== "windows-desktop-automation" &&
+      slugLower !== "bitter-cli" &&
+      slugLower !== "animation-performance";
+
     // High-confidence matching using whole-word boundaries (prevents `run_verification` -> `verification` or `author` -> `auth`)
     if (!isGenericExternal) {
       if (slugLower.length >= 4 && hasWholeWord(cleanMsg, slugLower)) {
@@ -964,15 +998,17 @@ export function matchAutoTriggeredSkills(
         score += 36;
       }
 
-      const slugParts = slugLower
-        .split(/[-_]+/)
-        .filter((p) => p.length >= 4 && !SKILL_STOPWORDS.has(p));
-      for (const part of slugParts) {
-        if (msgTokens.has(part)) score += 16;
+      if (allowSlugPartsAndDesc) {
+        const slugParts = slugLower
+          .split(/[-_]+/)
+          .filter((p) => p.length >= 4 && !SKILL_STOPWORDS.has(p));
+        for (const part of slugParts) {
+          if (msgTokens.has(part)) score += 16;
+        }
       }
     }
 
-    if (skill.sourceKind !== "external") {
+    if (skill.sourceKind !== "external" && allowSlugPartsAndDesc) {
       const descTokens = new Set(
         descLower
           .split(/[^a-z0-9_+#.-]+/i)

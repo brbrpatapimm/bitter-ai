@@ -498,7 +498,56 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
       lowerName === "modify_file" ||
       lowerName === "edit_file"
     ) {
-      const normArgs = {
+      let rawEdits: unknown[] | null = Array.isArray(parsedArgs.edits)
+        ? parsedArgs.edits
+        : Array.isArray(parsedArgs.replacements)
+          ? parsedArgs.replacements
+          : null;
+      if (!rawEdits && typeof parsedArgs.edits === "string") {
+        try {
+          const parsedEditsStr = JSON.parse(parsedArgs.edits);
+          if (Array.isArray(parsedEditsStr)) rawEdits = parsedEditsStr;
+        } catch {
+          // Ignore malformed JSON string
+        }
+      }
+
+      const normalizedEdits = (rawEdits ?? [])
+        .map((chunk) => {
+          const rec = (chunk && typeof chunk === "object" ? chunk : {}) as Record<string, unknown>;
+          const edTarget = String(
+            rec.target ??
+              rec.oldString ??
+              rec.old_string ??
+              rec.old_str ??
+              rec.old_text ??
+              rec.search ??
+              rec.find ??
+              rec.TargetContent ??
+              ""
+          );
+          const edRepl = String(
+            rec.replacement ??
+              rec.newString ??
+              rec.new_string ??
+              rec.new_str ??
+              rec.new_text ??
+              rec.replace ??
+              rec.ReplacementContent ??
+              ""
+          );
+          const edReplaceAll = Boolean(rec.replace_all ?? rec.replaceAll);
+          return edTarget
+            ? {
+                target: edTarget,
+                replacement: edRepl,
+                ...(edReplaceAll ? { replace_all: true } : {}),
+              }
+            : null;
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+      const normArgs: Record<string, unknown> = {
         path: String(
           parsedArgs.path ??
             parsedArgs.filePath ??
@@ -507,27 +556,32 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
             parsedArgs.TargetFile ??
             ""
         ),
-        target: String(
-          parsedArgs.target ??
-            parsedArgs.oldString ??
-            parsedArgs.old_string ??
-            parsedArgs.old_str ??
-            parsedArgs.old_text ??
-            parsedArgs.search ??
-            parsedArgs.TargetContent ??
-            ""
-        ),
-        replacement: String(
-          parsedArgs.replacement ??
-            parsedArgs.newString ??
-            parsedArgs.new_string ??
-            parsedArgs.new_str ??
-            parsedArgs.new_text ??
-            parsedArgs.replace ??
-            parsedArgs.ReplacementContent ??
-            ""
-        ),
-        replace_all: Boolean(parsedArgs.replace_all ?? parsedArgs.replaceAll),
+        ...(normalizedEdits.length > 0
+          ? { edits: normalizedEdits }
+          : {
+              target: String(
+                parsedArgs.target ??
+                  parsedArgs.oldString ??
+                  parsedArgs.old_string ??
+                  parsedArgs.old_str ??
+                  parsedArgs.old_text ??
+                  parsedArgs.search ??
+                  parsedArgs.find ??
+                  parsedArgs.TargetContent ??
+                  ""
+              ),
+              replacement: String(
+                parsedArgs.replacement ??
+                  parsedArgs.newString ??
+                  parsedArgs.new_string ??
+                  parsedArgs.new_str ??
+                  parsedArgs.new_text ??
+                  parsedArgs.replace ??
+                  parsedArgs.ReplacementContent ??
+                  ""
+              ),
+              replace_all: Boolean(parsedArgs.replace_all ?? parsedArgs.replaceAll),
+            }),
       };
       expanded.push({
         id: call.id,

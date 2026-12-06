@@ -788,7 +788,7 @@ export async function POST(request: Request) {
     !isDesktopControlTurn &&
     !isExplicitControlSession &&
     message.trim()
-      ? matchAutoTriggeredSkills(message, enabledSkills, 2, recentContextText)
+      ? matchAutoTriggeredSkills(message, enabledSkills, 2, recentContextText, { turnMode })
       : desktopBitterCliSkill
         ? [desktopBitterCliSkill]
         : [];
@@ -3578,18 +3578,47 @@ export async function POST(request: Request) {
               const fullPage = Boolean(args.full_page);
               const desktopOnly = Boolean(args.desktop_only);
               const waitMs = typeof args.wait_ms === "number" ? args.wait_ms : 650;
-              const rawInteractions = Array.isArray(args.interactions) ? args.interactions : [];
+              let rawInteractions: unknown[] = Array.isArray(args.interactions) ? args.interactions : [];
+              if (rawInteractions.length === 0 && typeof args.interactions === "string") {
+                try {
+                  const parsedInt = JSON.parse(args.interactions);
+                  if (Array.isArray(parsedInt)) rawInteractions = parsedInt;
+                } catch {
+                  // Ignore malformed JSON string
+                }
+              }
               const interactions = rawInteractions
                 .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === "object"))
-                .map((it) => ({
-                  action: (it.action === "click" || it.action === "press" || it.action === "type" || it.action === "wait"
-                    ? it.action
-                    : "wait") as "click" | "press" | "type" | "wait",
-                  ...(typeof it.selector === "string" ? { selector: it.selector } : {}),
-                  ...(typeof it.key === "string" ? { key: it.key } : {}),
-                  ...(typeof it.text === "string" ? { text: it.text } : {}),
-                  ...(typeof it.wait_ms === "number" ? { waitMs: it.wait_ms } : {}),
-                }));
+                .map((it) => {
+                  const rawAct = String(it.action ?? it.type ?? it.kind ?? "wait")
+                    .trim()
+                    .toLowerCase();
+                  const normalizedAct: "click" | "press" | "type" | "wait" =
+                    rawAct === "click" || rawAct === "press" || rawAct === "type" || rawAct === "wait"
+                      ? rawAct
+                      : "wait";
+                  const rawWait =
+                    typeof it.wait_ms === "number"
+                      ? it.wait_ms
+                      : typeof it.waitMs === "number"
+                        ? it.waitMs
+                        : typeof it.ms === "number"
+                          ? it.ms
+                          : typeof it.duration === "number"
+                            ? it.duration
+                            : undefined;
+                  return {
+                    action: normalizedAct,
+                    ...(typeof it.selector === "string" ? { selector: it.selector } : {}),
+                    ...(typeof it.key === "string" ? { key: it.key } : {}),
+                    ...(typeof it.text === "string"
+                      ? { text: it.text }
+                      : typeof it.value === "string"
+                        ? { text: it.value }
+                        : {}),
+                    ...(typeof rawWait === "number" ? { waitMs: rawWait } : {}),
+                  };
+                });
               if (!canUseLocalFs) {
                 chatMessages.push({
                   role: "tool",
@@ -4202,10 +4231,18 @@ export async function POST(request: Request) {
               const rawPath = String(
                 args.path ?? args.filePath ?? args.file_path ?? args.filename ?? args.Path ?? ""
               ).trim();
-              const rawEdits = Array.isArray(args.edits) ? args.edits : null;
-              const target = String(args.target ?? "");
-              const replacement = String(args.replacement ?? "");
-              const replaceAll = Boolean(args.replace_all);
+              let rawEdits: unknown[] | null = Array.isArray(args.edits) ? args.edits : null;
+              if (!rawEdits && typeof args.edits === "string") {
+                try {
+                  const parsedEditsStr = JSON.parse(args.edits);
+                  if (Array.isArray(parsedEditsStr)) rawEdits = parsedEditsStr;
+                } catch {
+                  // Ignore malformed JSON string
+                }
+              }
+              const target = String(args.target ?? args.old_string ?? args.oldString ?? "");
+              const replacement = String(args.replacement ?? args.new_string ?? args.newString ?? "");
+              const replaceAll = Boolean(args.replace_all ?? args.replaceAll);
               if (!canUseLocalFs) {
                 chatMessages.push({
                   role: "tool",
@@ -4242,9 +4279,13 @@ export async function POST(request: Request) {
                         rawEdits.map((item: unknown) => {
                           const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
                           return {
-                            target: String(rec.target ?? ""),
-                            replacement: String(rec.replacement ?? ""),
-                            replaceAll: Boolean(rec.replace_all),
+                            target: String(
+                              rec.target ?? rec.old_string ?? rec.oldString ?? rec.find ?? ""
+                            ),
+                            replacement: String(
+                              rec.replacement ?? rec.new_string ?? rec.newString ?? rec.replace ?? ""
+                            ),
+                            replaceAll: Boolean(rec.replace_all ?? rec.replaceAll),
                           };
                         }),
                         currentLocalCwd

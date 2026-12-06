@@ -65,6 +65,9 @@ const DEEP_RESEARCH_INTENT_B_RE =
 const NON_RESEARCH_RE =
   /\b(buka brave|buka chrome|buka spotify|buka discord|kirim chat|kirim pesan|whatsapp|play lagu|pause lagu|tutup app|close app|edit file|fix bug|compile|build exe|npm run|git status|git diff|refactor)\b/i;
 
+const NON_RESEARCH_PREFERENCE_OR_META_RE =
+  /\b(?:aturan\s+permanen|simpan\s+(?:preferensi|memori|aturan)|save\s+memory|mulai\s+sekarang[,:\s]+(?:selalu|jangan)|selalu\s+(?:gunakan|pakai|jawab|buat)\s+format|jangan\s+pernah\s+pakai\s+emoji)\b/i;
+
 const HYBRID_LOCAL_SIGNAL_RE =
   /\b(proyek ini|project ini|repo ini|codebase|workspace|dokumen lokal|file lokal|bandingkan dengan kode|compare with (?:my|our|this) (?:project|repo|codebase|app)|local docs|readme)\b/i;
 
@@ -111,6 +114,7 @@ export function isDeepResearchPrompt(userMessage: string, hasAttachments = false
   if (/^\/research(?:\s+.+)?$/i.test(trimmed)) return true;
   if (trimmed.length < 16 || trimmed.startsWith("/")) return false;
   if (NON_RESEARCH_RE.test(trimmed)) return false;
+  if (NON_RESEARCH_PREFERENCE_OR_META_RE.test(trimmed)) return false;
 
   if (DEEP_RESEARCH_EXPLICIT_RE.test(trimmed)) return true;
 
