@@ -3619,6 +3619,53 @@ s.listen(${testPort}, '127.0.0.1', () => console.log('Listening on http://127.0.
       false,
       "Roblox + remote-spy prompt must not be treated as pure desktop control that skips MCP loading"
     );
+    // Regression: short follow-up ("oke lanjut", "jalankan") after a coding/MCP reply that mentions "Klik" / "drag"
+    // must NEVER be hijacked into pure desktop control mode or drop mcp__* tools!
+    const codingReplyWithUiVerbs =
+      "Script lengkap panel 5x5 sudah ditulis ke growblox_auto_tile_ui.luau namun belum sempat dieksekusi karena mcp__real__execute_file meminta filePath.\n" +
+      "1. Klik kotak mana saja di sekitar You untuk memilih tile target.\n" +
+      "2. Kontrol Window: bisa di-drag lewat top bar, minimize, dan close.\n" +
+      "Balas \"jalankan\" untuk langsung mengeksekusi growblox_auto_tile_ui.luau ke client Roblox.";
+    assert.equal(
+      aa.isPureDesktopControlTurn("oke lanjut", codingReplyWithUiVerbs),
+      false,
+      "Short follow-up 'oke lanjut' in a coding/MCP thread mentioning 'Klik'/'drag' must NOT hijack to pure desktop control"
+    );
+    assert.equal(
+      aa.isPureDesktopControlTurn("jalankan", codingReplyWithUiVerbs),
+      false,
+      "Short follow-up 'jalankan' in a coding/MCP thread must NOT hijack to pure desktop control"
+    );
+    assert.equal(
+      aa.isPureDesktopControlTurn("tinggal di play", "Saya sudah membuka YouTube di Brave untuk mencari lagunya."),
+      true,
+      "Legitimate short follow-up inside a pure desktop/browser thread must still fast-route to desktop control"
+    );
+    for (const followMsg of ["oke lanjut", "jalankan"]) {
+      const followProfile = to.classifyToolProfile({
+        message: followMsg,
+        recentContext: codingReplyWithUiVerbs,
+        isDesktopControlTurn: false,
+        isActiveDesktopContext: false,
+        isPlanMode: false,
+        isDeepCoding: false,
+        autoDeepResearch: false,
+        hasAttachments: false,
+        hasImageAttachments: false,
+        hasDirectSkill: false,
+        hasRelevantMcp: true,
+      });
+      assert.equal(
+        followProfile,
+        "coding",
+        `Short follow-up '${followMsg}' after coding/MCP reply must stay in 'coding' profile (got '${followProfile}')`
+      );
+      const followPruned = to.pruneToolsForProfile(combinedTools, followProfile);
+      assert.ok(
+        followPruned.some((t) => t.type === "function" && t.function.name === "mcp__real__remote_spy"),
+        `Short follow-up '${followMsg}' must keep all mcp__real__* tools intact`
+      );
+    }
     const profile = to.classifyToolProfile({
       message: "buka roblox lalu pakai rspy dari mcp real",
       isDesktopControlTurn: false,

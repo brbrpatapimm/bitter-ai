@@ -17,10 +17,10 @@ export interface ToolProfileInput {
 }
 
 const SHORT_FOLLOWUP_RE =
-  /^(?:(?:oke|ok|ya|iya|gas|sip|tolong|coba|silakan|please|yes|sure|go\s+ahead)\s+)*(?:lanjut(?:kan|in)?|teruskan|continue|resume|proceed|coba(?:\s+lagi)?|try\s+again|ulang(?:i)?|selesaikan|finish|do\s+it|bikin|buat|kerjakan|eksekusi|run\s+it|fix\s+it|cek\s+lagi|check\s+again|sama|itu|yang\s+tadi|seperti\s+tadi)?[\s.!?]*$/i;
+  /^(?:(?:oke|ok|ya|iya|gas|sip|tolong|coba|silakan|please|yes|sure|go\s+ahead)\s+)*(?:lanjut(?:kan|in)?|teruskan|continue|resume|proceed|jalankan|run|execute|coba(?:\s+lagi|\s+jalankan)?|try\s+again|ulang(?:i)?|selesaikan|finish|do\s+it|bikin|buat|kerjakan|eksekusi|run\s+it|fix\s+it|tes|test|cek\s+lagi|check\s+again|sama|itu|yang\s+tadi|seperti\s+tadi)?[\s.!?]*$/i;
 
 const CODING_SIGNAL_RE =
-  /\b(fix|bug|error|code|kode|file|folder|directory|direktori|edit|refactor|build|compile|test|lint|typecheck|tsc|eslint|git|commit|push|pull|branch|merge|diff|npm|pnpm|yarn|cargo|pip|python|rust|typescript|javascript|next\.?js|react|tauri|api|route|database|db|sql|supabase|schema|component|komponen|function|fungsi|class|hook|css|tailwind|ui|ux|design|desain|layout|page|halaman|endpoint|server|deploy|vercel|docker|skill|mcp|workspace|repo|repository|project|proyek|aplikasi|package\.json|buatkan|bikin|tambah(?:kan)?|hapus|ubah|perbaiki|benerin|audit|review|diagnosa|cek kode|install|instal|upgrade|optimasi|hemat token|boros token|last conversation)\b|(?:^|[\s`"'(])[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|json|css|scss|html|md|sql|toml|yaml|yml|env|sh|ps1)\b|[\\/](?:app|lib|src|components|scripts|packages)[\\/]/i;
+  /\b(fix|bug|error|code|kode|script|lua|luau|execute|execute_file|live_reload|file|folder|directory|direktori|edit|refactor|build|compile|test|lint|typecheck|tsc|eslint|git|commit|push|pull|branch|merge|diff|npm|pnpm|yarn|cargo|pip|python|rust|typescript|javascript|next\.?js|react|tauri|api|route|database|db|sql|supabase|schema|component|komponen|function|fungsi|class|hook|css|tailwind|ui|ux|design|desain|layout|page|halaman|endpoint|server|deploy|vercel|docker|skill|mcp|workspace|repo|repository|project|proyek|aplikasi|package\.json|buatkan|bikin|tambah(?:kan)?|hapus|ubah|perbaiki|benerin|audit|review|diagnosa|cek kode|install|instal|upgrade|optimasi|hemat token|boros token|last conversation)\b|mcp__[a-z0-9_]+|(?:^|[\s`"'(])[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|lua|luau|json|css|scss|html|md|sql|toml|yaml|yml|env|sh|ps1)\b|[\\/](?:app|lib|src|components|scripts|packages)[\\/]/i;
 
 const DESKTOP_SIGNAL_RE =
   /\b(control[-_ ]?device|buka\s+(?:app|aplikasi|brave|chrome|edge|firefox|discord|spotify|youtube|whatsapp|wa|roblox|matlab|notepad|vlc|vscode|explorer|obs|blender|gimp|steam|telegram|slack)|tutup\s+(?:app|aplikasi|brave|chrome|discord|spotify|roblox|matlab|notepad|vlc|steam|telegram|slack)|close\s+(?:app|brave|chrome|discord|spotify|roblox|matlab|notepad|vlc|steam)|open\s+(?:brave|chrome|discord|spotify|youtube|whatsapp|roblox|matlab|notepad|vlc)|klik|click|ketik|type|scroll|drag|screenshot|layar|screen|monitor|jendela|window|antivirus|windows\s+defender|defender|firewall|powershell|cmd|terminal|komputer|laptop|desktop|kirim\s+(?:pesan|chat|wa|whatsapp)|putar\s+lagu|play\s+(?:song|music|lagu)|schedule|jadwalkan|automasi|automation)\b/i;
@@ -29,7 +29,7 @@ const RESEARCH_SIGNAL_RE =
   /\b(deep\s+research|riset|research|cari(?:kan)?|search|find|look\s+up|telusuri|investigasi|scrape|scraping|berita|news|artikel|article|link|url|sumber|source|tautan|referensi|bandingkan|compare|comparison|vs\.?|versus|tren|trend|terbaru|latest|harga|price|cuaca|weather|kurs|saham|crypto|siapa\s+(?:itu\s+)?|who\s+is|profil|profile|sosmed|media\s+sosial|social\s+media|reddit|bluesky|tiktok|instagram|twitter|facebook|youtube|linkedin|foto|photo|gambar|image|reverse\s+image|mirip\s+dengan\s+ini|asal\s+(?:foto|gambar)|cekin|cek\s+(?:berita|fakta|info|informasi))\b|https?:\/\//i;
 
 const MCP_TOOL_INTENT_RE =
-  /\b(mcp|rspy|remote[-_ ]?spy|inbound[-_ ]?spy|spy[-_ ]?namecall|spy[-_ ]?closure|fire[-_ ]?remote|find[-_ ]?remote|gc[-_ ]?scan|script[-_ ]?grep|dump[-_ ]?anticheat|get[-_ ]?app[-_ ]?log|luau|lua|decompile|inject|hook|closure|namecall)\b/i;
+  /\b(mcp|rspy|remote[-_ ]?spy|inbound[-_ ]?spy|spy[-_ ]?namecall|spy[-_ ]?closure|fire[-_ ]?remote|find[-_ ]?remote|gc[-_ ]?scan|script[-_ ]?grep|dump[-_ ]?anticheat|get[-_ ]?app[-_ ]?log|execute[-_ ]?file|live[-_ ]?reload|luau|lua|decompile|inject|hook|closure|namecall)\b|mcp__[a-z0-9_]+/i;
 
 const DESKTOP_TOOL_WHITELIST = new Set([
   "control_app",
@@ -81,11 +81,14 @@ const CODING_EXCLUDED_TOOLS = new Set([
 export function classifyToolProfile(input: ToolProfileInput): AgentToolProfile {
   const msg = (input.message || "").trim();
   const isSlashCommand = msg.startsWith("/");
+  const recentCtx = (input.recentContext || "").trim();
   const isShortFollowUp =
     msg.length <= 48 &&
-    Boolean(input.recentContext?.trim()) &&
+    Boolean(recentCtx) &&
     (SHORT_FOLLOWUP_RE.test(msg) || /\b(itu|tadi|tersebut|di atas|above|that|it|this)\b/i.test(msg));
-  const signalText = isShortFollowUp ? `${msg}\n${input.recentContext!.slice(-600)}` : msg;
+  // Use the full bounded recentContext (~1.4KB) rather than only the last 600 chars so
+  // filenames / mcp__* tool names near the top of the prior assistant turn are never lost.
+  const signalText = isShortFollowUp ? `${msg}\n${recentCtx.slice(0, 1400)}` : msg;
 
   const hasMcpIntent = input.hasRelevantMcp && MCP_TOOL_INTENT_RE.test(signalText);
   if (input.isDesktopControlTurn) return hasMcpIntent ? "full" : "desktop";
@@ -96,7 +99,13 @@ export function classifyToolProfile(input: ToolProfileInput): AgentToolProfile {
     input.hasDirectSkill ||
     hasMcpIntent ||
     CODING_SIGNAL_RE.test(signalText);
-  const hasDesktop = input.isActiveDesktopContext || DESKTOP_SIGNAL_RE.test(signalText);
+  // On a short follow-up inside a coding/MCP thread (e.g. "oke lanjut" after a UI script guide that
+  // mentions "klik tombol" or "drag panel"), do NOT let incidental UI verbs from recentContext flip
+  // desktop mode on unless the user's own message explicitly asks for desktop control.
+  const msgHasDesktop = DESKTOP_SIGNAL_RE.test(msg);
+  const ctxHasPureDesktop =
+    isShortFollowUp && !hasCoding && DESKTOP_SIGNAL_RE.test(recentCtx.slice(0, 1400));
+  const hasDesktop = input.isActiveDesktopContext || msgHasDesktop || ctxHasPureDesktop;
   const hasResearch =
     input.autoDeepResearch ||
     input.hasImageAttachments ||

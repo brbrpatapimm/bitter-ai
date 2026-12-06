@@ -2674,7 +2674,7 @@ export async function controlDesktopApp(
 }
 
 const CODING_OR_ANALYSIS_INTENT_RE =
-  /\b(code|kode|coding|debug|refactor|bug|error|typescript|javascript|python|rust|react|next\.?js|tailwind|css|html|sql|postgres|supabase|git|commit|branch|pr|pull request|compile|build|lint|unit test|run test|npm test|vitest|jest|pytest|cargo test|analisa|analisis|analyze|explain|jelaskan|review|audit|architect|arsitektur|algoritma|algorithm|pdf|docx|excel|csv|kuesioner|kuisioner|buatkan website|landing page|scrape|search web|riset|research|file|folder|src\/|app\/|lib\/|component|mcp|rspy|remote[-_ ]?spy|inbound[-_ ]?spy|spy[-_ ]?namecall|spy[-_ ]?closure|fire[-_ ]?remote|luau|lua|script|decompile|inject|hook|anticheat|anti[-_ ]?cheat)\b/i;
+  /\b(code|kode|coding|debug|refactor|bug|error|typescript|javascript|python|rust|react|next\.?js|tailwind|css|html|sql|postgres|supabase|git|commit|branch|pr|pull request|compile|build|lint|unit test|run test|npm test|vitest|jest|pytest|cargo test|analisa|analisis|analyze|explain|jelaskan|review|audit|architect|arsitektur|algoritma|algorithm|pdf|docx|excel|csv|kuesioner|kuisioner|buatkan website|landing page|scrape|search web|riset|research|file|folder|src\/|app\/|lib\/|component|mcp|rspy|remote[-_ ]?spy|inbound[-_ ]?spy|spy[-_ ]?namecall|spy[-_ ]?closure|fire[-_ ]?remote|luau|lua|script|decompile|inject|hook|anticheat|anti[-_ ]?cheat|execute_file|live_reload|write_file|edit_file)\b|mcp__[a-z0-9_]+|```|\.(?:ts|tsx|js|jsx|py|rs|go|lua|luau|html|css|scss|json|sql|md|ps1|sh)\b/i;
 
 const DESKTOP_CONTROL_INTENT_RE =
   /\b(brave|chrome|edge|youtube|spotify|discord|whatsapp|wa web|telegram|notepad|vlc|klik|click|play|pause|jeda|putar|mainkan|next|skip|mute|unmute|volume|scroll|buka app|buka aplikasi|buka tab|tab baru|tutup app|close app|tutup aplikasi|matikan aplikasi|aktifkan cdp|cdp|kirim chat|kirim pesan|cari kontak|cari kotan|kontak|google form|google forms|isi form|mouse|kursor|cursor|hover|drag|drop|seret|geser|layar penuh|gerakkan mouse|gerakan mouse|pindahkan kursor|(?:tutup|close|matikan|kill|quit|exit|buka|open|jalankan)\s+(?:discord|chrome|brave|edge|spotify|whatsapp|telegram|notepad|vlc|steam|obs|zoom|slack|teams|calculator|calc|explorer|aplikasi|app))\b/i;
@@ -2696,10 +2696,13 @@ export function isPureDesktopControlTurn(
 
   if (DESKTOP_CONTROL_INTENT_RE.test(trimmed)) return true;
 
-  // Short follow-ups inside an active desktop control thread (e.g., "tinggal di play", "cuman 1", "belum terkirim", "sampai 5", "Genta Patra Nugraha")
+  // Short follow-ups inside an active desktop control thread (e.g., "tinggal di play", "cuman 1", "belum terkirim", "sampai 5", "Genta Patra Nugraha").
+  // NEVER hijack a coding/MCP conversation just because the previous assistant reply described UI actions ("klik tombol", "drag panel", etc.).
   if (
     trimmed.length <= 80 &&
-    DESKTOP_CONTROL_INTENT_RE.test(recentContextText)
+    recentContextText &&
+    DESKTOP_CONTROL_INTENT_RE.test(recentContextText) &&
+    !CODING_OR_ANALYSIS_INTENT_RE.test(recentContextText)
   ) {
     return true;
   }
