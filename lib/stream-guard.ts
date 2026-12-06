@@ -240,6 +240,53 @@ function cleanXmlParamValue(raw: string): string {
   return s;
 }
 
+/**
+ * Parses JSON strictly first; if an LLM accidentally left a raw newline/tab inside a long
+ * JSON string literal (common in large 15KB batch `edit_file` `edits=[...]` arrays),
+ * escapes control characters strictly inside double-quoted strings and retries `JSON.parse`.
+ */
+function parseLenientJson(raw: string): { ok: boolean; value: unknown } {
+  try {
+    return { ok: true, value: JSON.parse(raw) };
+  } catch {
+    // Fall through to control-char sanitization inside JSON strings
+  }
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === "\\") {
+        out += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        out += ch;
+        inString = false;
+      } else if (ch === "\n") {
+        out += "\\n";
+      } else if (ch === "\r") {
+        out += "\\r";
+      } else if (ch === "\t") {
+        out += "\\t";
+      } else {
+        out += ch;
+      }
+    } else {
+      if (ch === '"') inString = true;
+      out += ch;
+    }
+  }
+  try {
+    return { ok: true, value: JSON.parse(out) };
+  } catch {
+    return { ok: false, value: undefined };
+  }
+}
+
 function tryCoerceJsonValue(val: string): unknown {
   const trimmed = val.trim();
   if (trimmed === "true") return true;
@@ -249,11 +296,9 @@ function tryCoerceJsonValue(val: string): unknown {
     (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
     (trimmed.startsWith("{") && trimmed.endsWith("}"))
   ) {
-    try {
-      return JSON.parse(trimmed);
-    } catch {
-      return val;
-    }
+    const parsed = parseLenientJson(trimmed);
+    if (parsed.ok) return parsed.value;
+    return val;
   }
   return val;
 }
@@ -527,15 +572,21 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
     ) {
       let rawEdits: unknown[] | null = Array.isArray(parsedArgs.edits)
         ? parsedArgs.edits
-        : Array.isArray(parsedArgs.replacements)
-          ? parsedArgs.replacements
-          : null;
-      if (!rawEdits && typeof parsedArgs.edits === "string") {
-        try {
-          const parsedEditsStr = JSON.parse(parsedArgs.edits);
-          if (Array.isArray(parsedEditsStr)) rawEdits = parsedEditsStr;
-        } catch {
-          // Ignore malformed JSON string
+        : Array.isArray(parsedArgs.Edits)
+          ? parsedArgs.Edits
+          : Array.isArray(parsedArgs.replacements)
+            ? parsedArgs.replacements
+            : null;
+      const rawEditsStr =
+        typeof parsedArgs.edits === "string"
+          ? parsedArgs.edits
+          : typeof parsedArgs.Edits === "string"
+            ? parsedArgs.Edits
+            : null;
+      if (!rawEdits && rawEditsStr) {
+        const parsedEditsRes = parseLenientJson(rawEditsStr);
+        if (parsedEditsRes.ok && Array.isArray(parsedEditsRes.value)) {
+          rawEdits = parsedEditsRes.value;
         }
       }
 
@@ -544,6 +595,7 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
           const rec = (chunk && typeof chunk === "object" ? chunk : {}) as Record<string, unknown>;
           const edTarget = String(
             rec.target ??
+              rec.Target ??
               rec.oldString ??
               rec.old_string ??
               rec.old_str ??
@@ -555,6 +607,7 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
           );
           const edRepl = String(
             rec.replacement ??
+              rec.Replacement ??
               rec.newString ??
               rec.new_string ??
               rec.new_str ??
@@ -577,6 +630,7 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
       const normArgs: Record<string, unknown> = {
         path: String(
           parsedArgs.path ??
+            parsedArgs.Path ??
             parsedArgs.filePath ??
             parsedArgs.file_path ??
             parsedArgs.filename ??
@@ -588,6 +642,7 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
           : {
               target: String(
                 parsedArgs.target ??
+                  parsedArgs.Target ??
                   parsedArgs.oldString ??
                   parsedArgs.old_string ??
                   parsedArgs.old_str ??
@@ -599,6 +654,7 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
               ),
               replacement: String(
                 parsedArgs.replacement ??
+                  parsedArgs.Replacement ??
                   parsedArgs.newString ??
                   parsedArgs.new_string ??
                   parsedArgs.new_str ??

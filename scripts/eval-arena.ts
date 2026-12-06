@@ -829,6 +829,26 @@ async function main() {
         return res.turnMode === "coding" && !res.autoDeepResearch;
       },
     },
+    {
+      id: "AR-GOD-07",
+      pillar: "ACP & Stream Bridge",
+      name: "Batch edit_file handles PascalCase Target/Replacement keys and raw newlines inside long JSON string literals",
+      run: () => {
+        const xmlPascal = `<tool_call><function=edit_file><parameter=Path>C:\\proj\\ledger.mjs</parameter><parameter=edits>[{"Target":"const a = 1;","Replacement":"const a = 100n;"}]</parameter></function></tool_call>`;
+        const xmlRawNl = `<tool_call><function=edit_file><parameter=path>C:\\proj\\service.mjs</parameter><parameter=edits>[{"target":"a();","replacement":"b({\n  ok: true\n});"}]</parameter></function></tool_call>`;
+        const c1 = normalizeToolCalls(extractFallbackToolCalls(xmlPascal));
+        const c2 = normalizeToolCalls(extractFallbackToolCalls(xmlRawNl));
+        const a1 = JSON.parse(c1[0]?.arguments || "{}");
+        const a2 = JSON.parse(c2[0]?.arguments || "{}");
+        return (
+          a1.path === "C:\\proj\\ledger.mjs" &&
+          a1.edits?.[0]?.target === "const a = 1;" &&
+          a1.edits?.[0]?.replacement === "const a = 100n;" &&
+          a2.edits?.[0]?.target === "a();" &&
+          a2.edits?.[0]?.replacement === "b({\n  ok: true\n});"
+        );
+      },
+    },
   ];
 
   if (isLiveMode) {
