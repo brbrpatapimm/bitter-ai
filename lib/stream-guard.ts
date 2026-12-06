@@ -307,25 +307,52 @@ function parseXmlParameters(body: string): Record<string, unknown> {
     lastIndex = closedRe.lastIndex;
   }
 
-  // Handle a truncated trailing parameter without closing tag
+  // Handle one or more trailing/unclosed `<parameter=...>` segments (e.g. when a model
+  // accidentally drops `</parameter>` between consecutive parameters or before `</tool_call>`).
   const remainder = body.slice(lastIndex);
-  const unclosedRe = new RegExp(
-    `${tagHead}(?:\\s*=\\s*["']?([a-zA-Z0-9_.-]+)["']?|\\s+name\\s*=\\s*["']([^"']+)["'])([^>]*)>([\\s\\S]+)$`,
-    "i"
-  );
-  const unclosedMatch = unclosedRe.exec(remainder);
-  if (unclosedMatch) {
-    const key = (unclosedMatch[1] || unclosedMatch[2] || "").trim();
+  if (remainder.trim()) {
+    const openRe = new RegExp(
+      `${tagHead}(?:\\s*=\\s*["']?([a-zA-Z0-9_.-]+)["']?|\\s+name\\s*=\\s*["']([^"']+)["'])([^>]*)>`,
+      "gi"
+    );
+    const opens: Array<{ key: string; forceString: boolean; valueStart: number; tagStart: number }> = [];
+    let om: RegExpExecArray | null;
+    while ((om = openRe.exec(remainder)) !== null) {
+      const key = (om[1] || om[2] || "").trim();
+      const attrs = om[3] || "";
+      if (key) {
+        opens.push({
+          key,
+          forceString: /string\s*=\s*["']?true["']?/i.test(attrs),
+          valueStart: openRe.lastIndex,
+          tagStart: om.index,
+        });
+      }
+    }
     const trailingCloseRe = new RegExp(
       `(?:${tagClose}|<\\/(?:\\s*(?:[｜|]\\s*){1,2}DSML\\s*(?:[｜|]\\s*){1,2})?(?:function|tool_call|invoke|function_calls|calls)\\s*>)\\s*$`,
       "gi"
     );
-    const cleaned = decodeXmlParamEntities(
-      key,
-      cleanXmlParamValue(unclosedMatch[4].replace(trailingCloseRe, ""))
-    );
-    if (key && cleaned) {
-      args[key] = cleaned;
+    for (let i = 0; i < opens.length; i++) {
+      const cur = opens[i];
+      const valueEnd = i + 1 < opens.length ? opens[i + 1].tagStart : remainder.length;
+      let rawVal = remainder.slice(cur.valueStart, valueEnd).replace(trailingCloseRe, "");
+      // If a model wrote `</style>><parameter=target>` (stray `>` where `</parameter>` was dropped), trim only that doubled stray `>`
+      if (i + 1 < opens.length && />>\s*$/.test(rawVal)) {
+        rawVal = rawVal.replace(/>\s*$/, "");
+      } else if (i + 1 === opens.length && />>\s*$/.test(rawVal)) {
+        rawVal = rawVal.replace(/>\s*$/, "");
+      }
+      const cleaned = decodeXmlParamEntities(cur.key, cleanXmlParamValue(rawVal));
+      if (cleaned) {
+        args[cur.key] =
+          cur.forceString ||
+          cur.key === "content" ||
+          cur.key === "target" ||
+          cur.key === "replacement"
+            ? cleaned
+            : tryCoerceJsonValue(cleaned);
+      }
     }
   }
 

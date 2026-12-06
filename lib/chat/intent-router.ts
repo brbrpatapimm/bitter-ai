@@ -137,11 +137,20 @@ export function classifyChatTurnIntent(input: ChatTurnIntentInput): ChatTurnInte
 
   const isDeepCoding = isDeepCodingTurn(message, canUseLocalFs, isDesktopControlTurn);
 
+  // Do not let local coding prompts mentioning comparison operators ("perbandingan = != < >")
+  // or data tables get hijacked into web deep_research unless web/search/URL intent is explicit.
+  const hasExplicitWebResearchSignal =
+    /\b(web_search|deep_research|scrape_url|riset|research|internet|online|berita|news|terbaru|latest|sumber|source|citation|referensi|wikipedia|github\.com|https?:\/\/)\b/i.test(
+      message
+    );
+  const effectiveDeepResearch =
+    autoDeepResearch && (!isDeepCoding || hasExplicitWebResearchSignal);
+
   const turnMode: ChatTurnMode = isPlanMode
     ? "plan"
     : isDesktopControlTurn
       ? "desktop"
-      : autoDeepResearch
+      : effectiveDeepResearch
         ? "research"
         : isDeepCoding
           ? "coding"
@@ -154,8 +163,8 @@ export function classifyChatTurnIntent(input: ChatTurnIntentInput): ChatTurnInte
     isExplicitControlSession,
     isDesktopControlTurn,
     isActiveDesktopContext,
-    isVaneSearchTurn,
-    autoDeepResearch,
+    isVaneSearchTurn: isVaneSearchTurn && (!isDeepCoding || hasExplicitWebResearchSignal),
+    autoDeepResearch: effectiveDeepResearch,
     isDeepCoding,
     recentContextText,
     recentUserContextText,

@@ -332,7 +332,11 @@ function sendAcpNotification(
 async function ensureAgyAcpDaemon(extraEnv?: Record<string, string>): Promise<AgyAcpDaemonState> {
   const st = getAgyDaemonState();
   const sig = JSON.stringify(extraEnv ?? {});
-  if (st.child && st.readyPromise && st.envSignature === sig) {
+  if (
+    st.child &&
+    st.readyPromise &&
+    (st.envSignature === sig || st.sessionListeners.size > 0 || st.pending.size > 0)
+  ) {
     touchAgyDaemonIdleTimer();
     await st.readyPromise;
     return st;
@@ -2002,10 +2006,16 @@ async function* streamAgyAcpAttempt(
         st.sessions.delete(currentConversationKey);
       }
       const capturedErr = promptErr as Error | null;
-      if (timedOutByWatchdog || (capturedErr && /timed out/i.test(capturedErr.message))) {
-        // Reset a wedged ACP daemon cleanly so the next Retry / Switch immediately gets a fresh process
+      const isTimeoutErr =
+        timedOutByWatchdog || Boolean(capturedErr && /timed out/i.test(capturedErr.message));
+      const hasOtherActiveSessions = st.sessionListeners.size > 0 || st.pending.size > 0;
+      if (isTimeoutErr && !hasOtherActiveSessions) {
+        // Only reset a wedged ACP daemon when no sibling sessions are actively running on it
         resetAgyAcpDaemon();
       } else {
+        if (isTimeoutErr) {
+          sendAcpNotification(st, "session/cancel", { sessionId });
+        }
         void sendAcpRpc(st, "session/close", { sessionId }, 5000).catch(() => {});
       }
     }

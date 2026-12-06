@@ -5,7 +5,7 @@ import { buildDependencyGraph } from "@/lib/code-intel";
 import { inspectWorkspaceStack } from "@/lib/project-intel";
 
 const DEEP_CODING_INTENT_RE =
-  /\b(refactor|arsitektur|architecture|implement|implementasi|buatkan\s+(?:fitur|komponen|component|halaman|page|api|endpoint|backend|frontend|website|landing page|dashboard|sistem|modul|service|database|skema|schema)|build\s+(?:a|the)?\s*(?:feature|component|page|app|api|website|dashboard|system)|fix\s+(?:bug|error|issue|crash)|perbaiki\s+(?:bug|error|kode|fitur)|debug|optimasi|optimize|migrate|migrasi|unit test|integration test|full[- ]?stack|typescript|next\.?js|react|tailwind|supabase|rust|tauri|python|golang|c#)\b/i;
+  /\b(refactor|arsitektur|architecture|implement|implementasi|(?:buat|buatkan|bangun|bikin)\s+(?:fitur|komponen|component|halaman|page|api|endpoint|backend|frontend|website|landing page|dashboard|sistem|modul|service|database|skema|schema|engine|compiler|parser|router|simulator|aplikasi|web app)|build\s+(?:a|the)?\s*(?:feature|component|page|app|api|website|dashboard|system|engine|compiler|parser|router|simulator)|fix\s+(?:bug|error|issue|crash)|perbaiki\s+(?:bug|error|kode|fitur)|debug|optimasi|optimize|migrate|migrasi|unit test|integration test|node\s+--test|pytest|vitest|unittest|full[- ]?stack|typescript|javascript|es\s+module|next\.?js|react|tailwind|supabase|rust|tauri|python|golang|c#)\b/i;
 
 const MULTI_FILE_COMPLEX_RE =
   /\b(refactor|arsitektur|architecture|full[- ]?stack|multi[- ]?file|lintas file|sistem|dashboard|landing page|migrasi|migrate|redesign|end[- ]?to[- ]?end|integrasi|integration)\b/i;
@@ -26,8 +26,12 @@ export function isDeepCodingTurn(
   if (DEEP_CODING_INTENT_RE.test(trimmed)) return true;
   if (
     hasLocalCwd &&
-    /\b(edit|ubah|tambah|hapus|tulis|write|create|update)\b/i.test(trimmed) &&
-    /\.(ts|tsx|js|jsx|py|rs|go|cs|css|html|sql|json)\b/i.test(trimmed)
+    /\b(edit|ubah|tambah|hapus|tulis|bangun|buat|buatkan|bikin|jalankan|write|create|build|update|run)\b/i.test(
+      trimmed
+    ) &&
+    /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|rs|go|cs|cpp|c|java|kt|swift|lua|luau|svelte|vue|css|html|sql|json)\b/i.test(
+      trimmed
+    )
   ) {
     return true;
   }

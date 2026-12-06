@@ -522,6 +522,13 @@ export function isRateLimitOrRetryableError(err: unknown): {
     lower.includes("timeout") ||
     lower.includes("timed out") ||
     lower.includes("aborted") ||
+    lower.includes("session reset") ||
+    lower.includes("acp daemon is not running") ||
+    lower.includes("acp exited") ||
+    lower.includes("connection error") ||
+    lower.includes("fetch failed") ||
+    lower.includes("econnreset") ||
+    lower.includes("socket hang up") ||
     lower.includes("overloaded") ||
     lower.includes("empty response") ||
     lower.includes("empty_completion") ||

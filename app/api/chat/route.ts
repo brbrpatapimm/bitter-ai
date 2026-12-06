@@ -1839,7 +1839,7 @@ export async function POST(request: Request) {
               isOnCooldown: (id) => isModelOnCooldown(id) || isProviderRateLimited(id),
             });
             const skippedAfterHedge = new Set<string>();
-            const transientRetriedModels = new Set<string>();
+            const transientRetryCounts = new Map<string, number>();
 
             const buildReqPayload = (
               targetModel: string
@@ -2507,22 +2507,35 @@ export async function POST(request: Request) {
                 const isPerModelAntigravityQuota =
                   winningModel.startsWith("antigravity::") && (info.rateLimited || isHardQuotaError);
 
-                // For transient rate-limit / gateway errors (NOT hard quota exhaustion), retry the user's
-                // chosen model ONCE after a short 2.2s backoff before failing over so marathon turns don't break.
+                // For transient rate-limit / gateway hiccups / ACP session resets (NOT hard quota exhaustion),
+                // auto-wait & retry the chosen model up to 2 times before failing over so marathon turns
+                // automatically resume without forcing the user to type "lanjut".
+                const priorRetries = transientRetryCounts.get(winningModel) ?? 0;
+                const maxAutoRetries = isPinnedPrimary ? 2 : 1;
+                const canAutoWaitRateLimit =
+                  !info.rateLimited ||
+                  info.retryAfterMs === null ||
+                  info.retryAfterMs <= 25_000;
                 if (
                   !isHardQuotaError &&
+                  canAutoWaitRateLimit &&
                   (info.retryable || info.rateLimited || timedOutBeforeFirstToken) &&
-                  !transientRetriedModels.has(winningModel) &&
+                  priorRetries < maxAutoRetries &&
                   !request.signal.aborted
                 ) {
-                  transientRetriedModels.add(winningModel);
-                  const retryWaitMs = Math.min(3_000, Math.max(1_500, info.retryAfterMs ?? 2_200));
+                  transientRetryCounts.set(winningModel, priorRetries + 1);
+                  const baseWait = priorRetries === 0 ? 2_200 : 4_500;
+                  const retryWaitMs = info.rateLimited && info.retryAfterMs
+                    ? Math.min(20_000, Math.max(2_000, info.retryAfterMs))
+                    : Math.min(6_000, Math.max(baseWait, info.retryAfterMs ?? baseWait));
                   send("status", {
-                    message: `Transient ${info.rateLimited ? "rate limit" : "gateway hiccup"} · retrying ${(liveCatalogById.get(winningModel)?.name || winningModel).replace("::", " / ")}...`,
+                    message: `Transient ${info.rateLimited ? "rate limit" : "gateway hiccup"} · auto-resuming ${(liveCatalogById.get(winningModel)?.name || winningModel).replace("::", " / ")} in ${Math.round(retryWaitMs / 1000)}s...`,
                   });
-                  await new Promise((r) => setTimeout(r, retryWaitMs));
-                  mIdx -= 1;
-                  continue;
+                  await abortableSleep(retryWaitMs, request.signal);
+                  if (!request.signal.aborted) {
+                    mIdx -= 1;
+                    continue;
+                  }
                 }
 
                 if (info.rateLimited && !isPerModelAntigravityQuota) {

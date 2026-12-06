@@ -219,11 +219,24 @@ export function reflectAndLearnFromTurn(
       const succeedingTools = Array.from(
         new Set(trace.tools.filter((t) => t.ok).map((t) => t.name))
       ).slice(0, 8);
-      const topicSlug = normalizeMemoryTopicKey(options.userMessage)
-        .split("-")
-        .slice(0, 3)
-        .join("-");
+      const SKILL_STOPWORDS = new Set([
+        "di", "ke", "dari", "yang", "untuk", "dengan", "pada", "atau", "dan", "ini", "itu",
+        "subfolder", "folder", "file", "files", "project", "workspace", "trial", "god", "test",
+        "buat", "buatkan", "bangun", "bikin", "tulis", "ubah", "edit", "fix", "perbaiki",
+        "pakai", "gunakan", "memakai", "lengkap", "murni", "sekarang", "lanjut", "semua",
+        "the", "and", "for", "with", "from", "into", "that", "this", "build", "create",
+        "make", "write", "implement", "add", "update", "run", "using", "zero", "dependency",
+      ]);
+      const domainTokens = Array.from(
+        new Set(
+          normalizeMemoryTopicKey(options.userMessage)
+            .split("-")
+            .filter((t) => t.length >= 4 && !/^\d+$/.test(t) && !SKILL_STOPWORDS.has(t))
+        )
+      );
+      const topicSlug = domainTokens.slice(0, 3).join("-");
       const skillName = `learned-${trace.turnMode}-${topicSlug || "workflow"}`.slice(0, 48);
+      const triggers = domainTokens.slice(0, 5);
 
       const lessonBody = [
         `Mode: ${trace.turnMode} (${trace.tools.length} tool calls, ${trace.recoveredErrors} recovered errors).`,
@@ -232,20 +245,23 @@ export function reflectAndLearnFromTurn(
         `Verified tool sequence that succeeded: ${succeedingTools.join(" -> ")}.`,
       ].join("\n");
 
-      const distilled = distillProceduralSkill({
-        name: skillName,
-        description: `Auto-distilled verified ${trace.turnMode} workflow from self-recovered run: ${options.userMessage.replace(/\s+/g, " ").trim().slice(0, 110)}`,
-        triggers: topicSlug ? topicSlug.split("-").filter((t) => t.length >= 3) : [trace.turnMode],
-        procedure: [
-          `Use this proven tool sequence for ${trace.turnMode} tasks: ${succeedingTools.join(" -> ")}.`,
-          "Verify outputs cleanly before concluding and avoid repeating the failure modes below.",
-        ],
-        pitfalls: failedSteps.map(
-          (f) => `Guard against ${f.name} error: ${(f.error || "failure").slice(0, 180)}`
-        ),
-        verification: `Confirm zero unrecovered tool errors across ${succeedingTools.join(", ")}.`,
-        baseSkillsDir: options.skillsDir,
-      });
+      const distilled =
+        triggers.length >= 2
+          ? distillProceduralSkill({
+              name: skillName,
+              description: `Auto-distilled verified ${trace.turnMode} workflow from self-recovered run: ${options.userMessage.replace(/\s+/g, " ").trim().slice(0, 110)}`,
+              triggers,
+              procedure: [
+                `Use this proven tool sequence for ${trace.turnMode} tasks: ${succeedingTools.join(" -> ")}.`,
+                "Verify outputs cleanly before concluding and avoid repeating the failure modes below.",
+              ],
+              pitfalls: failedSteps.map(
+                (f) => `Guard against ${f.name} error: ${(f.error || "failure").slice(0, 180)}`
+              ),
+              verification: `Confirm zero unrecovered tool errors across ${succeedingTools.join(", ")}.`,
+              baseSkillsDir: options.skillsDir,
+            })
+          : { ok: false, slug: undefined };
 
       result.lessonRecorded = recordTurnLesson({
         turnId: trace.turnId,

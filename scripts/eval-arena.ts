@@ -41,6 +41,7 @@ import {
   getFirstTokenTimeoutMs,
   isReasoningOrDeepThinkingModel,
 } from "../lib/model-failover";
+import { isRateLimitOrRetryableError } from "../lib/llm";
 import { isDeepResearchPrompt } from "../lib/deep-research";
 import { listAllSkills, matchAutoTriggeredSkills } from "../lib/skills-store";
 import {
@@ -774,6 +775,58 @@ async function main() {
           tFast === 8_000 &&
           tDesktop === 6_500
         );
+      },
+    },
+    {
+      id: "AR-GOD-04",
+      pillar: "ACP & Stream Bridge",
+      name: "XML parameter parser recovers consecutive unclosed <parameter=...> tags (dropped </parameter>)",
+      run: () => {
+        const brokenXml =
+          `<tool_call><function=edit_file><parameter=path>C:\\proj\\index.html</parameter>` +
+          `<parameter=replacement>  .toast { opacity: 1; }\n  </style>>` +
+          `<parameter=target>  .toast { opacity: 0; }\n  </style>></tool_call>`;
+        const calls = normalizeToolCalls(extractFallbackToolCalls(brokenXml));
+        const parsed = JSON.parse(calls[0]?.arguments || "{}");
+        return (
+          calls.length === 1 &&
+          calls[0]?.name === "edit_file" &&
+          parsed.path === "C:\\proj\\index.html" &&
+          typeof parsed.target === "string" &&
+          parsed.target.includes(".toast { opacity: 0; }") &&
+          parsed.target.trim().endsWith("</style>") &&
+          typeof parsed.replacement === "string" &&
+          parsed.replacement.includes(".toast { opacity: 1; }") &&
+          !parsed.replacement.includes("<parameter=target>")
+        );
+      },
+    },
+    {
+      id: "AR-GOD-05",
+      pillar: "Boss Stress Hardening",
+      name: "ACP session reset & transient Connection error classify as retryable for automatic recovery",
+      run: () => {
+        const r1 = isRateLimitOrRetryableError(new Error("Antigravity session reset"));
+        const r2 = isRateLimitOrRetryableError(new Error("Connection error."));
+        const r3 = isRateLimitOrRetryableError(new Error("Antigravity ACP exited with code 1"));
+        return r1.retryable && r2.retryable && r3.retryable;
+      },
+    },
+    {
+      id: "AR-GOD-06",
+      pillar: "Intent Routing",
+      name: "Local coding prompt mentioning comparison operators ('perbandingan = != <=') routes to coding, not research",
+      run: () => {
+        const res = classifyChatTurnIntent({
+          message:
+            'Di subfolder "god-07-reactive-spreadsheet", bangun formula.mjs mendukung perbandingan = != < <= > >=, index.html, dan jalankan node --test.',
+          historyRows: [],
+          canUseLocalFs: true,
+          isPlanMode: false,
+          hasImageAttachments: false,
+          hasAnyAttachments: false,
+        });
+        return res.turnMode === "coding" && !res.autoDeepResearch;
       },
     },
   ];
