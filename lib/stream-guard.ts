@@ -1054,6 +1054,20 @@ export function formatAutoStepForTool(
         groupKey: `sym:${clip(args.symbol, 22)}`,
         title: args.symbol ? `Read symbol ${clip(args.symbol, 26)}` : "Read symbol source",
       };
+    case "lsp_query":
+      return {
+        groupKey: `lsp:${String(args.action || "query")}`,
+        title: args.symbol
+          ? `LSP ${String(args.action || "query")} (${clip(args.symbol, 22)})`
+          : `LSP ${String(args.action || "query")}`,
+      };
+    case "semantic_code_search":
+      return {
+        groupKey: "semantic_search",
+        title: args.query
+          ? `Semantic search "${clip(args.query, 26)}"`
+          : "Semantic codebase search",
+      };
     case "git_action":
       return {
         groupKey: `git_${String(args.action || "action")}`,

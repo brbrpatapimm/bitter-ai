@@ -73,6 +73,7 @@ export interface TournamentSolveResult {
   winnerReason: string;
   appliedFiles: string[];
   candidates: TournamentCandidateResult[];
+  comparativeSynthesisHint?: string;
   durationMs: number;
   error?: string;
 }
@@ -665,6 +666,21 @@ export async function runGitWorktreeTournament(
       ? `Candidate #${best.candidateIndex + 1} (${best.modelId} · ${best.strategyLabel}) won with score ${best.score} (verify PASS, ${best.diagnosticErrors} diag errors, ${best.changedFiles.length} file(s), ${best.diffLines} diff lines).`
       : "No candidate produced a verified passing patch; main workspace left untouched.";
 
+    // When no single candidate passed 100%, synthesize a compact comparative diagnostic brief
+    // so the orchestrator can combine partial insights across families without starting from scratch.
+    let comparativeSynthesisHint: string | undefined;
+    if (!hasVerifiedWinner && candidateResults.length >= 2) {
+      const lines = candidateResults.map((c) => {
+        const files = c.changedFiles.slice(0, 6).join(", ") || "(no edits)";
+        const errTail = (c.verifyOutputTail || c.error || "failed").replace(/\s+/g, " ").slice(0, 220);
+        return `- Candidate #${c.candidateIndex + 1} (${c.modelId} [${c.family}] · ${c.strategyLabel}): files=[${files}], diagErr=${c.diagnosticErrors}, exit=${c.verifyExitCode}, tail="${errTail}"`;
+      });
+      comparativeSynthesisHint = [
+        "Cross-family tournament comparative breakdown (combine the valid fixes and address remaining failures):",
+        ...lines,
+      ].join("\n");
+    }
+
     return {
       ok: hasVerifiedWinner,
       appliedWinner,
@@ -673,6 +689,7 @@ export async function runGitWorktreeTournament(
       winnerReason,
       appliedFiles,
       candidates: candidateResults,
+      ...(comparativeSynthesisHint ? { comparativeSynthesisHint } : {}),
       durationMs: Date.now() - startedAt,
     };
   } catch (err) {

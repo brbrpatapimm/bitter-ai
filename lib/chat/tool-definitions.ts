@@ -21,6 +21,8 @@ const READ_ONLY_TOOL_NAMES = new Set([
   "repo_map",
   "find_callers",
   "read_symbol",
+  "lsp_query",
+  "semantic_code_search",
   "git_inspect",
   "lsp_diagnostics",
   "web_search",
@@ -80,6 +82,8 @@ export function getToolMetadata(name: string): ToolMetadata {
         name === "repo_map" ||
         name === "find_callers" ||
         name === "read_symbol" ||
+        name === "lsp_query" ||
+        name === "semantic_code_search" ||
         name === "lsp_diagnostics"
       ? "fs"
     : "other";
@@ -291,8 +295,8 @@ const PREVIEW_WEB_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
             properties: {
               action: {
                 type: "string",
-                enum: ["click", "press", "type", "wait"],
-                description: "Interaction type.",
+                enum: ["click", "press", "type", "wait", "assert_text", "assert_selector", "assert_absent"],
+                description: "Interaction or E2E DOM assertion type.",
               },
               selector: {
                 type: "string",
@@ -1009,6 +1013,67 @@ export function buildAgentTools(
       {
         type: "function",
         function: {
+          name: "lsp_query",
+          description:
+            "Compiler-grade persistent LSP query (in-process TypeScript LanguageService <30ms + stdio pyright/rust-analyzer/gopls with AST fallback). Use for exact type-resolved Go-to-Definition, Find All References, Hover type signature, or cross-file caller breakage diagnostics.",
+          parameters: {
+            type: "object",
+            properties: {
+              action: {
+                type: "string",
+                enum: ["definition", "references", "hover", "diagnostics"],
+                description: "LSP query action to run",
+              },
+              path: {
+                type: "string",
+                description: "Relative or absolute path to the source file",
+              },
+              line: {
+                type: "number",
+                description: "Optional 1-based line number",
+              },
+              column: {
+                type: "number",
+                description: "Optional 1-based column number",
+              },
+              symbol: {
+                type: "string",
+                description: "Optional symbol name (auto-locates exact offset on line or in file without column guesswork)",
+              },
+            },
+            required: ["action", "path"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "semantic_code_search",
+          description:
+            "Hybrid Semantic Vector + SQLite FTS5 BM25 + AST chunk search (RRF fused). Use when searching by concept or behavior (English or Indonesian, e.g. 'checkout payment race condition' or 'kebocoran token') without knowing exact file or function names. Returns ranked functions with `line#hash:` snippets.",
+          parameters: {
+            type: "object",
+            properties: {
+              query: {
+                type: "string",
+                description: "Conceptual or natural-language code search query",
+              },
+              subpath: {
+                type: "string",
+                description: "Optional subdirectory prefix to scope search (e.g. 'packages/billing' or 'src/')",
+              },
+              limit: {
+                type: "number",
+                description: "Maximum matches to return (1-20, default 8)",
+              },
+            },
+            required: ["query"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
           name: "get_dependency_graph",
           description:
             "Generate an import/export dependency graph across workspace files showing top hub modules, what a file imports, who imports it, and circular dependencies.",
@@ -1455,6 +1520,12 @@ export function buildAgentTools(
                 type: "number",
                 description:
                   "Optional explicit timeout in milliseconds (5000-300000). Omit to use smart adaptive default (45s standard, 180s for install/build).",
+              },
+              sandbox: {
+                type: "string",
+                enum: ["local", "docker", "wsl", "auto"],
+                description:
+                  "Optional execution sandbox (default 'local'). Use 'docker' (isolated container, --network=none) or 'wsl' for untrusted repos or Linux-specific test suites.",
               },
             },
             required: ["command"],

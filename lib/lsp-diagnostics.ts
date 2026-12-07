@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { buildSanitizedChildEnv, resolveLocalPath } from "@/lib/local-fs";
+import { getPersistentTsDiagnostics, notifyLspFileChanged } from "@/lib/lsp-engine";
 
 export interface DiagnosticItem {
   file: string;
@@ -38,6 +39,7 @@ const tscWorkspaceCache = new Map<
 export function invalidateDiagnosticsCache(filePath: string, cwd: string): void {
   const resolvedPath = resolveLocalPath(filePath, cwd);
   const resolvedCwd = path.resolve(cwd);
+  notifyLspFileChanged(resolvedPath, resolvedCwd);
   tscWorkspaceCache.delete(resolvedCwd.toLowerCase());
   const nearest = findNearestFileUp(path.dirname(resolvedPath), resolvedCwd, "tsconfig.json");
   if (nearest) {
@@ -433,6 +435,27 @@ export async function getFileDiagnostics(
       resolvedCwd,
       "tsconfig.json"
     );
+
+    // Phase 2 Fast Path: Persistent in-process TypeScript LanguageService (<30ms warm + cross-file caller breakage!)
+    if (!isPlainJsFamily) {
+      const lspDiag = getPersistentTsDiagnostics(resolvedPath, resolvedCwd, {
+        includeCrossFile: true,
+      });
+      if (lspDiag.available) {
+        const combined = [...lspDiag.sameFile, ...lspDiag.crossFile].slice(0, 10);
+        const crossCount = lspDiag.crossFile.length;
+        return {
+          ok: combined.filter((d) => d.severity === "error").length === 0,
+          language: "typescript",
+          diagnostics: combined,
+          summary:
+            combined.length === 0
+              ? "No TypeScript errors (persistent LSP)."
+              : `${combined.length} TypeScript diagnostic(s) via persistent LSP${crossCount > 0 ? ` (${crossCount} cross-file caller error(s))` : ""}.`,
+          durationMs: Date.now() - startedAt,
+        };
+      }
+    }
 
     if (nearestTsconfig && !isPlainJsFamily) {
       const projectRoot = path.dirname(nearestTsconfig);

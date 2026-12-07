@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -43,7 +44,7 @@ export interface ViewportAuditResult {
 }
 
 export interface PreviewInteractionStep {
-  action: "click" | "press" | "type" | "wait";
+  action: "click" | "press" | "type" | "wait" | "assert_text" | "assert_selector" | "assert_absent";
   selector?: string;
   key?: string;
   text?: string;
@@ -55,8 +56,17 @@ export interface InteractionAuditResult {
   domChanged: boolean;
   canvasChanged: boolean | null;
   anyStateChanged: boolean;
+  assertionsPassed?: number;
+  assertionsFailed?: number;
   details: string[];
   errors: string[];
+}
+
+export interface PreviewFailedRequest {
+  url: string;
+  status?: number;
+  method?: string;
+  reason: string;
 }
 
 export interface PreviewWebPageResult {
@@ -66,6 +76,7 @@ export interface PreviewWebPageResult {
   elapsedMs: number;
   consoleErrors: string[];
   pageErrors: string[];
+  failedRequests?: PreviewFailedRequest[];
   viewports: ViewportAuditResult[];
   interactionAudit?: InteractionAuditResult;
   summary: string;
@@ -421,6 +432,8 @@ class EphemeralCdpClient {
   >();
   public consoleErrors: string[] = [];
   public pageErrors: string[] = [];
+  public failedRequests: PreviewFailedRequest[] = [];
+  private requestUrls = new Map<string, { url: string; method?: string }>();
 
   private constructor(ws: WebSocket) {
     this.ws = ws;
@@ -465,6 +478,34 @@ class EphemeralCdpClient {
           const desc = (details.exception?.description || details.text || "Uncaught exception").trim();
           if (desc && this.pageErrors.length < 15) {
             this.pageErrors.push(desc.slice(0, 260));
+          }
+        } else if (msg.method === "Network.requestWillBeSent" && msg.params) {
+          const reqId = String(msg.params.requestId || "");
+          const req = (msg.params.request ?? {}) as { url?: string; method?: string };
+          if (reqId && req.url) {
+            this.requestUrls.set(reqId, { url: req.url, method: req.method });
+          }
+        } else if (msg.method === "Network.responseReceived" && msg.params) {
+          const resp = (msg.params.response ?? {}) as { url?: string; status?: number; statusText?: string };
+          const status = Number(resp.status || 0);
+          if (status >= 400 && this.failedRequests.length < 15) {
+            const reqInfo = this.requestUrls.get(String(msg.params.requestId || ""));
+            this.failedRequests.push({
+              url: String(resp.url || reqInfo?.url || "").slice(0, 200),
+              status,
+              method: reqInfo?.method,
+              reason: `HTTP ${status}${resp.statusText ? ` ${resp.statusText}` : ""}`,
+            });
+          }
+        } else if (msg.method === "Network.loadingFailed" && msg.params) {
+          const errText = String(msg.params.errorText || "Network error");
+          if (!/ERR_ABORTED/i.test(errText) && !msg.params.canceled && this.failedRequests.length < 15) {
+            const reqInfo = this.requestUrls.get(String(msg.params.requestId || ""));
+            this.failedRequests.push({
+              url: String(reqInfo?.url || "unknown").slice(0, 200),
+              method: reqInfo?.method,
+              reason: errText.slice(0, 140),
+            });
           }
         }
       } catch {
@@ -642,6 +683,8 @@ async function runPreviewInteractions(
 
   const before = await evalState();
   let executed = 0;
+  let assertionsPassed = 0;
+  let assertionsFailed = 0;
 
   for (const step of steps.slice(0, 12)) {
     try {
@@ -704,6 +747,60 @@ async function runPreviewInteractions(
         details.push(`type(${step.selector || "focused"}, len=${String(step.text).length})`);
         executed += 1;
         await new Promise((r) => setTimeout(r, Math.max(80, Math.min(1500, Number(step.waitMs) || 180))));
+      } else if (step.action === "assert_text" && step.text !== undefined) {
+        const expected = String(step.text);
+        const selJson = step.selector ? JSON.stringify(step.selector) : "null";
+        const evalRes = await cdp.send("Runtime.evaluate", {
+          expression: `(() => {
+            const root = ${selJson} ? document.querySelector(${selJson}) : document.body;
+            if (!root) return { found: false, text: "" };
+            const txt = (root.innerText || root.textContent || "");
+            return { found: txt.toLowerCase().includes(${JSON.stringify(expected.toLowerCase())}), snippet: txt.slice(0, 160) };
+          })()`,
+          returnByValue: true,
+        });
+        const val = (evalRes.result as { value?: { found?: boolean } } | undefined)?.value;
+        if (val?.found) {
+          assertionsPassed += 1;
+          details.push(`assert_text("${expected.slice(0, 32)}" OK)`);
+        } else {
+          assertionsFailed += 1;
+          errors.push(`assert_text failed: "${expected.slice(0, 60)}" not found${step.selector ? ` in ${step.selector}` : ""}`);
+        }
+      } else if (step.action === "assert_selector" && step.selector) {
+        const selJson = JSON.stringify(step.selector);
+        const evalRes = await cdp.send("Runtime.evaluate", {
+          expression: `(() => {
+            const el = document.querySelector(${selJson});
+            if (!el) return false;
+            const rect = el.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            return style.display !== 'none' && style.visibility !== 'hidden' && (rect.width > 0 || rect.height > 0);
+          })()`,
+          returnByValue: true,
+        });
+        const okSel = Boolean((evalRes.result as { value?: boolean } | undefined)?.value);
+        if (okSel) {
+          assertionsPassed += 1;
+          details.push(`assert_selector(${step.selector} OK)`);
+        } else {
+          assertionsFailed += 1;
+          errors.push(`assert_selector failed: "${step.selector}" missing or hidden`);
+        }
+      } else if (step.action === "assert_absent" && step.selector) {
+        const selJson = JSON.stringify(step.selector);
+        const evalRes = await cdp.send("Runtime.evaluate", {
+          expression: `(() => !document.querySelector(${selJson}))()`,
+          returnByValue: true,
+        });
+        const okAbs = Boolean((evalRes.result as { value?: boolean } | undefined)?.value);
+        if (okAbs) {
+          assertionsPassed += 1;
+          details.push(`assert_absent(${step.selector} OK)`);
+        } else {
+          assertionsFailed += 1;
+          errors.push(`assert_absent failed: "${step.selector}" is still present in DOM`);
+        }
       }
     } catch (err) {
       errors.push(`${step.action}: ${err instanceof Error ? err.message : "failed"}`);
@@ -725,8 +822,84 @@ async function runPreviewInteractions(
     domChanged,
     canvasChanged,
     anyStateChanged,
+    assertionsPassed,
+    assertionsFailed,
     details,
     errors,
+  };
+}
+
+const STATIC_MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".cjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".woff2": "font/woff2",
+  ".wasm": "application/wasm",
+};
+
+/**
+ * Starts a short-lived loopback-only (`127.0.0.1:0`) static HTTP server for local HTML files
+ * so `<script type="module">` imports and relative `fetch()` calls never fail Chromium's `file://` CORS block.
+ */
+async function startEphemeralPreviewHttpServer(
+  rootDir: string,
+  targetFile: string
+): Promise<{ server: http.Server; url: string }> {
+  const safeRoot = path.resolve(rootDir);
+  const absTarget = path.resolve(targetFile);
+  // Serve from workspace root if target is inside it, else target's parent folder
+  const serveRoot = absTarget.toLowerCase().startsWith(`${safeRoot.toLowerCase()}${path.sep}`)
+    ? safeRoot
+    : path.dirname(absTarget);
+  const relUrlPath = path.relative(serveRoot, absTarget).replace(/\\/g, "/");
+
+  const server = http.createServer((req, res) => {
+    try {
+      const parsed = new URL(req.url || "/", "http://127.0.0.1");
+      const reqRel = decodeURIComponent(parsed.pathname).replace(/^\/+/, "");
+      const candidate = path.resolve(serveRoot, reqRel);
+      const normRoot = serveRoot.toLowerCase();
+      const normCand = candidate.toLowerCase();
+      if (normCand !== normRoot && !normCand.startsWith(`${normRoot}${path.sep}`)) {
+        res.writeHead(403);
+        res.end("Forbidden");
+        return;
+      }
+      if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+        res.writeHead(404);
+        res.end("Not Found");
+        return;
+      }
+      const ext = path.extname(candidate).toLowerCase();
+      res.writeHead(200, {
+        "Content-Type": STATIC_MIME[ext] || "application/octet-stream",
+        "Cache-Control": "no-store",
+      });
+      fs.createReadStream(candidate).pipe(res);
+    } catch {
+      res.writeHead(500);
+      res.end("Internal Error");
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  return {
+    server,
+    url: `http://127.0.0.1:${port}/${relUrlPath.split("/").map(encodeURIComponent).join("/")}`,
   };
 }
 
@@ -784,7 +957,19 @@ export async function previewWebPage(options: {
   let browser: WarmPreviewBrowserState | null = null;
   let tabId: string | null = null;
   let cdp: EphemeralCdpClient | null = null;
+  let ephemeralServer: http.Server | null = null;
+  let effectiveNavUrl = normalized.url;
   try {
+    if (normalized.resolvedPath && /\.(?:html|htm)$/i.test(normalized.resolvedPath)) {
+      try {
+        const srv = await startEphemeralPreviewHttpServer(options.cwd, normalized.resolvedPath);
+        ephemeralServer = srv.server;
+        effectiveNavUrl = srv.url;
+      } catch {
+        // Fallback cleanly to file:// URL
+      }
+    }
+
     browser = await acquireWarmChromiumBrowser(exe);
     const tab = await openWarmPreviewTab(browser.port);
     tabId = tab.id;
@@ -792,6 +977,7 @@ export async function previewWebPage(options: {
     cdp = await EphemeralCdpClient.connect(tab.wsUrl);
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
+    await cdp.send("Network.enable");
 
     const outDir = getPreviewOutputDir();
     const stamp = Date.now();
@@ -807,7 +993,7 @@ export async function previewWebPage(options: {
       });
 
       if (!navigatedOnce) {
-        await cdp.send("Page.navigate", { url: normalized.url });
+        await cdp.send("Page.navigate", { url: effectiveNavUrl });
         navigatedOnce = true;
         await new Promise((r) => setTimeout(r, waitMs));
         try {
@@ -951,6 +1137,13 @@ export async function previewWebPage(options: {
     if (cdp.pageErrors.length > 0) {
       issues.push(`${cdp.pageErrors.length} uncaught page error(s)`);
     }
+    if (cdp.failedRequests.length > 0) {
+      const sample = cdp.failedRequests
+        .slice(0, 3)
+        .map((r) => `${r.reason} (${path.basename(r.url) || r.url})`)
+        .join(", ");
+      issues.push(`${cdp.failedRequests.length} failed network request(s): ${sample}`);
+    }
     if (interactionAudit) {
       if (interactionAudit.errors.length > 0) {
         issues.push(`interaction error(s): ${interactionAudit.errors.join(", ")}`);
@@ -980,6 +1173,7 @@ export async function previewWebPage(options: {
       elapsedMs: Date.now() - t0,
       consoleErrors: cdp.consoleErrors,
       pageErrors: cdp.pageErrors,
+      failedRequests: cdp.failedRequests,
       viewports: results,
       ...(interactionAudit ? { interactionAudit } : {}),
       summary,
@@ -993,12 +1187,20 @@ export async function previewWebPage(options: {
       elapsedMs: Date.now() - t0,
       consoleErrors: cdp?.consoleErrors ?? [],
       pageErrors: cdp?.pageErrors ?? [],
+      failedRequests: cdp?.failedRequests ?? [],
       viewports: [],
       summary: msg,
       error: msg,
     };
   } finally {
     cdp?.close();
+    if (ephemeralServer) {
+      try {
+        ephemeralServer.close();
+      } catch {
+        // ignore close errors
+      }
+    }
     if (browser && tabId) {
       await closeWarmPreviewTab(browser.port, tabId);
     }

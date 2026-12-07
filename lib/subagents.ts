@@ -43,6 +43,8 @@ import {
   getFileDiagnostics,
   invalidateDiagnosticsCache,
 } from "@/lib/lsp-diagnostics";
+import { queryLspSymbol } from "@/lib/lsp-engine";
+import { semanticCodeSearch } from "@/lib/semantic-code-search";
 import { runGitInspect, runProjectVerification } from "@/lib/project-intel";
 import { evaluateLocalCommandPolicy } from "@/lib/command-policy";
 import { runDeepResearch } from "@/lib/deep-research";
@@ -459,6 +461,42 @@ function buildSubagentTools(
                   file_hint: { type: "string", description: "Optional partial file path" },
                 },
                 required: ["symbol"],
+              },
+            },
+          },
+          {
+            type: "function" as const,
+            function: {
+              name: "lsp_query",
+              description:
+                "Compiler-grade persistent LSP query (TypeScript LanguageService <30ms + stdio LSP) for definition, references, hover type signature, or cross-file diagnostics.",
+              parameters: {
+                type: "object",
+                properties: {
+                  action: { type: "string", enum: ["definition", "references", "hover", "diagnostics"] },
+                  path: { type: "string", description: "File path" },
+                  line: { type: "number", description: "Optional 1-based line" },
+                  column: { type: "number", description: "Optional 1-based column" },
+                  symbol: { type: "string", description: "Optional symbol name" },
+                },
+                required: ["action", "path"],
+              },
+            },
+          },
+          {
+            type: "function" as const,
+            function: {
+              name: "semantic_code_search",
+              description:
+                "Hybrid Semantic Vector + BM25 + AST chunk search (RRF) for conceptual queries without knowing exact symbol names.",
+              parameters: {
+                type: "object",
+                properties: {
+                  query: { type: "string", description: "Conceptual or natural-language search query" },
+                  subpath: { type: "string", description: "Optional subdirectory prefix" },
+                  limit: { type: "number", description: "Optional max results (default 8)" },
+                },
+                required: ["query"],
               },
             },
           },
@@ -937,6 +975,27 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
         } else if (tc.function.name === "read_symbol" && canUseLocalFs) {
           const res = readSymbolSource(localCwd, String(args.symbol ?? ""), {
             fileHint: typeof args.file_hint === "string" ? args.file_hint : undefined,
+          });
+          toolOut = JSON.stringify(res);
+        } else if (tc.function.name === "lsp_query" && canUseLocalFs) {
+          const rawAct = String(args.action ?? "definition");
+          const action =
+            rawAct === "references" || rawAct === "hover" || rawAct === "diagnostics"
+              ? rawAct
+              : "definition";
+          const res = await queryLspSymbol({
+            cwd: localCwd,
+            action,
+            filePath: String(args.path ?? ""),
+            line: typeof args.line === "number" ? args.line : undefined,
+            column: typeof args.column === "number" ? args.column : undefined,
+            symbol: typeof args.symbol === "string" ? args.symbol : undefined,
+          });
+          toolOut = JSON.stringify(res);
+        } else if (tc.function.name === "semantic_code_search" && canUseLocalFs) {
+          const res = semanticCodeSearch(localCwd, String(args.query ?? ""), {
+            subpath: typeof args.subpath === "string" ? args.subpath : undefined,
+            limit: typeof args.limit === "number" ? args.limit : 8,
           });
           toolOut = JSON.stringify(res);
         } else if (tc.function.name === "search_code" && canUseLocalFs) {

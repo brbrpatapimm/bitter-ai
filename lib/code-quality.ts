@@ -142,7 +142,7 @@ export function buildDeepCodingContextBlock(
     [
       "<production_code_quality_contract>",
       "DEEP ENGINEERING QUALITY STANDARD (ALWAYS ENFORCED):",
-      "1. **Understand before editing**: On medium/large repos, orient instantly with `repo_map`, trace impact with `find_callers`, and inspect exact functions via `read_symbol` (or `read_file`) before editing.",
+      "1. **Understand before editing**: On medium/large repos, orient instantly with `repo_map` or conceptual `semantic_code_search`, trace compiler-exact impact with `lsp_query`/`find_callers`, and inspect exact functions via `read_symbol` (or `read_file`) before editing.",
       requiresBlueprint
         ? "2. **Mini-Blueprint first**: Because this is a multi-file or architectural task, map out Data Model -> State/Error Flow -> File Boundaries internally (and call `update_plan`) before editing."
         : "2. **Surgical precision**: Prefer `edit_file` using hash-anchored line ranges (`start_anchor`/`end_anchor`/`insert_after` from `read_file`/`read_symbol`) or atomic batch `edits` on existing files; keep functions cohesive, typed, and well-decomposed.",

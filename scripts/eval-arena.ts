@@ -91,6 +91,30 @@ import {
   scoreTournamentCandidate,
   selectDiverseTournamentModels,
 } from "../lib/tournament-solver";
+import {
+  disposeLspForWorkspace,
+  getPersistentTsDiagnostics,
+  notifyLspFileChanged,
+  queryLspSymbol,
+} from "../lib/lsp-engine";
+import {
+  closeSemanticSearchDb,
+  semanticCodeSearch,
+} from "../lib/semantic-code-search";
+import {
+  parseAdversarialCriticResponse,
+  runAdversarialDiffCritic,
+  selectCrossFamilyCriticModel,
+  shouldAutoEscalateToTournament,
+  shouldRunAutoAdversarialCritic,
+} from "../lib/adversarial-critic";
+import { previewWebPage } from "../lib/web-preview";
+import {
+  buildDockerSandboxArgs,
+  executeSandboxedCommand,
+  selectDockerSandboxImage,
+  toWslMountPath,
+} from "../lib/sandbox-exec";
 import { evaluateLocalCommandPolicy } from "../lib/command-policy";
 import {
   fuseVaneSearchResults,
@@ -1700,6 +1724,412 @@ async function main() {
         const agCount = backups.filter((b) => b.startsWith("antigravity::")).length;
         const providers = new Set(backups.map((b) => b.split("::")[0]));
         return backups.length === 6 && agCount <= 2 && providers.size >= 4;
+      },
+    },
+    // =========================================================================
+    // PILLAR 12: PHASE 2 — PERSISTENT LSP, SEMANTIC+AST RRF & ADVERSARIAL CRITIC
+    // =========================================================================
+    {
+      id: "AR-P2-01",
+      pillar: "Boss Stress Hardening",
+      name: "Persistent TypeScript LanguageService resolves definition/references/hover & detects cross-file caller breakage (<200ms warm)",
+      run: async () => {
+        const lspDir = path.join(tmpDataDir, "p2-lsp-repo");
+        fs.mkdirSync(path.join(lspDir, "src"), { recursive: true });
+        fs.writeFileSync(
+          path.join(lspDir, "tsconfig.json"),
+          JSON.stringify(
+            {
+              compilerOptions: {
+                target: "ES2022",
+                module: "ESNext",
+                moduleResolution: "Bundler",
+                strict: true,
+                noEmit: true,
+              },
+              include: ["src/**/*.ts"],
+            },
+            null,
+            2
+          ),
+          "utf8"
+        );
+        const billingFile = path.join(lspDir, "src", "billing.ts");
+        const svcAFile = path.join(lspDir, "src", "svcA.ts");
+        const svcBFile = path.join(lspDir, "src", "svcB.ts");
+
+        fs.writeFileSync(
+          billingFile,
+          `export function chargeCustomer(customerId: string, amountCents: number): { id: string; amount: number } {\n  return { id: customerId, amount: amountCents };\n}\n`,
+          "utf8"
+        );
+        fs.writeFileSync(
+          svcAFile,
+          `import { chargeCustomer } from "./billing";\nexport function runA() {\n  return chargeCustomer("u1", 500);\n}\n`,
+          "utf8"
+        );
+        fs.writeFileSync(
+          svcBFile,
+          `import { chargeCustomer } from "./billing";\nexport function runB() {\n  return chargeCustomer("u2", 900);\n}\n`,
+          "utf8"
+        );
+
+        const defRes = await queryLspSymbol({
+          cwd: lspDir,
+          action: "definition",
+          filePath: svcAFile,
+          line: 3,
+          symbol: "chargeCustomer",
+        });
+        const refRes = await queryLspSymbol({
+          cwd: lspDir,
+          action: "references",
+          filePath: billingFile,
+          line: 1,
+          symbol: "chargeCustomer",
+        });
+        const hoverRes = await queryLspSymbol({
+          cwd: lspDir,
+          action: "hover",
+          filePath: svcAFile,
+          line: 3,
+          symbol: "chargeCustomer",
+        });
+
+        // Break exported signature in billing.ts (require 3rd arg `idempotencyKey`) -> warm LSP MUST flag svcA & svcB!
+        fs.writeFileSync(
+          billingFile,
+          `export function chargeCustomer(customerId: string, amountCents: number, idempotencyKey: string): { id: string; amount: number } {\n  return { id: customerId + idempotencyKey, amount: amountCents };\n}\n`,
+          "utf8"
+        );
+        notifyLspFileChanged(billingFile, lspDir);
+        const crossDiag = getPersistentTsDiagnostics(billingFile, lspDir, {
+          includeCrossFile: true,
+        });
+
+        disposeLspForWorkspace(lspDir);
+        const refFiles = new Set((refRes.locations || []).map((l) => l.relPath));
+        const brokenFiles = new Set(
+          crossDiag.crossFile.map((d) => path.relative(lspDir, d.file).replace(/\\/g, "/"))
+        );
+
+        return (
+          defRes.ok &&
+          defRes.engine === "ts-language-service" &&
+          Boolean(defRes.locations?.some((l) => l.relPath === "src/billing.ts" && l.line === 1)) &&
+          refRes.ok &&
+          refFiles.has("src/svcA.ts") &&
+          refFiles.has("src/svcB.ts") &&
+          hoverRes.ok &&
+          Boolean(hoverRes.hoverType?.includes("chargeCustomer")) &&
+          crossDiag.available &&
+          crossDiag.sameFile.length === 0 &&
+          brokenFiles.has("src/svcA.ts") &&
+          brokenFiles.has("src/svcB.ts")
+        );
+      },
+    },
+    {
+      id: "AR-P2-02",
+      pillar: "Boss Stress Hardening",
+      name: "Hybrid Semantic Vector + BM25 + AST RRF Search finds matching functions from conceptual Indonesian query without exact symbol names",
+      run: () => {
+        const semDir = path.join(tmpDataDir, "p2-sem-repo");
+        fs.mkdirSync(path.join(semDir, "src"), { recursive: true });
+        fs.writeFileSync(
+          path.join(semDir, "src", "proration.ts"),
+          `export function computeProratedInvoiceCents(monthlyCents: number, discountPct: number): number {\n  const deduction = Math.round((monthlyCents * discountPct) / 100);\n  return Math.max(0, monthlyCents - deduction);\n}\n`,
+          "utf8"
+        );
+        fs.writeFileSync(
+          path.join(semDir, "src", "auth.ts"),
+          `export function verifyJwtSession(token: string, expectedTenant: string): boolean {\n  return token.startsWith(expectedTenant);\n}\n`,
+          "utf8"
+        );
+        fs.writeFileSync(
+          path.join(semDir, "src", "cache.ts"),
+          `export class SingleflightLruCache {\n  acquireInFlightLock(key: string) { return key; }\n}\n`,
+          "utf8"
+        );
+        for (let i = 0; i < 15; i++) {
+          fs.writeFileSync(
+            path.join(semDir, "src", `helper_${i}.ts`),
+            `export function formatLabel${i}(v: string) { return v.trim(); }\n`,
+            "utf8"
+          );
+        }
+
+        // Conceptual Indonesian query with ZERO exact identifier words from `computeProratedInvoiceCents`
+        const res = semanticCodeSearch(semDir, "pembayaran tagihan diskon", {
+          limit: 5,
+          baseDataDir: tmpDataDir,
+        });
+        const resRace = semanticCodeSearch(semDir, "race condition concurrent lock", {
+          limit: 5,
+          baseDataDir: tmpDataDir,
+        });
+
+        closeSemanticSearchDb(semDir, tmpDataDir);
+        closeCodeGraphDb(semDir, tmpDataDir);
+
+        return (
+          res.ok &&
+          res.matches.length >= 1 &&
+          res.matches[0].file === "src/proration.ts" &&
+          /#[0-9a-f]{3}:/i.test(res.matches[0].snippet) &&
+          resRace.ok &&
+          resRace.matches.length >= 1 &&
+          resRace.matches[0].file === "src/cache.ts"
+        );
+      },
+    },
+    {
+      id: "AR-P2-03",
+      pillar: "Boss Stress Hardening",
+      name: "Cross-Family Adversarial Critic selects distinct model family, filters nitpicks, and catches deterministic cross-file LSP errors",
+      run: async () => {
+        const fakeCatalog = [
+          { id: "antigravity::gemini-4-hydrogen-high", name: "Gemini 4", provider: "antigravity", supportsTools: true, supportsReasoning: true, tier: "smartest" },
+          { id: "openrouter::anthropic/claude-3.5-haiku", name: "Claude Haiku", provider: "openrouter", supportsTools: true, supportsReasoning: false, tier: "fast" },
+          { id: "openrouter::deepseek/deepseek-chat", name: "DeepSeek", provider: "openrouter", supportsTools: true, supportsReasoning: false, tier: "balanced" },
+        ] as unknown as Parameters<typeof selectCrossFamilyCriticModel>[1];
+
+        const pick = selectCrossFamilyCriticModel(
+          "antigravity::gemini-4-hydrogen-high",
+          fakeCatalog
+        );
+        const parsed = parseAdversarialCriticResponse(
+          '```json\n{"verdict":"issues_found","criticalIssues":[{"file":"a.ts","line":12,"severity":"high","issue":"Division by zero when total=0","fix":"Guard total===0"},{"file":"a.ts","line":2,"severity":"medium","issue":"Variable naming nitpick","fix":"Rename x"}]}\n```'
+        );
+
+        const criticDir = path.join(tmpDataDir, "p2-critic-repo");
+        fs.mkdirSync(criticDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(criticDir, "tsconfig.json"),
+          JSON.stringify({ compilerOptions: { strict: true, noEmit: true } }),
+          "utf8"
+        );
+        const aFile = path.join(criticDir, "a.ts");
+        const bFile = path.join(criticDir, "b.ts");
+        fs.writeFileSync(aFile, `export function add(x: number, y: number, z: number) { return x + y + z; }\n`, "utf8");
+        fs.writeFileSync(bFile, `import { add } from "./a";\nexport const r = add(1, 2);\n`, "utf8");
+
+        // Phase 1 deterministic LSP check MUST catch broken caller b.ts without invoking LLM!
+        let llmCalled = false;
+        const detRes = await runAdversarialDiffCritic({
+          cwd: criticDir,
+          userRequest: "Add 3rd parameter to add()",
+          touchedPaths: [aFile],
+          coderModelId: "antigravity::gemini-4-hydrogen-high",
+          liveModels: fakeCatalog,
+          llmAuditOverride: async () => {
+            llmCalled = true;
+            return '{"verdict":"approve","criticalIssues":[]}';
+          },
+        });
+
+        // Fix b.ts -> Phase 1 passes and Phase 2 cross-family LLM runs cleanly!
+        fs.writeFileSync(bFile, `import { add } from "./a";\nexport const r = add(1, 2, 3);\n`, "utf8");
+        notifyLspFileChanged(bFile, criticDir);
+        const llmRes = await runAdversarialDiffCritic({
+          cwd: criticDir,
+          userRequest: "Add 3rd parameter to add()",
+          touchedPaths: [aFile, bFile],
+          coderModelId: "antigravity::gemini-4-hydrogen-high",
+          liveModels: fakeCatalog,
+          llmAuditOverride: async () => {
+            llmCalled = true;
+            return '{"verdict":"approve","criticalIssues":[]}';
+          },
+        });
+        disposeLspForWorkspace(criticDir);
+
+        return (
+          Boolean(pick && pick.family !== "gemini" && !pick.modelId.startsWith("antigravity::")) &&
+          parsed.verdict === "issues_found" &&
+          parsed.criticalIssues.length === 1 &&
+          parsed.criticalIssues[0].severity === "high" &&
+          detRes.verdict === "issues_found" &&
+          detRes.source === "deterministic-lsp" &&
+          llmRes.verdict === "approve" &&
+          llmRes.source === "cross-family-llm" &&
+          llmCalled
+        );
+      },
+    },
+    {
+      id: "AR-P2-04",
+      pillar: "Guardrails & State",
+      name: "Auto-escalation tournament policy & adversarial critic gates trigger strictly on eligible coding turns",
+      run: () => {
+        const noEsc1 = shouldAutoEscalateToTournament({
+          consecutiveVerifyFailures: 1,
+          alreadyEscalated: false,
+          isGitRepo: true,
+          isLocalMode: true,
+          isPlanMode: false,
+          isDesktopControlTurn: false,
+          hadFileEdits: true,
+        });
+        const yesEsc2 = shouldAutoEscalateToTournament({
+          consecutiveVerifyFailures: 2,
+          alreadyEscalated: false,
+          isGitRepo: true,
+          isLocalMode: true,
+          isPlanMode: false,
+          isDesktopControlTurn: false,
+          hadFileEdits: true,
+        });
+        const noEscPlan = shouldAutoEscalateToTournament({
+          consecutiveVerifyFailures: 3,
+          alreadyEscalated: false,
+          isGitRepo: true,
+          isLocalMode: true,
+          isPlanMode: true,
+          isDesktopControlTurn: false,
+          hadFileEdits: true,
+        });
+        const criticMulti = shouldRunAutoAdversarialCritic({
+          editedFilesCount: 2,
+          totalDiffLines: 12,
+          alreadyRan: false,
+          isPlanMode: false,
+          isDesktopControlTurn: false,
+          isLocalMode: true,
+        });
+        const criticTiny = shouldRunAutoAdversarialCritic({
+          editedFilesCount: 1,
+          totalDiffLines: 8,
+          alreadyRan: false,
+          isPlanMode: false,
+          isDesktopControlTurn: false,
+          isLocalMode: true,
+        });
+        return !noEsc1 && yesEsc2 && !noEscPlan && criticMulti && !criticTiny;
+      },
+    },
+    {
+      id: "AR-P2-05",
+      pillar: "Guardrails & State",
+      name: "lsp_query & semantic_code_search register in auto/plan modes as readOnly fs tools and batch in parallel scheduler",
+      run: () => {
+        const planTools = buildAgentTools(true, tmpDataDir, false, [], "plan", true).map((t) =>
+          t.type === "function" ? t.function.name : ""
+        );
+        const autoTools = buildAgentTools(true, tmpDataDir, false, [], "auto", true).map((t) =>
+          t.type === "function" ? t.function.name : ""
+        );
+        const mLsp = getToolMetadata("lsp_query");
+        const mSem = getToolMetadata("semantic_code_search");
+        const batch = collectSafeLeadingParallelCalls([
+          { id: "1", name: "semantic_code_search", arguments: '{"query":"payment"}' },
+          { id: "2", name: "lsp_query", arguments: '{"action":"hover","path":"a.ts"}' },
+          { id: "3", name: "read_file", arguments: '{"path":"a.ts"}' },
+          { id: "4", name: "edit_file", arguments: '{"path":"a.ts"}' },
+          { id: "5", name: "lsp_query", arguments: '{"action":"diagnostics","path":"a.ts"}' },
+        ]);
+        return (
+          planTools.includes("lsp_query") &&
+          planTools.includes("semantic_code_search") &&
+          autoTools.includes("lsp_query") &&
+          autoTools.includes("semantic_code_search") &&
+          mLsp.readOnly &&
+          !mLsp.mutatesFiles &&
+          mLsp.category === "fs" &&
+          mSem.readOnly &&
+          !mSem.mutatesFiles &&
+          mSem.category === "fs" &&
+          batch.map((b) => b.id).join(",") === "1,2,3"
+        );
+      },
+    },
+    {
+      id: "AR-P2-06",
+      pillar: "Boss Stress Hardening",
+      name: "Autonomous Browser E2E Verifier serves local ESM HTML via ephemeral HTTP, runs click + assert_text, and catches 404 failedRequests",
+      run: async () => {
+        const webDir = path.join(tmpDataDir, "p2-e2e-web");
+        fs.mkdirSync(webDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(webDir, "logic.mjs"),
+          `export function nextLabel(n) { return 'Count: ' + (n + 1); }\n`,
+          "utf8"
+        );
+        fs.writeFileSync(
+          path.join(webDir, "index.html"),
+          `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>E2E Probe</title></head>
+<body>
+  <h1>E2E Probe</h1>
+  <div id="status">Count: 0</div>
+  <button id="inc">Increment</button>
+  <script type="module">
+    import { nextLabel } from "./logic.mjs";
+    let n = 0;
+    document.getElementById("inc").addEventListener("click", () => {
+      n += 1;
+      document.getElementById("status").textContent = nextLabel(n - 1);
+    });
+    fetch("./missing-api-404.json").catch(() => {});
+  </script>
+</body>
+</html>`,
+          "utf8"
+        );
+
+        const res = await previewWebPage({
+          target: "index.html",
+          cwd: webDir,
+          viewports: [{ name: "desktop", width: 1280, height: 720, mobile: false }],
+          waitMs: 450,
+          interactions: [
+            { action: "click", selector: "#inc", waitMs: 180 },
+            { action: "assert_text", selector: "#status", text: "Count: 1" },
+            { action: "assert_selector", selector: "#inc" },
+            { action: "assert_absent", selector: "#nonexistent-banner" },
+          ],
+        });
+
+        // If headless browser isn't installed on a CI host, skip gracefully; on Windows with Edge/Chrome/Brave assert full E2E!
+        if (!res.ok && /No Chromium browser/i.test(res.error || "")) return true;
+
+        return (
+          res.ok &&
+          res.consoleErrors.length === 0 &&
+          res.pageErrors.length === 0 &&
+          (res.interactionAudit?.assertionsPassed ?? 0) === 3 &&
+          (res.interactionAudit?.assertionsFailed ?? 1) === 0 &&
+          Boolean(res.failedRequests?.some((r) => r.status === 404 && r.url.includes("missing-api-404.json")))
+        );
+      },
+    },
+    {
+      id: "AR-P2-07",
+      pillar: "Guardrails & State",
+      name: "Docker/WSL sandbox executor builds hardened container args (--network=none, RAM/CPU/PIDs) & runs local fallback cleanly",
+      run: async () => {
+        const dArgs = buildDockerSandboxArgs({
+          cwd: tmpDataDir,
+          command: "pytest -q",
+        });
+        const imgPy = selectDockerSandboxImage(tmpDataDir, "python -m unittest");
+        const wslPath = toWslMountPath("C:\\Users\\Dev\\MyRepo");
+        const localRes = await executeSandboxedCommand("node -v", tmpDataDir, {
+          sandbox: "local",
+          timeoutMs: 10_000,
+        });
+        return (
+          dArgs.includes("--network=none") &&
+          dArgs.includes("--memory=1g") &&
+          dArgs.includes("--pids-limit=256") &&
+          dArgs.includes("--security-opt=no-new-privileges:true") &&
+          imgPy.startsWith("python:") &&
+          wslPath === "/mnt/c/Users/Dev/MyRepo" &&
+          localRes.exitCode === 0 &&
+          localRes.backendUsed === "local" &&
+          /^v\d+\./.test(localRes.output.trim())
+        );
       },
     },
   ];

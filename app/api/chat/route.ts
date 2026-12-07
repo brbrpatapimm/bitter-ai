@@ -171,6 +171,14 @@ import {
   type SubagentPreset,
 } from "@/lib/subagents";
 import { runGitWorktreeTournament } from "@/lib/tournament-solver";
+import { queryLspSymbol } from "@/lib/lsp-engine";
+import { semanticCodeSearch } from "@/lib/semantic-code-search";
+import {
+  runAdversarialDiffCritic,
+  shouldAutoEscalateToTournament,
+  shouldRunAutoAdversarialCritic,
+} from "@/lib/adversarial-critic";
+import { executeSandboxedCommand, type SandboxMode } from "@/lib/sandbox-exec";
 import {
   buildPromptMasterBrief,
   filterRelevantMcpBindings,
@@ -1480,6 +1488,9 @@ export async function POST(request: Request) {
         let hadFileEdits = false;
         let hadVerification = false;
         let autoVerifyTriggered = false;
+        let autoCriticTriggered = false;
+        let consecutivePostEditTestFailures = 0;
+        let tournamentEscalationSuggested = false;
         let hadDesktopControl = false;
         let hadMouseOrTypeAction = false;
         let computerUseTutorialNudged = false;
@@ -2767,48 +2778,117 @@ export async function POST(request: Request) {
             );
             if (noVerifierAvailable) {
               hadVerification = true;
-              break;
-            }
+            } else {
+              send("tool_call", { name: "run_verification", path: "auto (self-check)" });
+              const verReq: CommandRequest = {
+                id: `autover_${randomUUID().slice(0, 8)}`,
+                kind: "run_command",
+                command: autoVer.command || "verify:auto",
+                allowed: true,
+                output: autoVer.output,
+                exitCode: autoVer.exitCode,
+                status: "executed",
+              };
+              collectedToolItems.push(verReq);
+              send("command_request", { ...verReq, cwd: currentLocalCwd });
 
-            send("tool_call", { name: "run_verification", path: "auto (self-check)" });
-            const verReq: CommandRequest = {
-              id: `autover_${randomUUID().slice(0, 8)}`,
-              kind: "run_command",
-              command: autoVer.command || "verify:auto",
-              allowed: true,
-              output: autoVer.output,
-              exitCode: autoVer.exitCode,
-              status: "executed",
-            };
-            collectedToolItems.push(verReq);
-            send("command_request", { ...verReq, cwd: currentLocalCwd });
-
-            if (autoVer.exitCode === 0) {
-              hadVerification = true;
-              break;
+              if (autoVer.exitCode === 0) {
+                hadVerification = true;
+                consecutivePostEditTestFailures = 0;
+              } else {
+                consecutivePostEditTestFailures += 1;
+                // Verification failed — roll back pre-fix draft text & feed errors back into the loop
+                if (assistantText !== assistantTextBeforeStep) {
+                  assistantText = assistantTextBeforeStep;
+                  send("replace_text", { text: assistantText });
+                }
+                if (
+                  !hasManualPlan &&
+                  currentPlanSteps[currentPlanSteps.length - 1]?.title === "Drafting response"
+                ) {
+                  currentPlanSteps.pop();
+                  syncPlanToClient(false);
+                }
+                chatMessages.push({
+                  role: "assistant",
+                  content: stepText || "Applied code changes.",
+                });
+                chatMessages.push({
+                  role: "system",
+                  content: `<autonomous_verification_failed command="${autoVer.command}" exitCode="${autoVer.exitCode}">\nAutomatic project verification detected real errors after your edits. Do NOT report completion yet — read the exact errors below, fix ALL of them cleanly with edit_file, and re-run run_verification until exit code is 0:\n\n${(autoVer.output || "").slice(0, 5000)}\n</autonomous_verification_failed>`,
+                });
+                continue;
+              }
             }
+          }
 
-            // Verification failed — roll back pre-fix draft text & feed errors back into the loop
-            if (assistantText !== assistantTextBeforeStep) {
-              assistantText = assistantTextBeforeStep;
-              send("replace_text", { text: assistantText });
-            }
+          // Phase 2: Autonomous Cross-Family Adversarial Diff Critic Gate
+          // Runs once on substantive/multi-file edits after verification passes:
+          //   1. Instant (<40ms) persistent TypeScript LSP cross-file caller breakage check
+          //   2. Fast (<18s) cross-family LLM diff audit hunting critical/high logic, edge-case, or security defects
+          if (calls.length === 0 && hadFileEdits && hadVerification && canUseLocalFs && !isPlanMode) {
+            const fileProposals = collectedToolItems.filter(
+              (t): t is FileProposal => t.kind === "write_file" && t.status !== "rejected"
+            );
+            const uniqueEditedPaths = Array.from(new Set(fileProposals.map((t) => t.path)));
+            const approxDiffLines = fileProposals.reduce((sum, p) => {
+              const a = (p.originalContent || "").split(/\r?\n/).length;
+              const b = (p.proposedContent || "").split(/\r?\n/).length;
+              return sum + Math.max(Math.abs(b - a), 10);
+            }, 0);
             if (
-              !hasManualPlan &&
-              currentPlanSteps[currentPlanSteps.length - 1]?.title === "Drafting response"
+              shouldRunAutoAdversarialCritic({
+                editedFilesCount: uniqueEditedPaths.length,
+                totalDiffLines: approxDiffLines,
+                alreadyRan: autoCriticTriggered,
+                isPlanMode,
+                isDesktopControlTurn,
+                isLocalMode: canUseLocalFs,
+              })
             ) {
-              currentPlanSteps.pop();
-              syncPlanToClient(false);
+              autoCriticTriggered = true;
+              const criticRes = await runAdversarialDiffCritic({
+                cwd: currentLocalCwd,
+                userRequest: message,
+                touchedPaths: uniqueEditedPaths,
+                coderModelId: modelUsed,
+                liveModels: liveCatalog.models,
+                fallbackChain: modelChain,
+                signal: request.signal,
+              });
+              if (criticRes.verdict === "issues_found" && criticRes.criticalIssues.length > 0) {
+                send("tool_call", {
+                  name: "adversarial_critic",
+                  path: `${criticRes.criticModel || "lsp"} (${criticRes.criticalIssues.length} issue(s))`,
+                });
+                if (assistantText !== assistantTextBeforeStep) {
+                  assistantText = assistantTextBeforeStep;
+                  send("replace_text", { text: assistantText });
+                }
+                if (
+                  !hasManualPlan &&
+                  currentPlanSteps[currentPlanSteps.length - 1]?.title === "Drafting response"
+                ) {
+                  currentPlanSteps.pop();
+                  syncPlanToClient(false);
+                }
+                const issueList = criticRes.criticalIssues
+                  .map(
+                    (iss, idx) =>
+                      `${idx + 1}. [${iss.severity.toUpperCase()}] ${iss.file}${iss.line ? `:${iss.line}` : ""} — ${iss.issue}\n   Fix: ${iss.fix}`
+                  )
+                  .join("\n");
+                chatMessages.push({
+                  role: "assistant",
+                  content: stepText || "Applied code changes.",
+                });
+                chatMessages.push({
+                  role: "system",
+                  content: `<adversarial_diff_critic_findings source="${criticRes.source}" critic="${criticRes.criticModel || "lsp"}">\nAn independent ${criticRes.source === "deterministic-lsp" ? "compiler LSP check" : `cross-family reviewer (${criticRes.criticModel})`} found critical/high issue(s) in your patch before finalization. Fix EVERY genuine issue below with edit_file and re-verify before replying:\n\n${issueList}\n</adversarial_diff_critic_findings>`,
+                });
+                continue;
+              }
             }
-            chatMessages.push({
-              role: "assistant",
-              content: stepText || "Applied code changes.",
-            });
-            chatMessages.push({
-              role: "system",
-              content: `<autonomous_verification_failed command="${autoVer.command}" exitCode="${autoVer.exitCode}">\nAutomatic project verification detected real errors after your edits. Do NOT report completion yet — read the exact errors below, fix ALL of them cleanly with edit_file, and re-run run_verification until exit code is 0:\n\n${(autoVer.output || "").slice(0, 5000)}\n</autonomous_verification_failed>`,
-            });
-            continue;
           }
 
           // No-Tool Action Hallucination Guard:
@@ -3063,6 +3143,14 @@ export async function POST(request: Request) {
             string,
             ReturnType<typeof readSymbolSource>
           >();
+          const preExecutedLspQuery = new Map<
+            string,
+            Awaited<ReturnType<typeof queryLspSymbol>>
+          >();
+          const preExecutedSemanticSearch = new Map<
+            string,
+            ReturnType<typeof semanticCodeSearch>
+          >();
           const preExecutedGitInspect = new Map<
             string,
             Awaited<ReturnType<typeof runGitInspect>>
@@ -3190,6 +3278,36 @@ export async function POST(request: Request) {
                   preExecutedReadSymbol.set(
                     c.id,
                     readSymbolSource(currentLocalCwd, sym, { fileHint, maxLines })
+                  );
+                });
+              } else if (c.name === "lsp_query" && canUseLocalFs) {
+                const rawAct = String(cArgs.action ?? "definition");
+                const action: "definition" | "references" | "hover" | "diagnostics" =
+                  rawAct === "references" || rawAct === "hover" || rawAct === "diagnostics"
+                    ? rawAct
+                    : "definition";
+                const targetPath = String(cArgs.path ?? "").trim();
+                parallelTasks.push(async () => {
+                  preExecutedLspQuery.set(
+                    c.id,
+                    await queryLspSymbol({
+                      cwd: currentLocalCwd,
+                      action,
+                      filePath: targetPath,
+                      line: typeof cArgs.line === "number" ? cArgs.line : undefined,
+                      column: typeof cArgs.column === "number" ? cArgs.column : undefined,
+                      symbol: typeof cArgs.symbol === "string" ? cArgs.symbol : undefined,
+                    })
+                  );
+                });
+              } else if (c.name === "semantic_code_search" && canUseLocalFs) {
+                const q = String(cArgs.query ?? "").trim();
+                const subpath = typeof cArgs.subpath === "string" ? cArgs.subpath : undefined;
+                const limit = typeof cArgs.limit === "number" ? cArgs.limit : undefined;
+                parallelTasks.push(async () => {
+                  preExecutedSemanticSearch.set(
+                    c.id,
+                    semanticCodeSearch(currentLocalCwd, q, { subpath, limit })
                   );
                 });
               } else if (c.name === "git_inspect" && canUseLocalFs) {
@@ -3851,8 +3969,21 @@ export async function POST(request: Request) {
                   const rawAct = String(it.action ?? it.type ?? it.kind ?? "wait")
                     .trim()
                     .toLowerCase();
-                  const normalizedAct: "click" | "press" | "type" | "wait" =
-                    rawAct === "click" || rawAct === "press" || rawAct === "type" || rawAct === "wait"
+                  const normalizedAct:
+                    | "click"
+                    | "press"
+                    | "type"
+                    | "wait"
+                    | "assert_text"
+                    | "assert_selector"
+                    | "assert_absent" =
+                    rawAct === "click" ||
+                    rawAct === "press" ||
+                    rawAct === "type" ||
+                    rawAct === "wait" ||
+                    rawAct === "assert_text" ||
+                    rawAct === "assert_selector" ||
+                    rawAct === "assert_absent"
                       ? rawAct
                       : "wait";
                   const rawWait =
@@ -4384,6 +4515,67 @@ export async function POST(request: Request) {
                       ...(res.otherMatches ? { otherMatches: res.otherMatches } : {}),
                     })
                   : JSON.stringify(res),
+              });
+            } else if (call.name === "lsp_query") {
+              const rawAct = String(args.action ?? "definition");
+              const action: "definition" | "references" | "hover" | "diagnostics" =
+                rawAct === "references" || rawAct === "hover" || rawAct === "diagnostics"
+                  ? rawAct
+                  : "definition";
+              const targetPath = String(args.path ?? "").trim();
+              const sym = typeof args.symbol === "string" ? args.symbol.trim() : undefined;
+              const res = canUseLocalFs
+                ? (preExecutedLspQuery.get(call.id) ??
+                  (await queryLspSymbol({
+                    cwd: currentLocalCwd,
+                    action,
+                    filePath: targetPath,
+                    line: typeof args.line === "number" ? args.line : undefined,
+                    column: typeof args.column === "number" ? args.column : undefined,
+                    symbol: sym,
+                  })))
+                : {
+                    ok: false,
+                    engine: "ast-fallback" as const,
+                    action,
+                    file: targetPath,
+                    durationMs: 0,
+                    error: "Requires local desktop mode.",
+                  };
+              send("tool_call", {
+                name: "lsp_query",
+                path: `${action}: ${sym || targetPath}`,
+                count: res.locations?.length ?? res.diagnostics?.length ?? 0,
+              });
+              chatMessages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                content: JSON.stringify(res),
+              });
+            } else if (call.name === "semantic_code_search") {
+              const q = String(args.query ?? "").trim();
+              const subpath = typeof args.subpath === "string" ? args.subpath : undefined;
+              const limit = typeof args.limit === "number" ? args.limit : 8;
+              const res = canUseLocalFs
+                ? (preExecutedSemanticSearch.get(call.id) ??
+                  semanticCodeSearch(currentLocalCwd, q, { subpath, limit }))
+                : {
+                    ok: false,
+                    query: q,
+                    expandedConcepts: [],
+                    matches: [],
+                    stats: { totalChunks: 0, indexedNow: 0, durationMs: 0 },
+                    error: "Requires local desktop mode.",
+                  };
+              send("tool_call", {
+                name: "semantic_code_search",
+                path: q.slice(0, 60),
+                count: res.matches.length,
+              });
+              chatMessages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                content: JSON.stringify(res),
               });
             } else if (call.name === "get_dependency_graph") {
               const focusFile =
@@ -4944,9 +5136,20 @@ export async function POST(request: Request) {
                 if (canUseLocalFs) {
                   const explicitTimeoutMs =
                     typeof args.timeout_ms === "number" ? args.timeout_ms : undefined;
-                  const res = await executeLocalShellCommand(command, currentLocalCwd, {
-                    timeoutMs: explicitTimeoutMs,
-                  });
+                  const rawSandbox = String(args.sandbox ?? "local").toLowerCase();
+                  const sandboxMode: SandboxMode =
+                    rawSandbox === "docker" || rawSandbox === "wsl" || rawSandbox === "auto"
+                      ? rawSandbox
+                      : "local";
+                  const res =
+                    sandboxMode !== "local"
+                      ? await executeSandboxedCommand(command, currentLocalCwd, {
+                          sandbox: sandboxMode,
+                          timeoutMs: explicitTimeoutMs,
+                        })
+                      : await executeLocalShellCommand(command, currentLocalCwd, {
+                          timeoutMs: explicitTimeoutMs,
+                        });
                   output = res.output;
                   exitCode = res.exitCode;
                   currentLocalCwd = res.cwd;
@@ -4971,13 +5174,35 @@ export async function POST(request: Request) {
                   status: "executed",
                 };
                 collectedToolItems.push(executedReq);
-                if (
-                  exitCode === 0 &&
-                  /\b(npm test|npm run test|npx\b.*tsc|npm run lint|vitest|jest|pytest|cargo (?:check|test)|go test)\b/i.test(
+                const isVerifyOrTestCmd =
+                  /\b(node\s+--test|npm test|npm run test|npx\b.*tsc|npm run lint|vitest|jest|pytest|python(?:3)?\s+-m\s+(?:unittest|pytest)|cargo (?:check|test)|go test)\b/i.test(
                     command
-                  )
-                ) {
-                  hadVerification = true;
+                  );
+                let tournamentEscalationHint: string | undefined;
+                if (isVerifyOrTestCmd) {
+                  if (exitCode === 0) {
+                    hadVerification = true;
+                    consecutivePostEditTestFailures = 0;
+                  } else if (hadFileEdits) {
+                    consecutivePostEditTestFailures += 1;
+                    const isGitWorkspace =
+                      canUseLocalFs && fs.existsSync(path.join(currentLocalCwd, ".git"));
+                    if (
+                      shouldAutoEscalateToTournament({
+                        consecutiveVerifyFailures: consecutivePostEditTestFailures,
+                        alreadyEscalated: tournamentEscalationSuggested,
+                        isGitRepo: isGitWorkspace,
+                        isLocalMode: canUseLocalFs,
+                        isPlanMode,
+                        isDesktopControlTurn,
+                        hadFileEdits,
+                      })
+                    ) {
+                      tournamentEscalationSuggested = true;
+                      tournamentEscalationHint =
+                        `[AUTO-ESCALATION] Tests failed ${consecutivePostEditTestFailures} consecutive times after edits. Instead of repeating single-model guesses, call solve_with_tournament(problem="...", verify_command="${safeCommand.slice(0, 120)}") to race 2 diverse model families in isolated Git worktrees and auto-apply the verified cleanest patch.`;
+                    }
+                  }
                 }
                 send("tool_call", { name: "run_command", path: safeCommand });
                 send("command_request", {
@@ -4993,6 +5218,7 @@ export async function POST(request: Request) {
                     exitCode,
                     cwd: canUseLocalFs ? currentLocalCwd : undefined,
                     output: safeOutput,
+                    ...(tournamentEscalationHint ? { tournamentEscalationHint } : {}),
                   }),
                 });
               }
