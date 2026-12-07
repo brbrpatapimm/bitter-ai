@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
 import {
@@ -8,8 +9,15 @@ import {
 } from "@/lib/memory-index";
 import { normalizeRepoRuleScope } from "@/lib/repo-learning";
 import { readRecentTurnTraces } from "@/lib/chat/turn-state";
-import { detectSandboxCapabilities } from "@/lib/sandbox-exec";
+import { readAgentPreferences } from "@/lib/agent-context";
+import { discoverLocalOfflineLlms } from "@/lib/local-llm-hub";
+import {
+  getRuntimeMemorySnapshot,
+  trimIdleRuntimeMemory,
+} from "@/lib/runtime-hygiene";
 import { BITTER_APP_VERSION } from "@/lib/app-version";
+
+const execFileAsync = promisify(execFile);
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,15 +39,19 @@ interface CachedReleaseCheck {
 let doctorCache: CachedDoctorChecks | null = null;
 let releaseCache: CachedReleaseCheck | null = null;
 
-function probeBinaryVersion(bin: string, args: string[]): string | null {
+async function probeBinaryVersionAsync(
+  bin: string,
+  args: string[],
+  timeoutMs = 1_800
+): Promise<string | null> {
   try {
-    const out = execFileSync(bin, args, {
+    const { stdout, stderr } = await execFileAsync(bin, args, {
       encoding: "utf8",
-      timeout: 2_500,
-      stdio: ["ignore", "pipe", "pipe"],
+      timeout: timeoutMs,
       windowsHide: true,
-    }).trim();
-    return out ? out.split(/\r?\n/)[0].trim().slice(0, 64) : "installed";
+    });
+    const combined = `${stdout || ""}\n${stderr || ""}`.trim();
+    return combined ? combined.split(/\r?\n/)[0].trim().slice(0, 64) : "installed";
   } catch {
     return null;
   }
@@ -55,17 +67,22 @@ function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-function getEnvironmentDoctorChecks(): CachedDoctorChecks["checks"] {
+async function getEnvironmentDoctorChecksAsync(): Promise<CachedDoctorChecks["checks"]> {
   if (doctorCache && Date.now() - doctorCache.ts < 5 * 60_000) {
     return doctorCache.checks;
   }
-  const gitVer = probeBinaryVersion("git", ["--version"]);
-  const nodeVer = process.version;
-  const pyVer = probeBinaryVersion("python", ["--version"]) || probeBinaryVersion("py", ["--version"]);
-  const agyVer = probeBinaryVersion("agy", ["--version"]);
-  const caps = detectSandboxCapabilities();
-  const sandbox = caps.dockerAvailable ? "docker" : caps.wslAvailable ? "wsl" : "local";
+  // Run all environment probes concurrently & non-blocking (<1.5s cold, 0ms warm!)
+  const [gitVer, pyVer, agyVer, dockerVer, wslVer] = await Promise.all([
+    probeBinaryVersionAsync("git", ["--version"]),
+    probeBinaryVersionAsync("python", ["--version"]).then((v) =>
+      v || probeBinaryVersionAsync("py", ["--version"])
+    ),
+    probeBinaryVersionAsync("agy", ["--version"]),
+    probeBinaryVersionAsync("docker", ["info", "--format", "{{.ServerVersion}}"], 1_600),
+    probeBinaryVersionAsync("wsl", ["--status"], 1_600),
+  ]);
 
+  const sandbox = dockerVer ? "docker" : wslVer ? "wsl" : "local";
   const checks = [
     {
       id: "git",
@@ -77,7 +94,7 @@ function getEnvironmentDoctorChecks(): CachedDoctorChecks["checks"] {
       id: "node",
       label: "Node.js & Persistent TS LSP",
       ok: true,
-      detail: `${nodeVer} · In-process LanguageService ready`,
+      detail: `${process.version} · In-process LanguageService ready`,
     },
     {
       id: "python",
@@ -97,7 +114,7 @@ function getEnvironmentDoctorChecks(): CachedDoctorChecks["checks"] {
       ok: sandbox !== "local",
       detail:
         sandbox === "docker"
-          ? "Docker (--network=none) active"
+          ? `Docker ${dockerVer} (--network=none) active`
           : sandbox === "wsl"
             ? "WSL2 isolation active"
             : "Local fallback (install Docker/WSL2 for full container isolation)",
@@ -107,12 +124,15 @@ function getEnvironmentDoctorChecks(): CachedDoctorChecks["checks"] {
   return checks;
 }
 
-async function checkLatestGitHubRelease(): Promise<CachedReleaseCheck> {
+async function checkLatestGitHubRelease(privacyMode: boolean): Promise<CachedReleaseCheck> {
+  if (privacyMode) {
+    return { ts: Date.now(), latestVersion: null, releaseUrl: null, hasUpdate: false };
+  }
   if (releaseCache && Date.now() - releaseCache.ts < 6 * 60 * 60_000) {
     return releaseCache;
   }
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 3_000);
+  const timer = setTimeout(() => ac.abort(), 2_500);
   try {
     const res = await fetch(GITHUB_RELEASES_API, {
       headers: {
@@ -123,16 +143,12 @@ async function checkLatestGitHubRelease(): Promise<CachedReleaseCheck> {
       cache: "no-store",
     });
     if (!res.ok) {
-      releaseCache = {
-        ts: Date.now(),
-        latestVersion: null,
-        releaseUrl: null,
-        hasUpdate: false,
-      };
+      releaseCache = { ts: Date.now(), latestVersion: null, releaseUrl: null, hasUpdate: false };
       return releaseCache;
     }
     const json = (await res.json()) as { tag_name?: string; html_url?: string };
-    const latest = typeof json.tag_name === "string" ? json.tag_name.replace(/^v/i, "").trim() : null;
+    const latest =
+      typeof json.tag_name === "string" ? json.tag_name.replace(/^v/i, "").trim() : null;
     const hasUpdate = Boolean(latest && compareSemver(latest, BITTER_APP_VERSION) > 0);
     releaseCache = {
       ts: Date.now(),
@@ -142,12 +158,7 @@ async function checkLatestGitHubRelease(): Promise<CachedReleaseCheck> {
     };
     return releaseCache;
   } catch {
-    releaseCache = {
-      ts: Date.now(),
-      latestVersion: null,
-      releaseUrl: null,
-      hasUpdate: false,
-    };
+    releaseCache = { ts: Date.now(), latestVersion: null, releaseUrl: null, hasUpdate: false };
     return releaseCache;
   } finally {
     clearTimeout(timer);
@@ -163,6 +174,7 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const cwd = searchParams.get("cwd") || undefined;
   const workspaceId = searchParams.get("workspaceId") || undefined;
+  const prefs = readAgentPreferences();
 
   const repoScope = normalizeRepoRuleScope(workspaceId, cwd);
   const repoRules = repoScope
@@ -191,8 +203,13 @@ export async function GET(request: Request) {
   }));
 
   const stats = getMemoryAndSkillStats();
-  const doctorChecks = getEnvironmentDoctorChecks();
-  const update = await checkLatestGitHubRelease();
+  const [doctorChecks, update, localHub] = await Promise.all([
+    getEnvironmentDoctorChecksAsync(),
+    checkLatestGitHubRelease(prefs.localOnlyPrivacyMode),
+    discoverLocalOfflineLlms({ customBaseUrl: prefs.customLocalLlmUrl }),
+  ]);
+
+  const memory = getRuntimeMemorySnapshot();
 
   return NextResponse.json({
     ok: true,
@@ -203,7 +220,38 @@ export async function GET(request: Request) {
     stats,
     doctorChecks,
     update,
+    memory,
+    localLlm: {
+      localOnlyPrivacyMode: prefs.localOnlyPrivacyMode,
+      onlineEngines: localHub.engines.filter((e) => e.online).map((e) => ({
+        kind: e.kind,
+        name: e.name,
+        modelCount: e.models.length,
+        latencyMs: e.latencyMs,
+      })),
+      totalLocalModels: localHub.models.length,
+      totalRamGb: localHub.totalRamGb,
+      recommendations: localHub.recommendations,
+    },
   });
+}
+
+export async function POST(request: Request) {
+  const auth = await resolveAuth(request);
+  if (!auth) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  let body: Record<string, unknown> = {};
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    body = {};
+  }
+  if (body.action === "trim_memory") {
+    const res = trimIdleRuntimeMemory(true);
+    return NextResponse.json({ ok: true, ...res, memory: getRuntimeMemorySnapshot() });
+  }
+  return NextResponse.json({ error: "Unknown action" }, { status: 400 });
 }
 
 export async function DELETE(request: Request) {

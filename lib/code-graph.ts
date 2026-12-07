@@ -354,7 +354,21 @@ function getOrOpenCodeGraphDb(
   }
 }
 
-export function closeCodeGraphDb(rootDir: string, baseDataDir?: string): void {
+export function closeCodeGraphDb(rootDir?: string, baseDataDir?: string): void {
+  if (!rootDir) {
+    if (gCodeGraph.__bitterCodeGraphDbs) {
+      for (const [key, db] of gCodeGraph.__bitterCodeGraphDbs.entries()) {
+        try {
+          db.close();
+        } catch {
+          // Ignore close error
+        }
+        gCodeGraph.__bitterCodeGraphDbs.delete(key);
+        gCodeGraph.__bitterCodeGraphLastSync?.delete(key);
+      }
+    }
+    return;
+  }
   const dbPath = getWorkspaceDbPath(rootDir, baseDataDir);
   const existing = gCodeGraph.__bitterCodeGraphDbs?.get(dbPath);
   if (existing) {

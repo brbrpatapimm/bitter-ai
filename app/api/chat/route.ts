@@ -246,6 +246,12 @@ import {
   semanticCompactConversationHistory,
   stabilizeSystemPromptForPrefixCache,
 } from "@/lib/context-compactor";
+import { filterModelChainForLocalPrivacy } from "@/lib/local-llm-hub";
+import {
+  formatTestFailureDigestBlock,
+  parseTestFailureDigest,
+  SemanticStuckDetector,
+} from "@/lib/swe-diagnostics";
 import {
   listWorkspaceCheckpoints,
   recordFileCheckpointSnapshot,
@@ -594,10 +600,25 @@ export async function POST(request: Request) {
   const knownSecrets = getKnownProviderSecrets();
 
   // Preserve an explicitly selected model first even during /control-device turns.
-  const modelChain =
+  const rawModelChain =
     isDesktopControlTurn && !isExplicitModelSelection
       ? resolveDesktopFastModelChain(liveCatalog.models, baseModelChain)
       : baseModelChain;
+
+  // Strict Air-Gapped / Local-Only Privacy Mode enforcement (zero cloud leakage):
+  const modelChain = agentPrefs.localOnlyPrivacyMode
+    ? filterModelChainForLocalPrivacy(rawModelChain, liveCatalog.models)
+    : rawModelChain;
+
+  if (agentPrefs.localOnlyPrivacyMode && modelChain.length === 0) {
+    return NextResponse.json(
+      {
+        error:
+          "Local-Only Privacy Mode is active, but no local offline LLM engine was detected on 127.0.0.1 (Ollama :11434, LM Studio :1234, llama.cpp :8080, or Atomic Chat :1337). Start a local model engine or disable Privacy Mode in Overview -> Intelligence.",
+      },
+      { status: 503 }
+    );
+  }
 
   const effectiveEffort: EffortLevel = isDesktopControlTurn
     ? "low"
@@ -706,9 +727,22 @@ export async function POST(request: Request) {
     hasDirectSkill: Boolean(directInvokedSkill),
     hasRelevantMcp: activeMcpBindings.length > 0,
   });
-  const agentTools = compactToolSchemas(
+  const PRIVACY_BLOCKED_WEB_TOOLS = new Set([
+    "web_search",
+    "scrape_url",
+    "deep_research",
+    "reverse_image_search",
+  ]);
+  const rawAgentTools = compactToolSchemas(
     pruneToolsForProfile(authorizedFullTools, toolProfile)
   );
+  const agentTools = agentPrefs.localOnlyPrivacyMode
+    ? rawAgentTools.filter(
+        (t) =>
+          t.type !== "function" ||
+          !PRIVACY_BLOCKED_WEB_TOOLS.has(t.function.name)
+      )
+    : rawAgentTools;
   const isLeanNonCodingTurn = toolProfile === "casual" || toolProfile === "research";
   const repoOperationalBrief =
     agentPrefs.autoMemoryEnabled && isLocalMode && !isDesktopControlTurn && !isLeanNonCodingTurn
@@ -1520,6 +1554,7 @@ export async function POST(request: Request) {
         let hadActionToolCall = false;
         let noToolGuardTriggered = false;
         const loopBreaker = new ToolLoopBreaker(3, 5);
+        const stuckDetector = new SemanticStuckDetector();
         const computerUseGuard = new ComputerUseActionGuard();
         const fileTimeTracker = new FileTimeTracker();
         const turnCheckpointId = `cp_${Date.now()}_${randomUUID().slice(0, 6)}`;
@@ -5132,6 +5167,7 @@ export async function POST(request: Request) {
                           path: editRes.resolvedPath,
                           replacementsCount: editRes.replacementsCount,
                           ...(editRes.matchStrategy ? { matchStrategy: editRes.matchStrategy } : {}),
+                          ...(editRes.editPreview ? { editPreview: editRes.editPreview } : {}),
                           ...(editQualityWarnings.length > 0
                             ? { qualityWarnings: editQualityWarnings }
                             : {}),
@@ -5369,11 +5405,37 @@ export async function POST(request: Request) {
                 };
                 collectedToolItems.push(executedReq);
                 const isVerifyOrTestCmd =
-                  /\b(node\s+--test|npm test|npm run test|npx\b.*tsc|npm run lint|vitest|jest|pytest|python(?:3)?\s+-m\s+(?:unittest|pytest)|cargo (?:check|test)|go test)\b/i.test(
+                  /\b(node\s+--test|npm test|npm run test|npx\b.*tsc|npm run lint|vitest|jest|pytest|runtests\.py|python(?:3)?\s+-m\s+(?:unittest|pytest)|cargo (?:check|test)|go test)\b/i.test(
                     command
                   );
                 let tournamentEscalationHint: string | undefined;
+                let testDigestBlock: string | undefined;
+                let stuckDirective: string | undefined;
                 if (isVerifyOrTestCmd) {
+                  const parsedDigest = parseTestFailureDigest(
+                    safeCommand,
+                    safeOutput,
+                    exitCode,
+                    canUseLocalFs ? currentLocalCwd : undefined
+                  );
+                  if (parsedDigest) {
+                    const { delta, stuck } = stuckDetector.recordTestDigest(parsedDigest);
+                    if (exitCode !== 0 || delta.newRegressions.length > 0) {
+                      testDigestBlock = formatTestFailureDigestBlock(parsedDigest, delta);
+                    }
+                    if (stuck.stuck && stuck.directive) {
+                      stuckDirective = stuck.directive;
+                      traceRecorder.recordGuard(`stuck_detector:${stuck.kind || "test"}`);
+                      send("intelligence_event", {
+                        kind: stuck.severity === "escalate_tournament" ? "tournament" : "critic",
+                        label:
+                          stuck.kind === "regression_spiral"
+                            ? "Stuck: Regression Spiral"
+                            : "Stuck: Test Stall",
+                        detail: stuck.reason,
+                      });
+                    }
+                  }
                   if (exitCode === 0) {
                     hadVerification = true;
                     consecutivePostEditTestFailures = 0;
@@ -5394,7 +5456,7 @@ export async function POST(request: Request) {
                     ) {
                       tournamentEscalationSuggested = true;
                       tournamentEscalationHint =
-                        `[AUTO-ESCALATION] Tests failed ${consecutivePostEditTestFailures} consecutive times after edits. Instead of repeating single-model guesses, call solve_with_tournament(problem="...", verify_command="${safeCommand.slice(0, 120)}") to race 2 diverse model families in isolated Git worktrees and auto-apply the verified cleanest patch.`;
+                        `[AUTO-ESCALATION] Tests failed ${consecutivePostEditTestFailures} consecutive times after edits. Instead of repeating single-model guesses, call solve_with_tournament(problem="...", verify_command="${safeCommand.slice(0, 120)}") to race 2 diverse model families in isolated Git worktrees (with automatic Cross-Family Synthesis) and auto-apply the verified cleanest patch.`;
                     }
                   }
                 }
@@ -5412,9 +5474,16 @@ export async function POST(request: Request) {
                     exitCode,
                     cwd: canUseLocalFs ? currentLocalCwd : undefined,
                     output: safeOutput,
+                    ...(testDigestBlock ? { testDigest: testDigestBlock } : {}),
                     ...(tournamentEscalationHint ? { tournamentEscalationHint } : {}),
                   }),
                 });
+                if (stuckDirective) {
+                  chatMessages.push({
+                    role: "system",
+                    content: `<stuck_pivot_directive>\n${stuckDirective}\n</stuck_pivot_directive>`,
+                  });
+                }
               }
             } else if (call.name === "capture_screenshot") {
               const targetApp =
@@ -6853,6 +6922,7 @@ export async function POST(request: Request) {
               });
             }
 
+            stuckDetector.recordAction(call.name, targetHint || "");
             if (
               !hadFileEdits &&
               (call.name === "read_file" ||
@@ -6868,6 +6938,26 @@ export async function POST(request: Request) {
               explorationCallsBeforeEdit += 1;
             }
             trackAutoToolDone();
+          }
+
+          // OpenHands-inspired Oscillation & Blind Re-Read Stuck Detector:
+          if (!isPlanMode && !isDesktopControlTurn && canUseLocalFs) {
+            const oscSignal = stuckDetector.checkOscillationOrReadLoop();
+            if (oscSignal.stuck && oscSignal.directive) {
+              traceRecorder.recordGuard(`stuck_detector:${oscSignal.kind || "loop"}`);
+              send("intelligence_event", {
+                kind: "critic",
+                label:
+                  oscSignal.kind === "oscillation_ab_loop"
+                    ? "Stuck: Oscillation Pivot"
+                    : "Stuck: Re-Read Pivot",
+                detail: oscSignal.reason,
+              });
+              chatMessages.push({
+                role: "system",
+                content: `<stuck_pivot_directive>\n${oscSignal.directive}\n</stuck_pivot_directive>`,
+              });
+            }
           }
 
           // Two-Stage Escalating Anti-Analysis-Paralysis Pacing Guard (giant repos like 6,000-file Django):

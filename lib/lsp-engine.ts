@@ -56,8 +56,8 @@ interface PersistentTsServiceEntry {
   lastFileScanAt: number;
 }
 
-const MAX_WARM_TS_SERVICES = 6;
-const TS_SERVICE_IDLE_MS = 10 * 60 * 1000;
+const MAX_WARM_TS_SERVICES = 2;
+const TS_SERVICE_IDLE_MS = 6 * 60 * 1000;
 const ROOT_SCAN_REFRESH_MS = 5_000;
 const MAX_CROSS_FILE_CHECK_FILES = 40;
 
@@ -1180,5 +1180,58 @@ export async function queryLspSymbol(params: {
     file: path.relative(params.cwd, resolved).replace(/\\/g, "/"),
     durationMs: Date.now() - startedAt,
     error: `LSP unavailable for '${ext}' and no fallback symbol matched.`,
+  };
+}
+
+/**
+ * Releases idle (or all, when maxIdleMs === 0) persistent TypeScript LanguageService
+ * and stdio LSP client processes to keep Bitter AI's daily RAM footprint light.
+ */
+export function disposeIdleLspServices(maxIdleMs = TS_SERVICE_IDLE_MS): {
+  disposedTs: number;
+  disposedStdio: number;
+  remainingTs: number;
+} {
+  const now = Date.now();
+  let disposedTs = 0;
+  let disposedStdio = 0;
+
+  if (gLsp.__bitterTsLspPool) {
+    for (const [key, entry] of gLsp.__bitterTsLspPool.entries()) {
+      if (maxIdleMs <= 0 || now - entry.lastUsedAt >= maxIdleMs) {
+        try {
+          entry.service.dispose();
+        } catch {
+          // Ignore dispose error
+        }
+        gLsp.__bitterTsLspPool.delete(key);
+        disposedTs += 1;
+      }
+    }
+  }
+
+  if (gLsp.__bitterStdioLspPool && maxIdleMs <= 0) {
+    for (const [key, client] of gLsp.__bitterStdioLspPool.entries()) {
+      try {
+        client.dispose();
+      } catch {
+        // Ignore
+      }
+      gLsp.__bitterStdioLspPool.delete(key);
+      disposedStdio += 1;
+    }
+  }
+
+  return {
+    disposedTs,
+    disposedStdio,
+    remainingTs: gLsp.__bitterTsLspPool?.size ?? 0,
+  };
+}
+
+export function getActiveLspCounts(): { tsServices: number; stdioClients: number } {
+  return {
+    tsServices: gLsp.__bitterTsLspPool?.size ?? 0,
+    stdioClients: gLsp.__bitterStdioLspPool?.size ?? 0,
   };
 }

@@ -2,7 +2,50 @@ import "server-only";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { computeLineHash, resolveLocalPath } from "@/lib/local-fs";
+import {
+  computeLineHash,
+  formatFileWithHashAnchors,
+  invalidateLocalFileReadCache,
+  resolveLocalPath,
+} from "@/lib/local-fs";
+
+function computeEditContextSnippet(
+  originalContent: string,
+  proposedContent: string
+): string | undefined {
+  const a = originalContent.replace(/\r\n/g, "\n").split("\n");
+  const b = proposedContent.replace(/\r\n/g, "\n").split("\n");
+  let firstDiff = 0;
+  const minLen = Math.min(a.length, b.length);
+  while (firstDiff < minLen && a[firstDiff] === b[firstDiff]) {
+    firstDiff += 1;
+  }
+  if (firstDiff === minLen && a.length === b.length) return undefined;
+  const startLine = Math.max(1, firstDiff - 2);
+  const endLine = Math.min(b.length, firstDiff + 8);
+  return formatFileWithHashAnchors(proposedContent, startLine, endLine, {
+    includeHeader: true,
+  });
+}
+
+function scoreGrepMatchPriority(rel: string, text: string): number {
+  const lower = rel.toLowerCase();
+  const isDoc =
+    /(?:^|\/)(?:docs?|changelog|readme|license|locales?)\b|\.md$|\.rst$|\.txt$/i.test(lower);
+  const isTest =
+    /(?:^|\/)(?:tests?|__tests__|spec|specs|fixtures?)\b|(?:\.|_)(?:test|spec)\.[a-z0-9]+$/i.test(
+      lower
+    );
+  const isDef =
+    /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:def|class|function|interface|type|enum|fn|struct|trait|func)\s+/i.test(
+      text
+    );
+  let score = 0;
+  if (!isTest && !isDoc) score += 20;
+  else if (isTest) score += 5;
+  if (isDef) score += 10;
+  return score;
+}
 
 const SKIP_DIRS = new Set([
   "node_modules",
@@ -92,8 +135,9 @@ function tryGitGrepMatches(
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
     });
-    const matches: CodeSearchMatch[] = [];
+    const rawMatches: CodeSearchMatch[] = [];
     const seenFiles = new Set<string>();
+    const rawCap = Math.min(options.maxMatches * 4, 320);
     let truncated = false;
     for (const line of raw.split(/\r?\n/)) {
       if (!line) continue;
@@ -101,16 +145,25 @@ function tryGitGrepMatches(
       if (!m) continue;
       const rel = m[1].replace(/\\/g, "/");
       seenFiles.add(rel);
-      matches.push({
+      rawMatches.push({
         file: rel,
         line: Number(m[2]) || 1,
         text: m[3].trim().slice(0, 220),
       });
-      if (matches.length >= options.maxMatches) {
+      if (rawMatches.length >= rawCap) {
         truncated = true;
         break;
       }
     }
+    if (rawMatches.length > options.maxMatches) {
+      truncated = true;
+    }
+    // Core-Source-First ranking: prioritize production code definitions & core source over test/doc noise
+    const matches = rawMatches
+      .map((item, idx) => ({ item, idx, prio: scoreGrepMatchPriority(item.file, item.text) }))
+      .sort((a, b) => b.prio - a.prio || a.idx - b.idx)
+      .slice(0, options.maxMatches)
+      .map((x) => x.item);
     return { ok: true, matches, filesScanned: seenFiles.size, truncated };
   } catch (err) {
     // git grep exits with status 1 when inside a valid git repo and 0 lines matched
@@ -575,6 +628,7 @@ export function editLocalFileSurgical(
   proposedContent: string;
   replacementsCount: number;
   matchStrategy?: "exact" | "line_trimmed" | "block_anchor";
+  editPreview?: string;
   error?: string;
 } {
   const resolvedPath = resolveLocalPath(rawPath, cwd);
@@ -646,6 +700,7 @@ export function editLocalFileSurgical(
       ? nextNormalized.replace(/\n/g, "\r\n")
       : nextNormalized;
     fs.writeFileSync(resolvedPath, proposedContent, "utf8");
+    invalidateLocalFileReadCache(resolvedPath);
     return {
       ok: true,
       resolvedPath,
@@ -653,6 +708,7 @@ export function editLocalFileSurgical(
       proposedContent,
       replacementsCount,
       matchStrategy,
+      editPreview: computeEditContextSnippet(originalContent, proposedContent),
     };
   };
 
@@ -778,6 +834,7 @@ export function editLocalFileBatch(
   replacementsCount: number;
   appliedEdits: number;
   matchStrategy?: "exact" | "line_trimmed" | "block_anchor" | "hash_anchor";
+  editPreview?: string;
   error?: string;
 } {
   const resolvedPath = resolveLocalPath(rawPath, cwd);
@@ -1041,6 +1098,7 @@ export function editLocalFileBatch(
     ? workingNormalized.replace(/\n/g, "\r\n")
     : workingNormalized;
   fs.writeFileSync(resolvedPath, proposedContent, "utf8");
+  invalidateLocalFileReadCache(resolvedPath);
   return {
     ok: true,
     resolvedPath,
@@ -1049,6 +1107,7 @@ export function editLocalFileBatch(
     replacementsCount: totalReplacements,
     appliedEdits: edits.length,
     matchStrategy: lastStrategy,
+    editPreview: computeEditContextSnippet(originalContent, proposedContent),
   };
 }
 

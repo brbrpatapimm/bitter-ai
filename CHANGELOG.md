@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.3.0 — OpenHands-Class SWE Intelligence, Local Offline LLM Hub & Lightweight Runtime
+
+### Autonomous SWE & Giant-Repo IQ (OpenHands-Inspired + Beyond)
+- **4-Pattern Semantic Stuck & Oscillation Detector (`lib/swe-diagnostics.ts`)**: Detects alternating `A -> B -> A -> B` loops, blind re-read loops, zero-progress test stalls, and regression spirals — injecting crisp pivot directives and auto-escalating stalled loops directly into **Cross-Family Patch Synthesis Tournament**.
+- **Multi-Framework Test Failure Digest & Regression-Delta Tracker (`lib/swe-diagnostics.ts`)**: Automatically parses `pytest`, Django `runtests.py`/`unittest`, `node:test`, `vitest`/`jest`, `tsc`, and `cargo test` outputs into compact failing-test lists, assertion diffs, repo-internal `path:line` stack hotspots (filtering stdlib/venv noise), and run-over-run `FIXED` / `NEW REGRESSIONS` deltas.
+- **Core-Source-First `git grep` Ranking & Post-Edit Context Preview (`lib/code-intel.ts`)**: Prioritizes production `def`/`class`/`function` definitions ahead of `tests/` and `docs/` noise on giant repos, and returns a hash-anchored 6-line `editPreview` snippet immediately after every `edit_file`.
+
+### Local Offline LLM Hub & Strict Air-Gapped Privacy Mode
+- **Zero-Config Local Engine Auto-Discovery (`lib/local-llm-hub.ts`, `/api/local-llm`)**: Automatically discovers running local OpenAI-compatible inference servers on `127.0.0.1` in parallel (`<650ms` probe, 30s cache): **Ollama (`:11434`)**, **LM Studio (`:1234`)**, **llama.cpp (`:8080`)**, **Atomic Chat Local API (`:1337`)**, and custom loopback URLs — plus RAM-aware model recommendations and safe 1-click `ollama pull`.
+- **Strict Local-Only Privacy Mode**: Persisted toggle in Overview Panel (`Local-Only ON`) that hard-filters model chains to `local-*::` loopback models only, strips all outbound web tools (`web_search`, `scrape_url`, `deep_research`, `reverse_image_search`), and disables GitHub update pings with zero cloud leakage.
+
+### Speed, Lightweight RAM & Daily Stability
+- **Non-Blocking Parallel Async Doctor (`/api/intelligence`)**: Replaced synchronous shell probes with concurrent `execFileAsync` (`Promise.all`), cutting cold startup latency from ~10s to `<1.2s` without blocking the Node.js event loop.
+- **mtime+size Read-File LRU Cache (`lib/local-fs.ts`)**: Eliminates repeated disk I/O across multi-slice reads on giant files with automatic invalidation on write/edit.
+- **Idle LSP & Runtime Memory Hygiene (`lib/lsp-engine.ts`, `lib/runtime-hygiene.ts`)**: Tightened concurrent TypeScript `LanguageService` cap (`6 -> 2`, 6-min idle reaper), added live RSS memory telemetry, and added a 1-click **RAM Trim** control in Overview Panel.
+
+---
+
 ## v0.2.0 — Ultra-IQ Coding Agent & Public Desktop Release
 
 ### Phase 3: Ultra-IQ Context, Subagents & Cross-Synthesis

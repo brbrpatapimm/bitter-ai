@@ -29,6 +29,11 @@ import {
   VERIFIED_FALLBACK_MODELS,
   type AvailableModel,
 } from "@/lib/models";
+import { readAgentPreferences } from "@/lib/agent-context";
+import {
+  discoverLocalOfflineLlms,
+  resolveLocalEngineEndpoint,
+} from "@/lib/local-llm-hub";
 
 interface CachedModels {
   models: AvailableModel[];
@@ -257,6 +262,26 @@ export function getClientForModel(modelId: string): {
   maxConcurrency: number;
   providerTier: "local" | "free" | "paid" | "custom";
 } {
+  // Local offline inference engines on 127.0.0.1 (Ollama, LM Studio, llama.cpp, Atomic Chat API)
+  const localEngine = resolveLocalEngineEndpoint(
+    modelId,
+    readAgentPreferences().customLocalLlmUrl
+  );
+  if (localEngine) {
+    return {
+      client: new OpenAI({
+        baseURL: localEngine.baseUrl,
+        apiKey: "local-offline",
+      }),
+      upstreamModel: localEngine.upstreamModel,
+      providerId: `local-${localEngine.kind}`,
+      providerName: localEngine.name,
+      apiKey: "",
+      maxConcurrency: 2,
+      providerTier: "local",
+    };
+  }
+
   // Official signed-in CLI provider adapter (antigravity::, gemini-cli::, claude-cli::, codex-cli::)
   const cliPrefixMatch = modelId.match(
     /^(antigravity|gemini-cli|claude-cli|codex-cli)::(.+)$/i
@@ -460,10 +485,25 @@ export async function fetchLiveModels(forceRefresh = false): Promise<{
     }
   };
 
-  const [primaryRes, poolModels, cliModels] = await Promise.all([
+  const prefs = readAgentPreferences();
+  if (prefs.localOnlyPrivacyMode) {
+    const localHub = await discoverLocalOfflineLlms({
+      forceRefresh,
+      customBaseUrl: prefs.customLocalLlmUrl,
+    });
+    const isLiveLocal = localHub.models.length > 0;
+    llmState.modelsCache = { models: localHub.models, live: isLiveLocal, fetchedAt: Date.now() };
+    return { models: applyRuntimeCooldowns(localHub.models), live: isLiveLocal };
+  }
+
+  const [primaryRes, poolModels, cliModels, localHub] = await Promise.all([
     fetchPrimaryModels(),
     fetchCloudPoolModels().catch(() => [] as AvailableModel[]),
     fetchSignedInCliModels().catch(() => [] as AvailableModel[]),
+    discoverLocalOfflineLlms({
+      forceRefresh,
+      customBaseUrl: prefs.customLocalLlmUrl,
+    }).catch(() => ({ models: [] as AvailableModel[] })),
   ]);
 
   const hiddenByGateway = getHiddenHubModelsByGateway();
@@ -479,14 +519,18 @@ export async function fetchLiveModels(forceRefresh = false): Promise<{
   const mergedMap = new Map<string, AvailableModel>();
   const primarySeed =
     primaryRes.live || visiblePoolModels.length === 0 ? primaryRes.models : [];
-  for (const model of [...primarySeed, ...visiblePoolModels, ...cliModels]) {
+  for (const model of [...primarySeed, ...visiblePoolModels, ...cliModels, ...localHub.models]) {
     if (!mergedMap.has(model.id)) {
       mergedMap.set(model.id, model);
     }
   }
 
   const merged = Array.from(mergedMap.values());
-  const isLive = primaryRes.live || visiblePoolModels.length > 0 || cliModels.length > 0;
+  const isLive =
+    primaryRes.live ||
+    visiblePoolModels.length > 0 ||
+    cliModels.length > 0 ||
+    localHub.models.length > 0;
   llmState.modelsCache = { models: merged, live: isLive, fetchedAt: Date.now() };
   return { models: applyRuntimeCooldowns(merged), live: isLive };
 }

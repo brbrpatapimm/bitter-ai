@@ -113,6 +113,18 @@ interface IntelligenceSnapshot {
     releaseUrl: string | null;
     hasUpdate: boolean;
   };
+  memory?: {
+    rssMb: number;
+    heapUsedMb: number;
+    readCacheFiles: number;
+    activeTsLsp: number;
+  };
+  localLlm?: {
+    localOnlyPrivacyMode: boolean;
+    onlineEngines: Array<{ kind: string; name: string; modelCount: number; latencyMs: number }>;
+    totalLocalModels: number;
+    totalRamGb: number;
+  };
 }
 
 interface OverviewPanelProps {
@@ -190,6 +202,8 @@ export function OverviewPanel({
   const [showRules, setShowRules] = React.useState(false);
   const [showDoctor, setShowDoctor] = React.useState(false);
   const [deletingRuleId, setDeletingRuleId] = React.useState<string | null>(null);
+  const [trimmingRam, setTrimmingRam] = React.useState(false);
+  const [togglingPrivacy, setTogglingPrivacy] = React.useState(false);
   const runningSubagentsCount = React.useMemo(
     () => subagents.filter((a) => a.status === "running").length,
     [subagents]
@@ -228,6 +242,37 @@ export function OverviewPanel({
       }
     } finally {
       setDeletingRuleId(null);
+    }
+  };
+
+  const handleTrimRam = async () => {
+    setTrimmingRam(true);
+    try {
+      await fetch("/api/intelligence", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "trim_memory" }),
+      });
+      await fetchIntel();
+    } finally {
+      setTrimmingRam(false);
+    }
+  };
+
+  const handleTogglePrivacyMode = async () => {
+    if (!intel?.localLlm) return;
+    setTogglingPrivacy(true);
+    try {
+      await fetch("/api/local-llm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          localOnlyPrivacyMode: !intel.localLlm.localOnlyPrivacyMode,
+        }),
+      });
+      await fetchIntel();
+    } finally {
+      setTogglingPrivacy(false);
     }
   };
 
@@ -719,6 +764,54 @@ export function OverviewPanel({
               />
             </div>
           </div>
+
+          {/* Local Offline Privacy Mode + Runtime RAM Strip (v0.3.0) */}
+          {intel && (
+            <div className="grid grid-cols-2 gap-1.5 text-[10.5px]">
+              <button
+                type="button"
+                disabled={togglingPrivacy}
+                onClick={() => void handleTogglePrivacyMode()}
+                className={cn(
+                  "flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-left transition-colors",
+                  intel.localLlm?.localOnlyPrivacyMode
+                    ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-500"
+                    : "border-border/60 bg-secondary/20 text-muted-foreground hover:bg-secondary/40 hover:text-foreground"
+                )}
+                title={
+                  intel.localLlm?.localOnlyPrivacyMode
+                    ? "Strict Air-Gapped Local-Only Mode ON (blocks all cloud LLMs & outbound web tools). Click to disable."
+                    : `Local offline engines: ${intel.localLlm?.onlineEngines.length ?? 0} online (${intel.localLlm?.totalLocalModels ?? 0} models). Click to enforce Local-Only Privacy Mode.`
+                }
+              >
+                <span className="inline-flex min-w-0 items-center gap-1 truncate font-medium">
+                  <ShieldCheck className="size-3 shrink-0" />
+                  <span className="truncate">
+                    {intel.localLlm?.localOnlyPrivacyMode ? "Local-Only ON" : "Local LLMs"}
+                  </span>
+                </span>
+                <span className="shrink-0 font-mono text-[10px] tabular-nums">
+                  {intel.localLlm?.totalLocalModels ?? 0}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={trimmingRam}
+                onClick={() => void handleTrimRam()}
+                className="flex items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-secondary/20 px-2 py-1.5 text-left text-muted-foreground transition-colors hover:bg-secondary/40 hover:text-foreground"
+                title="Click to release idle TypeScript LSP services, file read cache, and SQLite handles."
+              >
+                <span className="inline-flex min-w-0 items-center gap-1 truncate font-medium">
+                  <Cpu className="size-3 shrink-0" />
+                  <span className="truncate">{trimmingRam ? "Trimming..." : "RAM"}</span>
+                </span>
+                <span className="shrink-0 font-mono text-[10px] tabular-nums text-foreground/80">
+                  {intel.memory ? `${Math.round(intel.memory.rssMb)}MB` : "—"}
+                </span>
+              </button>
+            </div>
+          )}
 
           {/* Live Intelligence Event Stream (Fast-Scout, Critic, Compaction, Tournament) */}
           {liveIntelligenceEvents.length > 0 && (

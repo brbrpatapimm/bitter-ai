@@ -97,6 +97,74 @@ export function readLocalImageAsDataUrl(
   }
 }
 
+interface CachedUtf8File {
+  mtimeMs: number;
+  size: number;
+  content: string;
+  bytes: number;
+}
+
+const MAX_READ_CACHE_FILES = 40;
+const MAX_READ_CACHE_BYTES = 12 * 1024 * 1024;
+const localReadCache = new Map<string, CachedUtf8File>();
+let localReadCacheBytes = 0;
+
+function readUtf8WithMtimeCache(resolvedPath: string, stat: fs.Stats): string {
+  const cached = localReadCache.get(resolvedPath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    // Refresh LRU order
+    localReadCache.delete(resolvedPath);
+    localReadCache.set(resolvedPath, cached);
+    return cached.content;
+  }
+  const raw = fs.readFileSync(resolvedPath, "utf8");
+  const content =
+    stat.size > 2_000_000 ? raw.slice(0, 2_000_000) + "\n... (truncated at 2MB)" : raw;
+  const bytes = Buffer.byteLength(content, "utf8");
+  if (bytes <= 2_500_000) {
+    if (cached) {
+      localReadCacheBytes = Math.max(0, localReadCacheBytes - cached.bytes);
+      localReadCache.delete(resolvedPath);
+    }
+    while (
+      localReadCache.size >= MAX_READ_CACHE_FILES ||
+      localReadCacheBytes + bytes > MAX_READ_CACHE_BYTES
+    ) {
+      const oldestKey = localReadCache.keys().next().value;
+      if (!oldestKey) break;
+      const old = localReadCache.get(oldestKey);
+      if (old) localReadCacheBytes = Math.max(0, localReadCacheBytes - old.bytes);
+      localReadCache.delete(oldestKey);
+    }
+    localReadCache.set(resolvedPath, {
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      content,
+      bytes,
+    });
+    localReadCacheBytes += bytes;
+  }
+  return content;
+}
+
+export function invalidateLocalFileReadCache(rawPath?: string, cwd?: string): void {
+  if (!rawPath) {
+    localReadCache.clear();
+    localReadCacheBytes = 0;
+    return;
+  }
+  const resolved = cwd ? resolveLocalPath(rawPath, cwd) : path.resolve(rawPath);
+  const existing = localReadCache.get(resolved);
+  if (existing) {
+    localReadCacheBytes = Math.max(0, localReadCacheBytes - existing.bytes);
+    localReadCache.delete(resolved);
+  }
+}
+
+export function getLocalFileReadCacheStats(): { files: number; bytes: number } {
+  return { files: localReadCache.size, bytes: localReadCacheBytes };
+}
+
 export function readLocalFile(
   rawPath: string,
   cwd: string
@@ -137,13 +205,7 @@ export function readLocalFile(
       };
     }
 
-    if (stat.size > 2_000_000) {
-      return {
-        resolvedPath,
-        content: fs.readFileSync(resolvedPath, "utf8").slice(0, 2_000_000) + "\n... (truncated at 2MB)",
-      };
-    }
-    return { resolvedPath, content: fs.readFileSync(resolvedPath, "utf8") };
+    return { resolvedPath, content: readUtf8WithMtimeCache(resolvedPath, stat) };
   } catch (err) {
     return {
       resolvedPath,
@@ -237,6 +299,7 @@ export function writeLocalFile(rawPath: string, content: string, cwd: string): s
   const resolvedPath = resolveLocalPath(rawPath, cwd);
   fs.mkdirSync(path.dirname(resolvedPath), { recursive: true });
   fs.writeFileSync(resolvedPath, content, "utf8");
+  invalidateLocalFileReadCache(resolvedPath);
   return resolvedPath;
 }
 

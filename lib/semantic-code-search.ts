@@ -159,7 +159,20 @@ function openSemanticDb(rootDir: string, baseDataDir?: string): SqliteDatabaseLi
   return db;
 }
 
-export function closeSemanticSearchDb(rootDir: string, baseDataDir?: string): void {
+export function closeSemanticSearchDb(rootDir?: string, baseDataDir?: string): void {
+  if (!rootDir) {
+    if (gSem.__bitterSemanticDbs) {
+      for (const [key, db] of gSem.__bitterSemanticDbs.entries()) {
+        try {
+          db.close();
+        } catch {
+          // Ignore
+        }
+        gSem.__bitterSemanticDbs.delete(key);
+      }
+    }
+    return;
+  }
   const dir = path.join(baseDataDir ?? getBitterDataDir(), "code-index");
   const dbPath = path.join(dir, `semantic_${getRepoHash(rootDir)}.db`);
   const existing = gSem.__bitterSemanticDbs?.get(dbPath);

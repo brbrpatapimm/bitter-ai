@@ -11,6 +11,10 @@ export interface AgentPreferences {
   defaultEffort: EffortLevel;
   outputStyle: OutputStyle;
   customStylePrompt: string;
+  /** Strict Air-Gapped / Local-Only Privacy Mode: blocks all outbound cloud LLMs & web tools. */
+  localOnlyPrivacyMode: boolean;
+  /** Optional custom local OpenAI-compatible inference URL (e.g. http://127.0.0.1:8080/v1). */
+  customLocalLlmUrl: string;
 }
 
 const DEFAULT_PREFERENCES: AgentPreferences = {
@@ -19,6 +23,8 @@ const DEFAULT_PREFERENCES: AgentPreferences = {
   defaultEffort: "high",
   outputStyle: "concise",
   customStylePrompt: "",
+  localOnlyPrivacyMode: false,
+  customLocalLlmUrl: "",
 };
 
 function getPreferencesPath(): string {
@@ -83,6 +89,14 @@ export function readAgentPreferences(): AgentPreferences {
       customStylePrompt:
         typeof raw.customStylePrompt === "string"
           ? raw.customStylePrompt.slice(0, 4000)
+          : "",
+      localOnlyPrivacyMode:
+        typeof raw.localOnlyPrivacyMode === "boolean"
+          ? raw.localOnlyPrivacyMode
+          : DEFAULT_PREFERENCES.localOnlyPrivacyMode,
+      customLocalLlmUrl:
+        typeof raw.customLocalLlmUrl === "string"
+          ? raw.customLocalLlmUrl.trim().slice(0, 300)
           : "",
     };
   } catch {
