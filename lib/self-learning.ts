@@ -6,6 +6,7 @@ import {
   recordTurnLesson,
   upsertEpisodicMemory,
 } from "@/lib/memory-index";
+import { persistRepoOperationalRules } from "@/lib/repo-learning";
 import type { TurnTraceRecord } from "@/lib/chat/turn-state";
 
 export interface DetectedUserCorrection {
@@ -73,6 +74,7 @@ export interface SelfLearningReflectionResult {
   lessonRecorded: boolean;
   distilledSkillName: string | null;
   skillsUpdated: number;
+  repoRulesSaved: number;
 }
 
 /**
@@ -89,6 +91,7 @@ export function reflectAndLearnFromTurn(
     userMessage: string;
     assistantReply: string;
     previousTurnSkills?: string[];
+    cwd?: string;
     baseDataDir?: string;
     skillsDir?: string;
   }
@@ -99,6 +102,7 @@ export function reflectAndLearnFromTurn(
     lessonRecorded: false,
     distilledSkillName: null,
     skillsUpdated: 0,
+    repoRulesSaved: 0,
   };
 
   try {
@@ -278,6 +282,16 @@ export function reflectAndLearnFromTurn(
         result.distilledSkillName = distilled.slug;
       }
     }
+
+    // 5. Repo-Specific Operational Self-Learning (<200 token turn-start brief):
+    // Deterministically extract & persist verified test/verify/build commands + recovered
+    // repo pitfalls strictly scoped to this repository.
+    const repoLearning = persistRepoOperationalRules(trace, {
+      workspaceScope: trace.workspaceScope,
+      cwd: options.cwd,
+      baseDataDir: options.baseDataDir,
+    });
+    result.repoRulesSaved = repoLearning.savedCount;
   } catch {
     // Background reflection must never throw into request lifecycle
   }

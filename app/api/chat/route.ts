@@ -154,6 +154,7 @@ import {
   buildEpisodicMemoryPromptBlock,
   getSuppressedSkillNames,
 } from "@/lib/memory-index";
+import { buildRepoOperationalBrief } from "@/lib/repo-learning";
 import { reflectAndLearnFromTurn } from "@/lib/self-learning";
 import {
   callMcpServerTool,
@@ -700,6 +701,10 @@ export async function POST(request: Request) {
     pruneToolsForProfile(authorizedFullTools, toolProfile)
   );
   const isLeanNonCodingTurn = toolProfile === "casual" || toolProfile === "research";
+  const repoOperationalBrief =
+    agentPrefs.autoMemoryEnabled && isLocalMode && !isDesktopControlTurn && !isLeanNonCodingTurn
+      ? buildRepoOperationalBrief(workspaceMemoryScope, { cwd: localCwd })
+      : { block: "", count: 0, chars: 0 };
 
   const skillsPromptBlock =
     enabledSkills.length > 0 && !directInvokedSkill && !isDesktopControlTurn && !isLeanNonCodingTurn
@@ -869,6 +874,7 @@ export async function POST(request: Request) {
     autoMemoryBlock +
     (bitterMemoryBlock ? `\n\n${bitterMemoryBlock}` : "") +
     (episodicMemoryRecall.block ? `\n\n${episodicMemoryRecall.block}` : "") +
+    (repoOperationalBrief.block ? `\n\n${repoOperationalBrief.block}` : "") +
     effortAndStyleBlock +
     planModeBlock +
     noSecondInterviewBlock;
@@ -6573,6 +6579,7 @@ export async function POST(request: Request) {
               userMessage: message,
               assistantReply: finalContentText,
               previousTurnSkills: prevSkillNames,
+              cwd: isLocalMode ? localCwd : undefined,
             });
           }
         } catch {
@@ -6640,6 +6647,7 @@ export async function POST(request: Request) {
               reflectAndLearnFromTurn(errTrace, {
                 userMessage: message,
                 assistantReply: assistantText,
+                cwd: isLocalMode ? localCwd : undefined,
               });
             }
           } catch {

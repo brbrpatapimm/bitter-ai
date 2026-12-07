@@ -355,7 +355,11 @@ export function upsertEpisodicMemory(
   let supersededId: number | undefined;
   if (
     existingRows.length > 0 &&
-    (category === "preference" || category === "decision" || category === "fact" || category === "pitfall")
+    (category === "preference" ||
+      category === "decision" ||
+      category === "fact" ||
+      category === "pitfall" ||
+      topicKey.startsWith("repo-rule-"))
   ) {
     const prev = existingRows[0];
     supersededId = prev.id;
@@ -479,6 +483,45 @@ export function recallRelevantMemories(
   }
 
   return top;
+}
+
+/**
+ * Lists active memories strictly scoped to one workspace/repo whose `topic_key`
+ * matches a prefix (e.g. `repo-rule-`). Uses the indexed `(scope, status, last_used_at)`
+ * path so turn-start operational briefs stay <1ms and never leak across unrelated repos.
+ */
+export function listScopedMemoriesByTopicPrefix(
+  scope: string,
+  topicPrefix: string,
+  options?: {
+    limit?: number;
+    baseDataDir?: string;
+  }
+): EpisodicMemoryRecord[] {
+  const cleanScope = (scope || "").trim();
+  const cleanPrefix = (topicPrefix || "").trim();
+  if (!cleanScope || !cleanPrefix) return [];
+
+  const db = openMemoryIndexDb(options?.baseDataDir);
+  if (!db) return [];
+
+  const limit = Math.min(Math.max(options?.limit ?? 12, 1), 50);
+  const escapedPrefix = cleanPrefix.replace(/[\\%_]/g, "\\$&");
+  try {
+    const rows = db
+      .prepare(
+        `SELECT * FROM episodic_memories
+         WHERE scope = ?
+           AND status = 'active'
+           AND topic_key LIKE ? ESCAPE '\\'
+         ORDER BY hit_count DESC, confidence DESC, last_used_at DESC
+         LIMIT ?`
+      )
+      .all(cleanScope, `${escapedPrefix}%`, limit);
+    return rows.map(mapEpisodicRow);
+  } catch {
+    return [];
+  }
 }
 
 export function buildEpisodicMemoryPromptBlock(
