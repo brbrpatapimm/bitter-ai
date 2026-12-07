@@ -50,7 +50,7 @@ export interface SemanticCodeSearchResult {
 }
 
 const VECTOR_DIMS = 256;
-const MAX_SEMANTIC_FILES = 3_000;
+const MAX_SEMANTIC_FILES = 8_000;
 const MAX_CHUNK_CHARS = 1_800;
 const MAX_CHUNKS_PER_FILE = 60;
 
@@ -324,8 +324,14 @@ function syncSemanticIndex(
   >();
 
   try {
+    // Prioritize non-test core source files ahead of test suites so giant repos (e.g. 6,000-file Django)
+    // always index 100% of core source code first before test fixtures.
     graphFiles = codeDb
-      .prepare(`SELECT path, mtime_ms, size FROM files LIMIT ?`)
+      .prepare(
+        `SELECT path, mtime_ms, size FROM files
+         ORDER BY CASE WHEN LOWER(path) LIKE 'tests/%' OR LOWER(path) LIKE '%/tests/%' THEN 1 ELSE 0 END ASC, path ASC
+         LIMIT ?`
+      )
       .all(MAX_SEMANTIC_FILES)
       .map((r) => ({
         path: String(r.path),

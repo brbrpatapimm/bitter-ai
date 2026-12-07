@@ -137,10 +137,10 @@ export function readLocalFile(
       };
     }
 
-    if (stat.size > 250_000) {
+    if (stat.size > 2_000_000) {
       return {
         resolvedPath,
-        content: fs.readFileSync(resolvedPath, "utf8").slice(0, 250_000) + "\n... (truncated)",
+        content: fs.readFileSync(resolvedPath, "utf8").slice(0, 2_000_000) + "\n... (truncated at 2MB)",
       };
     }
     return { resolvedPath, content: fs.readFileSync(resolvedPath, "utf8") };
@@ -195,21 +195,42 @@ export function formatFileWithLineNumbers(
 export function formatFileWithHashAnchors(
   content: string,
   startLine?: number,
-  endLine?: number
+  endLine?: number,
+  options?: { maxUnslicedLines?: number; maxSliceLines?: number; includeHeader?: boolean }
 ): string {
   const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const totalLines = lines.length;
+  const hasExplicitRange =
+    (typeof startLine === "number" && Number.isFinite(startLine)) ||
+    (typeof endLine === "number" && Number.isFinite(endLine));
   const start = Math.max(
     1,
     typeof startLine === "number" && Number.isFinite(startLine) ? Math.floor(startLine) : 1
   );
-  const end =
+  let end =
     typeof endLine === "number" && Number.isFinite(endLine)
-      ? Math.max(start, Math.floor(endLine))
-      : lines.length;
-  return lines
+      ? Math.max(start, Math.min(totalLines, Math.floor(endLine)))
+      : totalLines;
+
+  let truncatedNote = "";
+  if (!hasExplicitRange && options?.maxUnslicedLines && totalLines > options.maxUnslicedLines) {
+    end = Math.min(totalLines, start + options.maxUnslicedLines - 1);
+    truncatedNote = `\n... [Showing lines ${start}-${end} of ${totalLines} total. Pass start_line/end_line or use search_code/read_symbol to inspect other sections.]`;
+  } else if (hasExplicitRange && options?.maxSliceLines && end - start + 1 > options.maxSliceLines) {
+    end = Math.min(totalLines, start + options.maxSliceLines - 1);
+    truncatedNote = `\n... [Window capped at ${options.maxSliceLines} lines (${start}-${end} of ${totalLines}). Pass a narrower start_line/end_line for further lines.]`;
+  }
+
+  const body = lines
     .slice(start - 1, end)
     .map((line, idx) => `${start + idx}#${computeLineHash(line)}: ${line}`)
     .join("\n");
+
+  const header =
+    options?.includeHeader && (hasExplicitRange || totalLines > (options.maxUnslicedLines ?? 450))
+      ? `[Lines ${start}-${end} of ${totalLines} total]\n`
+      : "";
+  return `${header}${body}${truncatedNote}`;
 }
 
 export function writeLocalFile(rawPath: string, content: string, cwd: string): string {
@@ -443,9 +464,13 @@ export function detectUnsupportedBashInWindows(cmd: string): string | null {
 const HEAVY_COMMAND_TIMEOUT_RE =
   /\b(?:(?:npm|pnpm|yarn|bun)\s+(?:install|i|ci|add|create|update|upgrade|run\s+(?:build|test|tauri(?::build)?))|npx\s+(?:--yes\s+)?(?:create-|shadcn|next\s+build|vite\s+build|vitest|jest|tsc|tauri)|(?:pip|pip3|uv)\s+(?:install|sync|add)|python\s+-m\s+pip\s+install|cargo\s+(?:build|test|check|run|install)|next\s+build|vite\s+build|pytest|git\s+clone|winget\s+install|choco\s+install)\b/i;
 
+const SLOW_GIT_HISTORY_RE =
+  /\bgit\b(?:\s+-c\s+\S+)*\s+(?:log\b[\s\S]*(?:\s-[SGL]\b|--pickaxe-all)|blame\b)/i;
+
 /**
  * Computes an adaptive command timeout so heavy package installs / builds never die
- * at 25s while quick shell lookups remain bounded.
+ * at 25s, expensive git pickaxe/blame walks fail fast (12s) on giant/partial clones,
+ * and standard shell lookups remain cleanly bounded at 45s.
  */
 export function resolveAdaptiveCommandTimeoutMs(
   command: string,
@@ -453,6 +478,9 @@ export function resolveAdaptiveCommandTimeoutMs(
 ): number {
   if (typeof explicitTimeoutMs === "number" && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
     return Math.min(300_000, Math.max(5_000, Math.floor(explicitTimeoutMs)));
+  }
+  if (SLOW_GIT_HISTORY_RE.test(command)) {
+    return 12_000;
   }
   return HEAVY_COMMAND_TIMEOUT_RE.test(command) ? 180_000 : 45_000;
 }
@@ -604,11 +632,14 @@ export async function executeLocalShellCommand(
       timedOut = true;
       killCommandProcessTree(proc.pid, proc);
       const secs = Math.round(timeoutMs / 1000);
+      const slowGitHint = SLOW_GIT_HISTORY_RE.test(trimmed)
+        ? "\nHint: `git log -S/-G/-L` and `git blame` scan deep history and stall on large/partial clones. Use `search_code`, `find_symbol`, or bounded `git log -n 5 --oneline <file>` instead."
+        : "";
       const partial = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n");
       finish(
         partial
-          ? `${partial.slice(0, 24_000)}\n... (command timed out after ${secs}s; child process tree terminated cleanly)`
-          : `Command timed out after ${secs}s (child process tree terminated cleanly).`,
+          ? `${partial.slice(0, 24_000)}\n... (command timed out after ${secs}s; child process tree terminated cleanly)${slowGitHint}`
+          : `Command timed out after ${secs}s (child process tree terminated cleanly).${slowGitHint}`,
         124
       );
     }, timeoutMs);

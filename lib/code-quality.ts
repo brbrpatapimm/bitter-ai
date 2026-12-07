@@ -142,7 +142,7 @@ export function buildDeepCodingContextBlock(
     [
       "<production_code_quality_contract>",
       "DEEP ENGINEERING QUALITY STANDARD (ALWAYS ENFORCED):",
-      "1. **Understand before editing**: On medium/large repos, orient instantly with `repo_map` or conceptual `semantic_code_search`, trace compiler-exact impact with `lsp_query`/`find_callers`, and inspect exact functions via `read_symbol` (or `read_file`) before editing.",
+      "1. **Understand before editing (fast hypothesis-first pacing)**: On large repos, locate exact code with `search_code`, `semantic_code_search`, `lsp_query`/`find_callers`, and `read_symbol`/`read_file` (with `start_line`/`end_line`). NEVER run unbounded `git log -S/-G/-L` or `git blame` history walks (they stall on large/partial clones). Once you identify the primary suspect file and reproduce the bug, apply your first minimal surgical `edit_file` within ~6–8 steps and iterate directly against real test output instead of over-reading.",
       requiresBlueprint
         ? "2. **Mini-Blueprint first**: Because this is a multi-file or architectural task, map out Data Model -> State/Error Flow -> File Boundaries internally (and call `update_plan`) before editing."
         : "2. **Surgical precision**: Prefer `edit_file` using hash-anchored line ranges (`start_anchor`/`end_anchor`/`insert_after` from `read_file`/`read_symbol`) or atomic batch `edits` on existing files; keep functions cohesive, typed, and well-decomposed.",

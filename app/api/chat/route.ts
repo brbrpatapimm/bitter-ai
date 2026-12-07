@@ -1491,6 +1491,8 @@ export async function POST(request: Request) {
         let autoCriticTriggered = false;
         let consecutivePostEditTestFailures = 0;
         let tournamentEscalationSuggested = false;
+        let explorationCallsBeforeEdit = 0;
+        let actionPacingStage: 0 | 1 | 2 = 0;
         let hadDesktopControl = false;
         let hadMouseOrTypeAction = false;
         let computerUseTutorialNudged = false;
@@ -4360,14 +4362,22 @@ export async function POST(request: Request) {
                 }
                 resultText = readRes.error
                   ? `Error (${readRes.resolvedPath}): ${readRes.error}`
-                  : formatFileWithHashAnchors(readRes.content ?? "", startLine, endLine);
+                  : formatFileWithHashAnchors(readRes.content ?? "", startLine, endLine, {
+                      maxUnslicedLines: 450,
+                      maxSliceLines: 600,
+                      includeHeader: true,
+                    });
               } else {
                 try {
                   const norm = normalizeWorkspacePath(rawPath);
                   const content = fileMap.get(norm);
                   resultText =
                     content !== undefined
-                      ? formatFileWithHashAnchors(content, startLine, endLine)
+                      ? formatFileWithHashAnchors(content, startLine, endLine, {
+                          maxUnslicedLines: 450,
+                          maxSliceLines: 600,
+                          includeHeader: true,
+                        })
                       : `File not found: ${norm}`;
                 } catch {
                   resultText = "Invalid file path";
@@ -6616,7 +6626,58 @@ export async function POST(request: Request) {
               });
             }
 
+            if (
+              !hadFileEdits &&
+              (call.name === "read_file" ||
+                call.name === "search_code" ||
+                call.name === "find_symbol" ||
+                call.name === "list_files" ||
+                call.name === "repo_map" ||
+                call.name === "find_callers" ||
+                call.name === "read_symbol" ||
+                call.name === "semantic_code_search" ||
+                call.name === "lsp_query")
+            ) {
+              explorationCallsBeforeEdit += 1;
+            }
             trackAutoToolDone();
+          }
+
+          // Two-Stage Escalating Anti-Analysis-Paralysis Pacing Guard (giant repos like 6,000-file Django):
+          // Stage 1: after >=7 steps & >=14 reads/searches OR >110s with 0 edits, push hypothesis-first edit+test.
+          // Stage 2: after >=12 steps & >=22 reads/searches OR >200s with 0 edits, issue mandatory edit-test checkpoint.
+          const elapsedBeforeEditMs = Date.now() - turnLoopStartedAt;
+          if (
+            !hadFileEdits &&
+            !isPlanMode &&
+            !isDesktopControlTurn &&
+            canUseLocalFs
+          ) {
+            if (
+              actionPacingStage === 0 &&
+              ((step >= 7 && explorationCallsBeforeEdit >= 14) ||
+                (elapsedBeforeEditMs >= 110_000 && explorationCallsBeforeEdit >= 8))
+            ) {
+              actionPacingStage = 1;
+              traceRecorder.recordGuard("action_pacing:stage1");
+              chatMessages.push({
+                role: "system",
+                content:
+                  "<action_pacing_nudge level=\"1\">\nYou have spent 7+ steps / 14+ read/search calls (or >110s) with 0 file edits yet. Stop broad codebase/git-history exploration — synthesize your best root-cause hypothesis NOW, apply your minimal surgical patch with `edit_file`, and immediately run the targeted test suite. Real test pass/fail output converges far faster than speculative reading.\n</action_pacing_nudge>",
+              });
+            } else if (
+              actionPacingStage === 1 &&
+              ((step >= 12 && explorationCallsBeforeEdit >= 22) ||
+                elapsedBeforeEditMs >= 200_000)
+            ) {
+              actionPacingStage = 2;
+              traceRecorder.recordGuard("action_pacing:stage2_mandatory");
+              chatMessages.push({
+                role: "system",
+                content:
+                  "<action_pacing_nudge level=\"2\" mandatory=\"true\">\nMANDATORY EDIT-TEST CHECKPOINT: You have completed 12+ steps / 22+ reads (or >200s) with ZERO edits applied. Do NOT call `search_code`, `git log`, or read unrelated files on your next step. Apply your best minimal surgical `edit_file` to the primary suspect source file on THIS VERY NEXT STEP and run the test suite right away so concrete test feedback guides your next refinement!\n</action_pacing_nudge>",
+              });
+            }
           }
 
           // If the model already delivered a substantive final answer alongside `update_plan`,
