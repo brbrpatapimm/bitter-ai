@@ -18,6 +18,7 @@ export const MUTATING_BARRIER_TOOLS = new Set<string>([
   "run_command",
   "git_action",
   "rollback_checkpoint",
+  "solve_with_tournament",
   "manage_dev_server",
   "run_verification",
   "control_app",

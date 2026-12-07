@@ -45,6 +45,7 @@ const FILE_MUTATING_TOOL_NAMES = new Set([
   "edit_file",
   "rollback_checkpoint",
   "convert_pdf_to_editable_pptx",
+  "solve_with_tournament",
 ]);
 
 const DESKTOP_TOOL_NAMES = new Set([
@@ -459,7 +460,7 @@ const SPAWN_SUBAGENTS_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   function: {
     name: "spawn_subagents",
     description:
-      "Delegate 1 to 4 independent subtasks to isolated parallel specialist sub-agents (planner, verifier, reviewer, coder, researcher). Each sub-agent runs in its own clean context window and returns a concise factual report; verifier and reviewer can safely run run_verification without write permissions.",
+      "Delegate 1 to 4 independent subtasks to isolated parallel specialist sub-agents (planner, verifier, reviewer, coder, researcher). Automatically uses Tiered Fast/Smart routing: read-only scouts run on low-latency fast models while coder sub-agents run on strongest reasoning models.",
     parameters: {
       type: "object",
       properties: {
@@ -476,7 +477,7 @@ const SPAWN_SUBAGENTS_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
               preset: {
                 type: "string",
                 enum: ["planner", "verifier", "reviewer", "coder", "researcher"],
-                description: "Optional specialist preset defining read/verify/write tool scope",
+                description: "Optional specialist preset defining read/verify/write tool scope and Fast vs Smart routing tier",
               },
               prompt: {
                 type: "string",
@@ -492,6 +493,39 @@ const SPAWN_SUBAGENTS_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
         },
       },
       required: ["tasks"],
+    },
+  },
+};
+
+const SOLVE_WITH_TOURNAMENT_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "solve_with_tournament",
+    description:
+      "Multi-Model Git-Worktree Tournament Solver (Best-of-N): Spawns 2-3 isolated detached Git worktrees (zero impact on main working tree), races diverse frontier models (e.g. Gemini + Claude/DeepSeek) in parallel on a hard bug or refactor, runs the exact same verification command on every candidate, scores them objectively (verify pass > zero diagnostics > cleanest minimal diff), automatically applies the winning verified patch with rollback checkpoints, and cleans up all worktrees. Ideal when a tough bug still fails after 1-2 attempts.",
+    parameters: {
+      type: "object",
+      properties: {
+        problem: {
+          type: "string",
+          description:
+            "Self-contained description of the bug, failing test output, relevant file paths, and acceptance criteria.",
+        },
+        verify_command: {
+          type: "string",
+          description:
+            "Optional exact shell command to verify each candidate (e.g. 'npm test' or 'node --test foo.test.mjs'). Defaults to auto project test verification.",
+        },
+        candidates: {
+          type: "number",
+          description: "Number of parallel isolated candidates (2 or 3, default 2).",
+        },
+        apply_winner: {
+          type: "boolean",
+          description: "Automatically apply the verified winning patch into the workspace (default true).",
+        },
+      },
+      required: ["problem"],
     },
   },
 };
@@ -737,6 +771,7 @@ export function buildAgentTools(
             t.function.name !== "git_action" &&
             t.function.name !== "run_verification" &&
             t.function.name !== "rollback_checkpoint" &&
+            t.function.name !== "solve_with_tournament" &&
             t.function.name !== "control_app"
         )
       : tools;
@@ -746,6 +781,7 @@ export function buildAgentTools(
       UPDATE_PLAN_TOOL,
       ASK_USER_TOOL,
       SPAWN_SUBAGENTS_TOOL,
+      SOLVE_WITH_TOURNAMENT_TOOL,
       DEEP_RESEARCH_TOOL,
       SCHEDULE_AUTOMATION_TOOL,
       WEB_SEARCH_TOOL,

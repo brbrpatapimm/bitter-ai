@@ -1255,6 +1255,11 @@ export function formatAutoStepForTool(
         groupKey: "subagents",
         title: "Run parallel sub-agents",
       };
+    case "solve_with_tournament":
+      return {
+        groupKey: "tournament",
+        title: "Run multi-model Git-worktree tournament",
+      };
     case "read_skill":
       return {
         groupKey: "read_skill",

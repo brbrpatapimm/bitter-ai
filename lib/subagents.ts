@@ -8,7 +8,7 @@ import {
 } from "@/lib/llm";
 import {
   executeLocalShellCommand,
-  formatFileWithLineNumbers,
+  formatFileWithHashAnchors,
   listLocalEntries,
   readLocalFile,
   resolveLocalPath,
@@ -28,16 +28,31 @@ import {
 import { recordFileCheckpointSnapshot } from "@/lib/checkpoints";
 import {
   buildDependencyGraph,
+  editLocalFileBatch,
   editLocalFileSurgical,
   findSymbolInWorkspace,
   searchCodeInWorkspace,
 } from "@/lib/code-intel";
+import {
+  findSymbolCallers,
+  generateRepoMap,
+  readSymbolSource,
+  reindexFileInCodeGraph,
+} from "@/lib/code-graph";
+import {
+  getFileDiagnostics,
+  invalidateDiagnosticsCache,
+} from "@/lib/lsp-diagnostics";
 import { runGitInspect, runProjectVerification } from "@/lib/project-intel";
 import { evaluateLocalCommandPolicy } from "@/lib/command-policy";
 import { runDeepResearch } from "@/lib/deep-research";
 import { scanProposedCodeQuality } from "@/lib/code-quality";
 import { runWebSearch, scrapeWebUrl } from "@/lib/web-tools";
-import { resolveDesktopFastModelChain, type AvailableModel } from "@/lib/models";
+import {
+  resolveDesktopFastModelChain,
+  resolveModelChain,
+  type AvailableModel,
+} from "@/lib/models";
 import type { SubagentRunResult } from "@/lib/types";
 
 export type SubagentPreset =
@@ -53,6 +68,8 @@ export interface SubagentTaskSpec {
   prompt: string;
   allowWrite?: boolean;
   preset?: SubagentPreset;
+  /** Optional explicit model chain override (used by Tiered Routing & Multi-Model Tournament). */
+  modelChainOverride?: string[];
 }
 
 export interface AutoSubagentPlanInput {
@@ -103,6 +120,43 @@ export function resolveSubagentModelChain(
   for (const id of nonCliFallback) pushUnique(id);
   for (const id of fallbackChain) pushUnique(id);
   return ordered;
+}
+
+export type SubagentRoutingTier = "fast" | "smart";
+
+/**
+ * Tiered Fast/Smart Sub-Agent Router:
+ * - Read-only exploration/scouting/verification (`researcher`, `reviewer`, `verifier`, `planner`)
+ *   routes to the **fast** tier (low-latency non-CLI API models) to keep turn latency low and
+ *   preserve frontier reasoning quota.
+ * - Mutating code-authoring & hard-bug fixing (`coder` or `allowWrite === true`) routes to the
+ *   **smart** tier (strongest reasoning/coding models in `smartest` order + primary fallback chain).
+ */
+export function resolveTieredSubagentModelChain(params: {
+  preset: SubagentPreset;
+  allowWrite: boolean;
+  liveModels: AvailableModel[];
+  fallbackChain: string[];
+}): { tier: SubagentRoutingTier; modelChain: string[] } {
+  const isSmartTier = params.preset === "coder" || params.allowWrite;
+  if (!isSmartTier) {
+    return {
+      tier: "fast",
+      modelChain: resolveSubagentModelChain(params.liveModels, params.fallbackChain),
+    };
+  }
+
+  const smartest = resolveModelChain("smartest", params.liveModels);
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (id: string) => {
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    ordered.push(id);
+  };
+  for (const id of params.fallbackChain) pushUnique(id);
+  for (const id of smartest) pushUnique(id);
+  return { tier: "smart", modelChain: ordered };
 }
 
 /**
@@ -345,7 +399,8 @@ function buildSubagentTools(
       type: "function",
       function: {
         name: "read_file",
-        description: "Read a file's contents with 1-based line numbers (code, text, JSON, PDF, DOCX, XLSX).",
+        description:
+          "Read a file's contents with 1-based hash-anchored line prefixes (`42#a9f: ...`). Use those anchors directly in `edit_file` (`start_anchor`/`end_anchor`/`insert_after`).",
         parameters: {
           type: "object",
           properties: {
@@ -359,6 +414,54 @@ function buildSubagentTools(
     },
     ...(canUseLocalFs
       ? [
+          {
+            type: "function" as const,
+            function: {
+              name: "repo_map",
+              description:
+                "Query the incremental SQLite AST symbol index (scales to 15k files) for a compact Repo Map of top modules, central files, and exported symbol spans.",
+              parameters: {
+                type: "object",
+                properties: {
+                  focus_query: { type: "string", description: "Optional keywords/symbol names to rank to top" },
+                  subpath: { type: "string", description: "Optional subfolder prefix" },
+                  max_tokens: { type: "number", description: "Optional token budget (default 900)" },
+                },
+              },
+            },
+          },
+          {
+            type: "function" as const,
+            function: {
+              name: "find_callers",
+              description:
+                "Query SQLite AST symbol graph for exact symbol definitions, caller sites grouped by enclosing function, and importing files.",
+              parameters: {
+                type: "object",
+                properties: {
+                  symbol: { type: "string", description: "Symbol or Class.method name" },
+                  file_hint: { type: "string", description: "Optional partial file path" },
+                },
+                required: ["symbol"],
+              },
+            },
+          },
+          {
+            type: "function" as const,
+            function: {
+              name: "read_symbol",
+              description:
+                "Read ONLY the exact line span of a function/class/method with `line#hash:` anchors ready for hash-anchored `edit_file`.",
+              parameters: {
+                type: "object",
+                properties: {
+                  symbol: { type: "string", description: "Exact symbol or Class.method name" },
+                  file_hint: { type: "string", description: "Optional partial file path" },
+                },
+                required: ["symbol"],
+              },
+            },
+          },
           {
             type: "function" as const,
             function: {
@@ -488,16 +591,34 @@ function buildSubagentTools(
         type: "function",
         function: {
           name: "edit_file",
-          description: "Surgically replace an exact existing code block in a local file.",
+          description:
+            "Surgically edit a local file via hash-anchored line ranges (`start_anchor`/`end_anchor`/`insert_after` from `read_file`/`read_symbol`), atomic batch `edits`, or exact `target`+`replacement`.",
           parameters: {
             type: "object",
             properties: {
               path: { type: "string", description: "Local file path" },
+              start_anchor: { type: "string", description: "Start anchor e.g. '42#a9f'" },
+              end_anchor: { type: "string", description: "Optional end anchor e.g. '58#c1d'" },
+              insert_after: { type: "string", description: "Anchor to insert lines after" },
               target: { type: "string", description: "Exact existing text block" },
               replacement: { type: "string", description: "Replacement text block" },
               replace_all: { type: "boolean" },
+              edits: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    start_anchor: { type: "string" },
+                    end_anchor: { type: "string" },
+                    insert_after: { type: "string" },
+                    target: { type: "string" },
+                    replacement: { type: "string" },
+                    replace_all: { type: "boolean" },
+                  },
+                },
+              },
             },
-            required: ["path", "target", "replacement"],
+            required: ["path"],
           },
         },
       },
@@ -782,7 +903,7 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
           if (canUseLocalFs) {
             const res = readLocalFile(p, localCwd);
             const numberedContent = res.content
-              ? formatFileWithLineNumbers(res.content, startLine, endLine).slice(0, 32_000)
+              ? formatFileWithHashAnchors(res.content, startLine, endLine).slice(0, 32_000)
               : undefined;
             toolOut = JSON.stringify({
               path: res.resolvedPath,
@@ -793,7 +914,7 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
             const rawContent = fileMap.get(p);
             const numberedContent =
               rawContent !== undefined
-                ? formatFileWithLineNumbers(rawContent, startLine, endLine).slice(0, 32_000)
+                ? formatFileWithHashAnchors(rawContent, startLine, endLine).slice(0, 32_000)
                 : null;
             toolOut = JSON.stringify({
               path: p,
@@ -801,6 +922,23 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
               error: fileMap.has(p) ? undefined : "File not found",
             });
           }
+        } else if (tc.function.name === "repo_map" && canUseLocalFs) {
+          const res = generateRepoMap(localCwd, {
+            focusQuery: typeof args.focus_query === "string" ? args.focus_query : undefined,
+            subpath: typeof args.subpath === "string" ? args.subpath : undefined,
+            maxTokens: typeof args.max_tokens === "number" ? args.max_tokens : 900,
+          });
+          toolOut = res.ok ? res.formattedMap : JSON.stringify(res);
+        } else if (tc.function.name === "find_callers" && canUseLocalFs) {
+          const res = findSymbolCallers(localCwd, String(args.symbol ?? ""), {
+            fileHint: typeof args.file_hint === "string" ? args.file_hint : undefined,
+          });
+          toolOut = JSON.stringify(res);
+        } else if (tc.function.name === "read_symbol" && canUseLocalFs) {
+          const res = readSymbolSource(localCwd, String(args.symbol ?? ""), {
+            fileHint: typeof args.file_hint === "string" ? args.file_hint : undefined,
+          });
+          toolOut = JSON.stringify(res);
         } else if (tc.function.name === "search_code" && canUseLocalFs) {
           const res = searchCodeInWorkspace(localCwd, String(args.query ?? ""), {
             subpath: typeof args.path === "string" ? args.path : undefined,
@@ -841,23 +979,70 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
             targetPath: resolveLocalPath(p, localCwd),
             label: `Sub-agent (${state.role}) snapshot`,
           });
-          const res = editLocalFileSurgical(
-            p,
-            String(args.target ?? ""),
-            String(args.replacement ?? ""),
-            localCwd,
-            Boolean(args.replace_all)
-          );
-          if (res.ok) editedAnyFile = true;
+          const rawEdits = Array.isArray(args.edits) ? args.edits : null;
+          const startAnchor = String(args.start_anchor ?? args.startAnchor ?? "").trim();
+          const endAnchor = String(args.end_anchor ?? args.endAnchor ?? "").trim();
+          const insertAfter = String(args.insert_after ?? args.insertAfter ?? "").trim();
+          const res =
+            rawEdits && rawEdits.length > 0
+              ? editLocalFileBatch(
+                  p,
+                  rawEdits.map((item: unknown) => {
+                    const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+                    const sAnc = String(rec.start_anchor ?? rec.startAnchor ?? "").trim();
+                    const eAnc = String(rec.end_anchor ?? rec.endAnchor ?? "").trim();
+                    const insAnc = String(rec.insert_after ?? rec.insertAfter ?? "").trim();
+                    return {
+                      ...(sAnc ? { start_anchor: sAnc } : {}),
+                      ...(eAnc ? { end_anchor: eAnc } : {}),
+                      ...(insAnc ? { insert_after: insAnc } : {}),
+                      target: String(rec.target ?? rec.old_string ?? ""),
+                      replacement: String(rec.replacement ?? rec.new_string ?? ""),
+                      replaceAll: Boolean(rec.replace_all ?? rec.replaceAll),
+                    };
+                  }),
+                  localCwd
+                )
+              : startAnchor || insertAfter
+                ? editLocalFileBatch(
+                    p,
+                    [
+                      {
+                        ...(startAnchor ? { start_anchor: startAnchor } : {}),
+                        ...(endAnchor ? { end_anchor: endAnchor } : {}),
+                        ...(insertAfter ? { insert_after: insertAfter } : {}),
+                        replacement: String(args.replacement ?? ""),
+                      },
+                    ],
+                    localCwd
+                  )
+                : editLocalFileSurgical(
+                    p,
+                    String(args.target ?? ""),
+                    String(args.replacement ?? ""),
+                    localCwd,
+                    Boolean(args.replace_all)
+                  );
+          if (res.ok) {
+            editedAnyFile = true;
+            invalidateDiagnosticsCache(res.resolvedPath, localCwd);
+            reindexFileInCodeGraph(localCwd, res.resolvedPath);
+          }
           const qualityWarnings = res.ok
             ? scanProposedCodeQuality(res.resolvedPath, res.proposedContent)
             : [];
+          const editDiagnostics = res.ok
+            ? await getFileDiagnostics(res.resolvedPath, localCwd)
+            : null;
           toolOut = JSON.stringify({
             applied: res.ok,
             path: res.resolvedPath,
             replacementsCount: res.replacementsCount,
             error: res.error,
             ...(qualityWarnings.length > 0 ? { qualityWarnings } : {}),
+            ...(editDiagnostics && editDiagnostics.diagnostics.length > 0
+              ? { diagnostics: editDiagnostics.diagnostics, diagnosticsSummary: editDiagnostics.summary }
+              : {}),
           });
         } else if (tc.function.name === "write_file" && canWrite) {
           try {
@@ -886,11 +1071,17 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
               });
               const written = writeLocalFile(p, content, localCwd);
               editedAnyFile = true;
+              invalidateDiagnosticsCache(written, localCwd);
+              reindexFileInCodeGraph(localCwd, written);
               const qualityWarnings = scanProposedCodeQuality(written, content);
+              const writeDiagnostics = await getFileDiagnostics(written, localCwd);
               toolOut = JSON.stringify({
                 ok: true,
                 path: written,
                 ...(qualityWarnings.length > 0 ? { qualityWarnings } : {}),
+                ...(writeDiagnostics.diagnostics.length > 0
+                  ? { diagnostics: writeDiagnostics.diagnostics, diagnosticsSummary: writeDiagnostics.summary }
+                  : {}),
               });
             }
           } catch (err) {
@@ -988,6 +1179,10 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
 export async function runParallelSubagents(params: {
   tasks: SubagentTaskSpec[];
   modelChain: string[];
+  /** Optional live model catalog enabling automatic Tiered Fast/Smart routing per preset. */
+  liveModels?: AvailableModel[];
+  /** Optional primary frontier chain used for `coder` / mutating sub-agents. */
+  smartModelChain?: string[];
   canUseLocalFs: boolean;
   localCwd: string;
   allowMutations: boolean;
@@ -1011,10 +1206,26 @@ export async function runParallelSubagents(params: {
   params.onGroupUpdate?.(snapshots.map((s) => ({ ...s })));
 
   const results = await Promise.all(
-    bounded.map((spec, idx) =>
-      runSingleSubagent({
+    bounded.map((spec, idx) => {
+      const preset = resolveSubagentPreset(spec.role, spec.preset);
+      const effectiveChain =
+        spec.modelChainOverride && spec.modelChainOverride.length > 0
+          ? spec.modelChainOverride
+          : params.liveModels && params.liveModels.length > 0
+            ? resolveTieredSubagentModelChain({
+                preset,
+                allowWrite: Boolean(spec.allowWrite && params.allowMutations),
+                liveModels: params.liveModels,
+                fallbackChain:
+                  preset === "coder" || (spec.allowWrite && params.allowMutations)
+                    ? (params.smartModelChain ?? params.modelChain)
+                    : params.modelChain,
+              }).modelChain
+            : params.modelChain;
+
+      return runSingleSubagent({
         spec,
-        modelChain: params.modelChain,
+        modelChain: effectiveChain,
         canUseLocalFs: params.canUseLocalFs,
         localCwd: params.localCwd,
         allowMutations: params.allowMutations,
@@ -1027,8 +1238,8 @@ export async function runParallelSubagents(params: {
           snapshots[idx] = update;
           params.onGroupUpdate?.(snapshots.map((s) => ({ ...s })));
         },
-      })
-    )
+      });
+    })
   );
 
   return results;

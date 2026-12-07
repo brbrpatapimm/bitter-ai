@@ -166,6 +166,7 @@ import {
   runParallelSubagents,
   type SubagentPreset,
 } from "@/lib/subagents";
+import { runGitWorktreeTournament } from "@/lib/tournament-solver";
 import {
   buildPromptMasterBrief,
   filterRelevantMcpBindings,
@@ -1679,6 +1680,8 @@ export async function POST(request: Request) {
               autoResults = await runParallelSubagents({
                 tasks: autoSubPlan.tasks,
                 modelChain: subagentModelChain,
+                liveModels: liveCatalog.models,
+                smartModelChain: modelChain,
                 canUseLocalFs,
                 localCwd: currentLocalCwd,
                 allowMutations: false,
@@ -5896,6 +5899,8 @@ export async function POST(request: Request) {
                 const results = await runParallelSubagents({
                   tasks: specs,
                   modelChain: subagentModelChain.length > 0 ? subagentModelChain : modelChain,
+                  liveModels: liveCatalog.models,
+                  smartModelChain: modelChain,
                   canUseLocalFs,
                   localCwd: currentLocalCwd,
                   allowMutations: !isPlanMode,
@@ -5933,6 +5938,68 @@ export async function POST(request: Request) {
                   role: "system",
                   content:
                     "<subagent_synthesis_required>\nYou received completed reports from parallel sub-agents above. Synthesize ALL their findings directly into the exact format (table, path:line evidence, recommendations) and language requested by the user. Do NOT ignore their reports or reply with generic follow-up questions.\n</subagent_synthesis_required>",
+                });
+              }
+            } else if (call.name === "solve_with_tournament") {
+              const problem = String(args.problem ?? "").trim();
+              const verifyCommand =
+                typeof args.verify_command === "string" && args.verify_command.trim()
+                  ? args.verify_command.trim()
+                  : undefined;
+              const candidatesCount =
+                typeof args.candidates === "number" ? args.candidates : 2;
+              const applyWinner = args.apply_winner !== false;
+
+              if (!canUseLocalFs || isPlanMode) {
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    ok: false,
+                    error: isPlanMode
+                      ? "solve_with_tournament is disabled in Plan Mode."
+                      : "solve_with_tournament requires local desktop Git repository mode.",
+                  }),
+                });
+              } else if (!problem) {
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    ok: false,
+                    error: "Missing 'problem' description for tournament solver.",
+                  }),
+                });
+              } else {
+                const groupId = `tourgrp_${call.id}`;
+                send("tool_call", {
+                  name: "solve_with_tournament",
+                  path: `${Math.min(Math.max(Math.floor(candidatesCount), 2), 3)} isolated worktrees`,
+                });
+                const tourRes = await runGitWorktreeTournament({
+                  cwd: currentLocalCwd,
+                  problem,
+                  verifyCommand,
+                  candidatesCount,
+                  applyWinner,
+                  liveModels: liveCatalog.models,
+                  primaryModelChain: modelChain,
+                  signal: request.signal,
+                  checkpointId: turnCheckpointId,
+                  onCandidateUpdate: (agents) => {
+                    send("subagent_update", { id: groupId, agents });
+                  },
+                });
+                if (tourRes.appliedWinner) {
+                  hadFileEdits = true;
+                  hadVerification = true;
+                  cleanPreviewCounts.clear();
+                  toolsUsed.push("solve_with_tournament");
+                }
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify(tourRes),
                 });
               }
             } else if (call.name === "save_memory") {
