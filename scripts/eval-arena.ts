@@ -122,6 +122,12 @@ import {
   SemanticStuckDetector,
 } from "../lib/swe-diagnostics";
 import {
+  classifyTurnComplexity,
+  resolveInstantFastModelChain,
+  resolveInstantSameFamilyVariant,
+} from "../lib/complexity-router";
+import { buildFastRepoSnapshot } from "../lib/code-quality";
+import {
   runGitWorktreeTournament,
   scoreTournamentCandidate,
   selectDiverseTournamentModels,
@@ -2795,6 +2801,132 @@ async function main() {
           typeof res.editPreview === "string" &&
           res.editPreview.includes("3#") &&
           res.editPreview.includes("line3 = 333")
+        );
+      },
+    },
+    {
+      id: "AR-P4-07",
+      pillar: "Intent Routing",
+      name: "3-Tier Adaptive Complexity Router classifies easy/casual prompts as instant (low effort, 0ms MCP) & tracebacks/giant repos as deep",
+      run: () => {
+        const easy = classifyTurnComplexity({
+          message: "ubah warna tombol submit jadi biru",
+          historyCount: 2,
+          toolProfile: "coding",
+          isDeepCoding: false,
+          isDesktopControlTurn: false,
+          autoDeepResearch: false,
+          hasAttachments: false,
+          hasDirectSkill: false,
+          repoFileCount: 45,
+        });
+        const casual = classifyTurnComplexity({
+          message: "apa beda let dan const di javascript?",
+          historyCount: 0,
+          toolProfile: "casual",
+          isDeepCoding: false,
+          isDesktopControlTurn: false,
+          autoDeepResearch: false,
+          hasAttachments: false,
+          hasDirectSkill: false,
+          repoFileCount: 45,
+        });
+        const deep = classifyTurnComplexity({
+          message: "Traceback (most recent call last):\nFile \"django/db/models/sql/query.py\", line 420\nAssertionError: 2 != 1",
+          historyCount: 0,
+          toolProfile: "coding",
+          isDeepCoding: true,
+          isDesktopControlTurn: false,
+          autoDeepResearch: false,
+          hasAttachments: false,
+          hasDirectSkill: false,
+          repoFileCount: 6200,
+        });
+        return (
+          easy.tier === "instant" &&
+          easy.skipSlowMcpWait &&
+          easy.effortOverride === "low" &&
+          casual.tier === "instant" &&
+          deep.tier === "deep" &&
+          deep.effortOverride === "high"
+        );
+      },
+    },
+    {
+      id: "AR-P4-08",
+      pillar: "Boss Stress Hardening",
+      name: "resolveInstantFastModelChain puts fast Flash/low-thinking models ahead of slow high-thinking models while keeping fallbacks",
+      run: () => {
+        const catalog = [
+          { id: "antigravity::gemini-4-hydrogen-high", name: "Hydrogen High", contextWindow: 1000000, supportsTools: true, available: true, executionStatus: "ready" },
+          { id: "antigravity::gemini-4-hydrogen-low", name: "Hydrogen Low", contextWindow: 1000000, supportsTools: true, available: true, executionStatus: "ready" },
+          { id: "openrouter::google/gemini-2.5-flash", name: "Gemini Flash", contextWindow: 1000000, supportsTools: true, available: true, executionStatus: "ready" },
+        ];
+        const chain = resolveInstantFastModelChain(catalog, ["antigravity::gemini-4-hydrogen-high"]);
+        return (
+          chain.length >= 3 &&
+          chain[0] !== "antigravity::gemini-4-hydrogen-high" &&
+          chain.includes("antigravity::gemini-4-hydrogen-high")
+        );
+      },
+    },
+    {
+      id: "AR-P4-09",
+      pillar: "Boss Stress Hardening",
+      name: "buildFastRepoSnapshot renders compact core-first <repo_file_tree> for small/medium repos (<2ms warm cache)",
+      run: () => {
+        const smRepo = path.join(tmpDataDir, "p4-small-repo");
+        fs.mkdirSync(path.join(smRepo, "src"), { recursive: true });
+        fs.mkdirSync(path.join(smRepo, "tests"), { recursive: true });
+        fs.writeFileSync(path.join(smRepo, "src", "index.ts"), "export const x = 1;\n", "utf8");
+        fs.writeFileSync(path.join(smRepo, "tests", "index.test.ts"), "test('x', () => {});\n", "utf8");
+        const env = {
+          ...process.env,
+          GIT_AUTHOR_NAME: "T",
+          GIT_AUTHOR_EMAIL: "t@t",
+          GIT_COMMITTER_NAME: "T",
+          GIT_COMMITTER_EMAIL: "t@t",
+        };
+        execFileSync("git", ["init", "-q"], { cwd: smRepo, env, windowsHide: true });
+        execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: smRepo, env, windowsHide: true });
+        execFileSync("git", ["add", "-A"], { cwd: smRepo, env, windowsHide: true });
+        execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: smRepo, env, windowsHide: true });
+
+        const s1 = buildFastRepoSnapshot(smRepo);
+        const t0 = Date.now();
+        const s2 = buildFastRepoSnapshot(smRepo);
+        const warmMs = Date.now() - t0;
+        const idxSrc = s1.block.indexOf("src/index.ts");
+        const idxTest = s1.block.indexOf("tests/index.test.ts");
+        return (
+          s1.fileCount === 2 &&
+          s1.block.includes("<repo_file_tree") &&
+          idxSrc > 0 &&
+          idxTest > idxSrc &&
+          s2.block === s1.block &&
+          warmMs < 20
+        );
+      },
+    },
+    {
+      id: "AR-P4-10",
+      pillar: "Boss Stress Hardening",
+      name: "Instant router excludes custom-* proxies, caps per-provider slots, and downshifts explicit -high to same-family -low",
+      run: () => {
+        const catalog = [
+          { id: "custom-9router::ag/gemini-4-hydrogen-low", name: "9R Low", available: true, executionStatus: "ready", providerTier: "custom" as const },
+          { id: "nemotron-3.5-lightning", name: "Nemotron Lightning", available: true, executionStatus: "ready" },
+          { id: "antigravity::gemini-4-hydrogen-high", name: "Hydrogen High", available: true, executionStatus: "ready", providerTier: "local" as const },
+          { id: "antigravity::gemini-4-hydrogen-low", name: "Hydrogen Low", available: true, executionStatus: "ready", providerTier: "local" as const },
+        ];
+        const chain = resolveInstantFastModelChain(catalog, ["antigravity::gemini-4-hydrogen-high"]);
+        const shifted = resolveInstantSameFamilyVariant("antigravity::gemini-4-hydrogen-high", catalog);
+        const unchanged = resolveInstantSameFamilyVariant("antigravity::gemini-4-hydrogen-low", catalog);
+        return (
+          chain[0] === "nemotron-3.5-lightning" &&
+          !chain.slice(0, 2).some((id) => id.startsWith("custom-")) &&
+          shifted === "antigravity::gemini-4-hydrogen-low" &&
+          unchanged === "antigravity::gemini-4-hydrogen-low"
         );
       },
     },

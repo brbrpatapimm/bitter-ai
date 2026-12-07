@@ -253,6 +253,11 @@ import {
   SemanticStuckDetector,
 } from "@/lib/swe-diagnostics";
 import {
+  classifyTurnComplexity,
+  resolveInstantFastModelChain,
+  resolveInstantSameFamilyVariant,
+} from "@/lib/complexity-router";
+import {
   listWorkspaceCheckpoints,
   recordFileCheckpointSnapshot,
   rollbackToCheckpoint,
@@ -496,6 +501,18 @@ export async function POST(request: Request) {
     warmAppAutomationWorker();
   }
 
+  const wantsExplicitMcp =
+    /\b(mcp|figma|mobbin|supabase|shadcn|tabler|wingo|rspy|remote[-_ ]?spy|inbound[-_ ]?spy|spy[-_ ]?namecall|spy[-_ ]?closure|codebase[-_ ]?memory|graph)\b/i.test(
+      message
+    );
+  const isQuickShortPrompt =
+    !wantsExplicitMcp &&
+    attachments.length === 0 &&
+    message.trim().length < 240 &&
+    !/\b(refactor|arsitektur|architecture|audit|full-?stack|dashboard|landing page|build\s+a|buatkan\s+(?:web|aplikasi|halaman|ui|komponen))\b/i.test(
+      message
+    );
+
   const [{ data: fileRows }, { data: historyRows }, liveCatalog, mcpBindings] =
     await Promise.all([
       auth.db
@@ -510,14 +527,11 @@ export async function POST(request: Request) {
         .order("created_at", { ascending: false })
         .limit(24),
       fetchLiveModels(),
-      isLikelyControlDevice &&
-      !/\b(mcp|rspy|remote[-_ ]?spy|inbound[-_ ]?spy|spy[-_ ]?namecall|spy[-_ ]?closure)\b/i.test(
-        message
-      )
+      isLikelyControlDevice && !wantsExplicitMcp
         ? Promise.resolve([] as ActiveMcpToolBinding[])
-        : loadActiveMcpToolBindings({ maxWaitMs: 1_800 }).catch(
-            () => [] as ActiveMcpToolBinding[]
-          ),
+        : loadActiveMcpToolBindings({
+            maxWaitMs: isQuickShortPrompt ? 0 : 1_800,
+          }).catch(() => [] as ActiveMcpToolBinding[]),
     ]);
 
   const suppressedSkills = getSuppressedSkillNames();
@@ -599,11 +613,38 @@ export async function POST(request: Request) {
 
   const knownSecrets = getKnownProviderSecrets();
 
-  // Preserve an explicitly selected model first even during /control-device turns.
+  const trackedRepoFilesForRouting = canUseLocalFs ? countTrackedRepoFiles(localCwd) : 0;
+  const earlyComplexity = classifyTurnComplexity({
+    message,
+    historyCount: (historyRows ?? []).length,
+    toolProfile: isDeepCoding ? "coding" : turnMode === "research" ? "research" : "casual",
+    isDeepCoding,
+    isDesktopControlTurn,
+    autoDeepResearch,
+    hasAttachments: attachments.length > 0,
+    hasDirectSkill: false,
+    repoFileCount: trackedRepoFilesForRouting,
+    hasLocalWorkspace: canUseLocalFs,
+  });
+
+  // Preserve an explicitly selected model first even during /control-device or instant turns;
+  // for trivial `instant` turns on an explicit `-high`/`-xhigh`/`-medium` thinking variant,
+  // downshift strictly within the same model family to `-low` (e.g. hydrogen-high -> hydrogen-low) for fast TTFT.
+  const explicitInstantModel =
+    isExplicitModelSelection &&
+    earlyComplexity.tier === "instant" &&
+    parsedSelection.customModel
+      ? resolveInstantSameFamilyVariant(parsedSelection.customModel, liveCatalog.models)
+      : null;
+
   const rawModelChain =
     isDesktopControlTurn && !isExplicitModelSelection
       ? resolveDesktopFastModelChain(liveCatalog.models, baseModelChain)
-      : baseModelChain;
+      : earlyComplexity.tier === "instant" && !isExplicitModelSelection
+        ? resolveInstantFastModelChain(liveCatalog.models, baseModelChain)
+        : explicitInstantModel && explicitInstantModel !== baseModelChain[0]
+          ? Array.from(new Set([explicitInstantModel, ...baseModelChain]))
+          : baseModelChain;
 
   // Strict Air-Gapped / Local-Only Privacy Mode enforcement (zero cloud leakage):
   const modelChain = agentPrefs.localOnlyPrivacyMode
@@ -622,9 +663,13 @@ export async function POST(request: Request) {
 
   const effectiveEffort: EffortLevel = isDesktopControlTurn
     ? "low"
-    : isDeepCoding && !requestedEffort
-      ? "high"
-      : requestedEffort || agentPrefs.defaultEffort;
+    : requestedEffort
+      ? requestedEffort
+      : earlyComplexity.tier === "instant"
+        ? "low"
+        : isDeepCoding
+          ? "high"
+          : agentPrefs.defaultEffort;
   const liveCatalogById = new Map(liveCatalog.models.map((m) => [m.id, m]));
   const projectInstructions =
     isLocalMode && !isDesktopControlTurn
@@ -836,7 +881,10 @@ export async function POST(request: Request) {
   });
   const promptMasterBlock = promptMasterBrief?.promptBlock ?? "";
   const deepCodingContextBlock = isDeepCoding
-    ? buildDeepCodingContextBlock(canUseLocalFs ? localCwd : null, message)
+    ? buildDeepCodingContextBlock(canUseLocalFs ? localCwd : null, message, {
+        skipHeavyRepoMap: earlyComplexity.skipHeavyRepoMap,
+        stackPrecomputed: workspaceStackInfo,
+      })
     : "";
   const desktopBitterCliSkill =
     !directInvokedSkill &&
@@ -1868,11 +1916,12 @@ export async function POST(request: Request) {
         const computeStepBudgetChars = () => {
           const activeTargetModel = stickyWorkingModel || modelChain[0] || "";
           const isHighContextAcpModel = /^antigravity::/i.test(activeTargetModel);
+          // Keep 100+ step ACP sessions fast & crisp (~45k tokens) instead of ballooning to 90k+ tokens
           return isHighContextAcpModel
-            ? 360_000
+            ? 180_000
             : isHeavyCodingProfile
-              ? 76_000
-              : 48_000;
+              ? 68_000
+              : 44_000;
         };
 
         if (isManualCompactTurn) {
@@ -1939,12 +1988,12 @@ export async function POST(request: Request) {
               )
             );
           } else {
-            // Tier 1: Zero-LLM Micro-Compaction prunes stale (>6 steps) read-only exploration payloads
+            // Tier 1: Zero-LLM Micro-Compaction prunes stale (>3 steps) read-only exploration payloads
             // while preserving tool_call_id (100% ACP KV-cache safe!) and all edits/errors.
-            if (step >= 4) {
+            if (step >= 3) {
               const microRes = microCompactConversationHistory(
                 chatMessages as unknown as ChatCompressionMessage[],
-                { keepRecentMessages: 10, minToolCharsToPrune: 900 }
+                { keepRecentMessages: 8, minToolCharsToPrune: 750 }
               );
               if (microRes.compactedCount > 0) {
                 chatMessages.splice(
@@ -2131,10 +2180,14 @@ export async function POST(request: Request) {
             const explicitPrimaryModel = isExplicitModelSelection ? rawCandidates[0] : null;
             for (let mIdx = 0; mIdx < candidates.length; mIdx++) {
               const candidateModel = candidates[mIdx];
-              if (skippedAfterHedge.has(candidateModel)) continue;
+              if (skippedAfterHedge.has(candidateModel) || (mIdx > 0 && isModelOnCooldown(candidateModel))) {
+                continue;
+              }
 
               const nextCandidate =
-                candidates.slice(mIdx + 1).find((id) => !skippedAfterHedge.has(id)) ?? null;
+                candidates
+                  .slice(mIdx + 1)
+                  .find((id) => !skippedAfterHedge.has(id) && !isModelOnCooldown(id)) ?? null;
               const hasMoreFallbacks = nextCandidate !== null;
               const attemptAbort = new AbortController();
               let backupAbort: AbortController | null = null;
@@ -2714,7 +2767,9 @@ export async function POST(request: Request) {
                 }
 
                 const followUpCandidate =
-                  candidates.slice(mIdx + 1).find((id) => !skippedAfterHedge.has(id)) ?? null;
+                  candidates
+                    .slice(mIdx + 1)
+                    .find((id) => !skippedAfterHedge.has(id) && !isModelOnCooldown(id)) ?? null;
                 const hasFollowUp = followUpCandidate !== null;
 
                 const errMsg =
@@ -2814,7 +2869,15 @@ export async function POST(request: Request) {
                 // auto-wait & retry the chosen model up to 2 times before failing over so marathon turns
                 // automatically resume without forcing the user to type "lanjut".
                 const priorRetries = transientRetryCounts.get(winningModel) ?? 0;
-                const maxAutoRetries = isPinnedPrimary ? 2 : 1;
+                const isDeadCustomGateway =
+                  winningModel.startsWith("custom-") && !info.rateLimited && !isExplicitModelSelection;
+                const maxAutoRetries =
+                  ((earlyComplexity.tier === "instant" && !isExplicitModelSelection) || isDeadCustomGateway) &&
+                  hasFollowUp
+                    ? 0
+                    : isPinnedPrimary
+                      ? 2
+                      : 1;
                 const canAutoWaitRateLimit =
                   !info.rateLimited ||
                   info.retryAfterMs === null ||
@@ -2853,28 +2916,57 @@ export async function POST(request: Request) {
                     winningModel,
                     isHardQuotaError ? 300_000 : info.rateLimited ? 60_000 : 90_000
                   );
-                  // If an Antigravity Claude model hits hard quota, also cool down sibling Claude variants so failover jumps directly to Gemini
+                  // If a custom-* gateway (e.g. offline local proxy/router) fails with a non-rate-limit hiccup,
+                  // skip & cool down all sibling models on that same custom prefix so failover jumps to a healthy provider immediately.
+                  if (winningModel.startsWith("custom-") && !info.rateLimited) {
+                    const customPrefix = winningModel.slice(0, winningModel.indexOf("::") + 2);
+                    if (customPrefix.length > 2) {
+                      for (const cid of candidates) {
+                        if (cid !== winningModel && cid.startsWith(customPrefix)) {
+                          skippedAfterHedge.add(cid);
+                          markModelTemporarilyUnavailable(cid, 90_000);
+                        }
+                      }
+                    }
+                  }
+                  // If OpenRouter Free hits a 429 rate limit, skip & cool down sibling openrouter:: models
+                  // (they share the same per-minute free RPM bucket) so failover jumps to Antigravity / FreeLLMAPI immediately.
+                  if (winningModel.startsWith("openrouter::") && info.rateLimited) {
+                    for (const cid of candidates) {
+                      if (cid !== winningModel && cid.startsWith("openrouter::")) {
+                        skippedAfterHedge.add(cid);
+                        markModelTemporarilyUnavailable(cid, 45_000);
+                      }
+                    }
+                  }
+                  // If an Antigravity Claude model hits hard quota, also skip & cool down sibling Claude variants so failover jumps directly to Gemini
                   if (isPerModelAntigravityQuota && isHardQuotaError && /claude/i.test(winningModel)) {
                     for (const cid of candidates) {
                       if (cid !== winningModel && cid.startsWith("antigravity::") && /claude/i.test(cid)) {
+                        skippedAfterHedge.add(cid);
                         markModelTemporarilyUnavailable(cid, 300_000);
                       }
                     }
                   }
                 }
 
+                const effectiveFollowUp =
+                  candidates
+                    .slice(mIdx + 1)
+                    .find((id) => !skippedAfterHedge.has(id) && !isModelOnCooldown(id)) ?? null;
+
                 if (
                   (!info.retryable && !lacksVision && !timedOutBeforeFirstToken && !isHardQuotaError) ||
-                  !hasFollowUp
+                  !effectiveFollowUp
                 ) {
                   return;
                 }
 
                 // Notify user cleanly in real-time while seamlessly switching to the next healthy model
-                if (followUpCandidate) {
-                  const rawMeta = liveCatalogById.get(followUpCandidate);
-                  const followMeta = getClientForModel(followUpCandidate);
-                  const nextLabel = (rawMeta?.name || followUpCandidate).replace("::", " / ");
+                if (effectiveFollowUp) {
+                  const rawMeta = liveCatalogById.get(effectiveFollowUp);
+                  const followMeta = getClientForModel(effectiveFollowUp);
+                  const nextLabel = (rawMeta?.name || effectiveFollowUp).replace("::", " / ");
                   const failedLabel = (liveCatalogById.get(winningModel)?.name || winningModel).replace("::", " / ");
                   const statusNote = isHardQuotaError
                     ? `${failedLabel} quota reached · auto-switched to ${nextLabel}`
@@ -2886,7 +2978,7 @@ export async function POST(request: Request) {
                   send("status", {
                     message: statusNote,
                     fromModel: winningModel,
-                    toModel: followUpCandidate,
+                    toModel: effectiveFollowUp,
                     rateLimited: info.rateLimited,
                   });
                   if (info.rateLimited && !hasManualPlan && currentPlanSteps.length < 12) {

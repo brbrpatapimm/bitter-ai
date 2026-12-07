@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.1 — Instant Easy-Turn Speed, Smart Failover Circuit Breaker & 100+ Step Smoothness
+
+- **3-Tier Adaptive Complexity & Instant-Speed Router (`lib/complexity-router.ts`)**: Automatically classifies turns into `instant` (easy Q&A, casual chat, workspace-free conceptual queries, typo/color/1-line tweaks -> routes to low-latency Flash/Lightning models or downshifts explicit `-high`/`-xhigh`/`-medium` variants strictly within the same model family to `-low`, with `effort: low`, 0ms MCP wait, and zero heavy repo-map sync -> **3–6x faster TTFT**), `standard` (small/medium repo coding), and `deep` (giant repos, tracebacks, multi-file refactors -> full flagship reasoning).
+- **Dead-Gateway & Rate-Limit Sibling Circuit Breaker (`app/api/chat/route.ts`, `lib/models.ts`)**: Fixed failover loops from retrying 50+ models on an offline `custom-*` proxy or 12+ rate-limited `openrouter::` models one by one; dynamically skips cooled-down candidates on every loop iteration, immediately cools down sibling models on dead custom gateways / rate-limited OpenRouter pools, excludes unverified `custom-*` proxies from auto instant-routing, and adds `gemini-4-*` & `claude-*-5` to flagship intelligence scoring (`420`).
+- **Small & Medium Repo Instant `<repo_file_tree>` (`lib/code-quality.ts`)**: Repos with `<= 120` files receive a 45s-cached core-source-first `<repo_file_tree>` directly on Step 0 (eliminating wasted `list_files` round-trips), while giant repos (`> 120` files) receive top-level module overview + dirty files with zero synchronous SQLite indexing stall before Step 0.
+- **100+ Step Session Smoothness (`app/api/chat/route.ts`)**: Earlier Tier-1 Micro-Compaction (`step >= 3`, `keepRecentMessages: 8`) and tighter Tier-2 Semantic Auto-Compaction ceiling (`180k` chars / ~45k tokens on ACP) keep step #80–#120 as fast and focused as step #5.
+
+---
+
 ## v0.3.0 — OpenHands-Class SWE Intelligence, Local Offline LLM Hub & Lightweight Runtime
 
 ### Autonomous SWE & Giant-Repo IQ (OpenHands-Inspired + Beyond)

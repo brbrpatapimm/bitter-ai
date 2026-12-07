@@ -149,7 +149,7 @@ function extractParamBillions(id: string): number {
 function getFamilyIntelligenceBonus(id: string): number {
   const lower = stripProviderNamespace(id).toLowerCase();
   // Frontier / flagship reasoning & coding LLMs
-  if (/claude-(?:opus|sonnet)-4|gpt-5|\bo[34](?:-|$)|gemini-3\.\d|gemini-2\.5-pro|gpt-4\.1(?!-mini)/.test(lower)) return 420;
+  if (/claude-(?:opus|sonnet)-[45]|gpt-[56]|\bo[34](?:-|$)|gemini-[34](?:\.\d|-)|gemini-2\.5-pro|gpt-4\.1(?!-mini)/.test(lower)) return 420;
   if (/qwen3\.8-max|deepseek-v4|deepseek-r[12]|deepseek-reasoner|glm-5\.3|glm-5\b/.test(lower)) return 400;
   if (/qwen3\.5-397b|qwen3-coder-480b|nemotron-ultra-253b|qwen3-235b|qwen-3-235b|deepseek-v3\.2|deepseek-chat|deepseek-flash|mimo-v2\.6-pro|mimo-v2\.5-pro|minimax-m3(?!\.1-flash)|glm-5\.1/.test(lower)) return 380;
   if (/hermes-3-llama-3\.1-405b|llama-4-maverick|command-a-reasoning|kimi-k2/.test(lower)) return 340;
@@ -191,7 +191,7 @@ export function scoreSmartestModel(model: AvailableModel, catalogIndex: number):
   else if (paramsB >= 60) score += 85;
   else if (paramsB >= 24) score += 55;
   else if (paramsB >= 9) score += 25;
-  else if (/(?:max|ultra|pro|opus|sonnet|gpt-5|gpt-4\.1|\bo[34]|deepseek-r|deepseek-chat|deepseek-flash|deepseek-v[34]|glm-5|glm-4\.5|gemini-3|gemini-2\.5|kimi-k2|mimo-v2|minimax-m[23])/i.test(rawId)) {
+  else if (/(?:max|ultra|pro|opus|sonnet|gpt-[56]|gpt-4\.1|\bo[34]|deepseek-r|deepseek-chat|deepseek-flash|deepseek-v[34]|glm-5|glm-4\.5|gemini-[34]|gemini-2\.5|kimi-k2|mimo-v2|minimax-m[23])/i.test(rawId)) {
     // Flagship frontier models often omit parameter count in their ID
     score += 140;
   }
