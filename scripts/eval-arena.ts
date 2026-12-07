@@ -2807,20 +2807,9 @@ async function main() {
     {
       id: "AR-P4-07",
       pillar: "Intent Routing",
-      name: "3-Tier Adaptive Complexity Router classifies easy/casual prompts as instant (low effort, 0ms MCP) & tracebacks/giant repos as deep",
+      name: "3-Tier Complexity Router reserves instant strictly for pure greetings/Q&A, never downgrades coding/MCP edits, & routes tracebacks to deep",
       run: () => {
-        const easy = classifyTurnComplexity({
-          message: "ubah warna tombol submit jadi biru",
-          historyCount: 2,
-          toolProfile: "coding",
-          isDeepCoding: false,
-          isDesktopControlTurn: false,
-          autoDeepResearch: false,
-          hasAttachments: false,
-          hasDirectSkill: false,
-          repoFileCount: 45,
-        });
-        const casual = classifyTurnComplexity({
+        const casualQa = classifyTurnComplexity({
           message: "apa beda let dan const di javascript?",
           historyCount: 0,
           toolProfile: "casual",
@@ -2829,7 +2818,48 @@ async function main() {
           autoDeepResearch: false,
           hasAttachments: false,
           hasDirectSkill: false,
-          repoFileCount: 45,
+          repoFileCount: 0,
+          hasLocalWorkspace: false,
+          hasPriorTools: false,
+        });
+        const greeting = classifyTurnComplexity({
+          message: "ok makasih",
+          historyCount: 2,
+          toolProfile: "casual",
+          isDeepCoding: false,
+          isDesktopControlTurn: false,
+          autoDeepResearch: false,
+          hasAttachments: false,
+          hasDirectSkill: false,
+          repoFileCount: 0,
+          hasLocalWorkspace: false,
+          hasPriorTools: true,
+        });
+        const mcpCoding1 = classifyTurnComplexity({
+          message: "beberapa ada yang masi sampah logic nya, imporove lagi aim bot nya dan esp nya",
+          historyCount: 4,
+          toolProfile: "casual",
+          isDeepCoding: false,
+          isDesktopControlTurn: false,
+          autoDeepResearch: false,
+          hasAttachments: false,
+          hasDirectSkill: false,
+          repoFileCount: 0,
+          hasLocalWorkspace: false,
+          hasPriorTools: true,
+        });
+        const mcpCoding2 = classifyTurnComplexity({
+          message: "dan tambhakan fitur , auto save config, no recoil, dan improve esp nya jadi real time nge scan",
+          historyCount: 6,
+          toolProfile: "casual",
+          isDeepCoding: false,
+          isDesktopControlTurn: false,
+          autoDeepResearch: false,
+          hasAttachments: false,
+          hasDirectSkill: false,
+          repoFileCount: 0,
+          hasLocalWorkspace: false,
+          hasPriorTools: true,
         });
         const deep = classifyTurnComplexity({
           message: "Traceback (most recent call last):\nFile \"django/db/models/sql/query.py\", line 420\nAssertionError: 2 != 1",
@@ -2843,10 +2873,14 @@ async function main() {
           repoFileCount: 6200,
         });
         return (
-          easy.tier === "instant" &&
-          easy.skipSlowMcpWait &&
-          easy.effortOverride === "low" &&
-          casual.tier === "instant" &&
+          casualQa.tier === "instant" &&
+          casualQa.skipSlowMcpWait &&
+          casualQa.effortOverride === "low" &&
+          greeting.tier === "instant" &&
+          mcpCoding1.tier === "standard" &&
+          !mcpCoding1.skipSlowMcpWait &&
+          mcpCoding2.tier === "standard" &&
+          !mcpCoding2.skipSlowMcpWait &&
           deep.tier === "deep" &&
           deep.effortOverride === "high"
         );

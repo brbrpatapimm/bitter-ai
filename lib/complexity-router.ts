@@ -14,6 +14,7 @@ export interface TurnComplexityInput {
   hasDirectSkill: boolean;
   repoFileCount: number;
   hasLocalWorkspace?: boolean;
+  hasPriorTools?: boolean;
 }
 
 export interface TurnComplexityDecision {
@@ -30,16 +31,19 @@ const MCP_EXPLICIT_HINT_RE =
 const DEEP_COMPLEXITY_RE =
   /\b(architect(?:ure)?|arsitektur|refactor|rombak|migra(?:te|si|tion)|full-?stack|end-to-end|swe-?bench|traceback|stack\s*trace|race\s+condition|deadlock|memory\s+leak|security\s+audit|audit\s+penuh|deep\s+dive|multi-?file|seluruh\s+(?:project|proyek|codebase|repo)|semua\s+(?:file|modul|halaman)|solve_with_tournament|tournament|benchmark|optimasi\s+mendalam)\b/i;
 
-const INSTANT_EASY_CODING_RE =
-  /^\s*(?:fix\s+typo|perbaiki\s+typo|ganti\s+(?:teks|warna|judul|nama|label|font|ukuran)|ubah\s+(?:teks|warna|judul|nama|label|font|ukuran)|change\s+(?:text|color|title|label|font)|rename\s+\w+|jelaskan\s+(?:apa|fungsi|baris|kode|file|beda)|explain\s+(?:what|this|line|function|difference)|sebutkan|berikan\s+contoh|contoh\s+\w+|bedanya|perbedaan|difference\s+between|kenapa|mengapa|why\s+(?:is|does|do)|bagaimana\s+(?:cara|kerja)|how\s+(?:to|do|does)|ringkas|summarize|terjemahkan|translate|apa\s+(?:itu|beda|fungsi|maksud)|what\s+(?:is|are|does)|list\s+\d+|git\s+(?:status|log|branch|diff)|cek\s+git\s+status|halo|hai|hi|hello|oke|ok|siap|lanjut|makasih|thanks|terima\s+kasih)\b/i;
+const PURE_GREETING_OR_ACK_RE =
+  /^\s*(?:halo+|hai+|hi+|hello+|hey+|oke+|ok+|siap+|makasih|terima\s+kasih|thanks|thank\s+you|mantap|keren|bagus|sip|yo+|tes|test)(?:\s+(?:makasih|terima\s+kasih|thanks|sip|ya|bro|bang|kak|gan))?\s*[!.?]*\s*$/i;
 
-const WORKSPACE_BUILD_OR_CODEGEN_RE =
-  /\b(?:buatkan\s+(?:aplikasi|web|website|script|kode|project|proyek|component|komponen|api|server|game)|build\s+(?:a|an|me)\b|create\s+(?:a|an)\s+(?:app|script|website|server|api|component)|write\s+(?:a\s+)?(?:complete|full|script|program|app|function|class)|implement(?:asi)?\b|debug\b|fix\s+bug)\b/i;
+const PURE_CONCEPTUAL_QA_RE =
+  /^\s*(?:apa\s+(?:itu|beda|bedanya|kepanjangan|fungsi|maksud|pengertian)|siapa\s+(?:itu|ceo|pendiri|pembuat)|sebutkan\s+\d+|jelaskan\s+(?:apa|beda|bedanya|konsep|singkat)|bedanya\s+|perbedaan\s+|what\s+(?:is|are|does)|who\s+(?:is|was)|explain\s+(?:what|the\s+difference)|difference\s+between|define\s+|list\s+\d+)\b/i;
+
+export const ACTION_OR_CODING_TASK_RE =
+  /(?:https?:\/\/|\b(?:buat(?:kan)?|bikin(?:kan)?|tambah(?:kan)?|tambh(?:akan)?|ubah|ganti|edit|fix|perbaiki|improve|imporove|tingkat(?:kan)?|optim(?:asi|ize)?|refactor|hapus|delete|update|upgrade|debug|implement(?:asi)?|scan|run|jalan(?:kan)?|deploy|install|build|compile|script|scrript|kode|code|logic|logika|fitur|feature|bug|error|config|file|folder|repo|github|mcp|tool|roblox|luau|lua|ui|api|server|database|sql)\b)/i;
 
 /**
- * Classifies a turn into 3 speed-vs-depth tiers so easy contexts respond in ~1-2.5s
- * instead of burning 15-22s on heavy deep-thinking models & cold MCP/code-graph waits,
- * while complex multi-file bugs & giant repos always get full flagship reasoning.
+ * Classifies a turn into 3 speed-vs-depth tiers.
+ * Strictly reserves `instant` ONLY for unambiguous trivial greetings or pure conceptual Q&A
+ * (never coding, MCP, feature edits, or ongoing tool sessions) so complex work is never downgraded.
  */
 export function classifyTurnComplexity(input: TurnComplexityInput): TurnComplexityDecision {
   const trimmed = (input.message || "").trim();
@@ -71,48 +75,41 @@ export function classifyTurnComplexity(input: TurnComplexityInput): TurnComplexi
     };
   }
 
-  // 2. Instant tier: casual chat, short Q&A, simple conceptual explanations, tiny 1-line/typo/color tweaks
-  const isShortCasual =
-    input.toolProfile === "casual" &&
+  // 2. Instant tier: STRICTLY pure greetings/acks or short conceptual Q&A with zero coding/action/MCP signals
+  const hasActionOrCodingSignal = ACTION_OR_CODING_TASK_RE.test(trimmed) || mentionsMcp;
+  const isPureGreeting =
     !input.hasAttachments &&
     !input.hasDirectSkill &&
     !input.isDesktopControlTurn &&
-    trimmed.length < 280;
+    trimmed.length < 48 &&
+    PURE_GREETING_OR_ACK_RE.test(trimmed);
 
-  const isEasyQuickPrompt =
-    !input.hasAttachments &&
-    !input.hasDirectSkill &&
-    !input.isDesktopControlTurn &&
-    trimmed.length < 220 &&
-    INSTANT_EASY_CODING_RE.test(trimmed);
-
-  const isShortWorkspaceFreeQa =
+  const isPureConceptualQa =
+    !input.isDeepCoding &&
     !input.hasLocalWorkspace &&
+    !input.hasPriorTools &&
     !input.hasAttachments &&
     !input.hasDirectSkill &&
     !input.isDesktopControlTurn &&
-    trimmed.length < 240 &&
-    !WORKSPACE_BUILD_OR_CODEGEN_RE.test(trimmed);
+    !hasActionOrCodingSignal &&
+    trimmed.length < 180 &&
+    PURE_CONCEPTUAL_QA_RE.test(trimmed);
 
-  if (isShortCasual || isEasyQuickPrompt || isShortWorkspaceFreeQa) {
+  if (isPureGreeting || isPureConceptualQa) {
     return {
       tier: "instant",
-      reason: isShortCasual
-        ? "casual_turn"
-        : isEasyQuickPrompt
-          ? "easy_quick_prompt"
-          : "short_conceptual_qa",
-      skipSlowMcpWait: !mentionsMcp,
+      reason: isPureGreeting ? "pure_greeting" : "pure_conceptual_qa",
+      skipSlowMcpWait: !mentionsMcp && !input.hasPriorTools,
       skipHeavyRepoMap: true,
       effortOverride: "low",
     };
   }
 
-  // 3. Standard tier: normal coding/editing in small & medium repos
+  // 3. Standard tier: normal coding, MCP tasks, feature work, and follow-up edits
   return {
     tier: "standard",
     reason: "standard_coding",
-    skipSlowMcpWait: !mentionsMcp && !input.hasDirectSkill,
+    skipSlowMcpWait: false,
     skipHeavyRepoMap: input.repoFileCount > 120,
   };
 }

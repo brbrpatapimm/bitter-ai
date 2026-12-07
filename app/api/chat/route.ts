@@ -253,9 +253,9 @@ import {
   SemanticStuckDetector,
 } from "@/lib/swe-diagnostics";
 import {
+  ACTION_OR_CODING_TASK_RE,
   classifyTurnComplexity,
   resolveInstantFastModelChain,
-  resolveInstantSameFamilyVariant,
 } from "@/lib/complexity-router";
 import {
   listWorkspaceCheckpoints,
@@ -506,12 +506,11 @@ export async function POST(request: Request) {
       message
     );
   const isQuickShortPrompt =
+    !isExistingConversation &&
     !wantsExplicitMcp &&
     attachments.length === 0 &&
-    message.trim().length < 240 &&
-    !/\b(refactor|arsitektur|architecture|audit|full-?stack|dashboard|landing page|build\s+a|buatkan\s+(?:web|aplikasi|halaman|ui|komponen))\b/i.test(
-      message
-    );
+    message.trim().length < 140 &&
+    !ACTION_OR_CODING_TASK_RE.test(message);
 
   const [{ data: fileRows }, { data: historyRows }, liveCatalog, mcpBindings] =
     await Promise.all([
@@ -614,6 +613,10 @@ export async function POST(request: Request) {
   const knownSecrets = getKnownProviderSecrets();
 
   const trackedRepoFilesForRouting = canUseLocalFs ? countTrackedRepoFiles(localCwd) : 0;
+  const hasPriorToolsInConv = (historyRows ?? []).some((row) => {
+    const tc = (row as { tool_calls?: unknown }).tool_calls;
+    return Array.isArray(tc) && tc.length > 0;
+  });
   const earlyComplexity = classifyTurnComplexity({
     message,
     historyCount: (historyRows ?? []).length,
@@ -625,26 +628,17 @@ export async function POST(request: Request) {
     hasDirectSkill: false,
     repoFileCount: trackedRepoFilesForRouting,
     hasLocalWorkspace: canUseLocalFs,
+    hasPriorTools: hasPriorToolsInConv,
   });
 
-  // Preserve an explicitly selected model first even during /control-device or instant turns;
-  // for trivial `instant` turns on an explicit `-high`/`-xhigh`/`-medium` thinking variant,
-  // downshift strictly within the same model family to `-low` (e.g. hydrogen-high -> hydrogen-low) for fast TTFT.
-  const explicitInstantModel =
-    isExplicitModelSelection &&
-    earlyComplexity.tier === "instant" &&
-    parsedSelection.customModel
-      ? resolveInstantSameFamilyVariant(parsedSelection.customModel, liveCatalog.models)
-      : null;
-
+  // ALWAYS honor an explicitly selected model verbatim (never silently downgrade `-high` to `-low`).
+  // Auto fast-routing applies ONLY to auto presets (`balanced` / `smartest`), never explicit picks.
   const rawModelChain =
     isDesktopControlTurn && !isExplicitModelSelection
       ? resolveDesktopFastModelChain(liveCatalog.models, baseModelChain)
       : earlyComplexity.tier === "instant" && !isExplicitModelSelection
         ? resolveInstantFastModelChain(liveCatalog.models, baseModelChain)
-        : explicitInstantModel && explicitInstantModel !== baseModelChain[0]
-          ? Array.from(new Set([explicitInstantModel, ...baseModelChain]))
-          : baseModelChain;
+        : baseModelChain;
 
   // Strict Air-Gapped / Local-Only Privacy Mode enforcement (zero cloud leakage):
   const modelChain = agentPrefs.localOnlyPrivacyMode
@@ -665,7 +659,7 @@ export async function POST(request: Request) {
     ? "low"
     : requestedEffort
       ? requestedEffort
-      : earlyComplexity.tier === "instant"
+      : earlyComplexity.tier === "instant" && !isExplicitModelSelection
         ? "low"
         : isDeepCoding
           ? "high"

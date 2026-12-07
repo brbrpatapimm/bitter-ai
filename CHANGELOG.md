@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.2 — Strict Explicit Model Lock & Zero False-Positive Instant Downgrade
+
+- **Strict Explicit Model Fidelity (`app/api/chat/route.ts`)**: Removed automatic `-high -> -low` model rewriting on explicit user model selections. When you explicitly choose a model in the dropdown (such as `antigravity::gemini-4-neon-high` or `antigravity::gemini-4-hydrogen-high`), Bitter AI now honors that exact model and effort verbatim on every turn.
+- **Laser-Strict `instant` Complexity Classifier (`lib/complexity-router.ts`)**: `instant` fast-routing (for auto presets like `balanced` / `smartest`) now triggers strictly for pure greetings or short conceptual Q&A with zero coding/action/MCP verbs and no prior tool calls — never misclassifying script/feature/improve/MCP follow-up prompts as casual.
+- **Protected MCP Tool Loading (`app/api/chat/route.ts`)**: Existing conversations and action/coding prompts always retain full MCP wait budget (`1800ms`) so connected MCP servers are never starved on short follow-ups.
+
+---
+
 ## v0.3.1 — Instant Easy-Turn Speed, Smart Failover Circuit Breaker & 100+ Step Smoothness
 
 - **3-Tier Adaptive Complexity & Instant-Speed Router (`lib/complexity-router.ts`)**: Automatically classifies turns into `instant` (easy Q&A, casual chat, workspace-free conceptual queries, typo/color/1-line tweaks -> routes to low-latency Flash/Lightning models or downshifts explicit `-high`/`-xhigh`/`-medium` variants strictly within the same model family to `-low`, with `effort: low`, 0ms MCP wait, and zero heavy repo-map sync -> **3–6x faster TTFT**), `standard` (small/medium repo coding), and `deep` (giant repos, tracebacks, multi-file refactors -> full flagship reasoning).
