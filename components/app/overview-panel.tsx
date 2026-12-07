@@ -2,21 +2,27 @@
 
 import * as React from "react";
 import {
+  Activity,
   AlertCircle,
+  ArrowUpCircle,
+  Brain,
   Camera,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Cpu,
   FileCode2,
   FileText,
   FolderOpen,
   GitBranch,
   GitCommitHorizontal,
   Loader2,
+  Minimize2,
   MonitorSmartphone,
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TablerSubtaskIcon } from "@/components/ui/tabler-icons";
@@ -59,12 +65,65 @@ export interface OverviewSubagentItem {
   conversationTitle?: string;
 }
 
+export interface LiveContextStats {
+  usedChars: number;
+  maxChars: number;
+  estTokens: number;
+  maxTokens: number;
+  usagePct: number;
+  level: "ok" | "warm" | "critical";
+}
+
+export interface LiveIntelligenceEvent {
+  id: string;
+  kind: "fast_scout" | "critic" | "compaction" | "tournament" | "lsp" | "memory";
+  label: string;
+  detail?: string;
+  ts: number;
+}
+
+interface IntelligenceSnapshot {
+  ok: boolean;
+  version: string;
+  repoScope: string | null;
+  repoRules: Array<{
+    id: string;
+    topicKey: string;
+    content: string;
+    hitCount: number;
+    confidence: number;
+    updatedAt: number;
+  }>;
+  traces: Array<{
+    turnId: string;
+    turnMode: string;
+    startedAt: string;
+    durationMs: number;
+    modelUsed: string;
+    outcome: string;
+    stepsCount: number;
+    toolsCount: number;
+    recoveredErrors: number;
+    unrecoveredErrors: number;
+    guardsTriggered: string[];
+  }>;
+  doctorChecks: Array<{ id: string; label: string; ok: boolean; detail: string }>;
+  update: {
+    latestVersion: string | null;
+    releaseUrl: string | null;
+    hasUpdate: boolean;
+  };
+}
+
 interface OverviewPanelProps {
   modifiedFiles: OverviewModifiedFile[];
   uploads: OverviewUploadItem[];
   skillsUsed: SkillUsedEntry[];
   subagents?: OverviewSubagentItem[];
   localCwd?: string | null;
+  workspaceId?: string;
+  liveContextStats?: LiveContextStats | null;
+  liveIntelligenceEvents?: LiveIntelligenceEvent[];
   onSelectModifiedFile?: (filePath: string) => void;
   onQuickPrompt?: (prompt: string) => void;
   onOpenFiles?: () => void;
@@ -116,6 +175,9 @@ export function OverviewPanel({
   skillsUsed,
   subagents = [],
   localCwd,
+  workspaceId,
+  liveContextStats = null,
+  liveIntelligenceEvents = [],
   onSelectModifiedFile,
   onQuickPrompt,
   onOpenFiles,
@@ -124,10 +186,50 @@ export function OverviewPanel({
   const [health, setHealth] = React.useState<WorkspaceHealthSnapshot | null>(null);
   const [loadingHealth, setLoadingHealth] = React.useState(false);
   const [expandedSubagents, setExpandedSubagents] = React.useState<Record<string, boolean>>({});
+  const [intel, setIntel] = React.useState<IntelligenceSnapshot | null>(null);
+  const [showRules, setShowRules] = React.useState(false);
+  const [showDoctor, setShowDoctor] = React.useState(false);
+  const [deletingRuleId, setDeletingRuleId] = React.useState<string | null>(null);
   const runningSubagentsCount = React.useMemo(
     () => subagents.filter((a) => a.status === "running").length,
     [subagents]
   );
+
+  const fetchIntel = React.useCallback(async () => {
+    try {
+      const qs = new URLSearchParams();
+      if (localCwd) qs.set("cwd", localCwd);
+      if (workspaceId) qs.set("workspaceId", workspaceId);
+      const res = await fetch(`/api/intelligence?${qs.toString()}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as IntelligenceSnapshot;
+      if (data?.ok) setIntel(data);
+    } catch {
+      // Non-fatal
+    }
+  }, [localCwd, workspaceId]);
+
+  React.useEffect(() => {
+    void fetchIntel();
+  }, [fetchIntel]);
+
+  const handleDeleteRule = async (ruleId: string) => {
+    setDeletingRuleId(ruleId);
+    try {
+      const res = await fetch(`/api/intelligence?id=${encodeURIComponent(ruleId)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        setIntel((prev) =>
+          prev
+            ? { ...prev, repoRules: prev.repoRules.filter((r) => r.id !== ruleId) }
+            : prev
+        );
+      }
+    } finally {
+      setDeletingRuleId(null);
+    }
+  };
 
   const fetchHealth = React.useCallback(async () => {
     if (!localCwd) {
@@ -543,6 +645,216 @@ export function OverviewPanel({
             </div>
           </section>
         )}
+
+        {/* Intelligence, Context Meter, Learned Repo Rules & System Doctor (v0.2.0) */}
+        <section className="space-y-3 px-4 py-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+              <Brain className="size-3" />
+              Intelligence
+              {intel?.version && (
+                <span className="rounded bg-secondary/70 px-1.5 py-px font-mono text-[9.5px] text-foreground/75">
+                  v{intel.version}
+                </span>
+              )}
+            </span>
+            <div className="flex items-center gap-1.5">
+              {intel?.update?.hasUpdate && intel.update.releaseUrl && (
+                <a
+                  href={intel.update.releaseUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-500 hover:bg-emerald-500/20"
+                  title={`Download Bitter AI v${intel.update.latestVersion}`}
+                >
+                  <ArrowUpCircle className="size-3" />
+                  v{intel.update.latestVersion}
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => void fetchIntel()}
+                className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+                title="Refresh intelligence telemetry"
+              >
+                <RefreshCw className="size-3" />
+              </button>
+            </div>
+          </div>
+
+          {/* Live Context Budget Meter + 1-click /compact */}
+          <div className="space-y-1.5 rounded-lg border border-border/60 bg-secondary/20 px-2.5 py-2">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-muted-foreground">Context budget</span>
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-[10.5px] tabular-nums text-foreground/85">
+                  {liveContextStats
+                    ? `${liveContextStats.usagePct}% (${(liveContextStats.estTokens / 1000).toFixed(1)}k)`
+                    : "Ready"}
+                </span>
+                {onQuickPrompt && (
+                  <button
+                    type="button"
+                    onClick={() => onQuickPrompt("/compact")}
+                    className="inline-flex items-center gap-1 rounded border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-foreground/85 transition-colors hover:bg-secondary"
+                    title="Compact long session context (/compact)"
+                  >
+                    <Minimize2 className="size-2.5" />
+                    Compact
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+              <div
+                className={cn(
+                  "h-full rounded-full transition-all duration-300",
+                  liveContextStats?.level === "critical"
+                    ? "bg-red-500"
+                    : liveContextStats?.level === "warm"
+                      ? "bg-amber-500"
+                      : "bg-emerald-500/80"
+                )}
+                style={{ width: `${Math.max(4, liveContextStats?.usagePct ?? 4)}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Live Intelligence Event Stream (Fast-Scout, Critic, Compaction, Tournament) */}
+          {liveIntelligenceEvents.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {liveIntelligenceEvents.slice(-5).map((ev) => (
+                <span
+                  key={ev.id}
+                  className="inline-flex max-w-full items-center gap-1 rounded-full border border-border/70 bg-secondary/40 px-2 py-0.5 text-[10.5px] text-foreground/90"
+                  title={ev.detail || ev.label}
+                >
+                  <Activity className="size-2.5 shrink-0 text-emerald-500" />
+                  <span className="truncate font-medium">{ev.label}</span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* Learned Repo Rules Inspector */}
+          {intel && (
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => setShowRules((v) => !v)}
+                className="flex w-full items-center justify-between rounded-md px-1.5 py-1 text-left text-[11px] text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground"
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  {showRules ? (
+                    <ChevronDown className="size-3" />
+                  ) : (
+                    <ChevronRight className="size-3" />
+                  )}
+                  Learned repo rules
+                </span>
+                <span className="font-mono text-[10.5px] tabular-nums">
+                  {intel.repoRules.length}
+                </span>
+              </button>
+              {showRules && (
+                <div className="space-y-1 pl-1">
+                  {intel.repoRules.length === 0 ? (
+                    <p className="px-2 py-1 text-[10.5px] text-muted-foreground">
+                      No learned operational rules for this repo yet — Bitter AI records verified test commands and recovered pitfalls automatically.
+                    </p>
+                  ) : (
+                    intel.repoRules.map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="group flex items-start justify-between gap-1.5 rounded-md border border-border/50 bg-secondary/20 px-2 py-1.5 text-[10.5px]"
+                      >
+                        <span className="min-w-0 flex-1 leading-snug text-foreground/85">
+                          {rule.content}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={deletingRuleId === rule.id}
+                          onClick={() => void handleDeleteRule(rule.id)}
+                          className="shrink-0 rounded p-0.5 text-muted-foreground opacity-60 hover:bg-destructive/15 hover:text-destructive group-hover:opacity-100"
+                          title="Forget this repo rule"
+                        >
+                          <Trash2 className="size-3" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {/* System Doctor & Recent Turn Traces */}
+              <button
+                type="button"
+                onClick={() => setShowDoctor((v) => !v)}
+                className="flex w-full items-center justify-between rounded-md px-1.5 py-1 text-left text-[11px] text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground"
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  {showDoctor ? (
+                    <ChevronDown className="size-3" />
+                  ) : (
+                    <ChevronRight className="size-3" />
+                  )}
+                  <Cpu className="size-3" />
+                  System doctor &amp; traces
+                </span>
+                <span className="font-mono text-[10.5px] tabular-nums">
+                  {intel.doctorChecks.filter((c) => c.ok).length}/{intel.doctorChecks.length}
+                </span>
+              </button>
+              {showDoctor && (
+                <div className="space-y-2 pl-1">
+                  <div className="space-y-1">
+                    {intel.doctorChecks.map((chk) => (
+                      <div
+                        key={chk.id}
+                        className="flex items-center justify-between gap-2 rounded px-2 py-1 text-[10.5px]"
+                        title={chk.detail}
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-foreground/85">
+                          <span
+                            className={cn(
+                              "size-1.5 shrink-0 rounded-full",
+                              chk.ok ? "bg-emerald-500" : "bg-amber-500/80"
+                            )}
+                          />
+                          <span className="truncate">{chk.label}</span>
+                        </span>
+                        <span className="max-w-[46%] shrink-0 truncate font-mono text-[9.5px] text-muted-foreground">
+                          {chk.detail}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  {intel.traces.length > 0 && (
+                    <div className="space-y-1 border-t border-border/50 pt-1.5">
+                      <div className="px-2 text-[10px] font-medium text-muted-foreground">
+                        Recent traces
+                      </div>
+                      {intel.traces.slice(0, 4).map((tr) => (
+                        <div
+                          key={tr.turnId}
+                          className="flex items-center justify-between gap-2 rounded px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
+                          title={`${tr.modelUsed} · guards: ${tr.guardsTriggered.join(", ") || "none"}`}
+                        >
+                          <span className="truncate">
+                            {tr.outcome === "success" ? "OK" : tr.outcome.toUpperCase()} · {tr.toolsCount}t · {tr.stepsCount}s
+                          </span>
+                          <span className="shrink-0 tabular-nums">
+                            {(tr.durationMs / 1000).toFixed(1)}s
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
 
         {/* Uncommitted Git Files (subtle collapsible footer when repo has dirty files) */}
         {Array.isArray(health?.changedFiles) && health.changedFiles.length > 0 && (

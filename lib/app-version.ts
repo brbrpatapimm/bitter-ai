@@ -1,0 +1,1 @@
+export const BITTER_APP_VERSION = "0.2.0";

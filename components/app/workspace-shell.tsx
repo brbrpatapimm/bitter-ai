@@ -48,6 +48,8 @@ import {
 } from "@/components/app/right-panel";
 import {
   buildPathDisplay,
+  type LiveContextStats,
+  type LiveIntelligenceEvent,
   type OverviewModifiedFile,
   type OverviewSubagentItem,
   type OverviewUploadItem,
@@ -346,6 +348,8 @@ export function WorkspaceShell({
   const [activeDraftKey, setActiveDraftKey] = React.useState<string | null>(null);
   const activeDraftKeyRef = React.useRef<string | null>(null);
   const [bgSessions, setBgSessions] = React.useState<BackgroundAgentSession[]>([]);
+  const [liveContextStats, setLiveContextStats] = React.useState<LiveContextStats | null>(null);
+  const [liveIntelligenceEvents, setLiveIntelligenceEvents] = React.useState<LiveIntelligenceEvent[]>([]);
 
   React.useEffect(() => {
     activeDraftKeyRef.current = activeDraftKey;
@@ -1241,8 +1245,24 @@ export function WorkspaceShell({
           const stepLabel =
             stepName === "spawn_subagents"
               ? "Running parallel sub-agents"
-              : stepName === "search_code"
-                ? "Searching codebase"
+              : stepName === "message_subagent"
+                ? "Messaging sub-agent"
+                : stepName === "solve_with_tournament"
+                  ? "Running cross-family tournament"
+                  : stepName === "adversarial_critic"
+                    ? "Running adversarial diff critic"
+                    : stepName === "lsp_query"
+                      ? "Querying persistent LSP"
+                      : stepName === "semantic_code_search"
+                        ? "Semantic + AST code search"
+                        : stepName === "repo_map"
+                          ? "Mapping repo architecture"
+                          : stepName === "find_callers"
+                            ? "Finding symbol callers"
+                            : stepName === "read_symbol"
+                              ? "Reading symbol source"
+                              : stepName === "search_code"
+                                ? "Searching codebase"
                 : stepName === "find_symbol"
                   ? "Finding symbol references"
                   : stepName === "get_dependency_graph"
@@ -1321,6 +1341,61 @@ export function WorkspaceShell({
                 : s
             )
           );
+        } else if (eventName === "context_stats") {
+          if (isViewingThisStream() && typeof payload.usagePct === "number") {
+            setLiveContextStats({
+              usedChars: Number(payload.usedChars ?? 0),
+              maxChars: Number(payload.maxChars ?? 64_000),
+              estTokens: Number(payload.estTokens ?? 0),
+              maxTokens: Number(payload.maxTokens ?? 16_000),
+              usagePct: Number(payload.usagePct ?? 0),
+              level:
+                payload.level === "critical" || payload.level === "warm"
+                  ? payload.level
+                  : "ok",
+            });
+          }
+        } else if (eventName === "context_compacted") {
+          if (isViewingThisStream()) {
+            const tier = payload.tier === "micro" ? "Micro-Compact" : "Semantic Compact";
+            const pct = typeof payload.savedPct === "number" ? `-${payload.savedPct}%` : "";
+            setLiveIntelligenceEvents((prev) => [
+              ...prev.slice(-11),
+              {
+                id: `intel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                kind: "compaction",
+                label: `${tier} ${pct}`.trim(),
+                detail:
+                  typeof payload.deadEndsCount === "number" && payload.deadEndsCount > 0
+                    ? `${payload.deadEndsCount} dead-end(s) preserved`
+                    : undefined,
+                ts: Date.now(),
+              },
+            ]);
+          }
+        } else if (eventName === "intelligence_event") {
+          if (isViewingThisStream() && typeof payload.label === "string") {
+            const k = payload.kind;
+            const kind: LiveIntelligenceEvent["kind"] =
+              k === "fast_scout" ||
+              k === "critic" ||
+              k === "compaction" ||
+              k === "tournament" ||
+              k === "lsp" ||
+              k === "memory"
+                ? k
+                : "lsp";
+            setLiveIntelligenceEvents((prev) => [
+              ...prev.slice(-11),
+              {
+                id: `intel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                kind,
+                label: String(payload.label),
+                detail: typeof payload.detail === "string" ? payload.detail : undefined,
+                ts: Date.now(),
+              },
+            ]);
+          }
         } else if (eventName === "subagent_update") {
           const grpId = String(payload.id ?? "subgrp");
           if (Array.isArray(payload.agents)) {
@@ -2939,6 +3014,8 @@ export function WorkspaceShell({
                     overviewUploads={sessionOverview.uploads}
                     overviewSkillsUsed={sessionOverview.skillsUsed}
                     overviewSubagents={sessionOverview.subagents}
+                    liveContextStats={liveContextStats}
+                    liveIntelligenceEvents={liveIntelligenceEvents}
                     onQuickPrompt={(promptText) => {
                       setViewMode("chat");
                       void handleSendMessage(promptText);

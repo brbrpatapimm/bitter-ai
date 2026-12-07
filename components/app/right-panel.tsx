@@ -31,6 +31,8 @@ import { TerminalPanel, type TerminalEntry } from "@/components/app/terminal-pan
 import { ScratchpadPanel } from "@/components/app/scratchpad-panel";
 import {
   OverviewPanel,
+  type LiveContextStats,
+  type LiveIntelligenceEvent,
   type OverviewModifiedFile,
   type OverviewSubagentItem,
   type OverviewUploadItem,
@@ -75,6 +77,8 @@ interface RightPanelProps {
   overviewUploads?: OverviewUploadItem[];
   overviewSkillsUsed?: SkillUsedEntry[];
   overviewSubagents?: OverviewSubagentItem[];
+  liveContextStats?: LiveContextStats | null;
+  liveIntelligenceEvents?: LiveIntelligenceEvent[];
   onSelectOverviewFile?: (filePath: string) => void;
   onQuickPrompt?: (prompt: string) => void;
   onInsertPrompt?: (prompt: string) => void;
@@ -107,6 +111,8 @@ export function RightPanel({
   overviewUploads = [],
   overviewSkillsUsed = [],
   overviewSubagents = [],
+  liveContextStats = null,
+  liveIntelligenceEvents = [],
   onSelectOverviewFile,
   onQuickPrompt,
   onInsertPrompt,
@@ -335,6 +341,9 @@ export function RightPanel({
             skillsUsed={overviewSkillsUsed}
             subagents={overviewSubagents}
             localCwd={terminalMode === "local" ? localCwd : null}
+            workspaceId={workspaceId}
+            liveContextStats={liveContextStats}
+            liveIntelligenceEvents={liveIntelligenceEvents}
             onSelectModifiedFile={onSelectOverviewFile}
             onQuickPrompt={onQuickPrompt}
             onOpenFiles={() => onTabChange("files")}

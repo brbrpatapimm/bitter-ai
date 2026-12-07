@@ -165,8 +165,10 @@ import {
   type ActiveMcpToolBinding,
 } from "@/lib/mcp-client";
 import {
+  countTrackedRepoFiles,
   planAutoSubagents,
   resolveSubagentModelChain,
+  resumeSubagentSession,
   runParallelSubagents,
   type SubagentPreset,
 } from "@/lib/subagents";
@@ -230,7 +232,6 @@ import {
 } from "@/lib/stream-guard";
 import {
   buildSemanticContinuationNudge,
-  compressConversationHistory,
   computeDraftSignature,
   isSubstantiveReplyWithPlanOnly,
   ToolLoopBreaker,
@@ -238,6 +239,13 @@ import {
   verifyResponseFilePaths,
   type ChatCompressionMessage,
 } from "@/lib/bitter-guards";
+import {
+  buildFastSemanticSummarizer,
+  computeContextBudgetStats,
+  microCompactConversationHistory,
+  semanticCompactConversationHistory,
+  stabilizeSystemPromptForPrefixCache,
+} from "@/lib/context-compactor";
 import {
   listWorkspaceCheckpoints,
   recordFileCheckpointSnapshot,
@@ -947,10 +955,16 @@ export async function POST(request: Request) {
         ].join("\n")
       : "";
 
+  const stabilizedSystemPrompt = stabilizeSystemPromptForPrefixCache(
+    systemPrompt + resumeCheckpointBlock
+  ).prompt;
+
   const chatMessages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
-    { role: "system", content: systemPrompt + resumeCheckpointBlock },
+    { role: "system", content: stabilizedSystemPrompt },
     ...filteredHistory,
   ];
+  let isManualCompactTurn = false;
+  let manualCompactRestPrompt = "";
 
   // Resolve `/review`, `/plan`, `/<skill-slug>`, `@file/@folder` mentions, and file/image attachments on the current user turn
   if (chatMessages.length > 1) {
@@ -963,7 +977,13 @@ export async function POST(request: Request) {
       const cmdName = slashMatch[1].toLowerCase();
       const restPrompt = (slashMatch[2] || "").trim();
 
-      if (cmdName === "review") {
+      if (cmdName === "compact") {
+        isManualCompactTurn = true;
+        manualCompactRestPrompt = restPrompt;
+        effectiveUserText =
+          restPrompt ||
+          "Context compacted cleanly. Acknowledge the compacted session state concisely and confirm the next step.";
+      } else if (cmdName === "review") {
         effectiveUserText = restPrompt
           ? `Perform a thorough code review (${restPrompt}). Check git status / git diff in the active workspace, inspect modified files, and report bugs, edge cases, security issues, and concrete improvements.`
           : "Perform a thorough code review of recent changes in this workspace. Run git status and git diff (or inspect key project files), identify bugs, type/security issues, and suggest concrete fixes.";
@@ -1650,6 +1670,7 @@ export async function POST(request: Request) {
             hasSourceCodeFiles = false;
           }
 
+          const repoFileCount = canUseLocalFs ? countTrackedRepoFiles(currentLocalCwd) : 0;
           const autoSubPlan = planAutoSubagents({
             message,
             enabled: agentPrefs.autoSubagentsEnabled,
@@ -1660,9 +1681,26 @@ export async function POST(request: Request) {
             isDesktopControlTurn,
             autoDeepResearch,
             isPlanMode,
+            repoFileCount,
           });
 
-          if (autoSubPlan && autoSubPlan.tasks.length > 0 && subagentModelChain.length > 0) {
+          const hasFastNonCliSubagentModel = subagentModelChain.some(
+            (id) => !/^(antigravity|gemini-cli|claude-cli|codex-cli)::/i.test(id)
+          );
+          const allowThisAutoSubPlan =
+            autoSubPlan &&
+            autoSubPlan.tasks.length > 0 &&
+            subagentModelChain.length > 0 &&
+            (autoSubPlan.reason !== "giant_repo_fast_scout" || hasFastNonCliSubagentModel);
+
+          if (allowThisAutoSubPlan && autoSubPlan) {
+            if (autoSubPlan.reason === "giant_repo_fast_scout") {
+              send("intelligence_event", {
+                kind: "fast_scout",
+                label: `Fast-Scout (${repoFileCount.toLocaleString()} files)`,
+                detail: autoSubPlan.tasks.map((t) => t.role).join(" + "),
+              });
+            }
             const autoGroupId = `subgrp_auto_${randomUUID().slice(0, 8)}`;
             if (!hasManualPlan) {
               markAutoActiveStepsDone();
@@ -1780,25 +1818,161 @@ export async function POST(request: Request) {
         );
         const cleanPreviewCounts = new Map<string, number>();
 
-        for (let step = 0; !request.signal.aborted && step < effectiveMaxSteps; step++) {
-          if (request.signal.aborted) break;
+        const fastCompactModelId =
+          subagentModelChain.find((id) => !/^(antigravity|gemini-cli|claude-cli|codex-cli)::/i.test(id)) ||
+          "";
+        const fastSemanticSummarizer = fastCompactModelId
+          ? buildFastSemanticSummarizer({
+              modelId: fastCompactModelId,
+              getClient: getClientForModel,
+              signal: request.signal,
+              timeoutMs: 10_000,
+            })
+          : undefined;
 
-          if (step > 0) {
-            const activeTargetModel = stickyWorkingModel || modelChain[0] || "";
-            const isHighContextAcpModel = /^antigravity::/i.test(activeTargetModel);
-            const stepCompressBudget = isHighContextAcpModel
-              ? 360_000
-              : isHeavyCodingProfile
-                ? 76_000
-                : 48_000;
-            const compressedHistory = compressConversationHistory(
-              chatMessages as unknown as ChatCompressionMessage[],
-              stepCompressBudget
-            );
+        const computeStepBudgetChars = () => {
+          const activeTargetModel = stickyWorkingModel || modelChain[0] || "";
+          const isHighContextAcpModel = /^antigravity::/i.test(activeTargetModel);
+          return isHighContextAcpModel
+            ? 360_000
+            : isHeavyCodingProfile
+              ? 76_000
+              : 48_000;
+        };
+
+        if (isManualCompactTurn) {
+          const budget = computeStepBudgetChars();
+          const compactRes = await semanticCompactConversationHistory(
+            chatMessages as unknown as ChatCompressionMessage[],
+            {
+              maxChars: budget,
+              force: true,
+              keepRecentGroups: 2,
+              llmSummarize: fastSemanticSummarizer,
+            }
+          );
+          if (compactRes.compacted) {
             chatMessages.splice(
               0,
               chatMessages.length,
-              ...(compressedHistory as unknown as OpenAI.Chat.Completions.ChatCompletionMessageParam[])
+              ...(compactRes.messages as unknown as OpenAI.Chat.Completions.ChatCompletionMessageParam[])
+            );
+            traceRecorder.recordGuard(
+              `context_compact:manual_${compactRes.usedLlm ? "llm" : "deterministic"}`
+            );
+          }
+          send("context_compacted", {
+            tier: "semantic",
+            manual: true,
+            usedLlm: compactRes.usedLlm,
+            beforeChars: compactRes.beforeChars,
+            afterChars: compactRes.afterChars,
+            savedPct: compactRes.savedPct,
+            deadEndsCount: compactRes.deadEndsCount,
+          });
+          send(
+            "context_stats",
+            computeContextBudgetStats(
+              chatMessages as unknown as ChatCompressionMessage[],
+              budget
+            )
+          );
+          if (!manualCompactRestPrompt) {
+            const summaryPreview = compactRes.summaryBlock
+              ? `\n\n${compactRes.summaryBlock}`
+              : "";
+            const msgOut = compactRes.compacted
+              ? `Konteks sesi berhasil dipadatkan (**-${compactRes.savedPct}%**, \`${Math.round(compactRes.beforeChars / 4).toLocaleString()} -> ${Math.round(compactRes.afterChars / 4).toLocaleString()} est. tokens\`, mode: ${compactRes.usedLlm ? "Semantic LLM" : "Structured Deterministic"}, Dead-End Ledger: ${compactRes.deadEndsCount} item). Siap lanjut ke langkah berikutnya.${summaryPreview}`
+              : `Konteks sesi saat ini sudah ringkas (\`${Math.round(compactRes.beforeChars / 4).toLocaleString()} est. tokens\`), belum ada histori panjang yang perlu dipadatkan.`;
+            assistantText = msgOut;
+            send("text", { text: msgOut });
+            forceFinalWrapUp = true;
+          }
+        }
+
+        for (let step = 0; !request.signal.aborted && step < effectiveMaxSteps; step++) {
+          if (request.signal.aborted) break;
+          if (isManualCompactTurn && !manualCompactRestPrompt) break;
+
+          const stepCompressBudget = computeStepBudgetChars();
+          if (step === 0) {
+            send(
+              "context_stats",
+              computeContextBudgetStats(
+                chatMessages as unknown as ChatCompressionMessage[],
+                stepCompressBudget
+              )
+            );
+          } else {
+            // Tier 1: Zero-LLM Micro-Compaction prunes stale (>6 steps) read-only exploration payloads
+            // while preserving tool_call_id (100% ACP KV-cache safe!) and all edits/errors.
+            if (step >= 4) {
+              const microRes = microCompactConversationHistory(
+                chatMessages as unknown as ChatCompressionMessage[],
+                { keepRecentMessages: 10, minToolCharsToPrune: 900 }
+              );
+              if (microRes.compactedCount > 0) {
+                chatMessages.splice(
+                  0,
+                  chatMessages.length,
+                  ...(microRes.messages as unknown as OpenAI.Chat.Completions.ChatCompletionMessageParam[])
+                );
+                if (microRes.savedPct >= 10) {
+                  send("context_compacted", {
+                    tier: "micro",
+                    manual: false,
+                    usedLlm: false,
+                    beforeChars: microRes.beforeChars,
+                    afterChars: microRes.afterChars,
+                    savedPct: microRes.savedPct,
+                    prunedTools: microRes.compactedCount,
+                  });
+                }
+              }
+            }
+
+            // Tier 2: Structured LLM Semantic Auto-Compaction + Dead-End Ledger when over budget
+            const statsBeforeTier2 = computeContextBudgetStats(
+              chatMessages as unknown as ChatCompressionMessage[],
+              stepCompressBudget
+            );
+            if (statsBeforeTier2.usedChars > stepCompressBudget) {
+              const semRes = await semanticCompactConversationHistory(
+                chatMessages as unknown as ChatCompressionMessage[],
+                {
+                  maxChars: stepCompressBudget,
+                  force: false,
+                  keepRecentGroups: 3,
+                  llmSummarize: fastSemanticSummarizer,
+                }
+              );
+              chatMessages.splice(
+                0,
+                chatMessages.length,
+                ...(semRes.messages as unknown as OpenAI.Chat.Completions.ChatCompletionMessageParam[])
+              );
+              if (semRes.compacted) {
+                traceRecorder.recordGuard(
+                  `context_compact:auto_${semRes.usedLlm ? "llm" : "deterministic"}`
+                );
+                send("context_compacted", {
+                  tier: "semantic",
+                  manual: false,
+                  usedLlm: semRes.usedLlm,
+                  beforeChars: semRes.beforeChars,
+                  afterChars: semRes.afterChars,
+                  savedPct: semRes.savedPct,
+                  deadEndsCount: semRes.deadEndsCount,
+                });
+              }
+            }
+
+            send(
+              "context_stats",
+              computeContextBudgetStats(
+                chatMessages as unknown as ChatCompressionMessage[],
+                stepCompressBudget
+              )
             );
           }
 
@@ -2849,6 +3023,11 @@ export async function POST(request: Request) {
               })
             ) {
               autoCriticTriggered = true;
+              send("intelligence_event", {
+                kind: "critic",
+                label: "Adversarial Critic",
+                detail: `Auditing ${uniqueEditedPaths.length} modified file(s)`,
+              });
               const criticRes = await runAdversarialDiffCritic({
                 cwd: currentLocalCwd,
                 userRequest: message,
@@ -2859,6 +3038,11 @@ export async function POST(request: Request) {
                 signal: request.signal,
               });
               if (criticRes.verdict === "issues_found" && criticRes.criticalIssues.length > 0) {
+                send("intelligence_event", {
+                  kind: "critic",
+                  label: `Critic caught ${criticRes.criticalIssues.length} issue(s)`,
+                  detail: criticRes.criticModel || "deterministic-lsp",
+                });
                 send("tool_call", {
                   name: "adversarial_critic",
                   path: `${criticRes.criticModel || "lsp"} (${criticRes.criticalIssues.length} issue(s))`,
@@ -6205,10 +6389,13 @@ export async function POST(request: Request) {
                 .map((t, idx) => {
                   const rec = (t && typeof t === "object" ? t : {}) as Record<string, unknown>;
                   const rawPreset = typeof rec.preset === "string" ? rec.preset.trim() : undefined;
+                  const rawWorkspace =
+                    rec.workspace === "worktree" ? ("worktree" as const) : ("inherit" as const);
                   return {
                     role: String(rec.role ?? `Sub-Agent ${idx + 1}`).trim(),
                     prompt: String(rec.prompt ?? "").trim(),
                     allowWrite: Boolean(rec.allow_write),
+                    workspace: rawWorkspace,
                     ...(rawPreset ? { preset: rawPreset as SubagentPreset } : {}),
                   };
                 })
@@ -6259,6 +6446,7 @@ export async function POST(request: Request) {
                     completed: results.filter((r) => r.status === "done").length,
                     total: results.length,
                     reports: results.map((r) => ({
+                      subagent_id: r.id,
                       role: r.role,
                       status: r.status,
                       steps: r.stepsCount,
@@ -6269,7 +6457,41 @@ export async function POST(request: Request) {
                 chatMessages.push({
                   role: "system",
                   content:
-                    "<subagent_synthesis_required>\nYou received completed reports from parallel sub-agents above. Synthesize ALL their findings directly into the exact format (table, path:line evidence, recommendations) and language requested by the user. Do NOT ignore their reports or reply with generic follow-up questions.\n</subagent_synthesis_required>",
+                    "<subagent_synthesis_required>\nYou received completed reports from parallel sub-agents above (each includes a resumable `subagent_id` for `message_subagent`). Synthesize ALL their findings directly into the exact format (table, path:line evidence, recommendations) and language requested by the user. Do NOT ignore their reports or reply with generic follow-up questions.\n</subagent_synthesis_required>",
+                });
+              }
+            } else if (call.name === "message_subagent") {
+              const subId = String(args.subagent_id ?? args.subagentId ?? "").trim();
+              const followMsg = String(args.message ?? "").trim();
+              if (!subId || !followMsg) {
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({ error: "Both subagent_id and message are required." }),
+                });
+              } else {
+                send("tool_call", {
+                  name: "message_subagent",
+                  path: subId,
+                });
+                const res = await resumeSubagentSession({
+                  subagentId: subId,
+                  message: followMsg,
+                  fileMap,
+                  signal: request.signal,
+                  checkpointId: turnCheckpointId,
+                });
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    subagent_id: res.id,
+                    role: res.role,
+                    status: res.status,
+                    steps: res.stepsCount,
+                    summary: res.summary,
+                    ...(res.error ? { error: res.error } : {}),
+                  }),
                 });
               }
             } else if (call.name === "solve_with_tournament") {
@@ -6304,6 +6526,11 @@ export async function POST(request: Request) {
                 });
               } else {
                 const groupId = `tourgrp_${call.id}`;
+                send("intelligence_event", {
+                  kind: "tournament",
+                  label: `Worktree Tournament (${Math.min(Math.max(Math.floor(candidatesCount), 2), 3)} models)`,
+                  detail: verifyCommand || "auto verification",
+                });
                 send("tool_call", {
                   name: "solve_with_tournament",
                   path: `${Math.min(Math.max(Math.floor(candidatesCount), 2), 3)} isolated worktrees`,

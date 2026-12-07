@@ -6,6 +6,9 @@ import { loadProjectInstructions, readAgentPreferences, readMemoryContent } from
 import { listAllSkills } from "@/lib/skills-store";
 import { readMcpServers } from "@/lib/mcp-store";
 import { readMonitorSettings } from "@/lib/screen-monitor";
+import { detectSandboxCapabilities } from "@/lib/sandbox-exec";
+import { buildRepoOperationalBrief } from "@/lib/repo-learning";
+import { BITTER_APP_VERSION } from "@/lib/app-version";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,13 +36,23 @@ export async function GET(request: Request) {
   const mcpServers = readMcpServers();
   const enabledMcp = mcpServers.filter((s) => s.enabled);
   const monitor = readMonitorSettings();
+  const sandboxCaps = detectSandboxCapabilities();
+  const sandboxRuntime = sandboxCaps.dockerAvailable
+    ? "docker"
+    : sandboxCaps.wslAvailable
+      ? "wsl"
+      : "local";
+  const repoBrief = buildRepoOperationalBrief(workspaceId, { cwd });
 
   const report = [
-    "### Bitter AI Doctor Diagnostic",
+    `### Bitter AI Doctor Diagnostic (v${BITTER_APP_VERSION})`,
     "",
     `- **LLM Router**: \`${getFreeLlmBaseUrl()}\` — ${liveCatalog.live ? "Connected" : "Fallback catalog"} (${readyCount} models ready)`,
     `- **Smartest Auto-Selected LLM**: \`${smartest?.name || smartest?.id || "auto"}\``,
     `- **Active Directory**: \`${cwd || "(cloud workspace)"}\``,
+    `- **Core Intelligence Stack**: Persistent TS LSP · Hybrid Semantic+BM25+AST RRF Search · Two-Tier Compaction (\`/compact\`) · Fast-Scout · Cross-Synthesis Worktree Tournament · Adversarial Diff Critic`,
+    `- **Repo Operational Self-Learning**: ${repoBrief.count} active repo rule(s) (${repoBrief.chars} chars)`,
+    `- **Execution Sandbox**: \`${sandboxRuntime}\` ${sandboxRuntime === "local" ? "(install Docker Desktop or WSL2 for full `--network=none` container isolation)" : "(hardened isolation ready)"}`,
     `- **Project Instructions**: ${
       instructionFiles.length > 0
         ? instructionFiles.map((f) => `\`${f.label}\` (${f.charCount} chars)`).join(", ")

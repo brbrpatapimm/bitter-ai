@@ -63,6 +63,15 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandItem[] = [
     immediate: true,
   },
   {
+    id: "cmd-compact",
+    command: "compact",
+    title: "/compact",
+    description: "Compress long session context into a structured 6-section summary + Dead-End Ledger",
+    category: "built-in",
+    badge: "Context",
+    immediate: false,
+  },
+  {
     id: "cmd-search",
     command: "search",
     title: "/search",

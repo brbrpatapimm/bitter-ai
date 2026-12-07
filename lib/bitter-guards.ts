@@ -414,7 +414,7 @@ function estimateMessageChars(msg: ChatCompressionMessage): number {
   return chars + 20;
 }
 
-function totalConversationChars(messages: ChatCompressionMessage[]): number {
+export function totalConversationChars(messages: ChatCompressionMessage[]): number {
   let total = 0;
   for (const m of messages) {
     total += estimateMessageChars(m);

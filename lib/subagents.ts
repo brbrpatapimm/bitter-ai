@@ -1,5 +1,9 @@
 import "server-only";
 import type OpenAI from "openai";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "crypto";
 import {
   getClientForModel,
@@ -70,6 +74,8 @@ export interface SubagentTaskSpec {
   prompt: string;
   allowWrite?: boolean;
   preset?: SubagentPreset;
+  /** Optional workspace isolation mode: "worktree" isolates parallel writer sub-agents in a detached Git worktree and merges clean diffs back. */
+  workspace?: "inherit" | "worktree";
   /** Optional explicit model chain override (used by Tiered Routing & Multi-Model Tournament). */
   modelChainOverride?: string[];
 }
@@ -84,11 +90,110 @@ export interface AutoSubagentPlanInput {
   isDesktopControlTurn: boolean;
   autoDeepResearch: boolean;
   isPlanMode?: boolean;
+  /** Optional tracked Git file count enabling automatic Fast-Scout on giant repos (>=500 files). */
+  repoFileCount?: number;
 }
 
 export interface AutoSubagentPlan {
-  reason: "audit_investigate" | "multi_module_build" | "explicit_parallel";
+  reason: "audit_investigate" | "multi_module_build" | "explicit_parallel" | "giant_repo_fast_scout";
   tasks: SubagentTaskSpec[];
+}
+
+const trackedFileCountCache = new Map<string, { count: number; ts: number }>();
+
+/**
+ * Fast 60s-cached Git tracked-file counter (~25ms on 6,000+ file repos) used to trigger
+ * automatic parallel Fast-Scout on giant repositories without scanning directories in JS.
+ */
+export function countTrackedRepoFiles(cwd: string): number {
+  const clean = (cwd || "").trim();
+  if (!clean) return 0;
+  const cached = trackedFileCountCache.get(clean);
+  if (cached && Date.now() - cached.ts < 60_000) {
+    return cached.count;
+  }
+  try {
+    const out = execFileSync("git", ["ls-files"], {
+      cwd: clean,
+      encoding: "utf8",
+      timeout: 3_000,
+      maxBuffer: 8 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    const count = out ? out.split(/\r?\n/).filter(Boolean).length : 0;
+    trackedFileCountCache.set(clean, { count, ts: Date.now() });
+    return count;
+  } catch {
+    trackedFileCountCache.set(clean, { count: 0, ts: Date.now() });
+    return 0;
+  }
+}
+
+/**
+ * Enforces strict Context Firewall compression on sub-agent return payloads so parent
+ * coordinator context stays crisp and high-signal.
+ */
+export function compressSubagentOutput(summary: string, maxChars = 2_800): string {
+  const clean = (summary || "").trim();
+  if (!clean || clean.length <= maxChars) return clean;
+  const head = clean.slice(0, Math.floor(maxChars * 0.72)).trimEnd();
+  const tail = clean.slice(-Math.floor(maxChars * 0.22)).trimStart();
+  return `${head}\n... [compressed ${clean.length - head.length - tail.length} middle chars for parent context purity] ...\n${tail}`;
+}
+
+export interface PersistedSubagentSession {
+  id: string;
+  role: string;
+  preset: SubagentPreset;
+  allowWrite: boolean;
+  canUseLocalFs: boolean;
+  localCwd: string;
+  allowMutations: boolean;
+  modelChain: string[];
+  messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[];
+  lastUsedAt: number;
+}
+
+const SUBAGENT_SESSION_TTL_MS = 30 * 60_000;
+const SUBAGENT_SESSION_MAX = 40;
+const persistedSubagentSessions = new Map<string, PersistedSubagentSession>();
+
+function pruneSubagentSessions(now = Date.now()): void {
+  for (const [key, sess] of persistedSubagentSessions.entries()) {
+    if (now - sess.lastUsedAt > SUBAGENT_SESSION_TTL_MS) {
+      persistedSubagentSessions.delete(key);
+    }
+  }
+  while (persistedSubagentSessions.size > SUBAGENT_SESSION_MAX) {
+    const oldestKey = persistedSubagentSessions.keys().next().value;
+    if (!oldestKey) break;
+    persistedSubagentSessions.delete(oldestKey);
+  }
+}
+
+export function saveSubagentSession(session: PersistedSubagentSession): void {
+  persistedSubagentSessions.delete(session.id);
+  persistedSubagentSessions.set(session.id, { ...session, lastUsedAt: Date.now() });
+  pruneSubagentSessions();
+}
+
+export function getSubagentSession(subagentId: string): PersistedSubagentSession | null {
+  pruneSubagentSessions();
+  const sess = persistedSubagentSessions.get(subagentId.trim());
+  if (!sess) return null;
+  sess.lastUsedAt = Date.now();
+  return sess;
+}
+
+export function listSubagentSessions(): Array<{ id: string; role: string; preset: SubagentPreset; messageCount: number }> {
+  pruneSubagentSessions();
+  return Array.from(persistedSubagentSessions.values()).map((s) => ({
+    id: s.id,
+    role: s.role,
+    preset: s.preset,
+    messageCount: s.messages.length,
+  }));
 }
 
 const CLI_MODEL_PREFIX_RE = /^(antigravity|gemini-cli|claude-cli|codex-cli)::/i;
@@ -278,6 +383,36 @@ export function planAutoSubagents(input: AutoSubagentPlanInput): AutoSubagentPla
     };
   }
 
+  // Giant-Repo Fast-Scout (>=500 tracked Git files):
+  // Run 2 ultra-fast read-only scouts (<15s) to locate exact suspect path:line & test runner
+  // BEFORE the primary reasoning model begins Step 0 so it skips broad blind exploration.
+  if (
+    typeof input.repoFileCount === "number" &&
+    input.repoFileCount >= 500 &&
+    trimmed.length >= 60 &&
+    /\b(bug|fix|error|fail|failing|issue|exception|traceback|crash|patch|broken|incorrect|regression|implement|add\s+support|perbaiki|galat|rusak)\b/i.test(
+      trimmed
+    )
+  ) {
+    return {
+      reason: "giant_repo_fast_scout",
+      tasks: [
+        {
+          role: "Suspect File Locator",
+          preset: "researcher",
+          allowWrite: false,
+          prompt: `Giant repo (${input.repoFileCount} files). Use search_code and find_symbol to locate the top 3-5 exact suspect source files and line numbers for:\n"${clippedRequest}"\nReturn ONLY a terse path:line bullet list (<= 650 chars) with zero prose.`,
+        },
+        {
+          role: "Test & Repro Scout",
+          preset: "verifier",
+          allowWrite: false,
+          prompt: `Giant repo (${input.repoFileCount} files). Locate the exact existing test file(s) and targeted test command covering:\n"${clippedRequest}"\nUse search_code/list_files. Return ONLY exact test path(s) and command (<= 550 chars).`,
+        },
+      ],
+    };
+  }
+
   return null;
 }
 
@@ -292,6 +427,8 @@ interface RunSubagentOptions {
   checkpointId?: string;
   maxSteps?: number;
   perStepTimeoutMs?: number;
+  reuseId?: string;
+  existingMessages?: OpenAI.Chat.Completions.ChatCompletionMessageParam[];
   onProgress?: (update: SubagentRunResult) => void;
   onStepLabel?: (label: string) => void;
 }
@@ -718,7 +855,7 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
     onStepLabel,
   } = opts;
 
-  const id = `sub_${randomUUID().slice(0, 8)}`;
+  const id = opts.reuseId?.trim() || `sub_${randomUUID().slice(0, 8)}`;
   const t0 = Date.now();
   const preset = resolveSubagentPreset(spec.role, spec.preset);
   const caps = getSubagentCapabilities(
@@ -742,22 +879,31 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
   };
   onProgress?.({ ...state });
 
-  const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
-    {
-      role: "system",
-      content: [
-        `You are a focused Bitter AI Sub-Agent assigned the role: "${state.role}" (Preset: ${preset}).`,
-        `Working directory: ${localCwd}`,
-        `Permissions: ${canWrite ? "Read, Verify, Web Research, and Write Local Files" : canVerify ? "Read-Only, Project Verification, & Web Research" : "Read-Only & Web Research"}.`,
-        caps.systemGuidance,
-        "Complete your assigned subtask thoroughly using your tools, then return a concise, high-signal, factual report (file paths, findings, code details, or changes made) for the coordinator agent.",
-      ].join("\n"),
-    },
-    {
-      role: "user",
-      content: state.prompt,
-    },
-  ];
+  const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] =
+    opts.existingMessages && opts.existingMessages.length > 0
+      ? [
+          ...opts.existingMessages,
+          {
+            role: "user",
+            content: state.prompt,
+          },
+        ]
+      : [
+          {
+            role: "system",
+            content: [
+              `You are a focused Bitter AI Sub-Agent assigned the role: "${state.role}" (Preset: ${preset}).`,
+              `Working directory: ${localCwd}`,
+              `Permissions: ${canWrite ? "Read, Verify, Web Research, and Write Local Files" : canVerify ? "Read-Only, Project Verification, & Web Research" : "Read-Only & Web Research"}.`,
+              caps.systemGuidance,
+              "Complete your assigned subtask thoroughly using your tools, then return a concise, high-signal, factual report (file paths, findings, code details, or changes made) for the coordinator agent.",
+            ].join("\n"),
+          },
+          {
+            role: "user",
+            content: state.prompt,
+          },
+        ];
 
   const callModelWithTimeout = async (
     withTools: boolean
@@ -1221,8 +1367,22 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
     }
 
     state.status = "done";
-    state.summary = finalSummary || "Sub-agent completed its inspection.";
+    state.summary = compressSubagentOutput(
+      finalSummary || "Sub-agent completed its inspection."
+    );
     state.durationMs = Date.now() - t0;
+    saveSubagentSession({
+      id: state.id,
+      role: state.role,
+      preset,
+      allowWrite: canWrite,
+      canUseLocalFs,
+      localCwd,
+      allowMutations,
+      modelChain,
+      messages: messages.slice(-28),
+      lastUsedAt: Date.now(),
+    });
     onProgress?.({ ...state });
     return state;
   } catch (err) {
@@ -1232,6 +1392,206 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
     state.summary = `Failed: ${state.error}`;
     onProgress?.({ ...state });
     return state;
+  }
+}
+
+/**
+ * Resumes an existing stateful sub-agent by `subagentId`, preserving its prior tool history
+ * and findings so the coordinator can ask targeted follow-ups without paying cold-start cost.
+ */
+export async function resumeSubagentSession(params: {
+  subagentId: string;
+  message: string;
+  fileMap: Map<string, string>;
+  signal: AbortSignal;
+  checkpointId?: string;
+  maxSteps?: number;
+  perStepTimeoutMs?: number;
+  onProgress?: (update: SubagentRunResult) => void;
+  /** Optional deterministic override for Arena testing without live network calls. */
+  runnerOverride?: (session: PersistedSubagentSession, message: string) => Promise<string>;
+}): Promise<SubagentRunResult> {
+  const sess = getSubagentSession(params.subagentId);
+  if (!sess) {
+    return {
+      id: params.subagentId,
+      role: "Unknown Sub-Agent",
+      prompt: params.message,
+      status: "failed",
+      stepsCount: 0,
+      summary: `Sub-agent session "${params.subagentId}" not found or expired.`,
+      error: "Session not found",
+    };
+  }
+  if (params.runnerOverride) {
+    const t0 = Date.now();
+    const reply = compressSubagentOutput(await params.runnerOverride(sess, params.message));
+    sess.messages.push({ role: "user", content: params.message });
+    sess.messages.push({ role: "assistant", content: reply });
+    saveSubagentSession(sess);
+    return {
+      id: sess.id,
+      role: sess.role,
+      prompt: params.message,
+      status: "done",
+      stepsCount: 1,
+      summary: reply,
+      durationMs: Date.now() - t0,
+    };
+  }
+
+  return runSingleSubagent({
+    spec: {
+      role: sess.role,
+      preset: sess.preset,
+      allowWrite: sess.allowWrite,
+      prompt: params.message,
+    },
+    modelChain: sess.modelChain,
+    canUseLocalFs: sess.canUseLocalFs,
+    localCwd: sess.localCwd,
+    allowMutations: sess.allowMutations,
+    fileMap: params.fileMap,
+    signal: params.signal,
+    checkpointId: params.checkpointId,
+    maxSteps: params.maxSteps ?? 6,
+    perStepTimeoutMs: params.perStepTimeoutMs,
+    reuseId: sess.id,
+    existingMessages: sess.messages,
+    onProgress: params.onProgress,
+  });
+}
+
+function runGitSafe(cwd: string, args: string[], timeoutMs = 20_000): { ok: boolean; stdout: string; stderr: string } {
+  try {
+    const stdout = execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      timeout: timeoutMs,
+      maxBuffer: 8 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    return { ok: true, stdout: stdout || "", stderr: "" };
+  } catch (err) {
+    const e = err as { stdout?: string; stderr?: string; message?: string };
+    return {
+      ok: false,
+      stdout: String(e.stdout || ""),
+      stderr: String(e.stderr || e.message || "git error"),
+    };
+  }
+}
+
+/**
+ * Runs a writer sub-agent inside an isolated detached Git worktree so parallel coders
+ * NEVER collide on disk, extracts its clean unified diff, merges it back into `localCwd`,
+ * and guarantees 0 leaked worktrees in `finally`.
+ */
+export async function runWorktreeIsolatedSubagent(
+  opts: RunSubagentOptions & {
+    /** Optional deterministic runner for live-Git Arena testing without live LLM calls. */
+    worktreeRunnerOverride?: (worktreeDir: string) => Promise<{ status: "done" | "failed"; summary: string }>;
+  }
+): Promise<SubagentRunResult & { mergedBack?: boolean; patchBytes?: number; mergeConflict?: string }> {
+  const t0 = Date.now();
+  const topRes = runGitSafe(opts.localCwd, ["rev-parse", "--show-toplevel"]);
+  if (!topRes.ok || !topRes.stdout.trim()) {
+    // Non-git folder: fall back cleanly to inherited workspace
+    return runSingleSubagent(opts);
+  }
+  const repoRoot = topRes.stdout.trim();
+  const wtId = `subwt_${randomUUID().slice(0, 8)}`;
+  const wtDir = path.join(os.tmpdir(), `bitter-${wtId}`);
+
+  const addRes = runGitSafe(repoRoot, ["worktree", "add", "--detach", wtDir, "HEAD"]);
+  if (!addRes.ok) {
+    return runSingleSubagent(opts);
+  }
+
+  let subRes: SubagentRunResult;
+  let patchText = "";
+  try {
+    if (opts.worktreeRunnerOverride) {
+      const ov = await opts.worktreeRunnerOverride(wtDir);
+      subRes = {
+        id: opts.reuseId || wtId,
+        role: opts.spec.role.trim() || "Worktree Coder",
+        prompt: opts.spec.prompt.trim(),
+        status: ov.status,
+        stepsCount: 1,
+        summary: compressSubagentOutput(ov.summary),
+        durationMs: Date.now() - t0,
+      };
+    } else {
+      subRes = await runSingleSubagent({
+        ...opts,
+        localCwd: wtDir,
+      });
+    }
+
+    // Stage intent-to-add for untracked files so `git diff HEAD` captures new files cleanly too
+    runGitSafe(wtDir, ["add", "-N", "."]);
+    const diffRes = runGitSafe(wtDir, ["diff", "--binary", "HEAD"]);
+    if (diffRes.ok && diffRes.stdout.trim()) {
+      patchText = diffRes.stdout;
+    }
+  } finally {
+    runGitSafe(repoRoot, ["worktree", "remove", "--force", wtDir]);
+    runGitSafe(repoRoot, ["worktree", "prune"]);
+    try {
+      if (fs.existsSync(wtDir)) {
+        fs.rmSync(wtDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Ignore cleanup race
+    }
+  }
+
+  if (!patchText || subRes.status !== "done") {
+    return { ...subRes, mergedBack: false, patchBytes: 0 };
+  }
+
+  const patchFile = path.join(os.tmpdir(), `bitter-${wtId}.patch`);
+  try {
+    fs.writeFileSync(patchFile, patchText, "utf8");
+    const applyRes = runGitSafe(repoRoot, ["apply", "--3way", "--whitespace=nowarn", patchFile]);
+    if (applyRes.ok) {
+      return {
+        ...subRes,
+        summary: compressSubagentOutput(
+          `${subRes.summary}\n[Worktree patch merged cleanly into main repo (${patchText.length} bytes)]`
+        ),
+        mergedBack: true,
+        patchBytes: patchText.length,
+      };
+    }
+    const fallbackApply = runGitSafe(repoRoot, ["apply", "--whitespace=nowarn", patchFile]);
+    if (fallbackApply.ok) {
+      return {
+        ...subRes,
+        summary: compressSubagentOutput(
+          `${subRes.summary}\n[Worktree patch merged cleanly into main repo (${patchText.length} bytes)]`
+        ),
+        mergedBack: true,
+        patchBytes: patchText.length,
+      };
+    }
+    return {
+      ...subRes,
+      mergedBack: false,
+      patchBytes: patchText.length,
+      mergeConflict: fallbackApply.stderr.slice(0, 300),
+      summary: compressSubagentOutput(
+        `${subRes.summary}\n[Worktree merge conflict — apply manually or re-run sequentially: ${fallbackApply.stderr.slice(0, 220)}]`
+      ),
+    };
+  } finally {
+    try {
+      fs.rmSync(patchFile, { force: true });
+    } catch {
+      // Ignore
+    }
   }
 }
 
@@ -1267,22 +1627,23 @@ export async function runParallelSubagents(params: {
   const results = await Promise.all(
     bounded.map((spec, idx) => {
       const preset = resolveSubagentPreset(spec.role, spec.preset);
+      const wantsWrite = Boolean(spec.allowWrite && params.allowMutations);
       const effectiveChain =
         spec.modelChainOverride && spec.modelChainOverride.length > 0
           ? spec.modelChainOverride
           : params.liveModels && params.liveModels.length > 0
             ? resolveTieredSubagentModelChain({
                 preset,
-                allowWrite: Boolean(spec.allowWrite && params.allowMutations),
+                allowWrite: wantsWrite,
                 liveModels: params.liveModels,
                 fallbackChain:
-                  preset === "coder" || (spec.allowWrite && params.allowMutations)
+                  preset === "coder" || wantsWrite
                     ? (params.smartModelChain ?? params.modelChain)
                     : params.modelChain,
               }).modelChain
             : params.modelChain;
 
-      return runSingleSubagent({
+      const commonOpts: RunSubagentOptions = {
         spec,
         modelChain: effectiveChain,
         canUseLocalFs: params.canUseLocalFs,
@@ -1297,7 +1658,12 @@ export async function runParallelSubagents(params: {
           snapshots[idx] = update;
           params.onGroupUpdate?.(snapshots.map((s) => ({ ...s })));
         },
-      });
+      };
+
+      if (spec.workspace === "worktree" && wantsWrite && params.canUseLocalFs) {
+        return runWorktreeIsolatedSubagent(commonOpts);
+      }
+      return runSingleSubagent(commonOpts);
     })
   );
 

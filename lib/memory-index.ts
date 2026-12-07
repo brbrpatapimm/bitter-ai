@@ -524,6 +524,21 @@ export function listScopedMemoriesByTopicPrefix(
   }
 }
 
+export function deleteEpisodicMemoryById(id: string | number, baseDataDir?: string): boolean {
+  const numId = typeof id === "number" ? id : Number(String(id || "").trim());
+  if (!Number.isFinite(numId) || numId <= 0) return false;
+  const db = openMemoryIndexDb(baseDataDir);
+  if (!db) return false;
+  try {
+    const res = db
+      .prepare(`UPDATE episodic_memories SET status = 'superseded', last_used_at = ? WHERE id = ?`)
+      .run(Date.now(), Math.floor(numId)) as { changes?: number };
+    return (res?.changes ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
 export function buildEpisodicMemoryPromptBlock(
   query: string,
   workspaceScope?: string,

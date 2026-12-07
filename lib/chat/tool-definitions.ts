@@ -491,12 +491,40 @@ const SPAWN_SUBAGENTS_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
                 type: "boolean",
                 description: "Set true only if a coder sub-agent needs to edit files (ignored in Plan Mode and read-only presets)",
               },
+              workspace: {
+                type: "string",
+                enum: ["inherit", "worktree"],
+                description: "Set 'worktree' when spawning parallel writer sub-agents in a Git repo so each coder edits an isolated detached worktree and auto-merges clean diffs back without file conflicts.",
+              },
             },
             required: ["role", "prompt"],
           },
         },
       },
       required: ["tasks"],
+    },
+  },
+};
+
+const MESSAGE_SUBAGENT_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "message_subagent",
+    description:
+      "Send a targeted follow-up instruction to an existing stateful sub-agent (using its returned `id` from `spawn_subagents`) without losing its prior findings or context.",
+    parameters: {
+      type: "object",
+      properties: {
+        subagent_id: {
+          type: "string",
+          description: "The sub-agent session id returned by a previous spawn_subagents call (e.g. 'sub_a1b2c3d4')",
+        },
+        message: {
+          type: "string",
+          description: "Follow-up question or targeted task for this sub-agent",
+        },
+      },
+      required: ["subagent_id", "message"],
     },
   },
 };
@@ -785,6 +813,7 @@ export function buildAgentTools(
       UPDATE_PLAN_TOOL,
       ASK_USER_TOOL,
       SPAWN_SUBAGENTS_TOOL,
+      MESSAGE_SUBAGENT_TOOL,
       SOLVE_WITH_TOURNAMENT_TOOL,
       DEEP_RESEARCH_TOOL,
       SCHEDULE_AUTOMATION_TOOL,
@@ -1541,6 +1570,7 @@ export function buildAgentTools(
     UPDATE_PLAN_TOOL,
     ASK_USER_TOOL,
     SPAWN_SUBAGENTS_TOOL,
+    MESSAGE_SUBAGENT_TOOL,
     DEEP_RESEARCH_TOOL,
     SCHEDULE_AUTOMATION_TOOL,
     WEB_SEARCH_TOOL,

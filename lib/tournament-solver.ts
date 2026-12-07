@@ -68,6 +68,7 @@ export interface TournamentCandidateResult {
 export interface TournamentSolveResult {
   ok: boolean;
   appliedWinner: boolean;
+  synthesizedWinner?: boolean;
   winnerIndex: number | null;
   winnerModel: string | null;
   winnerReason: string;
@@ -98,9 +99,13 @@ export interface RunTournamentOptions {
   signal: AbortSignal;
   checkpointId?: string;
   maxStepsPerCandidate?: number;
+  /** When true (default), runs a 3rd isolated Cross-Synthesis pass fusing both candidates' diffs & failure logs if no single candidate passes 100%. */
+  enableCrossSynthesis?: boolean;
   onCandidateUpdate?: (agents: SubagentRunResult[]) => void;
   /** Optional deterministic solver override for unit/integration testing without live LLM calls. */
   candidateRunner?: TournamentCandidateRunner;
+  /** Optional deterministic cross-synthesis runner override for testing. */
+  synthesisRunner?: TournamentCandidateRunner;
 }
 
 const STRATEGY_ANGLES: Array<{ label: string; hint: string }> = [
@@ -272,6 +277,7 @@ interface WorktreeDelta {
   diffInsertions: number;
   diffDeletions: number;
   diffLines: number;
+  diffText: string;
   fileContents: Map<string, Buffer>;
 }
 
@@ -332,12 +338,16 @@ function inspectWorktreeDelta(worktreeRoot: string): WorktreeDelta {
     }
   }
 
+  const rawDiff = runGitSync(["diff", "HEAD"], worktreeRoot);
+  const diffText = (rawDiff.ok ? rawDiff.stdout : "").slice(0, 6_000);
+
   return {
     changedFiles,
     deletedFiles,
     diffInsertions,
     diffDeletions,
     diffLines: diffInsertions + diffDeletions,
+    diffText,
     fileContents,
   };
 }
@@ -616,10 +626,220 @@ export async function runGitWorktreeTournament(
 
     // Rank candidates by objective score (highest wins)
     const ranked = [...candidateResults].sort((a, b) => b.score - a.score);
-    const best = ranked[0] ?? null;
-    const hasVerifiedWinner = Boolean(
+    let best: TournamentCandidateResult | null = ranked[0] ?? null;
+    let hasVerifiedWinner = Boolean(
       best && best.verifyPassed && best.changedFiles.length + best.deletedFiles.length > 0
     );
+    let synthesizedWinner = false;
+
+    // Cross-Family Patch Synthesis Pass (Phase 3):
+    // When >=2 candidates produced diffs across distinct attempts yet none passed 100% alone,
+    // spawn a 3rd isolated worktree fed BOTH unified diffs + BOTH exact failure tails to fuse
+    // their strongest fixes and eliminate the remaining assertion failures.
+    const editedCandidates = candidateResults.filter(
+      (c) => c.changedFiles.length + c.deletedFiles.length > 0
+    );
+    if (
+      !hasVerifiedWinner &&
+      opts.enableCrossSynthesis !== false &&
+      editedCandidates.length >= 2 &&
+      !opts.signal.aborted
+    ) {
+      const synthIdx = candidateResults.length;
+      const synthWtRoot = path.join(tmpBase, "cand-synth");
+      const synthAdd = runGitSync(["worktree", "add", "--detach", synthWtRoot, "HEAD"], gitTopLevel);
+      if (synthAdd.ok) {
+        let synthJunction: string | null = null;
+        if (hasMainNodeModules) {
+          const wtNodeModules = path.join(synthWtRoot, "node_modules");
+          if (!fs.existsSync(wtNodeModules)) {
+            try {
+              fs.symlinkSync(mainNodeModules, wtNodeModules, "junction");
+              synthJunction = wtNodeModules;
+            } catch {
+              // Non-fatal
+            }
+          }
+        }
+        if (dirtyPatch.trim()) {
+          runGitSync(["apply", "--whitespace=nowarn"], synthWtRoot, dirtyPatch);
+        }
+        createdWorktrees.push({ wtRoot: synthWtRoot, junctionPath: synthJunction });
+
+        const synthPick: TournamentModelPick = {
+          modelId: picks[0]?.modelId || opts.primaryModelChain[0] || "auto",
+          family: picks[0]?.family || "other",
+          strategyLabel: "Cross-Family Patch Synthesis",
+          strategyHint:
+            "Fuse the verified strengths of both partial patches and fix all remaining failures.",
+        };
+        const synthStart = Date.now();
+        snapshots.push({
+          id: `tour_${runId}_synth`,
+          role: `Cross-Synthesis (${synthPick.modelId.split("::").pop() || synthPick.modelId})`,
+          prompt: "Fusing cross-family partial fixes",
+          status: "running",
+          stepsCount: 0,
+          summary: "Synthesizing strongest hunks from candidates...",
+        });
+        opts.onCandidateUpdate?.(snapshots.map((s) => ({ ...s })));
+
+        const candidateDossiers = editedCandidates
+          .slice(0, 2)
+          .map((c) => {
+            const d = candidateDeltas.get(c.candidateIndex);
+            return [
+              `=== CANDIDATE #${c.candidateIndex + 1} (${c.modelId} [${c.family}] · ${c.strategyLabel}) ===`,
+              `Files: ${c.changedFiles.join(", ") || "(none)"} | exitCode=${c.verifyExitCode} | diagErr=${c.diagnosticErrors}`,
+              `Verification output tail:\n${c.verifyOutputTail || c.error || "(none)"}`,
+              `Unified diff:\n${d?.diffText || "(binary or untracked files)"}`,
+            ].join("\n");
+          })
+          .join("\n\n");
+
+        const synthWtCwd =
+          relSubdir && !relSubdir.startsWith("..") ? path.join(synthWtRoot, relSubdir) : synthWtRoot;
+        const synthPrompt = [
+          "[TOURNAMENT CROSS-FAMILY SYNTHESIS]",
+          "Multiple models attempted this problem in isolated worktrees and each solved part of it, but failed specific remaining checks.",
+          "Inspect both candidate diffs and exact verification failures below, synthesize ONE clean minimal patch combining the valid fixes while resolving every remaining failure, and verify exit code 0.",
+          "",
+          "ORIGINAL PROBLEM:",
+          opts.problem,
+          "",
+          opts.verifyCommand
+            ? `REQUIRED VERIFICATION COMMAND: ${opts.verifyCommand}`
+            : "Verify with `run_verification(kind='test')`.",
+          "",
+          candidateDossiers,
+        ].join("\n");
+
+        let synthStatus: "done" | "failed" = "done";
+        let synthSummary = "";
+        let synthError: string | undefined;
+        try {
+          if (opts.synthesisRunner) {
+            const ov = await opts.synthesisRunner({
+              candidateIndex: synthIdx,
+              pick: synthPick,
+              worktreeCwd: synthWtCwd,
+              gitTopLevel: synthWtRoot,
+              taskPrompt: synthPrompt,
+              signal: opts.signal,
+            });
+            synthStatus = ov.status;
+            synthSummary = ov.summary;
+            synthError = ov.error;
+          } else {
+            const subRes = await runSingleSubagent({
+              spec: {
+                role: "Cross-Family Synthesizer",
+                preset: "coder",
+                allowWrite: true,
+                prompt: synthPrompt,
+                modelChainOverride: [synthPick.modelId, ...opts.primaryModelChain],
+              },
+              modelChain: [synthPick.modelId, ...opts.primaryModelChain],
+              canUseLocalFs: true,
+              localCwd: synthWtCwd,
+              allowMutations: true,
+              fileMap: new Map<string, string>(),
+              signal: opts.signal,
+              checkpointId: opts.checkpointId,
+              maxSteps: Math.max(4, Math.min(10, opts.maxStepsPerCandidate ?? 8)),
+              perStepTimeoutMs: 45_000,
+            });
+            synthStatus = subRes.status === "failed" ? "failed" : "done";
+            synthSummary = subRes.summary;
+            synthError = subRes.error;
+          }
+        } catch (err) {
+          synthStatus = "failed";
+          synthError = err instanceof Error ? err.message : String(err);
+          synthSummary = `Synthesis error: ${synthError}`;
+        }
+
+        let synthExitCode = 1;
+        let synthOutputTail = "";
+        try {
+          if (opts.verifyCommand) {
+            const cmdRes = await executeLocalShellCommand(opts.verifyCommand, synthWtCwd);
+            synthExitCode = cmdRes.exitCode;
+            synthOutputTail = (cmdRes.output || "").trim().slice(-500);
+          } else {
+            const autoVer = await runProjectVerification(synthWtCwd, "test");
+            synthExitCode = autoVer.exitCode;
+            synthOutputTail = (autoVer.output || "").trim().slice(-500);
+          }
+        } catch (err) {
+          synthExitCode = 1;
+          synthOutputTail = err instanceof Error ? err.message : String(err);
+        }
+
+        const synthDelta = inspectWorktreeDelta(synthWtRoot);
+        candidateDeltas.set(synthIdx, synthDelta);
+        let synthDiagErr = 0;
+        let synthQualWarn = 0;
+        for (const relFile of synthDelta.changedFiles.slice(0, 12)) {
+          const absFile = path.join(synthWtRoot, relFile);
+          try {
+            const diag = await getFileDiagnostics(absFile, synthWtCwd);
+            synthDiagErr += diag.diagnostics.filter((d) => d.severity === "error").length;
+            const text = synthDelta.fileContents.get(relFile)?.toString("utf8") || "";
+            synthQualWarn += scanProposedCodeQuality(absFile, text).length;
+          } catch {
+            // Non-fatal
+          }
+        }
+
+        const synthDur = Date.now() - synthStart;
+        const synthPassed = synthExitCode === 0;
+        const synthScore = scoreTournamentCandidate({
+          verifyPassed: synthPassed,
+          changedFilesCount: synthDelta.changedFiles.length + synthDelta.deletedFiles.length,
+          diffLines: synthDelta.diffLines,
+          diagnosticErrors: synthDiagErr,
+          qualityWarnings: synthQualWarn,
+          durationMs: synthDur,
+        });
+
+        const synthResult: TournamentCandidateResult = {
+          candidateIndex: synthIdx,
+          modelId: synthPick.modelId,
+          family: synthPick.family,
+          strategyLabel: synthPick.strategyLabel,
+          status: synthStatus,
+          verifyPassed: synthPassed,
+          verifyExitCode: synthExitCode,
+          verifyOutputTail: synthOutputTail,
+          changedFiles: synthDelta.changedFiles,
+          deletedFiles: synthDelta.deletedFiles,
+          diffInsertions: synthDelta.diffInsertions,
+          diffDeletions: synthDelta.diffDeletions,
+          diffLines: synthDelta.diffLines,
+          diagnosticErrors: synthDiagErr,
+          qualityWarnings: synthQualWarn,
+          durationMs: synthDur,
+          score: synthScore,
+          summary: synthSummary.slice(0, 600),
+          ...(synthError ? { error: synthError } : {}),
+        };
+        candidateResults.push(synthResult);
+        snapshots[snapshots.length - 1] = {
+          ...snapshots[snapshots.length - 1],
+          status: synthPassed ? "done" : "failed",
+          durationMs: synthDur,
+          summary: `${synthPassed ? "SYNTHESIS PASS" : "SYNTHESIS FAIL"} (score=${synthScore}, files=${synthDelta.changedFiles.length}, diff=${synthDelta.diffLines}L)`,
+        };
+        opts.onCandidateUpdate?.(snapshots.map((s) => ({ ...s })));
+
+        if (synthPassed && synthDelta.changedFiles.length + synthDelta.deletedFiles.length > 0) {
+          best = synthResult;
+          hasVerifiedWinner = true;
+          synthesizedWinner = true;
+        }
+      }
+    }
 
     const appliedFiles: string[] = [];
     let appliedWinner = false;
@@ -663,7 +883,7 @@ export async function runGitWorktreeTournament(
     }
 
     const winnerReason = hasVerifiedWinner && best
-      ? `Candidate #${best.candidateIndex + 1} (${best.modelId} · ${best.strategyLabel}) won with score ${best.score} (verify PASS, ${best.diagnosticErrors} diag errors, ${best.changedFiles.length} file(s), ${best.diffLines} diff lines).`
+      ? `${synthesizedWinner ? "Cross-Family Synthesis" : `Candidate #${best.candidateIndex + 1}`} (${best.modelId} · ${best.strategyLabel}) won with score ${best.score} (verify PASS, ${best.diagnosticErrors} diag errors, ${best.changedFiles.length} file(s), ${best.diffLines} diff lines).`
       : "No candidate produced a verified passing patch; main workspace left untouched.";
 
     // When no single candidate passed 100%, synthesize a compact comparative diagnostic brief
@@ -684,6 +904,7 @@ export async function runGitWorktreeTournament(
     return {
       ok: hasVerifiedWinner,
       appliedWinner,
+      ...(synthesizedWinner ? { synthesizedWinner: true } : {}),
       winnerIndex: hasVerifiedWinner && best ? best.candidateIndex : null,
       winnerModel: hasVerifiedWinner && best ? best.modelId : null,
       winnerReason,
