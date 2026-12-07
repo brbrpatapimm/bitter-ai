@@ -80,6 +80,12 @@ import {
   findSymbolInWorkspace,
   searchCodeInWorkspace,
 } from "@/lib/code-intel";
+import {
+  findSymbolCallers,
+  generateRepoMap,
+  readSymbolSource,
+  reindexFileInCodeGraph,
+} from "@/lib/code-graph";
 import { generateVisualAsset, previewWebPage } from "@/lib/web-preview";
 import {
   getDevServerLogs,
@@ -177,7 +183,7 @@ import {
 } from "@/lib/token-optimizer";
 import {
   executeLocalShellCommand,
-  formatFileWithLineNumbers,
+  formatFileWithHashAnchors,
   getDefaultLocalCwd,
   isLocalDesktopRuntime,
   listLocalEntries,
@@ -2965,6 +2971,18 @@ export async function POST(request: Request) {
             string,
             ReturnType<typeof buildDependencyGraph>
           >();
+          const preExecutedRepoMap = new Map<
+            string,
+            ReturnType<typeof generateRepoMap>
+          >();
+          const preExecutedFindCallers = new Map<
+            string,
+            ReturnType<typeof findSymbolCallers>
+          >();
+          const preExecutedReadSymbol = new Map<
+            string,
+            ReturnType<typeof readSymbolSource>
+          >();
           const preExecutedGitInspect = new Map<
             string,
             Awaited<ReturnType<typeof runGitInspect>>
@@ -3058,6 +3076,41 @@ export async function POST(request: Request) {
                   typeof cArgs.focus_file === "string" ? cArgs.focus_file : undefined;
                 parallelTasks.push(async () => {
                   preExecutedDepGraph.set(c.id, buildDependencyGraph(currentLocalCwd, focusFile));
+                });
+              } else if (c.name === "repo_map" && canUseLocalFs) {
+                const focusQuery =
+                  typeof cArgs.focus_query === "string" ? cArgs.focus_query : undefined;
+                const subpath = typeof cArgs.subpath === "string" ? cArgs.subpath : undefined;
+                const maxTokens =
+                  typeof cArgs.max_tokens === "number" ? cArgs.max_tokens : undefined;
+                parallelTasks.push(async () => {
+                  preExecutedRepoMap.set(
+                    c.id,
+                    generateRepoMap(currentLocalCwd, { focusQuery, subpath, maxTokens })
+                  );
+                });
+              } else if (c.name === "find_callers" && canUseLocalFs) {
+                const sym = String(cArgs.symbol ?? "").trim();
+                const fileHint =
+                  typeof cArgs.file_hint === "string" ? cArgs.file_hint : undefined;
+                const limit = typeof cArgs.limit === "number" ? cArgs.limit : undefined;
+                parallelTasks.push(async () => {
+                  preExecutedFindCallers.set(
+                    c.id,
+                    findSymbolCallers(currentLocalCwd, sym, { fileHint, limit })
+                  );
+                });
+              } else if (c.name === "read_symbol" && canUseLocalFs) {
+                const sym = String(cArgs.symbol ?? "").trim();
+                const fileHint =
+                  typeof cArgs.file_hint === "string" ? cArgs.file_hint : undefined;
+                const maxLines =
+                  typeof cArgs.max_lines === "number" ? cArgs.max_lines : undefined;
+                parallelTasks.push(async () => {
+                  preExecutedReadSymbol.set(
+                    c.id,
+                    readSymbolSource(currentLocalCwd, sym, { fileHint, maxLines })
+                  );
                 });
               } else if (c.name === "git_inspect" && canUseLocalFs) {
                 const rawMode = String(cArgs.mode ?? "status");
@@ -4096,14 +4149,14 @@ export async function POST(request: Request) {
                 }
                 resultText = readRes.error
                   ? `Error (${readRes.resolvedPath}): ${readRes.error}`
-                  : formatFileWithLineNumbers(readRes.content ?? "", startLine, endLine);
+                  : formatFileWithHashAnchors(readRes.content ?? "", startLine, endLine);
               } else {
                 try {
                   const norm = normalizeWorkspacePath(rawPath);
                   const content = fileMap.get(norm);
                   resultText =
                     content !== undefined
-                      ? formatFileWithLineNumbers(content, startLine, endLine)
+                      ? formatFileWithHashAnchors(content, startLine, endLine)
                       : `File not found: ${norm}`;
                 } catch {
                   resultText = "Invalid file path";
@@ -4165,6 +4218,92 @@ export async function POST(request: Request) {
                 role: "tool",
                 tool_call_id: call.id,
                 content: JSON.stringify(res),
+              });
+            } else if (call.name === "repo_map") {
+              const focusQuery =
+                typeof args.focus_query === "string" ? args.focus_query : undefined;
+              const subpath = typeof args.subpath === "string" ? args.subpath : undefined;
+              const maxTokens =
+                typeof args.max_tokens === "number" ? args.max_tokens : undefined;
+              const res = canUseLocalFs
+                ? (preExecutedRepoMap.get(call.id) ??
+                  generateRepoMap(currentLocalCwd, { focusQuery, subpath, maxTokens }))
+                : {
+                    ok: false,
+                    root: "",
+                    stats: { totalFiles: 0, totalSymbols: 0, totalEdges: 0, durationMs: 0 },
+                    topDirectories: [],
+                    rankedFiles: [],
+                    formattedMap: "Requires local desktop mode.",
+                  };
+              send("tool_call", {
+                name: "repo_map",
+                path: subpath || focusQuery || `${res.stats.totalFiles} files`,
+                count: res.stats.totalSymbols,
+              });
+              chatMessages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                content: res.ok ? res.formattedMap : JSON.stringify(res),
+              });
+            } else if (call.name === "find_callers") {
+              const sym = String(args.symbol ?? "").trim();
+              const fileHint =
+                typeof args.file_hint === "string" ? args.file_hint : undefined;
+              const limit = typeof args.limit === "number" ? args.limit : undefined;
+              const res = canUseLocalFs
+                ? (preExecutedFindCallers.get(call.id) ??
+                  findSymbolCallers(currentLocalCwd, sym, { fileHint, limit }))
+                : {
+                    ok: false,
+                    symbol: sym,
+                    definitions: [],
+                    callers: [],
+                    totalCallers: 0,
+                    stats: { totalFiles: 0, totalSymbols: 0, durationMs: 0 },
+                    error: "Requires local desktop mode.",
+                  };
+              send("tool_call", {
+                name: "find_callers",
+                path: sym,
+                count: res.definitions.length + res.callers.length,
+              });
+              chatMessages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                content: JSON.stringify(res),
+              });
+            } else if (call.name === "read_symbol") {
+              const sym = String(args.symbol ?? "").trim();
+              const fileHint =
+                typeof args.file_hint === "string" ? args.file_hint : undefined;
+              const maxLines =
+                typeof args.max_lines === "number" ? args.max_lines : undefined;
+              const res = canUseLocalFs
+                ? (preExecutedReadSymbol.get(call.id) ??
+                  readSymbolSource(currentLocalCwd, sym, { fileHint, maxLines }))
+                : { ok: false, symbol: sym, error: "Requires local desktop mode." };
+              if (res.ok && res.resolvedPath) {
+                fileTimeTracker.recordRead(res.resolvedPath);
+              }
+              send("tool_call", {
+                name: "read_symbol",
+                path: res.file ? `${res.file}:${res.startLine}-${res.endLine} (${sym})` : sym,
+              });
+              chatMessages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                content: res.ok
+                  ? JSON.stringify({
+                      ok: true,
+                      file: res.file,
+                      qualifiedName: res.qualifiedName,
+                      kind: res.kind,
+                      lines: `${res.startLine}-${res.endLine}`,
+                      code: res.code,
+                      ...(res.otherMatches ? { otherMatches: res.otherMatches } : {}),
+                    })
+                  : JSON.stringify(res),
               });
             } else if (call.name === "get_dependency_graph") {
               const focusFile =
@@ -4387,6 +4526,9 @@ export async function POST(request: Request) {
               const target = String(args.target ?? args.old_string ?? args.oldString ?? "");
               const replacement = String(args.replacement ?? args.new_string ?? args.newString ?? "");
               const replaceAll = Boolean(args.replace_all ?? args.replaceAll);
+              const startAnchor = String(args.start_anchor ?? args.startAnchor ?? "").trim();
+              const endAnchor = String(args.end_anchor ?? args.endAnchor ?? "").trim();
+              const insertAfter = String(args.insert_after ?? args.insertAfter ?? "").trim();
               if (!canUseLocalFs) {
                 chatMessages.push({
                   role: "tool",
@@ -4422,25 +4564,44 @@ export async function POST(request: Request) {
                         rawPath,
                         rawEdits.map((item: unknown) => {
                           const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+                          const sAnc = String(rec.start_anchor ?? rec.startAnchor ?? "").trim();
+                          const eAnc = String(rec.end_anchor ?? rec.endAnchor ?? "").trim();
+                          const insAnc = String(rec.insert_after ?? rec.insertAfter ?? "").trim();
                           return {
+                            ...(sAnc ? { start_anchor: sAnc } : {}),
+                            ...(eAnc ? { end_anchor: eAnc } : {}),
+                            ...(insAnc ? { insert_after: insAnc } : {}),
                             target: String(
-                              rec.target ?? rec.old_string ?? rec.oldString ?? rec.find ?? ""
+                              rec.target ?? rec.Target ?? rec.old_string ?? rec.oldString ?? rec.find ?? ""
                             ),
                             replacement: String(
-                              rec.replacement ?? rec.new_string ?? rec.newString ?? rec.replace ?? ""
+                              rec.replacement ?? rec.Replacement ?? rec.new_string ?? rec.newString ?? rec.replace ?? ""
                             ),
                             replaceAll: Boolean(rec.replace_all ?? rec.replaceAll),
                           };
                         }),
                         currentLocalCwd
                       )
-                    : editLocalFileSurgical(
-                        rawPath,
-                        target,
-                        replacement,
-                        currentLocalCwd,
-                        replaceAll
-                      );
+                    : startAnchor || insertAfter
+                      ? editLocalFileBatch(
+                          rawPath,
+                          [
+                            {
+                              ...(startAnchor ? { start_anchor: startAnchor } : {}),
+                              ...(endAnchor ? { end_anchor: endAnchor } : {}),
+                              ...(insertAfter ? { insert_after: insertAfter } : {}),
+                              replacement,
+                            },
+                          ],
+                          currentLocalCwd
+                        )
+                      : editLocalFileSurgical(
+                          rawPath,
+                          target,
+                          replacement,
+                          currentLocalCwd,
+                          replaceAll
+                        );
                 if (editRes.ok) {
                   cleanPreviewCounts.clear();
                   fileTimeTracker.recordWrite(editRes.resolvedPath);
@@ -4465,6 +4626,7 @@ export async function POST(request: Request) {
                   : [];
                 if (editRes.ok) {
                   invalidateDiagnosticsCache(editRes.resolvedPath, currentLocalCwd);
+                  reindexFileInCodeGraph(currentLocalCwd, editRes.resolvedPath);
                 }
                 const editDiagnostics = editRes.ok
                   ? await getFileDiagnostics(editRes.resolvedPath, currentLocalCwd)
@@ -4620,6 +4782,7 @@ export async function POST(request: Request) {
                 : [];
               if (!writeError && canUseLocalFs) {
                 invalidateDiagnosticsCache(finalPath, currentLocalCwd);
+                reindexFileInCodeGraph(currentLocalCwd, finalPath);
               }
               const writeDiagnostics =
                 !writeError && canUseLocalFs

@@ -44,6 +44,9 @@ export const PARALLEL_LOCAL_READONLY_TOOLS = new Set<string>([
   "search_code",
   "find_symbol",
   "get_dependency_graph",
+  "repo_map",
+  "find_callers",
+  "read_symbol",
   "lsp_diagnostics",
   "git_inspect",
 ]);

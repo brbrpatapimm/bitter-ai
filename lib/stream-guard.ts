@@ -634,7 +634,18 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
               rec.ReplacementContent ??
               ""
           );
+          const edStartAnchor = String(rec.start_anchor ?? rec.startAnchor ?? "").trim();
+          const edEndAnchor = String(rec.end_anchor ?? rec.endAnchor ?? "").trim();
+          const edInsertAfter = String(rec.insert_after ?? rec.insertAfter ?? "").trim();
           const edReplaceAll = Boolean(rec.replace_all ?? rec.replaceAll);
+          if (edStartAnchor || edInsertAfter) {
+            return {
+              ...(edStartAnchor ? { start_anchor: edStartAnchor } : {}),
+              ...(edEndAnchor ? { end_anchor: edEndAnchor } : {}),
+              ...(edInsertAfter ? { insert_after: edInsertAfter } : {}),
+              replacement: edRepl,
+            };
+          }
           return edTarget
             ? {
                 target: edTarget,
@@ -644,6 +655,16 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
             : null;
         })
         .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+      const topStartAnchor = String(
+        parsedArgs.start_anchor ?? parsedArgs.startAnchor ?? ""
+      ).trim();
+      const topEndAnchor = String(
+        parsedArgs.end_anchor ?? parsedArgs.endAnchor ?? ""
+      ).trim();
+      const topInsertAfter = String(
+        parsedArgs.insert_after ?? parsedArgs.insertAfter ?? ""
+      ).trim();
 
       const normArgs: Record<string, unknown> = {
         path: String(
@@ -657,32 +678,49 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
         ),
         ...(normalizedEdits.length > 0
           ? { edits: normalizedEdits }
-          : {
-              target: String(
-                parsedArgs.target ??
-                  parsedArgs.Target ??
-                  parsedArgs.oldString ??
-                  parsedArgs.old_string ??
-                  parsedArgs.old_str ??
-                  parsedArgs.old_text ??
-                  parsedArgs.search ??
-                  parsedArgs.find ??
-                  parsedArgs.TargetContent ??
-                  ""
-              ),
-              replacement: String(
-                parsedArgs.replacement ??
-                  parsedArgs.Replacement ??
-                  parsedArgs.newString ??
-                  parsedArgs.new_string ??
-                  parsedArgs.new_str ??
-                  parsedArgs.new_text ??
-                  parsedArgs.replace ??
-                  parsedArgs.ReplacementContent ??
-                  ""
-              ),
-              replace_all: Boolean(parsedArgs.replace_all ?? parsedArgs.replaceAll),
-            }),
+          : topStartAnchor || topInsertAfter
+            ? {
+                ...(topStartAnchor ? { start_anchor: topStartAnchor } : {}),
+                ...(topEndAnchor ? { end_anchor: topEndAnchor } : {}),
+                ...(topInsertAfter ? { insert_after: topInsertAfter } : {}),
+                replacement: String(
+                  parsedArgs.replacement ??
+                    parsedArgs.Replacement ??
+                    parsedArgs.newString ??
+                    parsedArgs.new_string ??
+                    parsedArgs.new_str ??
+                    parsedArgs.new_text ??
+                    parsedArgs.replace ??
+                    parsedArgs.ReplacementContent ??
+                    ""
+                ),
+              }
+            : {
+                target: String(
+                  parsedArgs.target ??
+                    parsedArgs.Target ??
+                    parsedArgs.oldString ??
+                    parsedArgs.old_string ??
+                    parsedArgs.old_str ??
+                    parsedArgs.old_text ??
+                    parsedArgs.search ??
+                    parsedArgs.find ??
+                    parsedArgs.TargetContent ??
+                    ""
+                ),
+                replacement: String(
+                  parsedArgs.replacement ??
+                    parsedArgs.Replacement ??
+                    parsedArgs.newString ??
+                    parsedArgs.new_string ??
+                    parsedArgs.new_str ??
+                    parsedArgs.new_text ??
+                    parsedArgs.replace ??
+                    parsedArgs.ReplacementContent ??
+                    ""
+                ),
+                replace_all: Boolean(parsedArgs.replace_all ?? parsedArgs.replaceAll),
+              }),
       };
       expanded.push({
         id: call.id,
@@ -996,6 +1034,25 @@ export function formatAutoStepForTool(
       return {
         groupKey: "git_inspect",
         title: `Inspect Git ${String(args.mode || "status")}`,
+      };
+    case "repo_map":
+      return {
+        groupKey: "repo_map",
+        title: args.focus_query
+          ? `Map repo (${clip(args.focus_query, 24)})`
+          : args.subpath
+            ? `Map repo (${clip(args.subpath, 24)})`
+            : "Map repository architecture",
+      };
+    case "find_callers":
+      return {
+        groupKey: `callers:${clip(args.symbol, 22)}`,
+        title: args.symbol ? `Find callers of ${clip(args.symbol, 26)}` : "Find symbol callers",
+      };
+    case "read_symbol":
+      return {
+        groupKey: `sym:${clip(args.symbol, 22)}`,
+        title: args.symbol ? `Read symbol ${clip(args.symbol, 26)}` : "Read symbol source",
       };
     case "git_action":
       return {

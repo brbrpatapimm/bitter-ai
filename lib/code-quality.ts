@@ -2,6 +2,7 @@ import "server-only";
 import fs from "fs";
 import path from "path";
 import { buildDependencyGraph } from "@/lib/code-intel";
+import { generateRepoMap } from "@/lib/code-graph";
 import { inspectWorkspaceStack } from "@/lib/project-intel";
 
 const DEEP_CODING_INTENT_RE =
@@ -98,8 +99,10 @@ export function buildDeepCodingContextBlock(
 
   if (localCwd && fs.existsSync(localCwd)) {
     const stack = inspectWorkspaceStack(localCwd);
-    const tree = buildCompactDirectoryTree(localCwd, 36);
-    const depGraph = buildDependencyGraph(localCwd);
+    const indexedMap = generateRepoMap(localCwd, {
+      focusQuery: userMessage.slice(0, 240),
+      maxTokens: 520,
+    });
 
     const mapLines: string[] = [];
     if (stack.languages.length > 0) {
@@ -108,19 +111,25 @@ export function buildDeepCodingContextBlock(
     if (stack.packageManagers.length > 0) {
       mapLines.push(`Package Managers: ${stack.packageManagers.join(", ")}`);
     }
-    if (depGraph.topHubs.length > 0) {
-      mapLines.push(
-        `Key Architecture Hubs (most imported): ${depGraph.topHubs
-          .slice(0, 8)
-          .map((h) => `${h.file} (${h.importedByCount} importers)`)
-          .join(", ")}`
-      );
-    }
-    if (depGraph.circularDeps.length > 0) {
-      mapLines.push(`Circular Dependencies Warning: ${depGraph.circularDeps.slice(0, 3).join("; ")}`);
-    }
-    if (tree.length > 0) {
-      mapLines.push("Directory Layout:\n" + tree.join("\n"));
+    if (indexedMap.ok && indexedMap.stats.totalFiles > 0) {
+      mapLines.push(indexedMap.formattedMap);
+    } else {
+      const tree = buildCompactDirectoryTree(localCwd, 36);
+      const depGraph = buildDependencyGraph(localCwd);
+      if (depGraph.topHubs.length > 0) {
+        mapLines.push(
+          `Key Architecture Hubs (most imported): ${depGraph.topHubs
+            .slice(0, 8)
+            .map((h) => `${h.file} (${h.importedByCount} importers)`)
+            .join(", ")}`
+        );
+      }
+      if (depGraph.circularDeps.length > 0) {
+        mapLines.push(`Circular Dependencies Warning: ${depGraph.circularDeps.slice(0, 3).join("; ")}`);
+      }
+      if (tree.length > 0) {
+        mapLines.push("Directory Layout:\n" + tree.join("\n"));
+      }
     }
 
     if (mapLines.length > 0) {
@@ -133,10 +142,10 @@ export function buildDeepCodingContextBlock(
     [
       "<production_code_quality_contract>",
       "DEEP ENGINEERING QUALITY STANDARD (ALWAYS ENFORCED):",
-      "1. **Understand before editing**: Inspect existing conventions, types, imports, and callers with `search_code`, `find_symbol`, or `read_file` before writing code so changes integrate seamlessly.",
+      "1. **Understand before editing**: On medium/large repos, orient instantly with `repo_map`, trace impact with `find_callers`, and inspect exact functions via `read_symbol` (or `read_file`) before editing.",
       requiresBlueprint
         ? "2. **Mini-Blueprint first**: Because this is a multi-file or architectural task, map out Data Model -> State/Error Flow -> File Boundaries internally (and call `update_plan`) before editing."
-        : "2. **Surgical precision**: Prefer `edit_file` for targeted modifications on existing files; keep functions cohesive, typed, and well-decomposed.",
+        : "2. **Surgical precision**: Prefer `edit_file` using hash-anchored line ranges (`start_anchor`/`end_anchor`/`insert_after` from `read_file`/`read_symbol`) or atomic batch `edits` on existing files; keep functions cohesive, typed, and well-decomposed.",
       "3. **ZERO placeholders or AI slop**: NEVER leave `// TODO`, `// FIXME`, `// ... rest of code`, stub functions, `any` types in TypeScript, hardcoded fake arrays where real data belongs, or silent empty `catch {}` blocks.",
       "4. **Complete edge-case & error handling**: Handle loading, empty, error, boundary, and cancellation states cleanly across Web (Next.js/React/Tailwind/Supabase), Backend APIs, Python, Rust/Tauri, Go, and C#.",
       "5. **High-craft, Non-Generic Frontend / UI**: Commit to a distinctive visual direction with bold typographic scale contrast, generous negative space, asymmetric editorial composition, real imagery via `generate_image` when building landing pages, accessible `:focus-visible`, and zero horizontal overflow. STRICTLY BAN AI SaaS template tropes: NEVER use dot-eyebrow pills (`• ...`), fake 3-dot OS/browser window frames (`• • •`), fake live telemetry/node-matrix boxes, 4-stat metric strips, identical 3-column or 3x2 icon-title-paragraph feature card grids, or self-referential 'Design Studio / 4px grid / WCAG AA' boilerplate. Always verify rendered desktop (1440x900) and mobile (390x844) layouts via `preview_web(target=...)` and fix every visual/overflow defect in ONE atomic batch `edit_file(path, edits=[...])` pass.",

@@ -15,6 +15,13 @@ const READ_ONLY_TOOL_NAMES = new Set([
   "list_files",
   "grep_search",
   "glob_search",
+  "search_code",
+  "find_symbol",
+  "get_dependency_graph",
+  "repo_map",
+  "find_callers",
+  "read_symbol",
+  "git_inspect",
   "lsp_diagnostics",
   "web_search",
   "scrape_url",
@@ -27,6 +34,7 @@ const READ_ONLY_TOOL_NAMES = new Set([
   "get_screen_activity",
   "session_search",
   "load_skill",
+  "read_skill",
   "list_checkpoints",
   "preview_web",
   "compare_images",
@@ -60,7 +68,19 @@ export function getToolMetadata(name: string): ToolMetadata {
     : name === "inspect_image" || name === "inspect_video" || name === "preview_web" || name === "compare_images" || name === "generate_image" ? "vision"
     : name === "manage_memory" || name === "session_search" || name === "distill_skill" || name === "load_skill" ? "memory"
     : name === "update_plan" || name === "ask_user" ? "plan"
-    : mutatesFiles || name === "read_file" || name === "list_files" || name === "grep_search" || name === "glob_search" || name === "lsp_diagnostics" ? "fs"
+    : mutatesFiles ||
+        name === "read_file" ||
+        name === "list_files" ||
+        name === "grep_search" ||
+        name === "glob_search" ||
+        name === "search_code" ||
+        name === "find_symbol" ||
+        name === "get_dependency_graph" ||
+        name === "repo_map" ||
+        name === "find_callers" ||
+        name === "read_symbol" ||
+        name === "lsp_diagnostics"
+      ? "fs"
     : "other";
   return { category, readOnly, mutatesFiles, controlsDesktop };
 }
@@ -819,7 +839,7 @@ export function buildAgentTools(
         type: "function",
         function: {
           name: "read_file",
-          description: `Read the contents of a file on the user's local Windows computer with 1-based line numbers (relative to ${localCwd} or absolute Windows path).`,
+          description: `Read a local file with 1-based hash-anchored line prefixes (\`42#a9f: ...\`, relative to ${localCwd} or absolute Windows path). Use the \`line#hash\` anchors directly in \`edit_file\` (\`start_anchor\`/\`end_anchor\`/\`insert_after\`) for fast, token-efficient edits.`,
           parameters: {
             type: "object",
             properties: {
@@ -868,6 +888,83 @@ export function buildAgentTools(
             properties: {
               symbol: { type: "string", description: "Exact symbol name (e.g. 'resolveModelChain', 'PurchaseItem')" },
               path: { type: "string", description: "Optional subfolder path" },
+            },
+            required: ["symbol"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "repo_map",
+          description:
+            "Build/query the incremental SQLite AST symbol index (scales to 15,000+ file monorepos) and return a compact token-budgeted Repo Map of module clusters, highest-centrality files, and exported symbols with exact line spans. ALWAYS call this first when orienting in an unfamiliar or large repository.",
+          parameters: {
+            type: "object",
+            properties: {
+              focus_query: {
+                type: "string",
+                description: "Optional keywords/symbol names to rank relevant files to the top via FTS5",
+              },
+              subpath: {
+                type: "string",
+                description: "Optional subfolder prefix to narrow the map (e.g. 'packages/core')",
+              },
+              max_tokens: {
+                type: "number",
+                description: "Approximate output token budget (300-3000, default 1100)",
+              },
+            },
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "find_callers",
+          description:
+            "Query the persistent SQLite AST symbol graph in milliseconds to locate exact definitions (`file:Lstart-Lend`), every call site grouped by enclosing `caller_symbol`, and reverse file importers across giant repositories.",
+          parameters: {
+            type: "object",
+            properties: {
+              symbol: {
+                type: "string",
+                description: "Symbol or qualified name (e.g. 'parseTscDiagnostics' or 'OrderBook.match')",
+              },
+              file_hint: {
+                type: "string",
+                description: "Optional partial file path to prioritize when multiple symbols share the same name",
+              },
+              limit: {
+                type: "number",
+                description: "Maximum caller sites to return (1-100, default 40)",
+              },
+            },
+            required: ["symbol"],
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "read_symbol",
+          description:
+            "Read ONLY the exact source code span of a specific function, class, method, or interface from the SQLite AST symbol index — formatted with `line#hash:` anchors ready for immediate hash-anchored `edit_file`. Saves huge context on large files.",
+          parameters: {
+            type: "object",
+            properties: {
+              symbol: {
+                type: "string",
+                description: "Exact symbol or `Class.method` name to read",
+              },
+              file_hint: {
+                type: "string",
+                description: "Optional partial file path to disambiguate identically named symbols",
+              },
+              max_lines: {
+                type: "number",
+                description: "Optional max lines cap (20-600, default 240)",
+              },
             },
             required: ["symbol"],
           },
@@ -926,25 +1023,41 @@ export function buildAgentTools(
         function: {
           name: "edit_file",
           description:
-            "Perform surgical exact search-and-replace edits inside an existing local file (single target+replacement OR atomic multi-hunk `edits` array in ONE call). Much faster & safer than write_file. Read the relevant lines first with read_file(path, start_line, end_line).",
+            "Perform surgical atomic edits inside an existing local file. Supports TWO modes (single or atomic batch `edits` array in ONE call): (1) **Hash-Anchored Line Patching** (PREFERRED — 50-80% fewer tokens, zero mismatch): pass `start_anchor` (e.g. '42#a9f'), optional `end_anchor` (e.g. '58#c1d'), or `insert_after` ('42#a9f') from `read_file`/`read_symbol` + `replacement`; (2) **Search-and-Replace**: pass `target` + `replacement`.",
           parameters: {
             type: "object",
             properties: {
               path: { type: "string", description: "Local file path" },
-              target: { type: "string", description: "Exact existing text block to replace (for single edit)" },
-              replacement: { type: "string", description: "Exact replacement text block (for single edit)" },
+              start_anchor: {
+                type: "string",
+                description: "Hash-anchored start line from read_file/read_symbol (e.g. '42#a9f') to replace from",
+              },
+              end_anchor: {
+                type: "string",
+                description: "Optional inclusive hash-anchored end line (e.g. '58#c1d'); defaults to start_anchor",
+              },
+              insert_after: {
+                type: "string",
+                description: "Hash-anchored line (e.g. '42#a9f') to insert `replacement` lines after without replacing that line",
+              },
+              target: { type: "string", description: "Exact existing text block to replace (for classic search-and-replace)" },
+              replacement: { type: "string", description: "Exact replacement text block (empty string deletes anchored lines)" },
               replace_all: { type: "boolean", description: "Replace all occurrences if true (default false)" },
               edits: {
                 type: "array",
-                description: "Atomic batch of multiple { target, replacement, replace_all? } edits applied in one call.",
+                description:
+                  "Atomic batch of multiple edits applied in one call. Each item uses either `{ start_anchor, end_anchor?, insert_after?, replacement }` OR `{ target, replacement, replace_all? }`.",
                 items: {
                   type: "object",
                   properties: {
+                    start_anchor: { type: "string" },
+                    end_anchor: { type: "string" },
+                    insert_after: { type: "string" },
                     target: { type: "string" },
                     replacement: { type: "string" },
                     replace_all: { type: "boolean" },
                   },
-                  required: ["target", "replacement"],
+                  required: ["replacement"],
                 },
               },
             },

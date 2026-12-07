@@ -1,7 +1,7 @@
 import "server-only";
 import fs from "node:fs";
 import path from "node:path";
-import { resolveLocalPath } from "@/lib/local-fs";
+import { computeLineHash, resolveLocalPath } from "@/lib/local-fs";
 
 const SKIP_DIRS = new Set([
   "node_modules",
@@ -536,16 +536,17 @@ export function editLocalFileSurgical(
 
   if (!attempt.ok && !attempt.error) {
     const targetLines = normalizedTarget.split("\n");
+    const linePrefixRe = /^\s*\d+(?:#[0-9a-f]{3})?:\s?/i;
     if (
       targetLines.length > 0 &&
-      targetLines.every((line) => !line.trim() || /^\s*\d+:\s/.test(line))
+      targetLines.every((line) => !line.trim() || linePrefixRe.test(line))
     ) {
       const strippedTarget = targetLines
-        .map((line) => line.replace(/^\s*\d+:\s?/, ""))
+        .map((line) => line.replace(linePrefixRe, ""))
         .join("\n");
       const strippedRepl = normalizedRepl
         .split("\n")
-        .map((line) => line.replace(/^\s*\d+:\s?/, ""))
+        .map((line) => line.replace(linePrefixRe, ""))
         .join("\n");
       attempt = attemptSurgicalMatch(
         normalizedOrig,
@@ -573,15 +574,68 @@ export function editLocalFileSurgical(
 }
 
 export interface BatchEditOp {
-  target: string;
+  target?: string;
   replacement: string;
   replaceAll?: boolean;
+  start_anchor?: string;
+  end_anchor?: string;
+  insert_after?: string;
+}
+
+export interface ParsedLineAnchor {
+  line: number;
+  hash: string;
 }
 
 /**
- * Atomic multi-hunk surgical search-and-replace editing:
- * Applies multiple independent `{ target, replacement }` edits in one tool call.
- * If ANY edit fails to match, nothing is written to disk and every failing edit index is reported.
+ * Parses a line hash anchor such as `"42#a9f"` (or `"L42#a9f"`).
+ */
+export function parseLineAnchor(raw: string): ParsedLineAnchor | null {
+  const m = /^\s*L?(\d+)#([0-9a-f]{3})\s*$/i.exec(raw || "");
+  if (!m) return null;
+  const line = Number(m[1]);
+  if (!Number.isFinite(line) || line < 1) return null;
+  return { line: Math.floor(line), hash: m[2].toLowerCase() };
+}
+
+function resolveAnchorLineIndex(
+  lines: string[],
+  anchor: ParsedLineAnchor
+): { ok: true; index: number } | { ok: false; error: string } {
+  const exactIdx = anchor.line - 1;
+  if (exactIdx >= 0 && exactIdx < lines.length && computeLineHash(lines[exactIdx]) === anchor.hash) {
+    return { ok: true, index: exactIdx };
+  }
+  // Small ±8 line drift tolerance only if a UNIQUE matching hash exists nearby
+  const lo = Math.max(0, exactIdx - 8);
+  const hi = Math.min(lines.length - 1, exactIdx + 8);
+  const matches: number[] = [];
+  for (let i = lo; i <= hi; i++) {
+    if (computeLineHash(lines[i]) === anchor.hash) {
+      matches.push(i);
+    }
+  }
+  if (matches.length === 1) {
+    return { ok: true, index: matches[0] };
+  }
+  const winLo = Math.max(0, Math.min(lines.length - 1, exactIdx - 2));
+  const winHi = Math.min(lines.length - 1, Math.max(0, exactIdx + 2));
+  const preview = lines
+    .slice(winLo, winHi + 1)
+    .map((l, k) => `${winLo + k + 1}#${computeLineHash(l)}: ${l}`)
+    .join("\n");
+  return {
+    ok: false,
+    error: `Anchor "${anchor.line}#${anchor.hash}" did not match current file contents. Current lines:\n${preview}`,
+  };
+}
+
+/**
+ * Atomic multi-hunk surgical editing supporting BOTH:
+ * 1. Hash-anchored line-range patching (`{ start_anchor: "42#a9f", end_anchor?: "58#c1d", replacement }`
+ *    or `{ insert_after: "42#a9f", replacement }`) — saves 50–80% output tokens & prevents mismatch errors.
+ * 2. Classic exact/line-trimmed/block-anchor search-and-replace (`{ target, replacement }`).
+ * If ANY edit fails, nothing is written to disk and every failing edit index is reported.
  */
 export function editLocalFileBatch(
   rawPath: string,
@@ -594,7 +648,7 @@ export function editLocalFileBatch(
   proposedContent: string;
   replacementsCount: number;
   appliedEdits: number;
-  matchStrategy?: "exact" | "line_trimmed" | "block_anchor";
+  matchStrategy?: "exact" | "line_trimmed" | "block_anchor" | "hash_anchor";
   error?: string;
 } {
   const resolvedPath = resolveLocalPath(rawPath, cwd);
@@ -625,17 +679,140 @@ export function editLocalFileBatch(
   const hasCrlf = originalContent.includes("\r\n");
   let workingNormalized = originalContent.replace(/\r\n/g, "\n");
   let totalReplacements = 0;
-  let lastStrategy: "exact" | "line_trimmed" | "block_anchor" = "exact";
+  let lastStrategy: "exact" | "line_trimmed" | "block_anchor" | "hash_anchor" = "exact";
   const failures: string[] = [];
+
+  // Phase 1: Validate & apply hash-anchored edits bottom-to-top so earlier hunks never shift later line numbers
+  const hashOps: Array<{
+    opIndex: number;
+    mode: "replace" | "insert_after";
+    startIdx: number;
+    endIdx: number;
+    replacementLines: string[];
+    isDelete: boolean;
+  }> = [];
+  const textOps: Array<{ opIndex: number; op: BatchEditOp }> = [];
+  const origLines = workingNormalized.split("\n");
+  const linePrefixRe = /^\s*\d+(?:#[0-9a-f]{3})?:\s?/i;
 
   for (let i = 0; i < edits.length; i++) {
     const op = edits[i];
+    const rawStart = typeof op?.start_anchor === "string" ? op.start_anchor.trim() : "";
+    const rawEnd = typeof op?.end_anchor === "string" ? op.end_anchor.trim() : "";
+    const rawInsertAfter = typeof op?.insert_after === "string" ? op.insert_after.trim() : "";
+
+    if (rawStart || rawInsertAfter) {
+      const normalizedRepl = (typeof op?.replacement === "string" ? op.replacement : "").replace(
+        /\r\n/g,
+        "\n"
+      );
+      const cleanReplLines = normalizedRepl === "" ? [] : normalizedRepl.split("\n");
+
+      if (rawInsertAfter) {
+        const parsedAfter = parseLineAnchor(rawInsertAfter);
+        if (!parsedAfter) {
+          failures.push(`Edit #${i + 1}: invalid insert_after anchor "${rawInsertAfter}" (expected e.g. "42#a9f").`);
+          continue;
+        }
+        const resolved = resolveAnchorLineIndex(origLines, parsedAfter);
+        if (!resolved.ok) {
+          failures.push(`Edit #${i + 1}: ${resolved.error}`);
+          continue;
+        }
+        hashOps.push({
+          opIndex: i,
+          mode: "insert_after",
+          startIdx: resolved.index,
+          endIdx: resolved.index,
+          replacementLines: cleanReplLines,
+          isDelete: false,
+        });
+      } else {
+        const parsedStart = parseLineAnchor(rawStart);
+        if (!parsedStart) {
+          failures.push(`Edit #${i + 1}: invalid start_anchor "${rawStart}" (expected e.g. "42#a9f").`);
+          continue;
+        }
+        const startRes = resolveAnchorLineIndex(origLines, parsedStart);
+        if (!startRes.ok) {
+          failures.push(`Edit #${i + 1}: ${startRes.error}`);
+          continue;
+        }
+        let endIdx = startRes.index;
+        if (rawEnd) {
+          const parsedEnd = parseLineAnchor(rawEnd);
+          if (!parsedEnd) {
+            failures.push(`Edit #${i + 1}: invalid end_anchor "${rawEnd}" (expected e.g. "58#c1d").`);
+            continue;
+          }
+          const endRes = resolveAnchorLineIndex(origLines, parsedEnd);
+          if (!endRes.ok) {
+            failures.push(`Edit #${i + 1}: ${endRes.error}`);
+            continue;
+          }
+          if (endRes.index < startRes.index) {
+            failures.push(`Edit #${i + 1}: end_anchor line (${endRes.index + 1}) precedes start_anchor line (${startRes.index + 1}).`);
+            continue;
+          }
+          endIdx = endRes.index;
+        }
+        hashOps.push({
+          opIndex: i,
+          mode: "replace",
+          startIdx: startRes.index,
+          endIdx,
+          replacementLines: cleanReplLines,
+          isDelete: normalizedRepl === "",
+        });
+      }
+    } else {
+      textOps.push({ opIndex: i, op });
+    }
+  }
+
+  // Detect overlapping replace ranges among hashOps
+  if (hashOps.length > 1 && failures.length === 0) {
+    const sortedAsc = [...hashOps].sort((a, b) => a.startIdx - b.startIdx);
+    for (let k = 1; k < sortedAsc.length; k++) {
+      const prev = sortedAsc[k - 1];
+      const cur = sortedAsc[k];
+      if (prev.mode === "replace" && cur.mode === "replace" && cur.startIdx <= prev.endIdx) {
+        failures.push(
+          `Edit #${prev.opIndex + 1} (L${prev.startIdx + 1}-L${prev.endIdx + 1}) overlaps with Edit #${cur.opIndex + 1} (L${cur.startIdx + 1}-L${cur.endIdx + 1}).`
+        );
+      }
+    }
+  }
+
+  if (hashOps.length > 0 && failures.length === 0) {
+    const workingLines = [...origLines];
+    // Apply bottom-to-top so indices stay exact
+    const desc = [...hashOps].sort((a, b) => b.startIdx - a.startIdx || b.opIndex - a.opIndex);
+    for (const h of desc) {
+      if (h.mode === "insert_after") {
+        workingLines.splice(h.startIdx + 1, 0, ...h.replacementLines);
+      } else {
+        const deleteCount = h.endIdx - h.startIdx + 1;
+        if (h.isDelete) {
+          workingLines.splice(h.startIdx, deleteCount);
+        } else {
+          workingLines.splice(h.startIdx, deleteCount, ...h.replacementLines);
+        }
+      }
+      totalReplacements += 1;
+      lastStrategy = "hash_anchor";
+    }
+    workingNormalized = workingLines.join("\n");
+  }
+
+  // Phase 2: Apply classic text search-and-replace ops
+  for (const { opIndex, op } of textOps) {
     const target = typeof op?.target === "string" ? op.target : "";
     const replacement = typeof op?.replacement === "string" ? op.replacement : "";
     const replaceAll = Boolean(op?.replaceAll);
 
     if (!target) {
-      failures.push(`Edit #${i + 1}: target text cannot be empty.`);
+      failures.push(`Edit #${opIndex + 1}: target text (or start_anchor/insert_after) cannot be empty.`);
       continue;
     }
 
@@ -653,14 +830,14 @@ export function editLocalFileBatch(
       const targetLines = normalizedTarget.split("\n");
       if (
         targetLines.length > 0 &&
-        targetLines.every((line) => !line.trim() || /^\s*\d+:\s/.test(line))
+        targetLines.every((line) => !line.trim() || linePrefixRe.test(line))
       ) {
         const strippedTarget = targetLines
-          .map((line) => line.replace(/^\s*\d+:\s?/, ""))
+          .map((line) => line.replace(linePrefixRe, ""))
           .join("\n");
         const strippedRepl = normalizedRepl
           .split("\n")
-          .map((line) => line.replace(/^\s*\d+:\s?/, ""))
+          .map((line) => line.replace(linePrefixRe, ""))
           .join("\n");
         attempt = attemptSurgicalMatch(
           workingNormalized,
@@ -673,7 +850,7 @@ export function editLocalFileBatch(
 
     if (!attempt.ok) {
       failures.push(
-        `Edit #${i + 1}: ${attempt.error || "Target text not found in file."}`
+        `Edit #${opIndex + 1}: ${attempt.error || "Target text not found in file."}`
       );
       continue;
     }

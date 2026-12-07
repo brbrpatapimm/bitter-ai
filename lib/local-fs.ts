@@ -153,6 +153,21 @@ export function readLocalFile(
 }
 
 /**
+ * Computes a deterministic 3-char hex line anchor hash (FNV-1a 32-bit over trimmed line content)
+ * so hash-anchored edits (`42#a9f`) stay immune to CRLF/trailing-whitespace drift while catching
+ * stale line numbers immediately.
+ */
+export function computeLineHash(line: string): string {
+  const normalized = line.trim();
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < normalized.length; i++) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return ((hash >>> 0) & 0xfff).toString(16).padStart(3, "0");
+}
+
+/**
  * Prefixes file lines with 1-based line numbers (`1: ...`) and optional slice range.
  */
 export function formatFileWithLineNumbers(
@@ -169,6 +184,31 @@ export function formatFileWithLineNumbers(
   return lines
     .slice(start - 1, end)
     .map((line, idx) => `${start + idx}: ${line}`)
+    .join("\n");
+}
+
+/**
+ * Prefixes file lines with 1-based line numbers AND 3-char content hashes (`42#a9f: ...`)
+ * enabling token-efficient hash-anchored edits (`start_anchor` / `end_anchor` / `insert_after`)
+ * without copy-pasting verbatim target blocks.
+ */
+export function formatFileWithHashAnchors(
+  content: string,
+  startLine?: number,
+  endLine?: number
+): string {
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const start = Math.max(
+    1,
+    typeof startLine === "number" && Number.isFinite(startLine) ? Math.floor(startLine) : 1
+  );
+  const end =
+    typeof endLine === "number" && Number.isFinite(endLine)
+      ? Math.max(start, Math.floor(endLine))
+      : lines.length;
+  return lines
+    .slice(start - 1, end)
+    .map((line, idx) => `${start + idx}#${computeLineHash(line)}: ${line}`)
     .join("\n");
 }
 
