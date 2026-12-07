@@ -401,6 +401,24 @@ function parseXmlParameters(body: string): Record<string, unknown> {
     }
   }
 
+  // Recover native-DSL tail drift on huge `write_file` blocks where a model omits `</parameter>`
+  // and appends `,Overwrite:true,Path:C:\...\file.mjs}` at the end of `<parameter=content>`.
+  if (
+    typeof args.content === "string" &&
+    !args.path &&
+    !args.Path &&
+    !args.filePath &&
+    !args.file_path
+  ) {
+    const dslTailRe =
+      /\r?\n?,\s*(?:Overwrite\s*:\s*(?:true|false)\s*,\s*)?Path\s*:\s*"?([^"\r\n}]+?)"?\s*\}?\s*$/;
+    const tailMatch = dslTailRe.exec(args.content);
+    if (tailMatch && tailMatch[1].trim()) {
+      args.path = tailMatch[1].trim();
+      args.content = args.content.slice(0, tailMatch.index);
+    }
+  }
+
   return args;
 }
 

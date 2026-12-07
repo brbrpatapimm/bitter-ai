@@ -101,7 +101,10 @@ import {
   recordProviderRateLimit,
 } from "@/lib/provider-queue";
 import { redactSecrets } from "@/lib/secret-mask";
-import { getFileDiagnostics } from "@/lib/lsp-diagnostics";
+import {
+  getFileDiagnostics,
+  invalidateDiagnosticsCache,
+} from "@/lib/lsp-diagnostics";
 import {
   inspectWorkspaceStack,
   runGitAction,
@@ -132,6 +135,10 @@ import {
 } from "@/lib/mouse-control";
 import { buildAgentTools } from "@/lib/chat/tool-definitions";
 import { classifyChatTurnIntent } from "@/lib/chat/intent-router";
+import {
+  collectSafeLeadingParallelCalls,
+  runBoundedParallel,
+} from "@/lib/chat/parallel-tools";
 import {
   evaluateNoToolHallucinationGuard,
   persistTurnTrace,
@@ -2938,14 +2945,43 @@ export async function POST(request: Request) {
             string,
             Awaited<ReturnType<typeof generateVisualAsset>>
           >();
+          const preExecutedReadFile = new Map<
+            string,
+            ReturnType<typeof readLocalFile>
+          >();
+          const preExecutedListFiles = new Map<
+            string,
+            ReturnType<typeof listLocalEntries>
+          >();
+          const preExecutedSearchCode = new Map<
+            string,
+            ReturnType<typeof searchCodeInWorkspace>
+          >();
+          const preExecutedFindSymbol = new Map<
+            string,
+            ReturnType<typeof findSymbolInWorkspace>
+          >();
+          const preExecutedDepGraph = new Map<
+            string,
+            ReturnType<typeof buildDependencyGraph>
+          >();
+          const preExecutedGitInspect = new Map<
+            string,
+            Awaited<ReturnType<typeof runGitInspect>>
+          >();
+          const preExecutedLspDiag = new Map<
+            string,
+            Awaited<ReturnType<typeof getFileDiagnostics>>
+          >();
 
-          if (calls.length >= 2) {
-            const seenBatchKeys = new Set<string>();
+          const safeParallelCalls = collectSafeLeadingParallelCalls(calls, {
+            isReadOnlyMcpTool: (name) =>
+              mcpBindingMap.has(name) && READONLY_MCP_TOOL_RE.test(name),
+          });
+          if (safeParallelCalls.length >= 2) {
             const seenImageSavePaths = new Set<string>();
             const parallelTasks: Array<() => Promise<void>> = [];
-            for (const c of calls) {
-              const dedupKey = `${c.name}::${c.arguments || "{}"}`;
-              if (seenBatchKeys.has(dedupKey)) continue;
+            for (const c of safeParallelCalls) {
               let cArgs: Record<string, unknown> = {};
               try {
                 cArgs = c.arguments ? JSON.parse(c.arguments) : {};
@@ -2966,7 +3002,6 @@ export async function POST(request: Request) {
                   rawSrc === "news"
                     ? rawSrc
                     : "all";
-                seenBatchKeys.add(dedupKey);
                 parallelTasks.push(async () => {
                   preExecutedWebSearch.set(c.id, await runWebSearch(q, maxResults, vSrc));
                 });
@@ -2977,10 +3012,76 @@ export async function POST(request: Request) {
                   rawMode === "links" || rawMode === "raw" || rawMode === "structured"
                     ? rawMode
                     : "markdown";
-                seenBatchKeys.add(dedupKey);
                 parallelTasks.push(async () => {
                   preExecutedScrapeUrl.set(c.id, await scrapeWebUrl(targetUrl, mode));
                 });
+              } else if (c.name === "read_file" && canUseLocalFs) {
+                const p = String(
+                  cArgs.path ?? cArgs.filePath ?? cArgs.file_path ?? cArgs.filename ?? cArgs.Path ?? ""
+                ).trim();
+                if (p) {
+                  parallelTasks.push(async () => {
+                    preExecutedReadFile.set(c.id, readLocalFile(p, currentLocalCwd));
+                  });
+                }
+              } else if (c.name === "list_files" && canUseLocalFs) {
+                const rawDir = typeof cArgs.path === "string" ? cArgs.path : undefined;
+                parallelTasks.push(async () => {
+                  preExecutedListFiles.set(c.id, listLocalEntries(rawDir, currentLocalCwd));
+                });
+              } else if (c.name === "search_code" && canUseLocalFs) {
+                const q = String(cArgs.query ?? "").trim();
+                parallelTasks.push(async () => {
+                  preExecutedSearchCode.set(
+                    c.id,
+                    searchCodeInWorkspace(currentLocalCwd, q, {
+                      subpath: typeof cArgs.path === "string" ? cArgs.path : undefined,
+                      extension: typeof cArgs.extension === "string" ? cArgs.extension : undefined,
+                      regex: Boolean(cArgs.regex),
+                    })
+                  );
+                });
+              } else if (c.name === "find_symbol" && canUseLocalFs) {
+                const sym = String(cArgs.symbol ?? "").trim();
+                parallelTasks.push(async () => {
+                  preExecutedFindSymbol.set(
+                    c.id,
+                    findSymbolInWorkspace(
+                      currentLocalCwd,
+                      sym,
+                      typeof cArgs.path === "string" ? cArgs.path : undefined
+                    )
+                  );
+                });
+              } else if (c.name === "get_dependency_graph" && canUseLocalFs) {
+                const focusFile =
+                  typeof cArgs.focus_file === "string" ? cArgs.focus_file : undefined;
+                parallelTasks.push(async () => {
+                  preExecutedDepGraph.set(c.id, buildDependencyGraph(currentLocalCwd, focusFile));
+                });
+              } else if (c.name === "git_inspect" && canUseLocalFs) {
+                const rawMode = String(cArgs.mode ?? "status");
+                const mode: "status" | "diff" | "staged" | "log" | "blame" =
+                  rawMode === "diff" ||
+                  rawMode === "staged" ||
+                  rawMode === "log" ||
+                  rawMode === "blame"
+                    ? rawMode
+                    : "status";
+                const target = typeof cArgs.target === "string" ? cArgs.target : undefined;
+                parallelTasks.push(async () => {
+                  preExecutedGitInspect.set(c.id, await runGitInspect(currentLocalCwd, mode, target));
+                });
+              } else if (c.name === "lsp_diagnostics" && canUseLocalFs) {
+                const targetPath = String(cArgs.path ?? "").trim();
+                if (targetPath) {
+                  parallelTasks.push(async () => {
+                    preExecutedLspDiag.set(
+                      c.id,
+                      await getFileDiagnostics(targetPath, currentLocalCwd)
+                    );
+                  });
+                }
               } else if (c.name === "generate_image" && canUseLocalFs) {
                 const imgPrompt = String(cArgs.prompt ?? "").trim();
                 const imgSavePath = typeof cArgs.save_path === "string" ? cArgs.save_path.trim() : "";
@@ -2989,7 +3090,6 @@ export async function POST(request: Request) {
                   : `auto_${c.id}`;
                 if (imgPrompt && !seenImageSavePaths.has(resolvedSaveKey)) {
                   seenImageSavePaths.add(resolvedSaveKey);
-                  seenBatchKeys.add(dedupKey);
                   const aspectRatio =
                     cArgs.aspect_ratio === "16:9" ||
                     cArgs.aspect_ratio === "4:3" ||
@@ -3023,7 +3123,6 @@ export async function POST(request: Request) {
                 }
               } else if (mcpBindingMap.has(c.name) && READONLY_MCP_TOOL_RE.test(c.name)) {
                 const binding = mcpBindingMap.get(c.name)!;
-                seenBatchKeys.add(dedupKey);
                 parallelTasks.push(async () => {
                   preExecutedMcp.set(
                     c.id,
@@ -3038,11 +3137,7 @@ export async function POST(request: Request) {
               }
             }
             if (parallelTasks.length >= 2) {
-              const CONCURRENCY = 6;
-              for (let i = 0; i < parallelTasks.length; i += CONCURRENCY) {
-                if (request.signal.aborted) break;
-                await Promise.all(parallelTasks.slice(i, i + CONCURRENCY).map((fn) => fn()));
-              }
+              await runBoundedParallel(parallelTasks, 6, request.signal);
             }
           }
 
@@ -3946,7 +4041,9 @@ export async function POST(request: Request) {
             } else if (call.name === "list_files") {
               if (canUseLocalFs) {
                 const rawDir = typeof args.path === "string" ? args.path : undefined;
-                const listed = listLocalEntries(rawDir, currentLocalCwd);
+                const listed =
+                  preExecutedListFiles.get(call.id) ??
+                  listLocalEntries(rawDir, currentLocalCwd);
                 send("tool_call", {
                   name: "list_files",
                   path: listed.resolvedDir,
@@ -3991,7 +4088,9 @@ export async function POST(request: Request) {
               );
               let resultText = "";
               if (canUseLocalFs) {
-                const readRes = readLocalFile(rawPath, currentLocalCwd);
+                const readRes =
+                  preExecutedReadFile.get(call.id) ??
+                  readLocalFile(rawPath, currentLocalCwd);
                 if (!readRes.error) {
                   fileTimeTracker.recordRead(readRes.resolvedPath);
                 }
@@ -4029,11 +4128,13 @@ export async function POST(request: Request) {
                   content: JSON.stringify({ query: q, matchingFiles: hits }),
                 });
               } else {
-                const res = searchCodeInWorkspace(currentLocalCwd, q, {
-                  subpath: typeof args.path === "string" ? args.path : undefined,
-                  extension: typeof args.extension === "string" ? args.extension : undefined,
-                  regex: Boolean(args.regex),
-                });
+                const res =
+                  preExecutedSearchCode.get(call.id) ??
+                  searchCodeInWorkspace(currentLocalCwd, q, {
+                    subpath: typeof args.path === "string" ? args.path : undefined,
+                    extension: typeof args.extension === "string" ? args.extension : undefined,
+                    regex: Boolean(args.regex),
+                  });
                 send("tool_call", {
                   name: "search_code",
                   path: q,
@@ -4048,11 +4149,12 @@ export async function POST(request: Request) {
             } else if (call.name === "find_symbol") {
               const sym = String(args.symbol ?? "").trim();
               const res = canUseLocalFs
-                ? findSymbolInWorkspace(
+                ? (preExecutedFindSymbol.get(call.id) ??
+                  findSymbolInWorkspace(
                     currentLocalCwd,
                     sym,
                     typeof args.path === "string" ? args.path : undefined
-                  )
+                  ))
                 : { symbol: sym, definitions: [], references: [], filesScanned: 0, error: "Requires local desktop mode" };
               send("tool_call", {
                 name: "find_symbol",
@@ -4068,7 +4170,8 @@ export async function POST(request: Request) {
               const focusFile =
                 typeof args.focus_file === "string" ? args.focus_file : undefined;
               const res = canUseLocalFs
-                ? buildDependencyGraph(currentLocalCwd, focusFile)
+                ? (preExecutedDepGraph.get(call.id) ??
+                  buildDependencyGraph(currentLocalCwd, focusFile))
                 : { root: "", totalFiles: 0, totalEdges: 0, topHubs: [], circularDeps: [] };
               send("tool_call", {
                 name: "get_dependency_graph",
@@ -4091,7 +4194,8 @@ export async function POST(request: Request) {
                   : "status";
               const target = typeof args.target === "string" ? args.target : undefined;
               const res = canUseLocalFs
-                ? await runGitInspect(currentLocalCwd, mode, target)
+                ? (preExecutedGitInspect.get(call.id) ??
+                  (await runGitInspect(currentLocalCwd, mode, target)))
                 : { ok: false, command: `git ${mode}`, output: "Requires local desktop mode", exitCode: 1 };
               send("tool_call", {
                 name: "git_inspect",
@@ -4359,6 +4463,9 @@ export async function POST(request: Request) {
                 const editQualityWarnings = editRes.ok
                   ? scanProposedCodeQuality(editRes.resolvedPath, editRes.proposedContent)
                   : [];
+                if (editRes.ok) {
+                  invalidateDiagnosticsCache(editRes.resolvedPath, currentLocalCwd);
+                }
                 const editDiagnostics = editRes.ok
                   ? await getFileDiagnostics(editRes.resolvedPath, currentLocalCwd)
                   : null;
@@ -4511,6 +4618,9 @@ export async function POST(request: Request) {
               const writeQualityWarnings = !writeError
                 ? scanProposedCodeQuality(finalPath, proposedContent)
                 : [];
+              if (!writeError && canUseLocalFs) {
+                invalidateDiagnosticsCache(finalPath, currentLocalCwd);
+              }
               const writeDiagnostics =
                 !writeError && canUseLocalFs
                   ? await getFileDiagnostics(finalPath, currentLocalCwd)
@@ -5788,7 +5898,8 @@ export async function POST(request: Request) {
             } else if (call.name === "lsp_diagnostics") {
               const targetPath = String(args.path ?? "").trim();
               const res = canUseLocalFs
-                ? await getFileDiagnostics(targetPath, currentLocalCwd)
+                ? (preExecutedLspDiag.get(call.id) ??
+                  (await getFileDiagnostics(targetPath, currentLocalCwd)))
                 : {
                     ok: false,
                     language: "unknown",
