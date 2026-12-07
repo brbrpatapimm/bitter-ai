@@ -61,20 +61,32 @@ export function normalizeRepoRuleScope(workspaceScope?: string, cwd?: string): s
 
 function sanitizeReusableCommand(raw: string): string | null {
   const singleLine = (raw || "").replace(/\r?\n/g, " ").replace(/\s+/g, " ").trim();
-  if (!singleLine || singleLine.length < 4 || singleLine.length > 110) return null;
+  if (!singleLine || singleLine.length < 4 || singleLine.length > 240) return null;
 
-  // Strip benign leading `cd ... ;` / `Set-Location ... ;` prefix if present
-  const stripped = singleLine
-    .replace(/^(?:cd|set-location)\s+(?:"[^"]+"|'[^']+'|\S+)\s*(?:;|&&)\s*/i, "")
-    .trim();
+  // Reject unsafe shell constructs across the full line
+  if (UNSAFE_OR_EPHEMERAL_CMD_RE.test(singleLine)) return null;
 
-  if (!stripped || stripped.length < 4 || stripped.length > 105) return null;
-  // Reject compound multi-command pipelines/chains for operational command rules
-  if (/[;&|]{1,2}|`|\$\(/.test(stripped)) return null;
-  if (UNSAFE_OR_EPHEMERAL_CMD_RE.test(stripped)) return null;
-  if (!scanMemorySafety(stripped).safe) return null;
+  // Split PowerShell `;` chains (e.g. `cd "C:\repo"; node --test foo.test.mjs; git status -s`)
+  // and pick the clean reusable segment matching a test/verify/build runner (or first clean cmd).
+  const rawSegments = singleLine
+    .split(";")
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 4 && !/^(?:cd|set-location|pushd|popd)\b/i.test(s));
 
-  return stripped;
+  const candidates = rawSegments.length > 0 ? rawSegments : [singleLine];
+  const cleanSegments: string[] = [];
+  for (const seg of candidates) {
+    if (seg.length < 4 || seg.length > 110) continue;
+    if (/[&|]{1,2}|`|\$\(/.test(seg)) continue;
+    if (UNSAFE_OR_EPHEMERAL_CMD_RE.test(seg)) continue;
+    if (!scanMemorySafety(seg).safe) continue;
+    cleanSegments.push(seg);
+  }
+  if (cleanSegments.length === 0) return null;
+
+  // Prefer a segment recognized as a test/verify/build command over trailing `git status`
+  const operational = cleanSegments.find((s) => classifyCommand(s) !== null);
+  return operational ?? cleanSegments[0];
 }
 
 function formatDurationBadge(durationMs: number): string {

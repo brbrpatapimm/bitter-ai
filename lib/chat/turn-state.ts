@@ -183,7 +183,7 @@ export class TurnTraceRecorder {
       ok: entry.ok,
       durationMs: Math.max(0, Math.round(entry.durationMs)),
       ...(entry.error ? { error: entry.error.slice(0, 240) } : {}),
-      ...(entry.target ? { target: entry.target.slice(0, 180) } : {}),
+      ...(entry.target ? { target: entry.target.slice(0, 260) } : {}),
     });
   }
 

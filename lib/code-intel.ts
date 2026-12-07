@@ -481,6 +481,16 @@ export function editLocalFileSurgical(
   error?: string;
 } {
   const resolvedPath = resolveLocalPath(rawPath, cwd);
+  if (!rawPath || !rawPath.trim()) {
+    return {
+      ok: false,
+      resolvedPath,
+      originalContent: "",
+      proposedContent: "",
+      replacementsCount: 0,
+      error: "Missing required 'path' parameter. Specify the exact file path to edit.",
+    };
+  }
   if (!target) {
     return {
       ok: false,
@@ -501,8 +511,30 @@ export function editLocalFileSurgical(
       error: `File does not exist: ${resolvedPath}`,
     };
   }
-
-  const originalContent = fs.readFileSync(resolvedPath, "utf8");
+  let originalContent: string;
+  try {
+    const stat = fs.statSync(resolvedPath);
+    if (stat.isDirectory()) {
+      return {
+        ok: false,
+        resolvedPath,
+        originalContent: "",
+        proposedContent: "",
+        replacementsCount: 0,
+        error: `Path is a directory, not a file: ${resolvedPath}. Specify an exact file path.`,
+      };
+    }
+    originalContent = fs.readFileSync(resolvedPath, "utf8");
+  } catch (err) {
+    return {
+      ok: false,
+      resolvedPath,
+      originalContent: "",
+      proposedContent: "",
+      replacementsCount: 0,
+      error: `Failed to read file '${resolvedPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   const hasCrlf = originalContent.includes("\r\n");
   const normalizedOrig = originalContent.replace(/\r\n/g, "\n");
   const normalizedTarget = target.replace(/\r\n/g, "\n");
@@ -652,6 +684,17 @@ export function editLocalFileBatch(
   error?: string;
 } {
   const resolvedPath = resolveLocalPath(rawPath, cwd);
+  if (!rawPath || !rawPath.trim()) {
+    return {
+      ok: false,
+      resolvedPath,
+      originalContent: "",
+      proposedContent: "",
+      replacementsCount: 0,
+      appliedEdits: 0,
+      error: "Missing required 'path' parameter. Specify the exact file path to edit.",
+    };
+  }
   if (!Array.isArray(edits) || edits.length === 0) {
     return {
       ok: false,
@@ -675,7 +718,32 @@ export function editLocalFileBatch(
     };
   }
 
-  const originalContent = fs.readFileSync(resolvedPath, "utf8");
+  let originalContent: string;
+  try {
+    const stat = fs.statSync(resolvedPath);
+    if (stat.isDirectory()) {
+      return {
+        ok: false,
+        resolvedPath,
+        originalContent: "",
+        proposedContent: "",
+        replacementsCount: 0,
+        appliedEdits: 0,
+        error: `Path is a directory, not a file: ${resolvedPath}. Specify an exact file path.`,
+      };
+    }
+    originalContent = fs.readFileSync(resolvedPath, "utf8");
+  } catch (err) {
+    return {
+      ok: false,
+      resolvedPath,
+      originalContent: "",
+      proposedContent: "",
+      replacementsCount: 0,
+      appliedEdits: 0,
+      error: `Failed to read file '${resolvedPath}': ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   const hasCrlf = originalContent.includes("\r\n");
   let workingNormalized = originalContent.replace(/\r\n/g, "\n");
   let totalReplacements = 0;

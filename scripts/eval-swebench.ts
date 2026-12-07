@@ -1282,10 +1282,11 @@ async function runLiveBitterTurn(params: {
   const timer = setTimeout(() => ac.abort(), params.timeoutMs);
 
   let modelUsed = params.modelPreset;
+  let conversationId = "";
   let toolsCalled = 0;
   let toolErrors = 0;
-  let hashAnchoredEdits = 0;
-  let failovers = 0;
+  const hashAnchoredEdits = 0;
+  const failoverTransitions = new Set<string>();
   const step2Set = new Set<string>();
   const STEP2_TOOLS = new Set(["repo_map", "find_callers", "read_symbol", "solve_with_tournament"]);
   let streamError: string | undefined;
@@ -1339,14 +1340,15 @@ async function runLiveBitterTurn(params: {
       }
 
       if (currentEvent === "meta" || currentEvent === "done") {
+        if (typeof payload.conversationId === "string" && payload.conversationId) {
+          conversationId = payload.conversationId;
+        }
         if (typeof payload.modelUsed === "string" && payload.modelUsed) {
           modelUsed = payload.modelUsed;
         }
         if (typeof payload.fallbackFrom === "string" && payload.fallbackFrom) {
-          failovers += 1;
+          failoverTransitions.add(`${payload.fallbackFrom}->${modelUsed}`);
         }
-      } else if (currentEvent === "failover") {
-        failovers += 1;
       } else if (currentEvent === "tool_call") {
         const name = String(payload.name || payload.tool || "");
         if (name) {
@@ -1372,17 +1374,21 @@ async function runLiveBitterTurn(params: {
     }
     if (buffer.trim()) processLine(buffer);
 
-    // Reconcile with ground-truth persisted TurnTraceRecord for exact tool & error telemetry
+    let failovers = failoverTransitions.size;
+
+    // Reconcile with ground-truth persisted TurnTraceRecord for exact tool, error & failover telemetry
     try {
       const targetScope = params.cwd.replace(/\\/g, "/").toLowerCase();
       const recent = readRecentTurnTraces(20);
       const matched = recent.find(
-        (tr) => tr.workspaceScope.replace(/\\/g, "/").toLowerCase() === targetScope
+        (tr) =>
+          (conversationId && tr.conversationId === conversationId) ||
+          tr.workspaceScope.replace(/\\/g, "/").toLowerCase() === targetScope
       );
       if (matched) {
-        toolsCalled = Math.max(toolsCalled, matched.tools.length);
+        toolsCalled = matched.tools.length;
         toolErrors = matched.tools.filter((t) => !t.ok).length;
-        failovers = Math.max(failovers, matched.failovers.length);
+        failovers = matched.failovers.length;
         if (matched.modelUsed) modelUsed = matched.modelUsed;
         for (const t of matched.tools) {
           if (STEP2_TOOLS.has(t.name)) step2Set.add(t.name);
@@ -1410,7 +1416,7 @@ async function runLiveBitterTurn(params: {
       toolErrors,
       step2ToolsUsed: Array.from(step2Set),
       hashAnchoredEdits,
-      failovers,
+      failovers: failoverTransitions.size,
       error: err instanceof Error ? err.message : String(err),
     };
   } finally {

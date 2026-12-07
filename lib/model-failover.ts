@@ -37,6 +37,29 @@ export function getFirstTokenTimeoutMs(
   return attemptIndex <= 0 ? 8_000 : 6_000;
 }
 
+/**
+ * Per-chunk idle timeout AFTER the first token arrives.
+ * Prevents stalled OpenRouter / ACP sockets from hanging a turn for 300s+ without failing over.
+ */
+export function getStreamChunkIdleTimeoutMs(
+  isReasoningModel: boolean,
+  isDesktopFast = false
+): number {
+  if (isDesktopFast) return 20_000;
+  return isReasoningModel ? 55_000 : 35_000;
+}
+
+/**
+ * Total single-step stream duration ceiling so slow-dribbling reasoning loops cannot hang forever.
+ */
+export function getStreamMaxStepDurationMs(
+  isReasoningModel: boolean,
+  isDesktopFast = false
+): number {
+  if (isDesktopFast) return 45_000;
+  return isReasoningModel ? 165_000 : 120_000;
+}
+
 export function prioritizeFailoverCandidates(
   candidates: string[],
   options: {
@@ -75,6 +98,72 @@ export function prioritizeFailoverCandidates(
   }
 
   return [...healthy, ...cooling];
+}
+
+function getProviderPrefix(modelId: string): string {
+  const idx = modelId.indexOf("::");
+  return idx > 0 ? modelId.slice(0, idx).toLowerCase() : "default";
+}
+
+/**
+ * Builds a provider-diverse failover backup list for an explicitly chosen primary model.
+ * Prevents all backup slots from being consumed by one rate-limited provider (e.g. 6 sibling
+ * `antigravity::` models) by capping same-provider siblings and interleaving external providers.
+ */
+export function buildDiverseFailoverBackups(
+  primaryModel: string,
+  candidateBackups: string[],
+  maxBackups = 6
+): string[] {
+  const unique = Array.from(new Set(candidateBackups.map((s) => s.trim()).filter(Boolean))).filter(
+    (id) => id !== primaryModel
+  );
+  const primaryProvider = getProviderPrefix(primaryModel);
+  const isPrimaryClaude = /claude/i.test(primaryModel);
+
+  const sameProvider = unique
+    .filter((id) => getProviderPrefix(id) === primaryProvider)
+    .sort((a, b) => {
+      // When primary is Antigravity Claude, prefer non-Claude Antigravity siblings (e.g. Gemini) first
+      const sa = isPrimaryClaude && /claude/i.test(a) ? 1 : 0;
+      const sb = isPrimaryClaude && /claude/i.test(b) ? 1 : 0;
+      return sa - sb;
+    });
+
+  const otherProviders = unique.filter((id) => getProviderPrefix(id) !== primaryProvider);
+
+  // Cap same-provider siblings to at most 2 so cross-provider backups ALWAYS get >=4 slots
+  const maxSame = otherProviders.length > 0 ? Math.min(2, Math.max(1, Math.floor(maxBackups / 3))) : maxBackups;
+  const chosen: string[] = [...sameProvider.slice(0, maxSame)];
+
+  // Round-robin across distinct external providers first so no single backup provider hogs all slots
+  const buckets = new Map<string, string[]>();
+  for (const id of otherProviders) {
+    const prov = getProviderPrefix(id);
+    const list = buckets.get(prov) ?? [];
+    list.push(id);
+    buckets.set(prov, list);
+  }
+  const bucketLists = Array.from(buckets.values());
+  let round = 0;
+  while (chosen.length < maxBackups) {
+    let addedInRound = false;
+    for (const list of bucketLists) {
+      if (round < list.length && chosen.length < maxBackups) {
+        chosen.push(list[round]);
+        addedInRound = true;
+      }
+    }
+    if (!addedInRound) break;
+    round += 1;
+  }
+
+  // Fill any leftover slots from remaining same-provider siblings if external catalog is tiny
+  for (const id of sameProvider.slice(maxSame)) {
+    if (chosen.length >= maxBackups) break;
+    chosen.push(id);
+  }
+  return chosen.slice(0, maxBackups);
 }
 
 export function shouldLaunchHedgedBackup(opts: {

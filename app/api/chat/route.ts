@@ -23,9 +23,12 @@ import {
 import {
   HEDGE_DELAY_DESKTOP_MS,
   HEDGE_DELAY_MS,
+  buildDiverseFailoverBackups,
   buildPartialAssistantContent,
   compactToolItemsForDb,
   getFirstTokenTimeoutMs,
+  getStreamChunkIdleTimeoutMs,
+  getStreamMaxStepDurationMs,
   hasSubstantiveProgress,
   isReasoningOrDeepThinkingModel,
   prioritizeFailoverCandidates,
@@ -551,26 +554,16 @@ export async function POST(request: Request) {
     parsedSelection.preset === "custom" && Boolean(parsedSelection.customModel);
 
   const buildExplicitWithFailoverChain = (primaryModel: string): string[] => {
-    const backups = resolveModelChain("smartest", liveCatalog.models).filter(
-      (id) => id !== primaryModel
+    const smartBackups = resolveModelChain("smartest", liveCatalog.models);
+    const balancedBackups = resolveModelChain("balanced", liveCatalog.models);
+    // Keep user's explicit model strictly first; guarantee provider-diverse backups
+    // so a transient rate limit on one provider seamlessly falls back across healthy providers.
+    const diverseBackups = buildDiverseFailoverBackups(
+      primaryModel,
+      [...smartBackups, ...balancedBackups],
+      6
     );
-    const isPrimaryAntigravity = primaryModel.startsWith("antigravity::");
-    const isPrimaryClaude = /claude/i.test(primaryModel);
-    // Keep user's explicit model strictly first; if it hits hard quota/429 or fails after retry,
-    // fail over cleanly to healthy sibling models (e.g. Antigravity Claude quota -> Gemini 4 Hydrogen -> OpenRouter)
-    const orderedBackups = [...backups].sort((a, b) => {
-      const score = (id: string) => {
-        if (isPrimaryAntigravity && id.startsWith("antigravity::")) {
-          // If Claude quota is exhausted, prefer non-Claude Antigravity models (e.g. Gemini 4 Hydrogen) first
-          if (isPrimaryClaude && /claude/i.test(id)) return 5;
-          return 0;
-        }
-        if (id.startsWith("antigravity::")) return 1;
-        return 2;
-      };
-      return score(a) - score(b);
-    });
-    return [primaryModel, ...orderedBackups.slice(0, 6)];
+    return [primaryModel, ...diverseBackups];
   };
 
   const baseModelChain =
@@ -2288,8 +2281,74 @@ export async function POST(request: Request) {
                   if (winner.firstChunk) {
                     const action = processChunk(winner.firstChunk);
                     if (action === "continue") {
+                      const isWinnerReasoning = isReasoningOrDeepThinkingModel(
+                        winningModel,
+                        liveCatalogById.get(winningModel)?.supportsReasoning
+                      );
+                      const chunkIdleTimeoutMs = getStreamChunkIdleTimeoutMs(
+                        isWinnerReasoning,
+                        isDesktopControlTurn
+                      );
+                      const maxStepDurationMs = getStreamMaxStepDurationMs(
+                        isWinnerReasoning,
+                        isDesktopControlTurn
+                      );
+                      const stepStreamStartedAt = Date.now();
+                      const nextChunkWithWatchdog = () =>
+                        new Promise<IteratorResult<OpenAI.Chat.Completions.ChatCompletionChunk>>(
+                          (resolve, reject) => {
+                            if (request.signal.aborted) {
+                              winner.abortController.abort();
+                              reject(new Error("Aborted by client"));
+                              return;
+                            }
+                            const remainingStepMs = maxStepDurationMs - (Date.now() - stepStreamStartedAt);
+                            if (remainingStepMs <= 0) {
+                              winner.abortController.abort();
+                              reject(new Error("Mid-stream step duration timeout (stalled upstream stream)"));
+                              return;
+                            }
+                            const waitMs = Math.min(chunkIdleTimeoutMs, remainingStepMs);
+                            let settled = false;
+                            const onAbort = () => {
+                              if (settled) return;
+                              settled = true;
+                              clearTimeout(idleTimer);
+                              winner.abortController.abort();
+                              reject(new Error("Aborted by client"));
+                            };
+                            const idleTimer = setTimeout(() => {
+                              if (settled) return;
+                              settled = true;
+                              request.signal.removeEventListener("abort", onAbort);
+                              winner.abortController.abort();
+                              reject(
+                                new Error(
+                                  `Mid-stream idle timeout after ${Math.round(waitMs / 1000)}s (stalled upstream stream)`
+                                )
+                              );
+                            }, waitMs);
+                            request.signal.addEventListener("abort", onAbort, { once: true });
+                            winner.iterator.next().then(
+                              (res) => {
+                                if (settled) return;
+                                settled = true;
+                                clearTimeout(idleTimer);
+                                request.signal.removeEventListener("abort", onAbort);
+                                resolve(res);
+                              },
+                              (err) => {
+                                if (settled) return;
+                                settled = true;
+                                clearTimeout(idleTimer);
+                                request.signal.removeEventListener("abort", onAbort);
+                                reject(err);
+                              }
+                            );
+                          }
+                        );
                       while (true) {
-                        const next = await winner.iterator.next();
+                        const next = await nextChunkWithWatchdog();
                         if (next.done) break;
                         if (processChunk(next.value) === "break") break;
                       }
@@ -2636,8 +2695,12 @@ export async function POST(request: Request) {
 
           await runCandidateChain(modelChain);
 
-          // Wave 2 Automatic Recovery (Auto mode only — never silently switch in manual mode)
-          if (!isExplicitModelSelection && !completionOk && !request.signal.aborted && lastErr) {
+          // Wave 2 Automatic Recovery:
+          // Fires in Auto mode, OR mid-turn after real tool progress / full Wave-1 rate-limit exhaustion
+          // so a 95%-completed coding turn never aborts right on the final summary/fix step.
+          const allowWave2Recovery =
+            !isExplicitModelSelection || step > 0 || hadFileEdits || isRateLimitOrRetryableError(lastErr).rateLimited;
+          if (allowWave2Recovery && !completionOk && !request.signal.aborted && lastErr) {
             const firstWaveInfo = isRateLimitOrRetryableError(lastErr);
             if (firstWaveInfo.rateLimited || firstWaveInfo.retryable) {
               send("status", {
@@ -2647,9 +2710,17 @@ export async function POST(request: Request) {
               await abortableSleep(1500, request.signal);
               if (!request.signal.aborted) {
                 const refreshed = await fetchLiveModels(true);
-                const wave2Chain = hasImageAttachments
+                const wave2Pool = hasImageAttachments
                   ? ["auto", "nemotron-3.5-super-vl"]
-                  : resolveModelChain("balanced", refreshed.models).slice(0, 6);
+                  : buildDiverseFailoverBackups(
+                      modelChain[0],
+                      [
+                        ...resolveModelChain("balanced", refreshed.models),
+                        ...resolveModelChain("smartest", refreshed.models),
+                      ],
+                      6
+                    );
+                const wave2Chain = wave2Pool.length > 0 ? wave2Pool : ["auto"];
                 omitToolsForRetry = isFinalWrapUpStep;
                 omitReasoningForRetry = false;
                 coreToolsOnlyRetry = true;
@@ -4521,7 +4592,16 @@ export async function POST(request: Request) {
               }
             } else if (call.name === "edit_file") {
               const rawPath = String(
-                args.path ?? args.filePath ?? args.file_path ?? args.filename ?? args.Path ?? ""
+                args.path ??
+                  args.filePath ??
+                  args.file_path ??
+                  args.filepath ??
+                  args.target_file ??
+                  args.targetFile ??
+                  args.filename ??
+                  args.file ??
+                  args.Path ??
+                  ""
               ).trim();
               let rawEdits: unknown[] | null = Array.isArray(args.edits) ? args.edits : null;
               if (!rawEdits && typeof args.edits === "string") {
@@ -4543,6 +4623,16 @@ export async function POST(request: Request) {
                   role: "tool",
                   tool_call_id: call.id,
                   content: JSON.stringify({ applied: false, error: "Use write_file in cloud workspace mode." }),
+                });
+              } else if (!rawPath) {
+                send("tool_call", { name: "edit_file", path: "(missing path)" });
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    applied: false,
+                    error: "Missing required 'path' parameter. Provide the exact file path to edit.",
+                  }),
                 });
               } else {
                 const resolvedEditPath = resolveLocalPath(rawPath, currentLocalCwd);
@@ -6237,6 +6327,20 @@ export async function POST(request: Request) {
 
             // PostToolUse Self-Healing Hook: attach deterministic `suggestedRecovery` pivot hints
             // whenever a tool fails or hits a known Windows/tray/CDP/search/editor snag.
+            const targetHint =
+              typeof args.path === "string"
+                ? args.path
+                : typeof args.symbol === "string"
+                  ? args.symbol
+                  : typeof args.focus_query === "string"
+                    ? args.focus_query
+                    : typeof args.url === "string"
+                      ? args.url
+                      : typeof args.query === "string"
+                        ? args.query
+                        : typeof args.command === "string"
+                          ? args.command.slice(0, 240)
+                          : undefined;
             const lastToolMsg = chatMessages[chatMessages.length - 1];
             if (
               lastToolMsg &&
@@ -6259,16 +6363,6 @@ export async function POST(request: Request) {
                     !parsedToolObj.error &&
                     !parsedToolObj.blocked &&
                     (exitCode === undefined || exitCode === 0);
-                  const targetHint =
-                    typeof args.path === "string"
-                      ? args.path
-                      : typeof args.url === "string"
-                        ? args.url
-                        : typeof args.query === "string"
-                          ? args.query
-                          : typeof args.command === "string"
-                            ? args.command.slice(0, 120)
-                            : undefined;
                   traceRecorder.recordTool({
                     name: call.name,
                     ok: toolOk,
@@ -6284,6 +6378,7 @@ export async function POST(request: Request) {
                   name: call.name,
                   ok: true,
                   durationMs: Date.now() - toolStartedAt,
+                  target: targetHint,
                 });
               }
             } else {
@@ -6291,6 +6386,7 @@ export async function POST(request: Request) {
                 name: call.name,
                 ok: true,
                 durationMs: Date.now() - toolStartedAt,
+                target: targetHint,
               });
             }
 
