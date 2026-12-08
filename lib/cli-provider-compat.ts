@@ -860,7 +860,7 @@ export function formatDeltaMessagesForReuse(
   text: string;
   images: AcpImageBlock[];
 } {
-  const MAX_DELTA_TOOL_CHARS = 24_000;
+  const MAX_DELTA_TOOL_CHARS = 12_000;
   const parts: string[] = [];
   const images = collectRecentImageBlocks(deltaMessages, 2);
   for (const msg of deltaMessages) {
@@ -883,7 +883,7 @@ export function formatDeltaMessagesForReuse(
         "tool";
       const clipped =
         text.length > MAX_DELTA_TOOL_CHARS
-          ? `${text.slice(0, MAX_DELTA_TOOL_CHARS)}\n... [truncated ${text.length - MAX_DELTA_TOOL_CHARS} chars — pass start_line/end_line or narrower filter if needed]`
+          ? `${text.slice(0, 9_200)}\n... [omitted ${text.length - 11_600} chars to save tokens — pass start_line/end_line or narrower grep if needed] ...\n${text.slice(text.length - 2_400)}`
           : text;
       parts.push(`[Tool Result: ${label}]\n${clipped}`);
     } else if (rec.role === "user") {
@@ -987,7 +987,8 @@ function summarizeMcpToolDescription(rawDesc: string | undefined, maxLen = 110):
     .replace(/\s+/g, " ")
     .trim();
   if (!cleaned) return "";
-  const firstSentenceMatch = /^([^.!?\n]{12,110}[.!?])(?:\s|$)/.exec(cleaned);
+  const sentenceRe = new RegExp(`^([^.!?\\n]{12,${maxLen}}[.!?])(?:\\s|$)`);
+  const firstSentenceMatch = sentenceRe.exec(cleaned);
   if (firstSentenceMatch) return firstSentenceMatch[1].trim();
   return cleaned.length <= maxLen ? cleaned : `${cleaned.slice(0, maxLen - 1).trimEnd()}…`;
 }
@@ -1003,6 +1004,10 @@ export function buildToolBridgeDirective(
   ];
   const coreSignatures: string[] = [];
   const mcpSignatures: string[] = [];
+  const mcpToolCount = orderedTools.filter(
+    (t) => t?.type === "function" && t.function?.name?.startsWith("mcp__")
+  ).length;
+  const mcpDescMaxLen = mcpToolCount >= 25 ? 72 : 110;
   let totalCount = 0;
   for (const tool of orderedTools) {
     if (!tool || tool.type !== "function" || !tool.function?.name) continue;
@@ -1012,7 +1017,7 @@ export function buildToolBridgeDirective(
     const paramNames = props && typeof props === "object" ? Object.keys(props) : [];
     const sig = `${tool.function.name}(${paramNames.join(", ")})`;
     if (tool.function.name.startsWith("mcp__")) {
-      const desc = summarizeMcpToolDescription(tool.function.description);
+      const desc = summarizeMcpToolDescription(tool.function.description, mcpDescMaxLen);
       mcpSignatures.push(desc ? `${sig} — ${desc}` : sig);
     } else {
       coreSignatures.push(sig);
@@ -1053,7 +1058,7 @@ export function formatMessagesToPrompt(
   tools?: OpenAI.Chat.Completions.ChatCompletionTool[],
   maxChars = 24_000
 ): string {
-  const MAX_PROMPT_TOOL_CHARS = 16_000;
+  const MAX_PROMPT_TOOL_CHARS = 10_000;
   const sections: string[] = [];
   const bridge = buildToolBridgeDirective(tools);
   const toolCallNameById = buildToolCallNameMap(messages);

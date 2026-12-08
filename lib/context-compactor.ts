@@ -55,6 +55,23 @@ const MICRO_COMPACTABLE_READ_TOOLS = new Set([
   "git_inspect",
 ]);
 
+const MCP_READONLY_MICRO_COMPACT_RE =
+  /^mcp__[^_]+__(?:get_|list_|read_|search_|find_|dump_|inspect_|check_|recall_|query_|script_grep|gc_scan|describe_|fetch_|browse_|view_|show_|preview_|ping$)/i;
+
+const MCP_MUTATING_EXCLUDE_RE =
+  /^mcp__[^_]+__(?:write_|edit_|create_|update_|delete_|remove_|execute|eval$|live_reload|fire_remote|send_input|click_|type_|set_|inject|launch_)/i;
+
+/**
+ * Returns true if a tool is a read-only exploration tool (built-in or MCP) whose
+ * stale bulky payload (>3 steps old) can be safely micro-compacted into a 1-line
+ * provenance stub without losing edits, commands, or active error state.
+ */
+export function isMicroCompactableReadTool(toolName: string): boolean {
+  if (!toolName) return false;
+  if (MICRO_COMPACTABLE_READ_TOOLS.has(toolName)) return true;
+  return MCP_READONLY_MICRO_COMPACT_RE.test(toolName) && !MCP_MUTATING_EXCLUDE_RE.test(toolName);
+}
+
 function getMsgName(msg: unknown): string {
   if (!msg || typeof msg !== "object") return "";
   const val = (msg as Record<string, unknown>).name;
@@ -90,7 +107,19 @@ function buildToolCallMetaMap<T extends ChatCompressionMessage>(
       let target = "";
       try {
         const parsed = JSON.parse(tc.function?.arguments || "{}") as Record<string, unknown>;
-        const rawPath = parsed.path ?? parsed.filePath ?? parsed.file_path ?? parsed.query ?? parsed.symbol ?? parsed.command;
+        const rawPath =
+          parsed.path ??
+          parsed.filePath ??
+          parsed.file_path ??
+          parsed.script ??
+          parsed.instance ??
+          parsed.target ??
+          parsed.name ??
+          parsed.code ??
+          parsed.query ??
+          parsed.pattern ??
+          parsed.symbol ??
+          parsed.command;
         if (typeof rawPath === "string" && rawPath.trim()) {
           target = rawPath.trim().replace(/\s+/g, " ").slice(0, 90);
         }
@@ -205,7 +234,7 @@ export function microCompactConversationHistory<T extends ChatCompressionMessage
 
     const meta = msg.tool_call_id ? metaMap.get(msg.tool_call_id) : undefined;
     const toolName = meta?.name || getMsgName(msg) || "";
-    if (!MICRO_COMPACTABLE_READ_TOOLS.has(toolName)) continue;
+    if (!isMicroCompactableReadTool(toolName)) continue;
 
     // Never prune genuine error payloads so error context stays intact
     if (/"ok"\s*:\s*false\b|^Error\s*\(/i.test(msg.content.slice(0, 160))) continue;

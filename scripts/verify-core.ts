@@ -116,15 +116,21 @@ async function runTests(): Promise<void> {
   };
 
   // 1. ToolLoopBreaker
-  await check("ToolLoopBreaker: exact_repeat after 3 identical calls & file_churn after 5 edits", () => {
+  await check("ToolLoopBreaker: exact_repeat after 3 identical calls, read_file dedupe on 2nd call & file_churn after 5 edits", () => {
     const breaker = new hermes.ToolLoopBreaker(3, 5);
     for (let i = 0; i < 3; i++) {
-      const res = breaker.checkAndRecord("read_file", '{"path":"package.json"}');
+      const res = breaker.checkAndRecord("run_command", '{"command":"npm test"}');
       assert.equal(res.allowed, true);
     }
-    const blockedRepeat = breaker.checkAndRecord("read_file", '{"path":"package.json"}');
+    const blockedRepeat = breaker.checkAndRecord("run_command", '{"command":"npm test"}');
     assert.equal(blockedRepeat.allowed, false);
     assert.equal(blockedRepeat.reason, "exact_repeat");
+
+    const rf1 = breaker.checkAndRecord("read_file", '{"path":"package.json"}');
+    assert.equal(rf1.allowed, true);
+    const rf2 = breaker.checkAndRecord("read_file", '{"path":"package.json"}');
+    assert.equal(rf2.allowed, false);
+    assert.equal(rf2.reason, "exact_repeat");
 
     for (let i = 0; i < 5; i++) {
       const editOk = breaker.checkAndRecord(

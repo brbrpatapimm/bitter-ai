@@ -236,6 +236,7 @@ import {
   isSubstantiveReplyWithPlanOnly,
   ToolLoopBreaker,
   validateDestructiveOverwrite,
+  validateFullFileRewriteGuard,
   verifyResponseFilePaths,
   type ChatCompressionMessage,
 } from "@/lib/bitter-guards";
@@ -1907,12 +1908,15 @@ export async function POST(request: Request) {
             })
           : undefined;
 
+        let forceFreshAcpSessionNextStep = false;
+        const writeFileCountByPath = new Map<string, number>();
+
         const computeStepBudgetChars = () => {
           const activeTargetModel = stickyWorkingModel || modelChain[0] || "";
           const isHighContextAcpModel = /^antigravity::/i.test(activeTargetModel);
-          // Keep 100+ step ACP sessions fast & crisp (~45k tokens) instead of ballooning to 90k+ tokens
+          // Keep 100+ step ACP sessions fast & crisp (~35k tokens) and reset server-side ACP session on Tier-2 compact
           return isHighContextAcpModel
-            ? 180_000
+            ? 140_000
             : isHeavyCodingProfile
               ? 68_000
               : 44_000;
@@ -1930,6 +1934,7 @@ export async function POST(request: Request) {
             }
           );
           if (compactRes.compacted) {
+            forceFreshAcpSessionNextStep = true;
             chatMessages.splice(
               0,
               chatMessages.length,
@@ -1982,12 +1987,12 @@ export async function POST(request: Request) {
               )
             );
           } else {
-            // Tier 1: Zero-LLM Micro-Compaction prunes stale (>3 steps) read-only exploration payloads
+            // Tier 1: Zero-LLM Micro-Compaction prunes stale (>2 steps) read-only built-in & MCP payloads
             // while preserving tool_call_id (100% ACP KV-cache safe!) and all edits/errors.
-            if (step >= 3) {
+            if (step >= 2) {
               const microRes = microCompactConversationHistory(
                 chatMessages as unknown as ChatCompressionMessage[],
-                { keepRecentMessages: 8, minToolCharsToPrune: 750 }
+                { keepRecentMessages: 6, minToolCharsToPrune: 650 }
               );
               if (microRes.compactedCount > 0) {
                 chatMessages.splice(
@@ -2030,6 +2035,9 @@ export async function POST(request: Request) {
                 ...(semRes.messages as unknown as OpenAI.Chat.Completions.ChatCompletionMessageParam[])
               );
               if (semRes.compacted) {
+                // CRITICAL: Reset stateful server-side ACP session so agy.exe drops stale 140k+ token history
+                // and resumes cleanly from the compact <context_summary> + Dead-End Ledger!
+                forceFreshAcpSessionNextStep = true;
                 traceRecorder.recordGuard(
                   `context_compact:auto_${semRes.usedLlm ? "llm" : "deterministic"}`
                 );
@@ -2121,6 +2129,10 @@ export async function POST(request: Request) {
             const skippedAfterHedge = new Set<string>();
             const transientRetryCounts = new Map<string, number>();
 
+            const useFreshAcpSessionThisStep =
+              (isRegenerateRetry && step === 0) || forceFreshAcpSessionNextStep;
+            forceFreshAcpSessionNextStep = false;
+
             const buildReqPayload = (
               targetModel: string
             ): OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming => {
@@ -2164,7 +2176,7 @@ export async function POST(request: Request) {
                 const acpReq = reqPayload as unknown as Record<string, unknown>;
                 acpReq._bitter_conversation_id = conversationId;
                 acpReq._bitter_turn_id = currentTurnId;
-                if (isRegenerateRetry && step === 0) {
+                if (useFreshAcpSessionThisStep) {
                   acpReq._bitter_force_fresh_session = true;
                 }
               }
@@ -5319,10 +5331,25 @@ export async function POST(request: Request) {
                         existingContent: originalContent,
                         proposedContent,
                       });
+                  const normWriteKey = finalPath.toLowerCase();
+                  const priorWritesToPath = writeFileCountByPath.get(normWriteKey) ?? 0;
+                  const fullRewriteCheck =
+                    isScaffoldBoilerplate || !overwriteCheck.allowed
+                      ? { allowed: true }
+                      : validateFullFileRewriteGuard({
+                          targetPath: finalPath,
+                          existingContent: originalContent,
+                          proposedContent,
+                          priorWritesToPath,
+                        });
                   if (!overwriteCheck.allowed) {
                     writeError =
                       overwriteCheck.reason ??
                       "Destructive overwrite blocked; use edit_file for existing files.";
+                  } else if (!fullRewriteCheck.allowed) {
+                    writeError =
+                      fullRewriteCheck.reason ??
+                      "Use edit_file for surgical edits to existing large files.";
                   } else {
                     await recordFileCheckpointSnapshot({
                       checkpointId: turnCheckpointId,
@@ -5332,6 +5359,7 @@ export async function POST(request: Request) {
                     });
                     try {
                       finalPath = writeLocalFile(finalPath, proposedContent, currentLocalCwd);
+                      writeFileCountByPath.set(normWriteKey, priorWritesToPath + 1);
                     } catch (err) {
                       writeError = err instanceof Error ? err.message : "Gagal menulis file lokal";
                     }

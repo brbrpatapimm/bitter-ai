@@ -725,6 +725,23 @@ export function normalizeMcpToolArgs(
   return normalized;
 }
 
+export const MCP_TOOL_OUTPUT_MAX_CHARS = 10_000;
+
+/**
+ * Compacts oversized MCP tool payloads (e.g. 40KB decompiled game scripts or giant trees)
+ * before they enter stateful ACP/LLM context: collapses blank-line floods and preserves
+ * both Head (~76%) and Tail (~20%) so top imports/headers and bottom returns/hooks stay visible.
+ */
+export function compactMcpToolOutput(raw: string, maxChars = MCP_TOOL_OUTPUT_MAX_CHARS): string {
+  if (!raw) return raw;
+  const cleaned = raw.length > 4_000 ? raw.replace(/\n{3,}/g, "\n\n") : raw;
+  if (cleaned.length <= maxChars) return cleaned;
+  const headLen = Math.floor(maxChars * 0.76);
+  const tailLen = Math.floor(maxChars * 0.2);
+  const omitted = Math.max(0, cleaned.length - headLen - tailLen);
+  return `${cleaned.slice(0, headLen)}\n... [omitted ${omitted} chars to save tokens — use targeted grep/search or line slice instead of dumping full scripts] ...\n${cleaned.slice(cleaned.length - tailLen)}`;
+}
+
 export async function callMcpServerTool(
   server: McpServerConfig,
   toolName: string,
@@ -755,8 +772,7 @@ export async function callMcpServerTool(
           return JSON.stringify(part);
         })
         .join("\n\n");
-      const clipped =
-        joined.length > 24_000 ? joined.slice(0, 24_000) + "\n... (truncated)" : joined;
+      const clipped = compactMcpToolOutput(joined, MCP_TOOL_OUTPUT_MAX_CHARS);
       return {
         ok: !res.isError,
         output: clipped || "(empty MCP tool output)",
@@ -767,10 +783,7 @@ export async function callMcpServerTool(
     const fallbackText = JSON.stringify(res ?? {});
     return {
       ok: true,
-      output:
-        fallbackText.length > 24_000
-          ? fallbackText.slice(0, 24_000) + "\n... (truncated)"
-          : fallbackText,
+      output: compactMcpToolOutput(fallbackText, MCP_TOOL_OUTPUT_MAX_CHARS),
     };
   } catch (err) {
     return {

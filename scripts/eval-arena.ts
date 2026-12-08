@@ -104,10 +104,14 @@ import {
 } from "../lib/subagents";
 import {
   extractDeadEndLedger,
+  isMicroCompactableReadTool,
   microCompactConversationHistory,
   semanticCompactConversationHistory,
   stabilizeSystemPromptForPrefixCache,
 } from "../lib/context-compactor";
+import { compactMcpToolOutput } from "../lib/mcp-client";
+import { validateFullFileRewriteGuard } from "../lib/bitter-guards";
+import { compactToolSchemas, estimateToolsTokenFootprint } from "../lib/token-optimizer";
 import {
   filterModelChainForLocalPrivacy,
   getHardwareLocalModelRecommendations,
@@ -2961,6 +2965,128 @@ async function main() {
           !chain.slice(0, 2).some((id) => id.startsWith("custom-")) &&
           shifted === "antigravity::gemini-4-hydrogen-low" &&
           unchanged === "antigravity::gemini-4-hydrogen-low"
+        );
+      },
+    },
+    {
+      id: "AR-P4-11",
+      pillar: "Boss Stress Hardening",
+      name: "Tier-1 Micro-Compaction prunes stale read-only MCP dumps (get_script_content) while preserving mutating MCP & errors",
+      run: () => {
+        const bigScript = "local function buildShotRays()\n" + "  local x = 1234567890\n".repeat(400) + "end\n";
+        const msgs = [
+          { role: "system", content: "sys" },
+          { role: "user", content: "add magic bullet" },
+          {
+            role: "assistant",
+            content: "",
+            tool_calls: [
+              { id: "mc1", type: "function" as const, function: { name: "mcp__real__get_script_content", arguments: JSON.stringify({ script: "ShotBallistics" }) } },
+              { id: "mc2", type: "function" as const, function: { name: "mcp__real__write_file", arguments: JSON.stringify({ path: "BloxStrike.luau" }) } },
+            ],
+          },
+          { role: "tool", tool_call_id: "mc1", content: bigScript },
+          { role: "tool", tool_call_id: "mc2", content: "Wrote BloxStrike.luau (" + "a".repeat(900) + ")" },
+          { role: "assistant", content: "step 2" },
+          { role: "user", content: "next" },
+          { role: "assistant", content: "step 3" },
+          { role: "user", content: "next2" },
+          { role: "assistant", content: "step 4" },
+          { role: "user", content: "next3" },
+        ];
+        const res = microCompactConversationHistory(msgs, { keepRecentMessages: 6, minToolCharsToPrune: 650 });
+        return (
+          isMicroCompactableReadTool("mcp__real__get_script_content") &&
+          !isMicroCompactableReadTool("mcp__real__write_file") &&
+          !isMicroCompactableReadTool("mcp__real__eval") &&
+          res.compactedCount === 1 &&
+          res.savedPct >= 70 &&
+          typeof res.messages[3].content === "string" &&
+          res.messages[3].content.includes("[Micro-Compacted mcp__real__get_script_content") &&
+          typeof res.messages[4].content === "string" &&
+          res.messages[4].content.startsWith("Wrote BloxStrike.luau")
+        );
+      },
+    },
+    {
+      id: "AR-P4-12",
+      pillar: "Boss Stress Hardening",
+      name: "MCP head+tail compactor caps 28KB dumps to <=10.2KB & dense schema compression trims 40+ MCP tool schemas",
+      run: () => {
+        const raw = "HEADER_TOP_SIGNATURE\n" + "line_body_payload_1234567890\n".repeat(1000) + "BOTTOM_RETURN_HOOK\n";
+        const compacted = compactMcpToolOutput(raw, 10_000);
+        const manyTools = Array.from({ length: 42 }, (_, i) => ({
+          type: "function" as const,
+          function: {
+            name: `mcp__real__tool_${i}`,
+            description: `Very detailed verbose documentation explaining tool ${i} with lots of redundant prose and repeated examples for Roblox inspection and runtime tracing purposes.`,
+            parameters: {
+              type: "object",
+              $schema: "http://json-schema.org/draft-07/schema#",
+              title: `Tool${i}Args`,
+              additionalProperties: false,
+              properties: {
+                target: {
+                  type: "string",
+                  title: "TargetPath",
+                  description: "A very verbose parameter description explaining how to specify the full path of the Roblox instance or script to inspect.",
+                },
+              },
+              required: ["target"],
+            },
+          },
+        }));
+        const beforeFp = estimateToolsTokenFootprint(manyTools);
+        const afterFp = estimateToolsTokenFootprint(compactToolSchemas(manyTools));
+        const savedPct = Math.round(((beforeFp.chars - afterFp.chars) / beforeFp.chars) * 100);
+        return (
+          compacted.length <= 10_200 &&
+          compacted.includes("HEADER_TOP_SIGNATURE") &&
+          compacted.includes("BOTTOM_RETURN_HOOK") &&
+          savedPct >= 30
+        );
+      },
+    },
+    {
+      id: "AR-P4-13",
+      pillar: "Guardrails & State",
+      name: "ToolLoopBreaker dedupes identical read-only calls on 2nd call, caps blind exploration loops & blocks large full write_file rewrites",
+      run: () => {
+        const lb = new ToolLoopBreaker();
+        const r1 = lb.checkAndRecord("mcp__real__get_script_content", JSON.stringify({ script: "ShotBallistics" }));
+        const r2 = lb.checkAndRecord("mcp__real__get_script_content", JSON.stringify({ script: "ShotBallistics" }));
+        // Mutating eval resets dedupe
+        const ev = lb.checkAndRecord("mcp__real__eval", JSON.stringify({ code: "return 1" }));
+        const r3 = lb.checkAndRecord("mcp__real__get_script_content", JSON.stringify({ script: "ShotBallistics" }));
+        // 4 consecutive list_files blocked
+        lb.checkAndRecord("list_files", JSON.stringify({ path: "a" }));
+        lb.checkAndRecord("list_files", JSON.stringify({ path: "b" }));
+        lb.checkAndRecord("list_files", JSON.stringify({ path: "c" }));
+        const lf4 = lb.checkAndRecord("list_files", JSON.stringify({ path: "d" }));
+        // Full rewrite guard on 220-line file blocked
+        const bigExisting = Array.from({ length: 220 }, (_, i) => `local v${i} = ${i}`).join("\n");
+        const rwBlock = validateFullFileRewriteGuard({
+          targetPath: "BloxStrike_ByteHub.luau",
+          existingContent: bigExisting,
+          proposedContent: bigExisting + "\n-- extra",
+          priorWritesToPath: 0,
+        });
+        const newFileOk = validateFullFileRewriteGuard({
+          targetPath: "new.luau",
+          existingContent: "",
+          proposedContent: bigExisting,
+          priorWritesToPath: 0,
+        });
+        return (
+          r1.allowed &&
+          !r2.allowed &&
+          (r2.message || "").includes("ALREADY_IN_CONTEXT") &&
+          ev.allowed &&
+          r3.allowed &&
+          !lf4.allowed &&
+          lf4.reason === "exploration_budget" &&
+          !rwBlock.allowed &&
+          newFileOk.allowed
         );
       },
     },

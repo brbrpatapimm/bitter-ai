@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.3 — 3x Heavy-Session Speed & 65–75% Token Reduction (ACP + MCP Overhaul)
+
+- **True Server-Side ACP Compaction Reset (`app/api/chat/route.ts`)**: Previously, Tier-2 Semantic Compaction compacted `chatMessages` locally in Node.js without resetting `agy.exe`'s stateful server-side session (`_bitter_force_fresh_session`), leaving 200k–400k tokens of stale dumps trapped inside ACP across 30+ steps. Now every manual `/compact` and Tier-2 auto-compaction cleanly resets the ACP session onto the compact `<context_summary>` + Dead-End Ledger (~10k tokens).
+- **Tier-1 Micro-Compaction for Read-Only `mcp__*` Tools (`lib/context-compactor.ts`)**: Extended zero-LLM Tier-1 pruning (`step >= 2`, `keepRecentMessages: 6`) to prune stale bulky read-only MCP outputs (`get_script_content`, `get_data_by_code`, `get_descendants_tree`, `search_scripts`, `gc_scan`, etc.) into 1-line provenance stubs while keeping mutating MCP calls (`write_file`, `eval`, `live_reload`) and error payloads 100% intact.
+- **Smart Head+Tail MCP & ACP Delta Shaping (`lib/mcp-client.ts`, `lib/cli-provider-compat.ts`)**: Lowered raw MCP output cap (`24KB -> 10KB`) and ACP delta tool cap (`24KB -> 12KB`) with blank-line collapse and **Head (76%) + Tail (20%)** preservation so top imports and bottom hooks stay visible at less than half the token cost.
+- **Zero-Waste Read Deduplication & Hard Exploration Budget (`lib/bitter-guards.ts`)**: Hard-blocks identical repeat read-only calls (`ALREADY_IN_CONTEXT` on 2nd identical call until a mutating tool/eval runs), caps consecutive `list_files` at 3, and enforces a 14-call pure-exploration budget before requiring an edit/eval/action — eliminating 15-minute `read_file x34` / `get_script_content x40` loops.
+- **Full-File `write_file` Rewrite Guard (`lib/bitter-guards.ts`, `app/api/chat/route.ts`)**: Blocks wasteful full-file rewrites on existing large files (`>= 180` lines, or 2nd rewrite on `>= 80` lines) and enforces fast surgical `edit_file` diffs (~90% fewer slow output tokens).
+- **Dense Large-MCP Schema Compression (`lib/token-optimizer.ts`, `lib/cli-provider-compat.ts`)**: Automatically compacts tool/parameter descriptions and strips `$schema`/`title`/`additionalProperties: false` boilerplate when 35+ tools are active (cutting 35–45% of schema input tokens per step).
+
+---
+
 ## v0.3.2 — Strict Explicit Model Lock & Zero False-Positive Instant Downgrade
 
 - **Strict Explicit Model Fidelity (`app/api/chat/route.ts`)**: Removed automatic `-high -> -low` model rewriting on explicit user model selections. When you explicitly choose a model in the dropdown (such as `antigravity::gemini-4-neon-high` or `antigravity::gemini-4-hydrogen-high`), Bitter AI now honors that exact model and effort verbatim on every turn.

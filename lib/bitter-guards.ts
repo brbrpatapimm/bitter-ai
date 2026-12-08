@@ -33,9 +33,52 @@ export function validateDestructiveOverwrite(options: {
   return { allowed: true };
 }
 
+/**
+ * Prevents burning thousands of slow output tokens by rewriting large existing files
+ * in full via `write_file` when surgical `edit_file` diffs should be used instead.
+ */
+export function validateFullFileRewriteGuard(options: {
+  targetPath: string;
+  existingContent: string;
+  proposedContent: string;
+  priorWritesToPath?: number;
+}): { allowed: boolean; reason?: string } {
+  const { targetPath, existingContent, priorWritesToPath = 0 } = options;
+  if (!existingContent) return { allowed: true };
+  const existingLines = existingContent.split(/\r?\n/).length;
+  const existingChars = existingContent.length;
+  if (existingLines < 80 && existingChars < 3_500) {
+    return { allowed: true };
+  }
+  if (existingLines >= 180 || (priorWritesToPath >= 1 && existingLines >= 80)) {
+    return {
+      allowed: false,
+      reason: `SURGICAL EDIT REQUIRED (TOKEN & SPEED GUARD): "${targetPath}" already exists (${existingLines} lines). Do NOT rewrite the full file with write_file — use edit_file(path, edits=[{target, replacement}]) for targeted diffs (5x faster & 90% fewer output tokens).`,
+    };
+  }
+  return { allowed: true };
+}
+
+const STATIC_READONLY_DEDUPE_TOOLS = new Set([
+  "read_file",
+  "list_files",
+  "search_code",
+  "find_symbol",
+  "repo_map",
+  "find_callers",
+  "read_symbol",
+  "semantic_code_search",
+]);
+
+const STATIC_MCP_EXPLORATION_RE =
+  /^mcp__[^_]+__(?:get_script_content|get_data_by_code|get_game_info|get_descendants_tree|search_api|search_scripts|read_file|get_script_strings|get_instance_properties|recall_game_memory|script_grep|gc_scan|get_env|get_tagged)$/i;
+
+const ACTION_OR_MUTATION_TOOL_RE =
+  /^(?:write_file|edit_file|run_command|run_verification|preview_web)$|^mcp__[^_]+__(?:write_file|edit_|create_|update_|delete_|execute|eval$|live_reload|fire_remote|send_input|click_|type_|set_)/i;
+
 export interface GuardToolCallCheck {
   allowed: boolean;
-  reason?: "exact_repeat" | "file_churn" | "discovery_loop" | "media_loop" | "search_loop";
+  reason?: "exact_repeat" | "file_churn" | "discovery_loop" | "media_loop" | "search_loop" | "exploration_budget";
   message?: string;
 }
 
@@ -57,6 +100,8 @@ export class ToolLoopBreaker {
   private writeCounts = new Map<string, number>();
   private consecutiveShellDiscovery = 0;
   private consecutiveShellFileReads = 0;
+  private consecutivePureReads = 0;
+  private consecutiveListFiles = 0;
   private mediaHuntCalls = 0;
   private consecutiveWebSearches = 0;
   private readonly maxExactRepeats: number;
@@ -64,19 +109,22 @@ export class ToolLoopBreaker {
   private readonly maxConsecutiveDiscovery: number;
   private readonly maxMediaHuntCalls: number;
   private readonly maxConsecutiveWebSearches: number;
+  private readonly maxConsecutivePureReads: number;
 
   constructor(
     maxExactRepeats = 3,
     maxFileChurn = 12,
     maxConsecutiveDiscovery = 4,
     maxMediaHuntCalls = 6,
-    maxConsecutiveWebSearches = 8
+    maxConsecutiveWebSearches = 8,
+    maxConsecutivePureReads = 14
   ) {
     this.maxExactRepeats = maxExactRepeats;
     this.maxFileChurn = maxFileChurn;
     this.maxConsecutiveDiscovery = maxConsecutiveDiscovery;
     this.maxMediaHuntCalls = maxMediaHuntCalls;
     this.maxConsecutiveWebSearches = maxConsecutiveWebSearches;
+    this.maxConsecutivePureReads = maxConsecutivePureReads;
   }
 
   private resetVerificationRepeatCounts(): void {
@@ -86,7 +134,9 @@ export class ToolLoopBreaker {
         key.startsWith("run_verification::") ||
         key.startsWith("lsp_diagnostics::") ||
         key.startsWith("read_file::") ||
-        /^mcp__[^_]+__(?:execute(?:_file)?|live_reload|get_console_output|dump_visible_ui|screenshot_window)::/i.test(
+        key.startsWith("list_files::") ||
+        key.startsWith("search_code::") ||
+        /^mcp__[^_]+__(?:execute(?:_file)?|live_reload|get_console_output|dump_visible_ui|screenshot_window|get_script_content|get_data_by_code|read_file|get_descendants_tree)::/i.test(
           key
         )
       ) {
@@ -101,12 +151,45 @@ export class ToolLoopBreaker {
     const nextExact = (this.exactCounts.get(exactKey) ?? 0) + 1;
     this.exactCounts.set(exactKey, nextExact);
 
-    if (nextExact > this.maxExactRepeats) {
+    const isStaticReadOnly =
+      STATIC_READONLY_DEDUPE_TOOLS.has(toolName) || STATIC_MCP_EXPLORATION_RE.test(toolName);
+    const effectiveExactLimit = isStaticReadOnly ? 1 : this.maxExactRepeats;
+
+    if (nextExact > effectiveExactLimit) {
       return {
         allowed: false,
         reason: "exact_repeat",
-        message: `LOOP BREAKER: Tool '${toolName}' was called ${nextExact} times with identical arguments. Stop repeating the exact same call and inspect what already succeeded or switch strategy.`,
+        message: isStaticReadOnly
+          ? `ALREADY_IN_CONTEXT: '${toolName}' was already called with identical arguments in this turn. Reuse the earlier result already in context instead of wasting tokens re-fetching it — proceed to edit, eval, or inspect a different target.`
+          : `LOOP BREAKER: Tool '${toolName}' was called ${nextExact} times with identical arguments. Stop repeating the exact same call and inspect what already succeeded or switch strategy.`,
       };
+    }
+
+    if (ACTION_OR_MUTATION_TOOL_RE.test(toolName)) {
+      this.consecutivePureReads = 0;
+      this.consecutiveListFiles = 0;
+      if (/^mcp__[^_]+__(?:write_file|edit_|execute|eval$|live_reload|fire_remote)/i.test(toolName)) {
+        this.resetVerificationRepeatCounts();
+      }
+    } else if (toolName === "list_files") {
+      this.consecutiveListFiles += 1;
+      this.consecutivePureReads += 1;
+      if (this.consecutiveListFiles > 3) {
+        return {
+          allowed: false,
+          reason: "exploration_budget",
+          message: `EXPLORATION GUARD: You have called 'list_files' ${this.consecutiveListFiles} times in a row without taking action. You already know the workspace layout — immediately read the exact file, apply edit_file, or run verification.`,
+        };
+      }
+    } else if (isStaticReadOnly) {
+      this.consecutivePureReads += 1;
+      if (this.consecutivePureReads > this.maxConsecutivePureReads) {
+        return {
+          allowed: false,
+          reason: "exploration_budget",
+          message: `EXPLORATION BUDGET REACHED (${this.consecutivePureReads} consecutive read-only calls without any edit/eval/command). Stop reading more files/scripts right now — synthesize what you already found and immediately apply your edit, run eval/test, or report your findings.`,
+        };
+      }
     }
 
     if (toolName === "web_search") {
