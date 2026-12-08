@@ -69,6 +69,7 @@ const CODING_EXCLUDED_TOOLS = new Set([
   "control_app",
   "inspect_app_ui",
   "get_screen_activity",
+  "capture_screenshot",
   "schedule_automation",
   "reverse_image_search",
 ]);

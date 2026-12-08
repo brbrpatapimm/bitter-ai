@@ -255,7 +255,10 @@ import {
 } from "@/lib/swe-diagnostics";
 import {
   ACTION_OR_CODING_TASK_RE,
+  buildBitterSelfHelpBlock,
+  buildSlashCommandCliHintBlock,
   classifyTurnComplexity,
+  matchSkillBySlashCommand,
   resolveInstantFastModelChain,
 } from "@/lib/complexity-router";
 import {
@@ -733,13 +736,15 @@ export async function POST(request: Request) {
     preSlashCmd !== "review" &&
     preSlashCmd !== "research" &&
     preSlashCmd !== "plan" &&
+    preSlashCmd !== "compact" &&
     preSlashCmd !== "control-device"
-      ? enabledSkills.find(
-          (s) =>
-            s.slug.toLowerCase() === preSlashCmd ||
-            s.name.toLowerCase().replace(/\s+/g, "-") === preSlashCmd
-        ) ?? null
+      ? matchSkillBySlashCommand(preSlashCmd, enabledSkills)
       : null;
+  const slashCommandCliHintBlock = buildSlashCommandCliHintBlock(
+    preSlashCmd,
+    directInvokedSkill
+  );
+  const bitterSelfHelpBlock = buildBitterSelfHelpBlock(message);
 
   const isSimpleDirectTurn = !isDesktopControlTurn && isDirectSimpleCommand(message);
   const authorizedFullTools = fullAgentTools.filter((t) => {
@@ -962,6 +967,8 @@ export async function POST(request: Request) {
     (episodicMemoryRecall.block ? `\n\n${episodicMemoryRecall.block}` : "") +
     (repoOperationalBrief.block ? `\n\n${repoOperationalBrief.block}` : "") +
     effortAndStyleBlock +
+    bitterSelfHelpBlock +
+    slashCommandCliHintBlock +
     planModeBlock +
     noSecondInterviewBlock;
 
@@ -1275,6 +1282,7 @@ export async function POST(request: Request) {
           };
         });
 
+      const turnStartedAtIso = new Date().toISOString();
       let activePlanSnapshotForInterrupt: PlanStep[] = [];
       const persistPartialOnInterrupt = async (interruptReason: string) => {
         const normalizedTools = buildNormalizedToolSummary();
@@ -1284,6 +1292,41 @@ export async function POST(request: Request) {
           !planForCheckpoint.some((s) => s.status === "done")
         ) {
           return null;
+        }
+        // When user explicitly stopped/interrupted a turn that produced NO visible answer and NO file edits
+        // (only read-only shell/list lookups), skip saving noisy raw `- run_command (executed)` logs.
+        const hasRealMutationItem = collectedToolItems.some(
+          (item) => item.kind === "write_file" && item.status === "applied"
+        );
+        if (
+          interruptReason === "Stopped by user." &&
+          !assistantText.trim() &&
+          !hasRealMutationItem
+        ) {
+          return null;
+        }
+        // If the user already sent a newer message in this conversation after this turn started,
+        // do NOT insert a stale partial reply out of order beneath their new message.
+        if (activeConversationId) {
+          try {
+            const { data: latestRow } = await auth.db
+              .from("messages")
+              .select("role, created_at, content")
+              .eq("conversation_id", activeConversationId)
+              .order("created_at", { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            if (
+              latestRow?.role === "user" &&
+              latestRow.content !== storedUserContent &&
+              latestRow.created_at &&
+              Date.parse(latestRow.created_at) >= Date.parse(turnStartedAtIso) - 1000
+            ) {
+              return null;
+            }
+          } catch {
+            // Non-fatal check
+          }
         }
         const partialContent = buildPartialAssistantContent(
           assistantText,

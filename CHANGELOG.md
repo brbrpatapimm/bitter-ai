@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.4 — Zero-Confusion Polish (Self-Knowledge, /Slash CLI+Skill Discovery & Clean Interrupts)
+
+- **Conditional `<bitter_app_guide>` Self-Knowledge (`lib/complexity-router.ts`, `app/api/chat/route.ts`)**: When asked how to add MCP servers, skills, gateways, or local LLMs in Bitter AI, Bitter now answers immediately from its built-in guide (Settings -> Customizations -> MCP Servers / `~/.bitter-ai/mcp-servers.json`) instead of wasting ~2 minutes inspecting `AppData\Local\Bitter AI\resources` via shell commands. Zero token overhead on normal coding turns.
+- **Smart `/slash` Acronym & Local CLI Discovery (`lib/complexity-router.ts`, `app/api/chat/route.ts`)**: Slash invocations like `/rea game.exe` now resolve installed skills by acronym (`rea` -> `reverse-engineer-anything`) and prompt a fast `Get-Command <cli>` check so locally installed CLIs run directly without falsely assuming an MCP server is required.
+- **Clean Turn Interruption Order (`app/api/chat/route.ts`)**: When the user stops or interrupts a read-only turn (no visible text and no file edits) or sends a newer message, stale raw `- run_command (executed)` logs are no longer persisted out of order beneath the newer message.
+- **No Unrequested `capture_screenshot` on File Queries (`lib/token-optimizer.ts`)**: Excluded `capture_screenshot` from the pure `coding` profile (still 100% available in `full` / `desktop` profiles whenever screen/layar/screenshot/window is mentioned).
+
+---
+
 ## v0.3.3 — 3x Heavy-Session Speed & 65–75% Token Reduction (ACP + MCP Overhaul)
 
 - **True Server-Side ACP Compaction Reset (`app/api/chat/route.ts`)**: Previously, Tier-2 Semantic Compaction compacted `chatMessages` locally in Node.js without resetting `agy.exe`'s stateful server-side session (`_bitter_force_fresh_session`), leaving 200k–400k tokens of stale dumps trapped inside ACP across 30+ steps. Now every manual `/compact` and Tier-2 auto-compaction cleanly resets the ACP session onto the compact `<context_summary>` + Dead-End Ledger (~10k tokens).

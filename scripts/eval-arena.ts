@@ -111,7 +111,7 @@ import {
 } from "../lib/context-compactor";
 import { compactMcpToolOutput } from "../lib/mcp-client";
 import { validateFullFileRewriteGuard } from "../lib/bitter-guards";
-import { compactToolSchemas, estimateToolsTokenFootprint } from "../lib/token-optimizer";
+import { compactToolSchemas, estimateToolsTokenFootprint, pruneToolsForProfile } from "../lib/token-optimizer";
 import {
   filterModelChainForLocalPrivacy,
   getHardwareLocalModelRecommendations,
@@ -126,7 +126,10 @@ import {
   SemanticStuckDetector,
 } from "../lib/swe-diagnostics";
 import {
+  buildBitterSelfHelpBlock,
+  buildSlashCommandCliHintBlock,
   classifyTurnComplexity,
+  matchSkillBySlashCommand,
   resolveInstantFastModelChain,
   resolveInstantSameFamilyVariant,
 } from "../lib/complexity-router";
@@ -3087,6 +3090,69 @@ async function main() {
           lf4.reason === "exploration_budget" &&
           !rwBlock.allowed &&
           newFileOk.allowed
+        );
+      },
+    },
+    {
+      id: "AR-P4-14",
+      pillar: "Intent Routing",
+      name: "Bitter self-help guide injects concise Settings/MCP instructions ONLY on Bitter config questions (0 chars on coding)",
+      run: () => {
+        const mcpHelp = buildBitterSelfHelpBlock("cara pasang mcp rea gimana?");
+        const codingTurn = buildBitterSelfHelpBlock("fix bug di fungsi add supaya a + b");
+        return (
+          mcpHelp.includes("<bitter_app_guide>") &&
+          mcpHelp.includes("mcp-servers.json") &&
+          mcpHelp.includes("Get-Command") &&
+          codingTurn === ""
+        );
+      },
+    },
+    {
+      id: "AR-P4-15",
+      pillar: "Self-Learning & Skills",
+      name: "Slash command matcher resolves acronyms (/rea -> reverse-engineer-anything) & emits local CLI check hint",
+      run: () => {
+        const skills = [
+          { slug: "reverse-engineer-anything", name: "Reverse Engineer Anything", description: "Reverse engineer binaries with REA" },
+          { slug: "apple-design", name: "Apple Design", description: "Clean UI styling" },
+        ];
+        const matched = matchSkillBySlashCommand("rea", skills);
+        const hintWithSkill = buildSlashCommandCliHintBlock("rea", matched);
+        const hintNoSkill = buildSlashCommandCliHintBlock("gh", null);
+        const builtinBlank = buildSlashCommandCliHintBlock("compact", null);
+        return (
+          matched?.slug === "reverse-engineer-anything" &&
+          hintWithSkill.includes("Get-Command rea") &&
+          hintNoSkill.includes("Get-Command gh") &&
+          builtinBlank === ""
+        );
+      },
+    },
+    {
+      id: "AR-P4-16",
+      pillar: "Guardrails & State",
+      name: "Coding profile prunes capture_screenshot to prevent pointless desktop screenshots on file-inspection prompts while full/desktop keep it",
+      run: () => {
+        const sampleTools = [
+          { type: "function" as const, function: { name: "list_files", description: "list" } },
+          { type: "function" as const, function: { name: "read_file", description: "read" } },
+          { type: "function" as const, function: { name: "capture_screenshot", description: "screen" } },
+        ];
+        const codingNames = pruneToolsForProfile(sampleTools, "coding").map((t) =>
+          t.type === "function" ? t.function.name : ""
+        );
+        const fullNames = pruneToolsForProfile(sampleTools, "full").map((t) =>
+          t.type === "function" ? t.function.name : ""
+        );
+        const desktopNames = pruneToolsForProfile(sampleTools, "desktop").map((t) =>
+          t.type === "function" ? t.function.name : ""
+        );
+        return (
+          !codingNames.includes("capture_screenshot") &&
+          codingNames.includes("list_files") &&
+          fullNames.includes("capture_screenshot") &&
+          desktopNames.includes("capture_screenshot")
         );
       },
     },

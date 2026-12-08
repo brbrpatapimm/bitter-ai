@@ -220,3 +220,100 @@ export function resolveInstantSameFamilyVariant(
   );
   return found ? found.id : explicitModelId;
 }
+
+const BITTER_SELF_HELP_RE =
+  /(?:(?:cara|gimana|bagaimana|how\s+to|where\s+to|dimana)\s+(?:pasang|install|instal|setup|atur|tambah(?:kan)?|aktifkan|enable|add|configure|pakai|connect|hubungkan)\b[\s\S]{0,60}\b(?:mcp|skill|provider|gateway|ollama|lm\s*studio|local\s+llm|privacy\s+mode|bitter)\b|\b(?:pasang\s+mcp|tambah\s+mcp|install\s+mcp|add\s+mcp|mcp-servers\.json|setting(?:s)?\s+bitter|konfigurasi\s+mcp)\b)/i;
+
+/**
+ * Returns a concise self-knowledge guide ONLY when the user asks how to configure/use
+ * Bitter AI itself (MCP servers, Skills, Gateways, Local LLMs, /compact), preventing
+ * the agent from wasting 1-2 minutes digging through `AppData\Local\Bitter AI\resources`.
+ */
+export function buildBitterSelfHelpBlock(message: string): string {
+  if (!BITTER_SELF_HELP_RE.test(message || "")) return "";
+  return [
+    "",
+    "<bitter_app_guide>",
+    "How to configure Bitter AI (answer directly from this guide — NEVER inspect `AppData\\Local\\Bitter AI\\resources` with run_command):",
+    "1. MCP Servers: Open Settings -> Customizations -> MCP Servers -> Add Server (supports stdio command+args or HTTP URL; toggle ON). Stored in `~/.bitter-ai/mcp-servers.json`.",
+    "2. Local CLIs don't require MCP: Before advising MCP setup for a tool (e.g. `rea`, `gh`, `git`, `python`, `ffmpeg`), check if the CLI is already installed locally via `Get-Command <tool>` — Bitter AI can run local CLIs directly with `run_command`.",
+    "3. Skills: Settings -> Customizations -> Skills, or place `SKILL.md` in `~/.bitter-ai/skills/<slug>/`, `<workspace>/.agents/skills/`, or `~/.gemini/config/skills/`.",
+    "4. Models & Local Offline LLMs: Settings -> Gateways (Antigravity, OpenRouter, custom OpenAI/Anthropic) and Overview -> Intelligence (auto-discovers Ollama :11434, LM Studio :1234, llama.cpp :8080, Atomic :1337, Local-Only Privacy Mode, RAM Trim, Context Meter & `/compact`).",
+    "</bitter_app_guide>",
+  ].join("\n");
+}
+
+export interface SlashSkillCandidate {
+  slug: string;
+  name: string;
+  description: string;
+}
+
+/**
+ * Matches a user `/cmd` invocation against enabled skills by:
+ * 1) exact slug or hyphenated name,
+ * 2) slug word-initial acronym (e.g. `/rea` -> `reverse-engineer-anything`), or
+ * 3) whole-word mention in the skill description (for >= 3-char acronyms).
+ */
+export function matchSkillBySlashCommand<T extends SlashSkillCandidate>(
+  slashCmd: string,
+  skills: T[]
+): T | null {
+  const cmd = slashCmd.trim().toLowerCase();
+  if (!cmd) return null;
+
+  const exact = skills.find(
+    (s) =>
+      s.slug.toLowerCase() === cmd ||
+      s.name.toLowerCase().replace(/\s+/g, "-") === cmd
+  );
+  if (exact) return exact;
+
+  if (cmd.length >= 2) {
+    const byAcronym = skills.find((s) => {
+      const words = s.slug
+        .toLowerCase()
+        .split(/[-_\s]+/)
+        .filter(Boolean);
+      if (words.length < 2) return false;
+      const acronym = words.map((w) => w[0]).join("");
+      return acronym === cmd;
+    });
+    if (byAcronym) return byAcronym;
+  }
+
+  if (cmd.length >= 3) {
+    const escaped = cmd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const wordRe = new RegExp(`\\b${escaped}\\b`, "i");
+    const byDesc = skills.find((s) => wordRe.test(s.description || ""));
+    if (byDesc) return byDesc;
+  }
+
+  return null;
+}
+
+const BUILTIN_SLASH_CMDS = new Set([
+  "review",
+  "research",
+  "plan",
+  "control-device",
+  "compact",
+]);
+
+/**
+ * Injects a concise hint when the user starts a prompt with `/<tool>` (e.g. `/rea game.exe`)
+ * so Bitter checks installed local CLIs via `Get-Command` or the matched skill instead of
+ * assuming an MCP server is required.
+ */
+export function buildSlashCommandCliHintBlock(
+  slashCmd: string | null,
+  matchedSkill: SlashSkillCandidate | null
+): string {
+  if (!slashCmd || BUILTIN_SLASH_CMDS.has(slashCmd.toLowerCase())) return "";
+  const cleanCmd = slashCmd.replace(/[^a-zA-Z0-9._:-]/g, "");
+  if (!cleanCmd) return "";
+  if (matchedSkill) {
+    return `\n<slash_command_hint>\nUser invoked '/${cleanCmd}', matched to skill '${matchedSkill.slug}'. Note: if '${cleanCmd}' is also a local CLI (check via \`Get-Command ${cleanCmd} -ErrorAction SilentlyContinue\`), you may run it directly via \`run_command\` without needing an MCP server.\n</slash_command_hint>`;
+  }
+  return `\n<slash_command_hint>\nUser invoked '/${cleanCmd}'. Before assuming '${cleanCmd}' is unavailable or requires an MCP server, check if '${cleanCmd}' is an installed local CLI (\`Get-Command ${cleanCmd} -ErrorAction SilentlyContinue\`) and invoke it directly via \`run_command\` if present.\n</slash_command_hint>`;
+}
