@@ -114,12 +114,15 @@ const VIRTUAL_SLOT_IDS = new Set([
   "logfare-auto",
 ]);
 
+const NON_CHAT_UTILITY_RE =
+  /(?:embed(?:ding)?|whisper|\btts\b|moderation|rerank|dall-e|imagen|flux|koboldcpp|scaledown|cerebras-gpt-111m)/i;
+
 const NON_AGENT_OR_LOW_QUALITY_RE =
   /(?:guard|heretic|stheno|uncensored|hauhaucs|safeword|bloodmoon|behemoth|magidonia|cydonia|skyfall|eclipse|magnum|lotus|nymphaea|impish|super-nova|thea-rp|-rp-|pythia|cerebras-gpt-111m|scaledown|embed|whisper|tts|audio|moderation|koboldcpp|horde|roleplay|mythalion|noromaid|fimbulvetr|rocinante|lumimaid|wayfarer|mythomax|airoboros|euryale|midnight-miqu)/i;
 
 export function stripProviderNamespace(id: string): string {
   return id.replace(
-    /^(?:9router|ollama|lmstudio|openrouter|gemini|antigravity|gemini-cli|claude-cli|codex-cli|groq|cerebras|github|nvidia|mistral|cloudflare|deepseek|zai|mimo|minimax|custom-[a-z0-9-]+)::/i,
+    /^(?:9router|ollama|lmstudio|openrouter|gemini|antigravity|gemini-cli|claude-cli|codex-cli|groq|cerebras|github|nvidia|mistral|cloudflare|deepseek|zai|mimo|minimax|local-[a-z0-9-]+|custom-[a-z0-9-]+)::/i,
     ""
   );
 }
@@ -131,6 +134,60 @@ export function isNonAgentOrLowQualityModel(id: string): boolean {
     NON_AGENT_OR_LOW_QUALITY_RE.test(clean) ||
     NON_AGENT_OR_LOW_QUALITY_RE.test(stripProviderNamespace(clean))
   );
+}
+
+/**
+ * Determines whether a model should be hidden from the manual Model Selector dropdown.
+ * User-configured Custom Gateways (`custom-*::`), Local Engines (`local-*::`, `ollama::`, `lmstudio::`),
+ * and Paid Providers are NEVER filtered out for labels like `uncensored` or `heretic` — only truly
+ * non-chat utility models (embeddings, whisper, TTS, moderation) are hidden.
+ */
+export function shouldHideModelInPicker(model: AvailableModel): boolean {
+  const rawId = stripProviderNamespace(model.id);
+  const isUserManagedProvider =
+    model.providerTier === "custom" ||
+    model.providerTier === "local" ||
+    model.providerTier === "paid" ||
+    /^(?:custom-|local-|ollama::|lmstudio::|antigravity::|claude-cli::|codex-cli::|gemini-cli::)/i.test(
+      model.id
+    );
+  if (isUserManagedProvider) {
+    return NON_CHAT_UTILITY_RE.test(rawId);
+  }
+  return isNonAgentOrLowQualityModel(model.id);
+}
+
+/**
+ * Scores a model purely for display sorting inside provider submenus in the Model Selector,
+ * without penalizing `excludeFromAutoPool`, `paid`, or user-configured `uncensored` models.
+ */
+export function scoreModelForDisplay(model: AvailableModel, catalogIndex: number): number {
+  const rawId = stripProviderNamespace(model.id);
+  if (VIRTUAL_SLOT_IDS.has(model.id) || VIRTUAL_SLOT_IDS.has(rawId)) return -10_000;
+  if (model.available === false) return -10_000;
+  const paramsB = extractParamBillions(rawId);
+  let score = getFamilyIntelligenceBonus(rawId);
+  if (paramsB >= 300) score += 130;
+  else if (paramsB >= 100) score += 105;
+  else if (paramsB >= 60) score += 85;
+  else if (paramsB >= 24) score += 55;
+  else if (paramsB >= 9) score += 25;
+  else if (
+    /(?:max|ultra|pro|opus|sonnet|gpt-[56]|gpt-4\.1|\bo[34]|deepseek-r|deepseek-chat|deepseek-flash|deepseek-v[34]|glm-5|glm-4\.5|gemini-[34]|gemini-2\.5|kimi-k[23]|mimo-v2|minimax-m[23]|qwen4|qwen3)/i.test(
+      rawId
+    )
+  ) {
+    score += 140;
+  }
+  const ctx = model.contextWindow ?? 0;
+  if (ctx >= 200_000) score += 35;
+  else if (ctx >= 100_000) score += 22;
+  else if (ctx >= 32_000) score += 10;
+  if (model.supportsReasoning) score += 24;
+  if (catalogIndex >= 0 && catalogIndex < 40) {
+    score += Math.max(0, 40 - catalogIndex) * 0.4;
+  }
+  return score;
 }
 
 function extractParamBillions(id: string): number {

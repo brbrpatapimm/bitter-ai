@@ -111,6 +111,11 @@ import {
 } from "../lib/context-compactor";
 import { compactMcpToolOutput } from "../lib/mcp-client";
 import { validateFullFileRewriteGuard } from "../lib/bitter-guards";
+import {
+  scoreModelForDisplay,
+  shouldHideModelInPicker,
+  stripProviderNamespace,
+} from "../lib/models";
 import { compactToolSchemas, estimateToolsTokenFootprint, pruneToolsForProfile } from "../lib/token-optimizer";
 import { invalidateAcpSessionForConversation } from "../lib/cli-provider-compat";
 import { readLocalSession, recordLocalSessionMessage, truncateLocalSessionMessages } from "../lib/local-sessions";
@@ -3198,6 +3203,47 @@ async function main() {
           after!.messages.length === 2 &&
           after!.messages[1].id === "a1" &&
           resetResult === false
+        );
+      },
+    },
+    {
+      id: "AR-P4-18",
+      pillar: "Boss Stress Hardening",
+      name: "Custom/local/paid uncensored models stay visible & properly sorted in Model Selector while free-pool guard/embed remain hidden",
+      run: () => {
+        const sakelarUncensored = {
+          id: "custom-sakelar-ai::deepseek-v4.1-flash-uncensored",
+          name: "deepseek-v4.1-flash-uncensored",
+          providerTier: "custom" as const,
+          excludeFromAutoPool: true,
+          available: true,
+          executionStatus: "ready",
+        };
+        const sakelarEmbed = {
+          id: "custom-sakelar-ai::text-embedding-3-large",
+          name: "text-embedding-3-large",
+          providerTier: "custom" as const,
+          available: true,
+        };
+        const localOllamaUncensored = {
+          id: "local-ollama::dolphin-llama3-uncensored",
+          name: "dolphin-llama3-uncensored",
+          providerTier: "local" as const,
+          available: true,
+        };
+        const freeGuard = {
+          id: "llama-guard-3-8b",
+          name: "llama-guard-3-8b",
+          providerTier: "free" as const,
+          available: true,
+        };
+        return (
+          !shouldHideModelInPicker(sakelarUncensored) &&
+          shouldHideModelInPicker(sakelarEmbed) &&
+          !shouldHideModelInPicker(localOllamaUncensored) &&
+          shouldHideModelInPicker(freeGuard) &&
+          stripProviderNamespace(localOllamaUncensored.id) === "dolphin-llama3-uncensored" &&
+          scoreModelForDisplay(sakelarUncensored, 0) > 100
         );
       },
     },

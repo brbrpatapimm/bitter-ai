@@ -2497,8 +2497,13 @@ export async function POST(request: Request) {
                 ): "continue" | "break" => {
                   if (request.signal.aborted) return "break";
 
-                  // Guard against upstream router ("auto") silently picking a safety-classifier, roleplay/KoboldCPP, or non-agent model
+                  // Guard against upstream auto-routers ("auto" / "balanced" / "smartest") silently picking
+                  // a safety-classifier, roleplay/KoboldCPP, or non-agent model.
+                  // NEVER abort when the user EXPLICITLY pinned this model (e.g. custom-sakelar-ai::*-uncensored).
+                  const isUserPinnedExplicitModel =
+                    isExplicitModelSelection && winningModel === explicitPrimaryModel;
                   if (
+                    !isUserPinnedExplicitModel &&
                     typeof chunk.model === "string" &&
                     isNonAgentOrLowQualityModel(chunk.model.trim())
                   ) {

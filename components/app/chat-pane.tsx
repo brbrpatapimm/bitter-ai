@@ -123,7 +123,8 @@ import {
   isNonAgentOrLowQualityModel,
   parseModelSelection,
   pickSmartestModel,
-  scoreSmartestModel,
+  scoreModelForDisplay,
+  shouldHideModelInPicker,
   stripProviderNamespace,
   type AvailableModel,
 } from "@/lib/models";
@@ -851,21 +852,25 @@ function ModelSelector({
   onOpenCustomProviderSettings?: () => void;
 }) {
   const parsed = parseModelSelection(value);
-  const cleanestModels = React.useMemo(
+  const pickerVisibleModels = React.useMemo(
+    () => models.filter((m) => !shouldHideModelInPicker(m)),
+    [models]
+  );
+  const cleanestAutoModels = React.useMemo(
     () => models.filter((m) => !isNonAgentOrLowQualityModel(m.id)),
     [models]
   );
   const smartestModel = React.useMemo(
-    () => pickSmartestModel(cleanestModels),
-    [cleanestModels]
+    () => pickSmartestModel(cleanestAutoModels),
+    [cleanestAutoModels]
   );
 
   const sortedSpecificModels = React.useMemo(() => {
     const scoreMap = new Map<string, number>();
-    cleanestModels.forEach((m, idx) => {
-      scoreMap.set(m.id, scoreSmartestModel(m, idx));
+    pickerVisibleModels.forEach((m, idx) => {
+      scoreMap.set(m.id, scoreModelForDisplay(m, idx));
     });
-    return [...cleanestModels].sort((a, b) => {
+    return [...pickerVisibleModels].sort((a, b) => {
       const rank = (m: AvailableModel) => {
         if (m.available === false) return 3;
         if (m.executionStatus === "exhausted") return 2;
@@ -876,7 +881,7 @@ function ModelSelector({
       if (tierDiff !== 0) return tierDiff;
       return (scoreMap.get(b.id) ?? 0) - (scoreMap.get(a.id) ?? 0);
     });
-  }, [cleanestModels]);
+  }, [pickerVisibleModels]);
 
   const gatewayGroups = React.useMemo(() => {
     const groups = new Map<
@@ -904,11 +909,11 @@ function ModelSelector({
       activeModelUsed !== "auto" &&
       !activeModelUsed.startsWith("auto:")
     ) {
-      const matched = cleanestModels.find((m) => m.id === activeModelUsed);
+      const matched = pickerVisibleModels.find((m) => m.id === activeModelUsed);
       return matched?.name || stripProviderNamespace(activeModelUsed);
     }
     return smartestModel?.name || smartestModel?.id || null;
-  }, [parsed.preset, activeModelUsed, cleanestModels, smartestModel]);
+  }, [parsed.preset, activeModelUsed, pickerVisibleModels, smartestModel]);
 
   const customDisplayName = React.useMemo(() => {
     if (parsed.preset !== "custom" || !parsed.customModel) return null;

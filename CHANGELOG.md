@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.6 — Custom/Local/Paid Model Visibility & Explicit Stream Guard Fix
+
+- **Show All User-Configured Models in Picker (`lib/models.ts`, `components/app/chat-pane.tsx`)**: Added `shouldHideModelInPicker` so models from user-configured Custom Gateways (e.g. Sakelar AI's `deepseek-v4.1-flash-uncensored`, `glm-5.3-flash-uncensored`, `qwen4-35b-a3b-uncensored`), Local Engines (`local-ollama::`, `local-lmstudio::`, `local-llamacpp::`, `local-atomic::`), and Paid Providers are NEVER hidden for labels like `uncensored`/`heretic` — only true non-chat utility models (`embed`, `whisper`, `tts`, `moderation`) are filtered.
+- **Explicit Model Stream Protection (`app/api/chat/route.ts`)**: The auto-router `nonAgentModelReason` classifier abort now only runs on auto-routed presets (`auto`/`balanced`/`smartest`), never aborting or switching away from an explicitly user-pinned model mid-stream.
+- **Proper Smartest-First Sorting Inside Custom/Paid/Local Submenus (`lib/models.ts`, `components/app/chat-pane.tsx`)**: Added `scoreModelForDisplay` so models inside `excludeFromAutoPool` / `paid` / `custom` / `local` submenus rank cleanly by model tier instead of tying at `-10,000`, and added `local-*::` prefix support to `stripProviderNamespace`.
+
+---
+
 ## v0.3.5 — Antigravity-Style "Undo to this point" (Chat Rewind + ACP Reset + File Rollback)
 
 - **"Undo to this point" Action (`components/app/chat-pane.tsx`, `components/app/workspace-shell.tsx`, `app/api/conversations/[id]/actions/route.ts`)**: Hover over any user message bubble and click **Undo to this point** to cleanly rewind the conversation to that prompt:
