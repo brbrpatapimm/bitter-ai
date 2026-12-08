@@ -209,6 +209,10 @@ interface ChatPaneProps {
   onChangeEffortLevel: (effort: EffortLevel) => void;
   onApprovePlan: (messageId: string) => void;
   onForkConversation: (upToMessageId?: string) => Promise<void>;
+  onUndoToPoint?: (
+    messageId: string,
+    rollbackFiles: boolean
+  ) => Promise<{ ok: boolean; restoredPrompt?: string }>;
   onCompactConversation: (instructions?: string) => Promise<void>;
   onClearConversation: () => Promise<void>;
   onDoctorDiagnostic: () => Promise<void>;
@@ -1141,6 +1145,7 @@ export function ChatPane({
   onChangeEffortLevel,
   onApprovePlan,
   onForkConversation,
+  onUndoToPoint,
   onCompactConversation,
   onClearConversation,
   onDoctorDiagnostic,
@@ -1172,6 +1177,14 @@ export function ChatPane({
   const orbColor = resolvedTheme === "light" ? "#171717" : "#ededed";
 
   const [input, setInput] = React.useState("");
+  const [undoTarget, setUndoTarget] = React.useState<{
+    messageId: string;
+    content: string;
+    removedCount: number;
+    editedFilesAfter: number;
+  } | null>(null);
+  const [undoRollbackFiles, setUndoRollbackFiles] = React.useState(true);
+  const [undoBusy, setUndoBusy] = React.useState(false);
   const [attachments, setAttachments] = React.useState<ChatAttachment[]>([]);
   const [isDraggingOver, setIsDraggingOver] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -1899,7 +1912,17 @@ export function ChatPane({
 
   const clampedIndex = Math.min(selectedIndex, Math.max(0, filteredInbox.length - 1));
 
+  React.useEffect(() => {
+    if (!undoTarget || undoBusy) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setUndoTarget(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [undoTarget, undoBusy]);
+
   return (
+    <>
     <AnimatePresence mode="wait" initial={false}>
       {viewMode === "inbox" ? (
         <motion.div
@@ -2278,6 +2301,30 @@ export function ChatPane({
 
           {messages.map((msg, idx) => {
             if (msg.role === "user") {
+              const canUndoThisMessage =
+                Boolean(onUndoToPoint) &&
+                Boolean(activeConversation?.id) &&
+                Boolean(msg.id) &&
+                !msg.id.startsWith("temp_");
+              const openUndoConfirm = () => {
+                const afterSlice = messages.slice(idx);
+                let editedFilesAfter = 0;
+                for (const m of afterSlice) {
+                  if (m.role !== "assistant" || !Array.isArray(m.tool_calls)) continue;
+                  for (const tc of m.tool_calls) {
+                    if (tc.kind === "write_file" && tc.status === "applied") {
+                      editedFilesAfter += 1;
+                    }
+                  }
+                }
+                setUndoRollbackFiles(isDesktop && Boolean(localCwd) && editedFilesAfter > 0);
+                setUndoTarget({
+                  messageId: msg.id,
+                  content: msg.content || "",
+                  removedCount: afterSlice.length,
+                  editedFilesAfter,
+                });
+              };
               return (
                 <motion.div
                   key={msg.id}
@@ -2288,7 +2335,7 @@ export function ChatPane({
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                  className="flex justify-end"
+                  className="group flex flex-col items-end gap-1"
                 >
                   <div className="surface-active min-w-0 max-w-[85%] space-y-2 rounded-xl border border-border px-4 py-2.5 text-sm leading-relaxed text-foreground break-words [overflow-wrap:anywhere]">
                     {msg.attachments && msg.attachments.length > 0 && (
@@ -2330,6 +2377,19 @@ export function ChatPane({
                       </p>
                     )}
                   </div>
+                  {canUndoThisMessage && (
+                    <div className="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+                      <button
+                        type="button"
+                        onClick={openUndoConfirm}
+                        title="Undo percakapan ke titik ini (reset konteks AI & kembalikan pertanyaan ke input)"
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                      >
+                        <RotateCcw className="size-3 stroke-[1.75]" />
+                        <span>Undo to this point</span>
+                      </button>
+                    </div>
+                  )}
                 </motion.div>
               );
             }
@@ -3195,6 +3255,127 @@ export function ChatPane({
         </motion.div>
       )}
     </AnimatePresence>
+    {undoTarget && (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+        onClick={() => {
+          if (!undoBusy) setUndoTarget(null);
+        }}
+      >
+        <div
+          className="w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-2xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <RotateCcw className="size-4 text-foreground" />
+              <h3 className="text-sm font-semibold text-foreground">
+                Undo to this point?
+              </h3>
+            </div>
+            <button
+              type="button"
+              disabled={undoBusy}
+              onClick={() => setUndoTarget(null)}
+              className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+
+          <p className="mt-2.5 text-xs leading-relaxed text-text-secondary">
+            {undoTarget.removedCount} pesan mulai dari titik ini ke bawah akan dihapus dan sesi
+            konteks AI akan di-reset bersih — AI tidak akan mengingat jawaban setelah titik ini.
+            Teks pertanyaanmu akan dikembalikan ke kotak input.
+          </p>
+
+          {undoTarget.content && (
+            <div className="mt-3 rounded-lg border border-border bg-background/70 px-3 py-2 text-xs text-foreground">
+              <p className="line-clamp-3 whitespace-pre-wrap break-words">
+                {undoTarget.content}
+              </p>
+            </div>
+          )}
+
+          {isDesktop && localCwd && undoTarget.editedFilesAfter > 0 && (
+            <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2.5 text-xs text-foreground">
+              <input
+                type="checkbox"
+                checked={undoRollbackFiles}
+                disabled={undoBusy}
+                onChange={(e) => setUndoRollbackFiles(e.target.checked)}
+                className="mt-0.5 accent-foreground"
+              />
+              <span className="leading-relaxed">
+                <span className="font-medium">Kembalikan perubahan file workspace</span>
+                <span className="block text-[11px] text-text-secondary">
+                  Rollback checkpoint otomatis untuk {undoTarget.editedFilesAfter} editan file
+                  setelah titik ini.
+                </span>
+              </span>
+            </label>
+          )}
+
+          <div className="mt-4 flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={undoBusy}
+              onClick={() => setUndoTarget(null)}
+            >
+              Batal
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              disabled={undoBusy}
+              onClick={async () => {
+                if (!onUndoToPoint || !undoTarget) return;
+                setUndoBusy(true);
+                try {
+                  const res = await onUndoToPoint(
+                    undoTarget.messageId,
+                    undoRollbackFiles
+                  );
+                  if (res.ok) {
+                    const restored = res.restoredPrompt ?? undoTarget.content;
+                    setUndoTarget(null);
+                    if (restored) {
+                      setInput(restored);
+                      setCursorPos(restored.length);
+                      window.requestAnimationFrame(() => {
+                        const el = composerRef.current;
+                        if (el) {
+                          el.focus();
+                          el.setSelectionRange(restored.length, restored.length);
+                        }
+                      });
+                    }
+                  }
+                } finally {
+                  setUndoBusy(false);
+                }
+              }}
+            >
+              {undoBusy ? (
+                <>
+                  <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                  Memproses...
+                </>
+              ) : (
+                <>
+                  <RotateCcw className="mr-1.5 size-3.5" />
+                  Undo to this point
+                </>
+              )}
+            </Button>
+          </div>
+        </div>
+      </div>
+    )}
+    </>
   );
 }
 

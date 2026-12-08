@@ -181,6 +181,30 @@ export function recordLocalSessionMessage(opts: {
   }
 }
 
+/**
+ * Truncates mirrored messages in `~/.bitter-ai/sessions/<id>.json` when the user
+ * rewinds ("Undo to this point") or clears a conversation so offline inspection matches DB.
+ */
+export function truncateLocalSessionMessages(
+  conversationId: string,
+  keepCount: number
+): void {
+  if (!conversationId) return;
+  try {
+    const filePath = getSessionFilePath(conversationId);
+    if (!fs.existsSync(filePath)) return;
+    const record = JSON.parse(fs.readFileSync(filePath, "utf8")) as LocalSessionRecord;
+    const safeKeep = Math.max(0, Math.floor(keepCount));
+    record.messages = Array.isArray(record.messages)
+      ? record.messages.slice(0, safeKeep)
+      : [];
+    record.updatedAt = new Date().toISOString();
+    fs.writeFileSync(filePath, JSON.stringify(record, null, 2), "utf8");
+  } catch {
+    // Non-fatal local mirror
+  }
+}
+
 export function listLocalSessions(limit = 15): LocalSessionSummary[] {
   try {
     const dir = getSessionsDir();

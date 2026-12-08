@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.3.5 — Antigravity-Style "Undo to this point" (Chat Rewind + ACP Reset + File Rollback)
+
+- **"Undo to this point" Action (`components/app/chat-pane.tsx`, `components/app/workspace-shell.tsx`, `app/api/conversations/[id]/actions/route.ts`)**: Hover over any user message bubble and click **Undo to this point** to cleanly rewind the conversation to that prompt:
+  - Deletes that prompt and all subsequent replies/turns from both the database and local session mirror (`lib/local-sessions.ts`).
+  - Automatically closes and invalidates the stateful Antigravity ACP (`agy.exe`) session (`invalidateAcpSessionForConversation` in `lib/cli-provider-compat.ts`) so the AI **100% forgets** all rewound replies (also wired into Clear and Compact!).
+  - Restores the exact original prompt text directly into the chat composer and focuses it so you can edit and resend immediately.
+  - Optional **Workspace File Rollback** toggle (pre-checked when file edits exist after that message) unwinds local workspace checkpoints in reverse chronological order.
+
+---
+
 ## v0.3.4 — Zero-Confusion Polish (Self-Knowledge, /Slash CLI+Skill Discovery & Clean Interrupts)
 
 - **Conditional `<bitter_app_guide>` Self-Knowledge (`lib/complexity-router.ts`, `app/api/chat/route.ts`)**: When asked how to add MCP servers, skills, gateways, or local LLMs in Bitter AI, Bitter now answers immediately from its built-in guide (Settings -> Customizations -> MCP Servers / `~/.bitter-ai/mcp-servers.json`) instead of wasting ~2 minutes inspecting `AppData\Local\Bitter AI\resources` via shell commands. Zero token overhead on normal coding turns.

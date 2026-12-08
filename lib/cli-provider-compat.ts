@@ -272,6 +272,28 @@ export function prewarmAgyAcpDaemon(extraEnv?: Record<string, string>): void {
   void ensureAgyAcpDaemon(extraEnv).catch(() => {});
 }
 
+/**
+ * Invalidates and closes any warm stateful Antigravity ACP session bound to a conversation
+ * (used by "Undo to this point", Clear, and Compact so `agy.exe` 100% forgets rewound turns
+ * and rebuilds a fresh session strictly from the remaining conversation history).
+ */
+export async function invalidateAcpSessionForConversation(
+  conversationId: string
+): Promise<boolean> {
+  const key = conversationId.trim();
+  if (!key) return false;
+  const st = getAgyDaemonState();
+  const existing = st.sessions.get(key);
+  if (!existing) return false;
+  st.sessions.delete(key);
+  if (st.child) {
+    await sendAcpRpc(st, "session/close", { sessionId: existing.sessionId }, 3_000).catch(
+      () => {}
+    );
+  }
+  return true;
+}
+
 function touchAgyDaemonIdleTimer(): void {
   const st = getAgyDaemonState();
   if (st.idleTimer) clearTimeout(st.idleTimer);

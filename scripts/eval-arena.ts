@@ -112,6 +112,8 @@ import {
 import { compactMcpToolOutput } from "../lib/mcp-client";
 import { validateFullFileRewriteGuard } from "../lib/bitter-guards";
 import { compactToolSchemas, estimateToolsTokenFootprint, pruneToolsForProfile } from "../lib/token-optimizer";
+import { invalidateAcpSessionForConversation } from "../lib/cli-provider-compat";
+import { readLocalSession, recordLocalSessionMessage, truncateLocalSessionMessages } from "../lib/local-sessions";
 import {
   filterModelChainForLocalPrivacy,
   getHardwareLocalModelRecommendations,
@@ -3153,6 +3155,49 @@ async function main() {
           codingNames.includes("list_files") &&
           fullNames.includes("capture_screenshot") &&
           desktopNames.includes("capture_screenshot")
+        );
+      },
+    },
+    {
+      id: "AR-P4-17",
+      pillar: "Guardrails & State",
+      name: "Undo-to-this-point truncates local session mirror cleanly & invalidates ACP session safely",
+      run: async () => {
+        const testConvId = `arena-undo-${Date.now()}`;
+        recordLocalSessionMessage({
+          conversationId: testConvId,
+          title: "Undo test",
+          message: { id: "u1", role: "user", content: "first question" },
+        });
+        recordLocalSessionMessage({
+          conversationId: testConvId,
+          title: "Undo test",
+          message: { id: "a1", role: "assistant", content: "first answer" },
+        });
+        recordLocalSessionMessage({
+          conversationId: testConvId,
+          title: "Undo test",
+          message: { id: "u2", role: "user", content: "wrong follow-up" },
+        });
+        recordLocalSessionMessage({
+          conversationId: testConvId,
+          title: "Undo test",
+          message: { id: "a2", role: "assistant", content: "wrong answer" },
+        });
+        truncateLocalSessionMessages(testConvId, 2);
+        const after = readLocalSession(testConvId);
+        const resetResult = await invalidateAcpSessionForConversation(testConvId);
+        // Clean up temp session file
+        try {
+          fs.unlinkSync(path.join(getBitterDataDir(), "sessions", `${testConvId}.json`));
+        } catch {
+          // ignore
+        }
+        return (
+          Boolean(after) &&
+          after!.messages.length === 2 &&
+          after!.messages[1].id === "a1" &&
+          resetResult === false
         );
       },
     },

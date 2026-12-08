@@ -1844,6 +1844,61 @@ export function WorkspaceShell({
     }
   };
 
+  const handleUndoToPoint = async (
+    messageId: string,
+    rollbackFiles: boolean
+  ): Promise<{ ok: boolean; restoredPrompt?: string }> => {
+    if (!activeConversationId) {
+      toast.error("No active conversation to undo");
+      return { ok: false };
+    }
+    if (abortByConvRef.current.has(activeConversationId)) {
+      handleStopStreaming();
+    }
+    const toastId = toast.loading("Mengembalikan percakapan & reset konteks AI...");
+    try {
+      const res = await fetch(`/api/conversations/${activeConversationId}/actions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "undo_to_point",
+          messageId,
+          rollbackFiles,
+          localCwd: isDesktop && terminalMode === "local" ? localCwd : undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        toast.error(data.error || "Gagal undo percakapan", { id: toastId });
+        return { ok: false };
+      }
+      setMessages(Array.isArray(data.messages) ? data.messages : []);
+      setChatError(null);
+      setActiveQuestion(null);
+      setLatestStreamedMsgId(null);
+
+      const restoredCount = Array.isArray(data.restoredFiles) ? data.restoredFiles.length : 0;
+      const deletedCount = Array.isArray(data.deletedFiles) ? data.deletedFiles.length : 0;
+      const fileChanges = restoredCount + deletedCount;
+      if (fileChanges > 0 && activeWorkspaceId) {
+        void loadWorkspaceFiles(activeWorkspaceId, localCwd);
+      }
+      toast.success(
+        fileChanges > 0
+          ? `Undo selesai · konteks AI di-reset · ${fileChanges} file dikembalikan`
+          : "Undo selesai · konteks AI di-reset bersih",
+        { id: toastId }
+      );
+      return {
+        ok: true,
+        restoredPrompt: typeof data.restoredPrompt === "string" ? data.restoredPrompt : "",
+      };
+    } catch {
+      toast.error("Gagal undo percakapan", { id: toastId });
+      return { ok: false };
+    }
+  };
+
   const handleClearConversation = async () => {
     if (!activeConversationId) {
       setMessages([]);
@@ -2886,6 +2941,7 @@ export function WorkspaceShell({
                       }}
                       onApprovePlan={handleApprovePlan}
                       onForkConversation={handleForkConversation}
+                      onUndoToPoint={handleUndoToPoint}
                       onCompactConversation={handleCompactConversation}
                       onClearConversation={handleClearConversation}
                       onDoctorDiagnostic={handleDoctorDiagnostic}

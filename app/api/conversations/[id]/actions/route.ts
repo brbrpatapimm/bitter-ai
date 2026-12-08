@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveAuth } from "@/lib/auth";
+import { listWorkspaceCheckpoints, rollbackToCheckpoint } from "@/lib/checkpoints";
+import { invalidateAcpSessionForConversation } from "@/lib/cli-provider-compat";
 import { fetchLiveModels, getFreeLlmClient } from "@/lib/llm";
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { truncateLocalSessionMessages } from "@/lib/local-sessions";
 import { resolveModelChain } from "@/lib/models";
 
 export const runtime = "nodejs";
@@ -22,6 +26,12 @@ const actionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("approve_plan"),
     messageId: z.string().uuid(),
+  }),
+  z.object({
+    action: z.literal("undo_to_point"),
+    messageId: z.string().uuid(),
+    rollbackFiles: z.boolean().optional().default(true),
+    localCwd: z.string().max(400).optional(),
   }),
 ]);
 
@@ -54,13 +64,15 @@ export async function POST(
 
   const data = parsed.data;
 
-  // 1. CLEAR: empty messages in current session
+  // 1. CLEAR: empty messages in current session + reset stateful ACP session
   if (data.action === "clear") {
     await auth.db.from("messages").delete().eq("conversation_id", id);
     await auth.db
       .from("conversations")
       .update({ updated_at: new Date().toISOString() })
       .eq("id", id);
+    truncateLocalSessionMessages(id, 0);
+    await invalidateAcpSessionForConversation(id);
     return NextResponse.json({ ok: true, messages: [] });
   }
 
@@ -93,6 +105,85 @@ export async function POST(
     .order("created_at", { ascending: true });
 
   const msgList = existingMsgs ?? [];
+
+  // 1c. UNDO_TO_POINT (Antigravity-style rewind):
+  // Deletes target message & everything after it, resets stateful ACP session so AI 100% forgets
+  // rewound turns, returns target user prompt to restore into composer, and optionally rolls back
+  // local workspace file checkpoints recorded at or after that turn.
+  if (data.action === "undo_to_point") {
+    const idx = msgList.findIndex((m) => m.id === data.messageId);
+    if (idx < 0) {
+      return NextResponse.json({ error: "Target message not found" }, { status: 404 });
+    }
+
+    const targetMsg = msgList[idx];
+    const keptMsgs = msgList.slice(0, idx);
+    const removedMsgs = msgList.slice(idx);
+    const removedIds = removedMsgs.map((m) => m.id);
+    const restoredPrompt = targetMsg.role === "user" ? targetMsg.content || "" : "";
+
+    if (removedIds.length > 0) {
+      const { error: delErr } = await auth.db
+        .from("messages")
+        .delete()
+        .eq("conversation_id", id)
+        .in("id", removedIds);
+      if (delErr) {
+        return NextResponse.json(
+          { error: delErr.message || "Failed to undo messages" },
+          { status: 500 }
+        );
+      }
+    }
+
+    await auth.db
+      .from("conversations")
+      .update({ updated_at: new Date().toISOString() })
+      .eq("id", id);
+
+    truncateLocalSessionMessages(id, keptMsgs.length);
+    const acpSessionReset = await invalidateAcpSessionForConversation(id);
+
+    let rolledBackCheckpoints = 0;
+    const restoredFilesSet = new Set<string>();
+    const deletedFilesSet = new Set<string>();
+
+    if (data.rollbackFiles && data.localCwd?.trim() && isLocalDesktopRuntime()) {
+      try {
+        const cutoffMs = Date.parse(targetMsg.created_at) - 2_500;
+        const checkpoints = await listWorkspaceCheckpoints(data.localCwd.trim());
+        // Checkpoints are already sorted newest-first; unwind in reverse chronological order
+        const toUnwind = checkpoints.filter((cp) => {
+          const cpMs = Date.parse(cp.createdAt);
+          return Number.isFinite(cutoffMs) && Number.isFinite(cpMs) && cpMs >= cutoffMs;
+        });
+        for (const cp of toUnwind) {
+          const rb = await rollbackToCheckpoint({
+            cwd: data.localCwd.trim(),
+            checkpointId: cp.id,
+          });
+          if (rb) {
+            rolledBackCheckpoints += 1;
+            for (const f of rb.restored) restoredFilesSet.add(f);
+            for (const f of rb.deleted) deletedFilesSet.add(f);
+          }
+        }
+      } catch {
+        // Non-fatal rollback error — chat rewind still succeeded
+      }
+    }
+
+    return NextResponse.json({
+      ok: true,
+      messages: keptMsgs,
+      removedCount: removedMsgs.length,
+      restoredPrompt,
+      acpSessionReset,
+      rolledBackCheckpoints,
+      restoredFiles: Array.from(restoredFilesSet),
+      deletedFiles: Array.from(deletedFilesSet),
+    });
+  }
 
   // 2. FORK: branch conversation (full or up to a chosen message) into a new independent session
   if (data.action === "fork") {
@@ -231,6 +322,9 @@ export async function POST(
       .from("conversations")
       .update({ updated_at: new Date().toISOString() })
       .eq("id", id);
+
+    truncateLocalSessionMessages(id, 0);
+    await invalidateAcpSessionForConversation(id);
 
     return NextResponse.json({
       ok: true,
