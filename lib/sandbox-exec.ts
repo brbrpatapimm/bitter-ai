@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   buildSanitizedChildEnv,
   executeLocalShellCommand,
+  killCommandProcessTree,
   resolveAdaptiveCommandTimeoutMs,
 } from "@/lib/local-fs";
 
@@ -128,10 +129,29 @@ function runDirectExec(
   bin: string,
   args: string[],
   cwd: string,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ): Promise<{ output: string; exitCode: number }> {
+  if (signal?.aborted) {
+    return Promise.resolve({ output: "Command aborted by user.", exitCode: 130 });
+  }
   return new Promise((resolve) => {
-    execFile(
+    let settled = false;
+    let child: ReturnType<typeof execFile> | null = null;
+    const onAbort = () => {
+      if (settled) return;
+      if (child) {
+        killCommandProcessTree(child.pid, child);
+      }
+      finish({ output: "Command aborted by user (child process tree terminated cleanly).", exitCode: 130 });
+    };
+    const finish = (res: { output: string; exitCode: number }) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      resolve(res);
+    };
+    child = execFile(
       bin,
       args,
       {
@@ -144,17 +164,24 @@ function runDirectExec(
       (err, stdout, stderr) => {
         const combined = [stdout, stderr].filter(Boolean).join("\n").trim();
         if (!err) {
-          resolve({ output: combined.slice(0, 24_000), exitCode: 0 });
+          finish({ output: combined.slice(0, 24_000), exitCode: 0 });
           return;
         }
         const rawCode = (err as { code?: unknown; status?: unknown }).status ?? (err as { code?: unknown }).code;
         const exitCode = typeof rawCode === "number" && rawCode !== 0 ? rawCode : 1;
-        resolve({
+        finish({
           output: (combined || err.message).slice(0, 24_000),
           exitCode,
         });
       }
     );
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
   });
 }
 
@@ -173,13 +200,15 @@ export async function executeSandboxedCommand(
     timeoutMs?: number;
     allowNetwork?: boolean;
     dockerImage?: string;
+    signal?: AbortSignal;
   }
 ): Promise<SandboxedExecResult> {
   const mode: SandboxMode = options?.sandbox ?? "local";
   const timeoutMs = options?.timeoutMs ?? resolveAdaptiveCommandTimeoutMs(command);
+  const signal = options?.signal;
 
   if (mode === "local") {
-    const res = await executeLocalShellCommand(command, cwd, { timeoutMs });
+    const res = await executeLocalShellCommand(command, cwd, { timeoutMs, signal });
     return { ...res, backendUsed: "local" };
   }
 
@@ -200,7 +229,7 @@ export async function executeSandboxedCommand(
       image: options?.dockerImage,
       allowNetwork: options?.allowNetwork,
     });
-    const res = await runDirectExec("docker", dockerArgs, cwd, timeoutMs);
+    const res = await runDirectExec("docker", dockerArgs, cwd, timeoutMs, signal);
     return { ...res, cwd, backendUsed: "docker" };
   }
 
@@ -216,10 +245,10 @@ export async function executeSandboxedCommand(
     }
     const wslCwd = toWslMountPath(cwd);
     const wrapped = `cd "${wslCwd.replace(/"/g, '\\"')}" && ${command}`;
-    const res = await runDirectExec("wsl", ["--", "bash", "-lc", wrapped], cwd, timeoutMs);
+    const res = await runDirectExec("wsl", ["--", "bash", "-lc", wrapped], cwd, timeoutMs, signal);
     return { ...res, cwd, backendUsed: "wsl" };
   }
 
-  const fallback = await executeLocalShellCommand(command, cwd, { timeoutMs });
+  const fallback = await executeLocalShellCommand(command, cwd, { timeoutMs, signal });
   return { ...fallback, backendUsed: "local" };
 }

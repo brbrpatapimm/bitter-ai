@@ -261,21 +261,37 @@ export function formatTestFailureDigestBlock(
 export class SemanticStuckDetector {
   private readonly actionFingerprints: string[] = [];
   private readonly readCountsByFile = new Map<string, number>();
+  private readonly readLoopAlertLevel = new Map<string, number>();
   private lastTestDigest: TestFailureDigest | null = null;
   private consecutiveNoProgressTests = 0;
   private consecutiveRegressionRuns = 0;
   private pivotsIssued = 0;
 
   recordAction(toolName: string, target: string): void {
-    const fp = `${toolName}:${(target || "").trim().slice(0, 80)}`;
+    const cleanTarget = (target || "").replace(/\s+/g, " ").trim();
+    // Preserve both head and tail so distinct long scripts sharing a common boilerplate prefix
+    // (e.g. `Add-Type -AssemblyName UIAutomationClient...`) do not falsely collide as identical.
+    const fpTarget =
+      cleanTarget.length > 96
+        ? `${cleanTarget.slice(0, 48)}…${cleanTarget.slice(-44)}`
+        : cleanTarget;
+    const fp = `${toolName}:${fpTarget}`;
     this.actionFingerprints.push(fp);
     if (this.actionFingerprints.length > 24) {
       this.actionFingerprints.shift();
     }
-    if (toolName === "read_file" && target) {
-      this.readCountsByFile.set(target, (this.readCountsByFile.get(target) ?? 0) + 1);
+    if (toolName === "read_file" && cleanTarget) {
+      const normFile = cleanTarget.toLowerCase();
+      this.readCountsByFile.set(normFile, (this.readCountsByFile.get(normFile) ?? 0) + 1);
     } else if (toolName === "edit_file" || toolName === "write_file") {
-      this.readCountsByFile.clear();
+      if (cleanTarget) {
+        const normFile = cleanTarget.toLowerCase();
+        this.readCountsByFile.delete(normFile);
+        this.readLoopAlertLevel.delete(normFile);
+      } else {
+        this.readCountsByFile.clear();
+        this.readLoopAlertLevel.clear();
+      }
     }
   }
 
@@ -356,16 +372,28 @@ export class SemanticStuckDetector {
       }
     }
 
-    // Detect reading the exact same file >=5 times without editing
+    // Detect reading the exact same file >=5 times without editing (escalating cleanly without
+    // resetting the counter so repeated re-reads cannot silently loop 20+ times)
     for (const [file, count] of this.readCountsByFile.entries()) {
-      if (count >= 5) {
-        this.readCountsByFile.set(file, 0);
+      const alerted = this.readLoopAlertLevel.get(file) ?? 0;
+      if (count >= 5 && alerted < 1) {
+        this.readLoopAlertLevel.set(file, 1);
         return {
           stuck: true,
           kind: "blind_re_read_loop",
           severity: "pivot",
           reason: `Read "${file}" ${count} times without editing`,
-          directive: `STUCK-DETECTOR (RE-READ LOOP): You have read "${file}" ${count} times without applying an edit. Stop re-reading — synthesize your fix and apply a surgical \`edit_file\` + run tests now.`,
+          directive: `STUCK-DETECTOR (RE-READ LOOP): You have read "${file}" ${count} times without applying an edit. Stop paging through this file — use \`search_code\` for a specific symbol or immediately apply a surgical \`edit_file\` + run tests now.`,
+        };
+      }
+      if (count >= 8 && alerted < 2) {
+        this.readLoopAlertLevel.set(file, 2);
+        return {
+          stuck: true,
+          kind: "blind_re_read_loop",
+          severity: "pivot",
+          reason: `Read "${file}" ${count} times without editing (escalated)`,
+          directive: `STUCK-DETECTOR (HARD RE-READ STOP): You have already read "${file}" ${count} times. Do NOT call \`read_file\` on "${file}" again — immediately synthesize your fix, apply an edit, or report your verified findings.`,
         };
       }
     }

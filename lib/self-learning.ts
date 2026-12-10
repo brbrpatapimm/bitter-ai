@@ -208,28 +208,58 @@ export function reflectAndLearnFromTurn(
     }
 
     // 4. Autonomous Closed-Loop Procedural Skill Distillation:
-    // When Bitter AI executes a complex multi-step workflow (>=4 tools) AND self-recovers from
-    // >=1 real tool error before succeeding cleanly, automatically record a lesson and distill/refine
-    // a reusable procedural skill so future runs avoid the pitfall on Attempt #1.
+    // Only distill reusable procedural skills from genuine engineering/automation workflows that
+    // encountered & recovered from a real procedural failure — NEVER from pure web-search Q&A,
+    // empty search results, malformed tool schemas, or loop-breaker nudges.
+    const NON_PROCEDURAL_ERROR_RE =
+      /^(?:(?:failed|error)\.?$|no relevant search results|command is empty|invalid\s+\w+\s+arguments|already_in_context|loop breaker|exploration|web research budget|file read cap)/i;
+    const realFailedSteps = trace.tools
+      .filter((t) => {
+        if (t.ok) return false;
+        if (t.name === "web_search" || t.name === "scrape_url") return false;
+        const err = (t.error || "").trim();
+        if (!err || NON_PROCEDURAL_ERROR_RE.test(err)) return false;
+        return true;
+      })
+      .slice(0, 3);
+    const hasSubstantiveActionTool = trace.tools.some(
+      (t) =>
+        t.ok &&
+        (t.name === "write_file" ||
+          t.name === "edit_file" ||
+          t.name === "run_verification" ||
+          t.name === "preview_web" ||
+          t.name === "control_app" ||
+          t.name.startsWith("mcp__") ||
+          (t.name === "run_command" && Boolean((t.target || "").trim())))
+    );
     const qualifiesForAutoDistill =
       trace.outcome === "success" &&
       trace.tools.length >= 4 &&
       trace.recoveredErrors >= 1 &&
       trace.unrecoveredErrors === 0 &&
-      trace.turnMode !== "plan";
+      trace.turnMode !== "plan" &&
+      trace.turnMode !== "research" &&
+      realFailedSteps.length >= 1 &&
+      hasSubstantiveActionTool;
 
     if (qualifiesForAutoDistill) {
-      const failedSteps = trace.tools.filter((t) => !t.ok).slice(0, 3);
+      const failedSteps = realFailedSteps;
       const succeedingTools = Array.from(
         new Set(trace.tools.filter((t) => t.ok).map((t) => t.name))
       ).slice(0, 8);
       const SKILL_STOPWORDS = new Set([
         "di", "ke", "dari", "yang", "untuk", "dengan", "pada", "atau", "dan", "ini", "itu",
+        "saya", "aku", "kamu", "anda", "tolong", "coba", "bantu", "carikan", "cari", "maksud",
+        "masukin", "masuk", "masukkan", "link", "versi", "suport", "support", "apakah", "gimana",
+        "bagaimana", "bisa", "sudah", "belum", "tidak", "bukan", "dong", "saja", "pake", "mau",
+        "ingin", "punya", "adalah", "path", "command", "break", "cek", "lihat",
         "subfolder", "folder", "file", "files", "project", "workspace", "trial", "god", "test",
         "buat", "buatkan", "bangun", "bikin", "tulis", "ubah", "edit", "fix", "perbaiki",
         "pakai", "gunakan", "memakai", "lengkap", "murni", "sekarang", "lanjut", "semua",
         "the", "and", "for", "with", "from", "into", "that", "this", "build", "create",
         "make", "write", "implement", "add", "update", "run", "using", "zero", "dependency",
+        "please", "help", "find", "show", "give", "what", "where", "when", "check", "look",
       ]);
       const domainTokens = Array.from(
         new Set(
@@ -250,7 +280,7 @@ export function reflectAndLearnFromTurn(
       ].join("\n");
 
       const distilled =
-        triggers.length >= 2
+        triggers.length >= 2 && Boolean(topicSlug)
           ? distillProceduralSkill({
               name: skillName,
               description: `Auto-distilled verified ${trace.turnMode} workflow from self-recovered run: ${options.userMessage.replace(/\s+/g, " ").trim().slice(0, 110)}`,

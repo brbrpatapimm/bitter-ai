@@ -136,7 +136,11 @@ export function translateAcpNativeToolCall(
         ? src.CommandLine
         : typeof src.command === "string"
           ? src.command
-          : "";
+          : typeof src.cmd === "string"
+            ? src.cmd
+            : typeof src.script === "string"
+              ? src.script
+              : "";
     if (command.trim()) {
       mappedName = "run_command";
       mappedArgs = { command };

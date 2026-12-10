@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useTheme } from "next-themes";
-import { AnimatePresence, motion } from "motion/react";
+import { motion } from "motion/react";
 import { Eye, PanelLeft, PanelRight, Search, Settings } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -40,7 +40,7 @@ import { ChatPane } from "@/components/app/chat-pane";
 import { ExplorePane } from "@/components/app/explore-pane";
 import { AgentsPane } from "@/components/app/agents-pane";
 import { AutomationsPane } from "@/components/app/automations-pane";
-import { InboxSkeleton, SidebarSkeleton } from "@/components/app/workspace-skeleton";
+import { BitterLoadingScreen } from "@/components/app/bitter-loading-screen";
 import {
   RightPanel,
   type PendingProposalItem,
@@ -189,37 +189,91 @@ export function WorkspaceShell({
     }
   }, []);
 
+  // 3-second workspace boot gate: loads real workspace & live models behind BitterLoadingScreen (zero skeleton)
+  const BOOT_MIN_DURATION_MS = 3000;
+  const [bootVisible, setBootVisible] = React.useState(true);
+  const [bootLeaving, setBootLeaving] = React.useState(false);
+  const [bootProgress, setBootProgress] = React.useState(6);
+  const [bootStatus, setBootStatus] = React.useState("Connecting local workspace");
+
   React.useEffect(() => {
-    const tInit = window.setTimeout(() => {
-      void refreshLiveModels();
-    }, 2500);
+    let cancelled = false;
+    const win = window as Window & { __BITTER_BOOT_START__?: number };
+    const startedAt =
+      typeof win.__BITTER_BOOT_START__ === "number"
+        ? win.__BITTER_BOOT_START__
+        : performance.now();
+    win.__BITTER_BOOT_START__ = startedAt;
+
+    let workspaceReady = false;
+    let finishing = false;
+    let rafId = 0;
+    let finishTimer = 0;
+    let hideTimer = 0;
+
+    const waitTwoFrames = new Promise<void>((resolve) => {
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => resolve());
+      });
+    });
+    const modelsWithTimeout = Promise.race([
+      refreshLiveModels(),
+      new Promise<void>((resolve) => window.setTimeout(resolve, 2600)),
+    ]);
+
+    void Promise.all([waitTwoFrames, modelsWithTimeout]).finally(() => {
+      workspaceReady = true;
+    });
+
+    const tickBoot = (now: number) => {
+      if (cancelled) return;
+      const elapsed = Math.max(0, now - startedAt);
+      const ratio = Math.min(1, elapsed / BOOT_MIN_DURATION_MS);
+      const eased = 1 - Math.pow(1 - ratio, 2.2);
+      const nextPct = workspaceReady
+        ? Math.min(96, Math.round(6 + eased * 90))
+        : Math.min(88, Math.round(6 + eased * 82));
+
+      setBootProgress(nextPct);
+      if (elapsed >= 2200 && workspaceReady) {
+        setBootStatus("Finalizing workspace");
+      } else if (elapsed >= 900) {
+        setBootStatus("Loading models & workspace");
+      }
+
+      if (workspaceReady && elapsed >= BOOT_MIN_DURATION_MS && !finishing) {
+        finishing = true;
+        setBootProgress(100);
+        setBootStatus("Workspace ready");
+        delete win.__BITTER_BOOT_START__;
+        finishTimer = window.setTimeout(() => {
+          if (cancelled) return;
+          setBootLeaving(true);
+          hideTimer = window.setTimeout(() => {
+            if (!cancelled) setBootVisible(false);
+          }, 400);
+        }, 120);
+        return;
+      }
+
+      rafId = window.requestAnimationFrame(tickBoot);
+    };
+
+    rafId = window.requestAnimationFrame(tickBoot);
+
     const interval = window.setInterval(() => {
       if (document.hidden) return;
       void refreshLiveModels();
     }, 120_000);
+
     return () => {
-      window.clearTimeout(tInit);
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(finishTimer);
+      window.clearTimeout(hideTimer);
       window.clearInterval(interval);
     };
   }, [refreshLiveModels]);
-
-  // Snappy boot reveal (eliminates artificial 3-second wait on every launch)
-  const [bootStage, setBootStage] = React.useState<"skeleton" | "sidebar-ready" | "ready">(
-    "skeleton"
-  );
-
-  React.useEffect(() => {
-    const tSidebar = window.setTimeout(() => {
-      setBootStage("sidebar-ready");
-    }, 140);
-    const tMain = window.setTimeout(() => {
-      setBootStage("ready");
-    }, 240);
-    return () => {
-      window.clearTimeout(tSidebar);
-      window.clearTimeout(tMain);
-    };
-  }, []);
 
   // Panel visibility
   const [showSidebar, setShowSidebar] = React.useState(true);
@@ -550,9 +604,8 @@ export function WorkspaceShell({
   }, []);
 
   React.useEffect(() => {
-    if (bootStage !== "ready") return;
     refreshAgentContextMeta(localCwd, activeWorkspaceId);
-  }, [activeWorkspaceId, localCwd, bootStage, refreshAgentContextMeta]);
+  }, [activeWorkspaceId, localCwd, refreshAgentContextMeta]);
 
   const sortedWorkspaces = React.useMemo<WorkspaceData[]>(() => {
     const merged = workspaces.map((ws) => {
@@ -2763,25 +2816,8 @@ export function WorkspaceShell({
                 maxSize={28}
                 className="h-full min-h-0 overflow-hidden"
               >
-                <AnimatePresence mode="wait" initial={false}>
-                  {bootStage === "skeleton" ? (
-                    <motion.div
-                      key="sidebar-skeleton"
-                      initial={{ opacity: 1 }}
-                      exit={{ opacity: 0, transition: { duration: 0.16, ease: [0.22, 1, 0.36, 1] } }}
-                      className="h-full min-h-0"
-                    >
-                      <SidebarSkeleton />
-                    </motion.div>
-                  ) : (
-                    <motion.div
-                      key="sidebar-live"
-                      initial={{ opacity: 0, y: 4 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={springs.smooth}
-                      className="h-full min-h-0"
-                    >
-                      <Sidebar
+                <div className="h-full min-h-0">
+                  <Sidebar
                         workspaces={sortedWorkspaces}
                         conversations={conversations}
                         activeWorkspaceId={activeWorkspaceId}
@@ -2833,9 +2869,7 @@ export function WorkspaceShell({
                         onOpenCommandPalette={() => setCmdOpen(true)}
                         onOpenSettings={() => setSettingsOpen(true)}
                       />
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+                </div>
               </ResizablePanel>
               <ResizableHandle />
             </>
@@ -2846,24 +2880,8 @@ export function WorkspaceShell({
             minSize={32}
             className="h-full min-h-0 overflow-hidden"
           >
-            <AnimatePresence mode="wait" initial={false}>
-              {bootStage !== "ready" ? (
-                <motion.div
-                  key="main-skeleton"
-                  initial={{ opacity: 1 }}
-                  exit={{ opacity: 0, transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] } }}
-                  className="h-full min-h-0"
-                >
-                  <InboxSkeleton />
-                </motion.div>
-              ) : activeWorkspace ? (
-                <motion.div
-                  key="main-live"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={springs.smooth}
-                  className="h-full min-h-0"
-                >
+            {activeWorkspace ? (
+              <div className="h-full min-h-0">
                   {viewMode === "explore" ? (
                     <ExplorePane
                       workspaceName={activeWorkspace.name}
@@ -3008,22 +3026,15 @@ export function WorkspaceShell({
                       onDismissQuestion={() => setActiveQuestion(null)}
                     />
                   )}
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="main-empty"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={springs.smooth}
-                  className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center"
-                >
-                  <p className="text-sm text-muted-foreground">No workspaces yet</p>
-                  <Button size="sm" onClick={() => handleCreateWorkspace("Default")}>
-                    Create workspace
-                  </Button>
-                </motion.div>
-              )}
-            </AnimatePresence>
+              </div>
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                <p className="text-sm text-muted-foreground">No workspaces yet</p>
+                <Button size="sm" onClick={() => handleCreateWorkspace("Default")}>
+                  Create workspace
+                </Button>
+              </div>
+            )}
           </ResizablePanel>
 
           {showEditor && (
@@ -3117,6 +3128,14 @@ export function WorkspaceShell({
         onToggleEditor={() => setShowEditor((v) => !v)}
         onSelectConversation={handleSelectConversation}
       />
+
+      {bootVisible && (
+        <BitterLoadingScreen
+          progress={bootProgress}
+          statusText={bootStatus}
+          leaving={bootLeaving}
+        />
+      )}
     </div>
   );
 }

@@ -3247,6 +3247,39 @@ async function main() {
         );
       },
     },
+    {
+      id: "AR-P4-19",
+      pillar: "Guardrails & State",
+      name: "v0.3.7 anti-thrash guards: per-file read cap, web budget cap, CommandLine alias normalization & clean non-Q&A skill distillation",
+      run: () => {
+        const b = new ToolLoopBreaker(3, 5, 4, 6, 8, 14, 4, 6);
+        const tmpDump = "C:\\Temp\\dump_output.txt";
+        for (let i = 0; i < 4; i++) {
+          if (!b.checkAndRecord("read_file", JSON.stringify({ path: tmpDump, start_line: i * 300 + 1, end_line: (i + 1) * 300 }), tmpDump).allowed) {
+            return false;
+          }
+        }
+        const blockedRead = b.checkAndRecord("read_file", JSON.stringify({ path: tmpDump, start_line: 1201, end_line: 1500 }), tmpDump);
+        const w1 = b.checkAndRecord("web_search", JSON.stringify({ query: "q1" })).allowed;
+        const wDup = !b.checkAndRecord("web_search", JSON.stringify({ query: "q1" })).allowed;
+        const w2 = b.checkAndRecord("scrape_url", JSON.stringify({ url: "https://a.test" })).allowed;
+        const w3 = b.checkAndRecord("web_search", JSON.stringify({ query: "q2" })).allowed;
+        const w4 = b.checkAndRecord("scrape_url", JSON.stringify({ url: "https://b.test" })).allowed;
+        const wOver = b.checkAndRecord("web_search", JSON.stringify({ query: "q3" }));
+        const normCmd = normalizeToolCalls([
+          { id: "n1", name: "run_command", arguments: JSON.stringify({ CommandLine: "echo hi" }) },
+        ]);
+        const parsedCmd = JSON.parse(normCmd[0]?.arguments || "{}").command;
+        return (
+          !blockedRead.allowed &&
+          blockedRead.reason === "exploration_budget" &&
+          w1 && wDup && w2 && w3 && w4 &&
+          !wOver.allowed &&
+          wOver.reason === "web_budget" &&
+          parsedCmd === "echo hi"
+        );
+      },
+    },
   ];
 
   if (isLiveMode) {

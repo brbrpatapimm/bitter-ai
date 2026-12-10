@@ -928,8 +928,9 @@ fn main() {
                                     if let Some(gw_port) = managed_gateway_port {
                                         let _ = wait_for_gateway_ready(gw_port, Duration::from_secs(12));
                                     }
-                                    // Hold compact splash smoothly for ~1.53s total (1350ms active + 180ms fade-out)
-                                    let hold_before_fade = Duration::from_millis(1350);
+                                    // Hand off rapidly once local server & gateway are ready;
+                                    // /app renders the 3s BitterLoadingScreen while mounting the live workspace.
+                                    let hold_before_fade = Duration::from_millis(180);
                                     if let Some(remaining) =
                                         hold_before_fade.checked_sub(splash_started.elapsed())
                                     {

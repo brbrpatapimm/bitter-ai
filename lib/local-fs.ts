@@ -593,7 +593,7 @@ export function buildSanitizedChildEnv(
   return env;
 }
 
-function killCommandProcessTree(pid: number | undefined, proc: ReturnType<typeof spawn>): void {
+export function killCommandProcessTree(pid: number | undefined, proc?: { kill: (sig?: NodeJS.Signals) => boolean }): void {
   if (process.platform === "win32" && typeof pid === "number" && pid > 0) {
     try {
       spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
@@ -605,7 +605,7 @@ function killCommandProcessTree(pid: number | undefined, proc: ReturnType<typeof
     }
   }
   try {
-    proc.kill("SIGKILL");
+    proc?.kill("SIGKILL");
   } catch {
     // Ignore kill failure
   }
@@ -614,10 +614,14 @@ function killCommandProcessTree(pid: number | undefined, proc: ReturnType<typeof
 export async function executeLocalShellCommand(
   command: string,
   cwd: string,
-  options?: { timeoutMs?: number }
+  options?: { timeoutMs?: number; signal?: AbortSignal }
 ): Promise<{ output: string; exitCode: number; cwd: string }> {
   const trimmed = command.trim();
   const activeDir = cwd && fs.existsSync(cwd) ? cwd : getDefaultLocalCwd();
+
+  if (options?.signal?.aborted) {
+    return { output: "Command aborted by user.", exitCode: 130, cwd: activeDir };
+  }
 
   if (!trimmed) {
     return { output: "Command is empty.", exitCode: 1, cwd: activeDir };
@@ -664,21 +668,41 @@ export async function executeLocalShellCommand(
   const timeoutMs = resolveAdaptiveCommandTimeoutMs(trimmed, options?.timeoutMs);
   const childEnv = buildSanitizedChildEnv();
 
+  const signal = options?.signal;
+
   return await new Promise((resolve) => {
     const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
     let stdout = "";
     let stderr = "";
     let settled = false;
     let timedOut = false;
+    let aborted = false;
+    let proc: ReturnType<typeof spawn> | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const onAbort = () => {
+      if (settled) return;
+      aborted = true;
+      if (proc) {
+        killCommandProcessTree(proc.pid, proc);
+      }
+      const partial = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n");
+      finish(
+        partial
+          ? `${partial.slice(0, 12_000)}\n... (command aborted by user; child process tree terminated cleanly)`
+          : "Command aborted by user (child process tree terminated cleanly).",
+        130
+      );
+    };
 
     const finish = (output: string, exitCode: number) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       resolve({ output, exitCode, cwd: activeDir });
     };
 
-    let proc: ReturnType<typeof spawn>;
     try {
       proc = spawn(bin, args, {
         cwd: activeDir,
@@ -691,9 +715,19 @@ export async function executeLocalShellCommand(
       return;
     }
 
-    const timer = setTimeout(() => {
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    timer = setTimeout(() => {
       timedOut = true;
-      killCommandProcessTree(proc.pid, proc);
+      if (proc) {
+        killCommandProcessTree(proc.pid, proc);
+      }
       const secs = Math.round(timeoutMs / 1000);
       const slowGitHint = SLOW_GIT_HISTORY_RE.test(trimmed)
         ? "\nHint: `git log -S/-G/-L` and `git blame` scan deep history and stall on large/partial clones. Use `search_code`, `find_symbol`, or bounded `git log -n 5 --oneline <file>` instead."
@@ -720,11 +754,12 @@ export async function executeLocalShellCommand(
     });
 
     proc.on("error", (err) => {
+      if (aborted) return;
       finish(err.message || "Failed to run command", 1);
     });
 
     proc.on("close", (code) => {
-      if (timedOut) return;
+      if (timedOut || aborted) return;
       const parts: string[] = [];
       if (stdout.trim()) parts.push(stdout.trimEnd());
       if (stderr.trim()) parts.push(stderr.trimEnd());

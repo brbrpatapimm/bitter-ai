@@ -1639,7 +1639,10 @@ export async function POST(request: Request) {
         let lastDesktopAction: string | undefined;
         let hadActionToolCall = false;
         let noToolGuardTriggered = false;
-        const loopBreaker = new ToolLoopBreaker(3, 5);
+        const maxTotalWebCallsForTurn = autoDeepResearch ? 28 : 12;
+        const loopBreaker = new ToolLoopBreaker(3, 5, 4, 6, 8, 14, maxTotalWebCallsForTurn, 6);
+        let webPacingNudged = false;
+        let lastSemanticCompactStep = -99;
         const stuckDetector = new SemanticStuckDetector();
         const computerUseGuard = new ComputerUseActionGuard();
         const fileTimeTracker = new FileTimeTracker();
@@ -2058,11 +2061,16 @@ export async function POST(request: Request) {
             }
 
             // Tier 2: Structured LLM Semantic Auto-Compaction + Dead-End Ledger when over budget
+            // Guard against compaction thrashing: enforce >=5-step cooldown unless hard 1.35x ceiling is breached,
+            // and only reset the stateful ACP session when compaction genuinely dropped >=2 groups & saved >=15%.
             const statsBeforeTier2 = computeContextBudgetStats(
               chatMessages as unknown as ChatCompressionMessage[],
               stepCompressBudget
             );
-            if (statsBeforeTier2.usedChars > stepCompressBudget) {
+            const tier2CooldownReady =
+              step - lastSemanticCompactStep >= 5 ||
+              statsBeforeTier2.usedChars > Math.round(stepCompressBudget * 1.35);
+            if (statsBeforeTier2.usedChars > stepCompressBudget && tier2CooldownReady) {
               const semRes = await semanticCompactConversationHistory(
                 chatMessages as unknown as ChatCompressionMessage[],
                 {
@@ -2078,9 +2086,11 @@ export async function POST(request: Request) {
                 ...(semRes.messages as unknown as OpenAI.Chat.Completions.ChatCompletionMessageParam[])
               );
               if (semRes.compacted) {
-                // CRITICAL: Reset stateful server-side ACP session so agy.exe drops stale 140k+ token history
-                // and resumes cleanly from the compact <context_summary> + Dead-End Ledger!
-                forceFreshAcpSessionNextStep = true;
+                lastSemanticCompactStep = step;
+                if (semRes.droppedGroups >= 2 && semRes.savedPct >= 15) {
+                  // Reset stateful server-side ACP session ONLY when compaction meaningfully reduced history
+                  forceFreshAcpSessionNextStep = true;
+                }
                 traceRecorder.recordGuard(
                   `context_compact:auto_${semRes.usedLlm ? "llm" : "deterministic"}`
                 );
@@ -3762,6 +3772,7 @@ export async function POST(request: Request) {
           traceRecorder.stepsCount += 1;
           traceRecorder.transition("execute_tools");
           for (const call of calls) {
+            if (request.signal.aborted) break;
             const toolStartedAt = Date.now();
             if (ACTION_GUARD_TOOLS.has(call.name)) {
               hadActionToolCall = true;
@@ -5493,7 +5504,29 @@ export async function POST(request: Request) {
                 ),
               });
             } else if (call.name === "run_command") {
-              const command = String(args.command ?? "");
+              const command = String(
+                args.command ?? args.CommandLine ?? args.cmd ?? args.script ?? ""
+              ).trim();
+
+              // Reject malformed empty run_command calls cleanly as schema validation feedback
+              // instead of emitting a bogus security-denied `exitCode: 126` command card.
+              if (!command) {
+                blockedCallsInStep += 1;
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    ok: false,
+                    executed: false,
+                    invalidArguments: true,
+                    error:
+                      'Invalid run_command arguments: missing non-empty "command" string. Pass {"command": "<PowerShell command>"} or use web_search/scrape_url/read_file.',
+                  }),
+                });
+                trackAutoToolDone();
+                continue;
+              }
+
               const safeCommand = redactSecrets(command, knownSecrets);
               const check = isLocalMode
                 ? evaluateLocalCommandPolicy(command)
@@ -5538,9 +5571,11 @@ export async function POST(request: Request) {
                       ? await executeSandboxedCommand(command, currentLocalCwd, {
                           sandbox: sandboxMode,
                           timeoutMs: explicitTimeoutMs,
+                          signal: request.signal,
                         })
                       : await executeLocalShellCommand(command, currentLocalCwd, {
                           timeoutMs: explicitTimeoutMs,
+                          signal: request.signal,
                         });
                   output = res.output;
                   exitCode = res.exitCode;
@@ -7100,6 +7135,21 @@ export async function POST(request: Request) {
               explorationCallsBeforeEdit += 1;
             }
             trackAutoToolDone();
+          }
+
+          // Soft Web Research Pacing Nudge (prevents 40-call over-research on normal Q&A turns)
+          if (
+            !autoDeepResearch &&
+            !webPacingNudged &&
+            loopBreaker.getWebCallCount() >= 8
+          ) {
+            webPacingNudged = true;
+            traceRecorder.recordGuard("web_pacing:synthesize_nudge");
+            chatMessages.push({
+              role: "system",
+              content:
+                "<web_pacing_nudge>\nYou have already executed 8+ web_search/scrape_url calls in this turn. Synthesize your verified findings into a concise, well-cited answer NOW unless one critical concrete fact is still missing (hard budget caps at 12 calls).\n</web_pacing_nudge>",
+            });
           }
 
           // OpenHands-inspired Oscillation & Blind Re-Read Stuck Detector:

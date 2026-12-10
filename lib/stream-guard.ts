@@ -829,8 +829,9 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
       continue;
     }
 
-    // Command execution aliases
+    // Command execution aliases (also normalize parameter names like CommandLine / cmd / script on `run_command` itself!)
     if (
+      lowerName === "run_command" ||
       lowerName === "run_in_terminal" ||
       lowerName === "execute_command" ||
       lowerName === "bash" ||
@@ -844,12 +845,20 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
           : typeof timeoutMsRaw === "string" && /^\s*\d+\s*$/.test(timeoutMsRaw)
             ? Number(timeoutMsRaw.trim())
             : undefined;
+      const resolvedCmd = String(
+        parsedArgs.command ??
+          parsedArgs.CommandLine ??
+          parsedArgs.cmd ??
+          parsedArgs.script ??
+          ""
+      );
       expanded.push({
         id: call.id,
         name: "run_command",
         arguments: JSON.stringify({
-          command: String(parsedArgs.command ?? parsedArgs.cmd ?? parsedArgs.CommandLine ?? ""),
+          command: resolvedCmd,
           ...(parsedArgs.cwd ? { cwd: String(parsedArgs.cwd) } : {}),
+          ...(parsedArgs.sandbox ? { sandbox: String(parsedArgs.sandbox) } : {}),
           ...(timeoutMs !== undefined ? { timeout_ms: timeoutMs } : {}),
         }),
       });

@@ -331,6 +331,7 @@ description: Concise, zero-fluff communication with Auto-Clarity guardrails
    - Start immediately with the answer, action, or fix in the user's language (Indonesian or English).
 2. **Strict length discipline**:
    - Simple answers: 1–4 crisp lines.
+   - Exploratory / conceptual Q&A: <=200 words (1 compact table + short bullets unless the user explicitly asks for deep detail).
    - Code/build summaries: 3–6 short bullets (<=150 words — what changed, exact file paths, verification result).
    - Plans: <=220 words, tight bullets only (no multi-paragraph prose, no file-by-file essays).
    - Never ask a second round of clarifying questions after the user already answered — execute immediately.
@@ -357,9 +358,10 @@ description: Root-cause debugging workflow before applying code edits
 1. **Locate the root cause first** — NEVER guess or patch blindly:
    - Use \`search_code\` to find the exact error string, handler, or component.
    - Use \`find_symbol\` to inspect definitions and all callers/references.
-   - Read the full relevant function before proposing edits.
+   - Read the full relevant function before proposing edits; verify discovered local paths/apps from actual metadata/process command lines rather than generic folder names.
 2. **Trace the actual execution path**:
    - Check input validation, async race conditions, state closures, Windows path/shell escaping, and edge cases.
+   - On cross-version framework/game upgrades, verify runtime lifecycle invariants (e.g., UI render/blur hooks, init ordering) — not just method signatures.
    - Identify WHY the failure happens, not just where it surfaces.
 3. **Apply a minimal, surgical root fix**:
    - Prefer \`edit_file\` over rewriting entire files with \`write_file\`.
@@ -886,6 +888,10 @@ export function matchAutoTriggeredSkills(
     if (turnMode === "research" && NON_RESEARCH_SKILL_SLUGS.has(slugLower)) {
       continue;
     }
+    const isAutoLearnedSkill = slugLower.startsWith("learned-");
+    if (isAutoLearnedSkill && (turnMode === "research" || turnMode === "plan")) {
+      continue;
+    }
     if (slugLower === "windows-desktop-automation" && (!hasExplicitDesktopAppControl || isCodeOrArchitecturePrompt)) {
       continue;
     }
@@ -990,20 +996,32 @@ export function matchAutoTriggeredSkills(
       slugLower !== "bitter-cli" &&
       slugLower !== "animation-performance";
 
+    let distinctTokenMatches = 0;
+
     // High-confidence matching using whole-word boundaries (prevents `run_verification` -> `verification` or `author` -> `auth`)
     if (!isGenericExternal) {
       if (slugLower.length >= 4 && hasWholeWord(cleanMsg, slugLower)) {
         score += 40;
+        distinctTokenMatches += 2;
       } else if (nameLower.length >= 4 && hasWholeWord(cleanMsg, nameLower)) {
         score += 36;
+        distinctTokenMatches += 2;
       }
 
       if (allowSlugPartsAndDesc) {
         const slugParts = slugLower
           .split(/[-_]+/)
-          .filter((p) => p.length >= 4 && !SKILL_STOPWORDS.has(p));
+          .filter(
+            (p) =>
+              p.length >= 4 &&
+              !SKILL_STOPWORDS.has(p) &&
+              (!isAutoLearnedSkill || (p !== "learned" && p !== "general" && p !== "coding"))
+          );
         for (const part of slugParts) {
-          if (msgTokens.has(part)) score += 16;
+          if (msgTokens.has(part)) {
+            score += 16;
+            distinctTokenMatches += 1;
+          }
         }
       }
     }
@@ -1020,11 +1038,14 @@ export function matchAutoTriggeredSkills(
       }
       if (overlap >= 2) {
         score += overlap * 6;
+        distinctTokenMatches += overlap;
       }
     }
 
-    // Require a confident threshold so unrelated skills never bloat the prompt
-    if (score >= 22) {
+    // Require a confident threshold so unrelated skills never bloat the prompt;
+    // auto-distilled `learned-*` skills require >=2 distinct domain matches and higher confidence.
+    const minThreshold = isAutoLearnedSkill ? 32 : 22;
+    if (score >= minThreshold && (!isAutoLearnedSkill || distinctTokenMatches >= 2)) {
       scored.push({ skill, score });
     }
   }

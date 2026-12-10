@@ -68,17 +68,32 @@ const STATIC_READONLY_DEDUPE_TOOLS = new Set([
   "find_callers",
   "read_symbol",
   "semantic_code_search",
+  "web_search",
+  "scrape_url",
 ]);
 
 const STATIC_MCP_EXPLORATION_RE =
   /^mcp__[^_]+__(?:get_script_content|get_data_by_code|get_game_info|get_descendants_tree|search_api|search_scripts|read_file|get_script_strings|get_instance_properties|recall_game_memory|script_grep|gc_scan|get_env|get_tagged)$/i;
 
 const ACTION_OR_MUTATION_TOOL_RE =
-  /^(?:write_file|edit_file|run_command|run_verification|preview_web)$|^mcp__[^_]+__(?:write_file|edit_|create_|update_|delete_|execute|eval$|live_reload|fire_remote|send_input|click_|type_|set_)/i;
+  /^(?:write_file|edit_file|run_verification|preview_web|control_app)$|^mcp__[^_]+__(?:write_file|edit_|create_|update_|delete_|execute|eval$|live_reload|fire_remote|send_input|click_|type_|set_)/i;
+
+const SHELL_READONLY_INSPECT_RE =
+  /(?:^|[;(\s=])\s*(?:Get-ChildItem|gci|dir|ls|Get-Content|gc|cat|Select-String|sls|Get-Item|Get-FileHash|Get-Process|Get-CimInstance|Get-ScheduledTask|javap|reg\s+query|node\s+-v|npm\s+-v|npm\s+ls|npm\s+view)\b|\[System\.IO\.File\]::ReadAll(?:Text|Lines|Bytes)|\bnode\s+(?:-e|--eval)\b[\s\S]*?\b(?:readFileSync|readFile|readdirSync)\b|\bpython(?:3)?\s+-c\b[\s\S]*?\b(?:read_text|readlines|open\s*\()/i;
+
+const TEMP_OR_LOG_FILE_RE =
+  /(?:\.(?:txt|log|out|dump)$|[\\/](?:temp|tmp|logs?)[\\/])/i;
 
 export interface GuardToolCallCheck {
   allowed: boolean;
-  reason?: "exact_repeat" | "file_churn" | "discovery_loop" | "media_loop" | "search_loop" | "exploration_budget";
+  reason?:
+    | "exact_repeat"
+    | "file_churn"
+    | "discovery_loop"
+    | "media_loop"
+    | "search_loop"
+    | "web_budget"
+    | "exploration_budget";
   message?: string;
 }
 
@@ -98,18 +113,22 @@ const SHELL_MUTATION_OR_TEST_RE =
 export class ToolLoopBreaker {
   private exactCounts = new Map<string, number>();
   private writeCounts = new Map<string, number>();
+  private readsPerFile = new Map<string, number>();
   private consecutiveShellDiscovery = 0;
   private consecutiveShellFileReads = 0;
   private consecutivePureReads = 0;
   private consecutiveListFiles = 0;
   private mediaHuntCalls = 0;
   private consecutiveWebSearches = 0;
+  private totalWebCalls = 0;
   private readonly maxExactRepeats: number;
   private readonly maxFileChurn: number;
   private readonly maxConsecutiveDiscovery: number;
   private readonly maxMediaHuntCalls: number;
   private readonly maxConsecutiveWebSearches: number;
   private readonly maxConsecutivePureReads: number;
+  private readonly maxTotalWebCalls: number;
+  private readonly maxReadsPerFile: number;
 
   constructor(
     maxExactRepeats = 3,
@@ -117,7 +136,9 @@ export class ToolLoopBreaker {
     maxConsecutiveDiscovery = 4,
     maxMediaHuntCalls = 6,
     maxConsecutiveWebSearches = 8,
-    maxConsecutivePureReads = 14
+    maxConsecutivePureReads = 14,
+    maxTotalWebCalls = 14,
+    maxReadsPerFile = 6
   ) {
     this.maxExactRepeats = maxExactRepeats;
     this.maxFileChurn = maxFileChurn;
@@ -125,6 +146,12 @@ export class ToolLoopBreaker {
     this.maxMediaHuntCalls = maxMediaHuntCalls;
     this.maxConsecutiveWebSearches = maxConsecutiveWebSearches;
     this.maxConsecutivePureReads = maxConsecutivePureReads;
+    this.maxTotalWebCalls = maxTotalWebCalls;
+    this.maxReadsPerFile = maxReadsPerFile;
+  }
+
+  getWebCallCount(): number {
+    return this.totalWebCalls;
   }
 
   private resetVerificationRepeatCounts(): void {
@@ -151,6 +178,7 @@ export class ToolLoopBreaker {
     const nextExact = (this.exactCounts.get(exactKey) ?? 0) + 1;
     this.exactCounts.set(exactKey, nextExact);
 
+    const isWebResearchTool = toolName === "web_search" || toolName === "scrape_url";
     const isStaticReadOnly =
       STATIC_READONLY_DEDUPE_TOOLS.has(toolName) || STATIC_MCP_EXPLORATION_RE.test(toolName);
     const effectiveExactLimit = isStaticReadOnly ? 1 : this.maxExactRepeats;
@@ -160,9 +188,66 @@ export class ToolLoopBreaker {
         allowed: false,
         reason: "exact_repeat",
         message: isStaticReadOnly
-          ? `ALREADY_IN_CONTEXT: '${toolName}' was already called with identical arguments in this turn. Reuse the earlier result already in context instead of wasting tokens re-fetching it — proceed to edit, eval, or inspect a different target.`
+          ? `ALREADY_IN_CONTEXT: '${toolName}' was already called with identical arguments in this turn. Reuse the earlier result already in context instead of wasting tokens re-fetching it — proceed to edit, eval, synthesize, or inspect a different target.`
           : `LOOP BREAKER: Tool '${toolName}' was called ${nextExact} times with identical arguments. Stop repeating the exact same call and inspect what already succeeded or switch strategy.`,
       };
+    }
+
+    // Per-file total read_file cap (catches paging through the same file with different line ranges 20+ times)
+    if (toolName === "read_file") {
+      let targetPathForCap = resolvedTargetPath || "";
+      if (!targetPathForCap) {
+        try {
+          const parsed = JSON.parse(rawArgs || "{}") as Record<string, unknown>;
+          const rawP =
+            parsed.path ?? parsed.filePath ?? parsed.file_path ?? parsed.filename ?? parsed.Path;
+          if (typeof rawP === "string") targetPathForCap = rawP.trim();
+        } catch {
+          // ignore
+        }
+      }
+      if (targetPathForCap) {
+        const normReadPath = path.normalize(targetPathForCap).toLowerCase();
+        const perFileCap = TEMP_OR_LOG_FILE_RE.test(normReadPath)
+          ? Math.min(this.maxReadsPerFile, 4)
+          : this.maxReadsPerFile;
+        const nextFileReads = (this.readsPerFile.get(normReadPath) ?? 0) + 1;
+        if (nextFileReads > perFileCap) {
+          return {
+            allowed: false,
+            reason: "exploration_budget",
+            message: `FILE READ CAP REACHED: You already read "${targetPathForCap}" ${perFileCap} times without editing it. Stop paging sequentially with read_file — use search_code(query=..., path="${targetPathForCap}") to jump straight to the exact symbol/line, or immediately apply your edit/command now.`,
+          };
+        }
+        this.readsPerFile.set(normReadPath, nextFileReads);
+      }
+    }
+
+    // Web research pacing & total call cap (prevents 40-call web_search <-> scrape_url loops on Q&A)
+    if (isWebResearchTool) {
+      if (toolName === "web_search") {
+        if (this.consecutiveWebSearches + 1 > this.maxConsecutiveWebSearches) {
+          return {
+            allowed: false,
+            reason: "search_loop",
+            message: `LOOP BREAKER: You have run ${this.consecutiveWebSearches + 1} consecutive \`web_search\` queries without opening or reading any source page. Stop repeating search query tweaks — immediately call \`scrape_url\` on the best URL(s) already returned or synthesize your verified findings now.`,
+          };
+        }
+      }
+      if (this.totalWebCalls + 1 > this.maxTotalWebCalls) {
+        return {
+          allowed: false,
+          reason: "web_budget",
+          message: `WEB RESEARCH BUDGET REACHED (${this.totalWebCalls}/${this.maxTotalWebCalls} web_search/scrape_url calls used in this turn). You already have ample verified web evidence in context — STOP searching or scraping more URLs and immediately write your concise, cited final answer now.`,
+        };
+      }
+      this.totalWebCalls += 1;
+      if (toolName === "web_search") {
+        this.consecutiveWebSearches += 1;
+      } else {
+        this.consecutiveWebSearches = 0;
+      }
+      return { allowed: true };
     }
 
     if (ACTION_OR_MUTATION_TOOL_RE.test(toolName)) {
@@ -192,17 +277,7 @@ export class ToolLoopBreaker {
       }
     }
 
-    if (toolName === "web_search") {
-      this.consecutiveWebSearches += 1;
-      if (this.consecutiveWebSearches > this.maxConsecutiveWebSearches) {
-        return {
-          allowed: false,
-          reason: "search_loop",
-          message: `LOOP BREAKER: You have run ${this.consecutiveWebSearches} consecutive \`web_search\` queries without opening or reading any source page. Stop repeating search query tweaks — immediately call \`scrape_url\` on the best URL(s) already returned or synthesize your verified findings now.`,
-        };
-      }
-    } else if (
-      toolName === "scrape_url" ||
+    if (
       toolName === "deep_research" ||
       toolName === "write_file" ||
       toolName === "edit_file" ||
@@ -214,8 +289,9 @@ export class ToolLoopBreaker {
     if (toolName === "run_command") {
       let cmdStr = "";
       try {
-        const parsed = JSON.parse(rawArgs || "{}") as { command?: unknown };
-        cmdStr = typeof parsed.command === "string" ? parsed.command.trim() : "";
+        const parsed = JSON.parse(rawArgs || "{}") as Record<string, unknown>;
+        const rawCmd = parsed.command ?? parsed.CommandLine ?? parsed.cmd ?? parsed.script;
+        cmdStr = typeof rawCmd === "string" ? rawCmd.trim() : "";
       } catch {
         cmdStr = rawArgs;
       }
@@ -227,6 +303,25 @@ export class ToolLoopBreaker {
         SHELL_MUTATION_OR_TEST_RE.test(cmdStr) ||
         SHELL_INLINE_SCRIPT_WRITE_RE.test(cmdStr) ||
         isPythonScriptRun;
+      const isReadOnlyInspectCmd =
+        Boolean(cmdStr) &&
+        (SHELL_READONLY_INSPECT_RE.test(cmdStr) || isNodeModulesInspect) &&
+        !isMutatingCommand;
+
+      if (isReadOnlyInspectCmd) {
+        this.consecutivePureReads += 1;
+        if (this.consecutivePureReads > this.maxConsecutivePureReads) {
+          return {
+            allowed: false,
+            reason: "exploration_budget",
+            message: `EXPLORATION BUDGET REACHED (${this.consecutivePureReads} consecutive read/inspection calls without editing or testing). Stop running more read-only inspections — synthesize your root cause and immediately apply your edit/fix or report your verified findings.`,
+          };
+        }
+      } else {
+        this.consecutivePureReads = 0;
+        this.consecutiveListFiles = 0;
+      }
+
       if (
         cmdStr &&
         (READONLY_SHELL_DISCOVERY_RE.test(cmdStr) || isNodeModulesInspect) &&
@@ -264,6 +359,9 @@ export class ToolLoopBreaker {
       this.consecutiveShellDiscovery = 0;
       this.consecutiveShellFileReads = 0;
       this.mediaHuntCalls = Math.max(0, this.mediaHuntCalls - 3);
+      if (resolvedTargetPath) {
+        this.readsPerFile.delete(path.normalize(resolvedTargetPath).toLowerCase());
+      }
       this.resetVerificationRepeatCounts();
     } else if (
       toolName === "preview_web" ||

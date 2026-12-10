@@ -234,6 +234,39 @@ export function microCompactConversationHistory<T extends ChatCompressionMessage
 
     const meta = msg.tool_call_id ? metaMap.get(msg.tool_call_id) : undefined;
     const toolName = meta?.name || getMsgName(msg) || "";
+
+    // Stale successful `run_command` outputs (e.g. 24KB javap/Get-ChildItem dumps) are the #1 cause
+    // of Tier-2 compaction thrashing. Micro-compact ONLY exitCode === 0 outputs while keeping every
+    // failing command (exitCode !== 0) and recent commands 100% intact.
+    if (toolName === "run_command" && msg.content.length >= Math.max(minChars, 1_400)) {
+      if (msg.content.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(msg.content) as Record<string, unknown>;
+          const isCleanSuccess =
+            parsed.exitCode === 0 &&
+            parsed.ok !== false &&
+            parsed.blocked !== true &&
+            parsed.executed !== false;
+          if (isCleanSuccess) {
+            const outStr = typeof parsed.output === "string" ? parsed.output : "";
+            const head = outStr.slice(0, 220).replace(/\s+/g, " ").trim();
+            const tail =
+              outStr.length > 480 ? outStr.slice(-220).replace(/\s+/g, " ").trim() : "";
+            const snippet = tail ? `head: ${head} ... tail: ${tail}` : `output: ${head}`;
+            const targetLabel = meta?.target ? `("${meta.target}")` : "";
+            next[i] = {
+              ...msg,
+              content: `[Micro-Compacted run_command${targetLabel} exit=0 — ${msg.content.length} chars pruned; ${snippet}]`,
+            };
+            compactedCount += 1;
+          }
+        } catch {
+          // Leave unparseable run_command payload intact
+        }
+      }
+      continue;
+    }
+
     if (!isMicroCompactableReadTool(toolName)) continue;
 
     // Never prune genuine error payloads so error context stays intact
@@ -299,8 +332,10 @@ function buildDeterministicSemanticSummary<T extends ChatCompressionMessage>(
   const userGoals: string[] = [];
   const editedFiles = new Set<string>();
   const confirmedRefs = new Set<string>();
+  const commandFindings: string[] = [];
   const activeErrors: string[] = [];
   const recentActions: string[] = [];
+  const metaMap = buildToolCallMetaMap(droppedMessages);
 
   for (const msg of droppedMessages) {
     const txt = extractContentText(msg.content).trim();
@@ -330,14 +365,38 @@ function buildDeterministicSemanticSummary<T extends ChatCompressionMessage>(
     } else if (msg.role === "tool" && txt) {
       if (/"ok"\s*:\s*false|"exitCode"\s*:\s*[1-9]/.test(txt)) {
         activeErrors.push(txt.replace(/\s+/g, " ").slice(-240));
+      } else {
+        const meta = msg.tool_call_id ? metaMap.get(msg.tool_call_id) : undefined;
+        if (meta?.name === "run_command" && meta.target) {
+          let preview = "";
+          if (txt.startsWith("{")) {
+            try {
+              const parsed = JSON.parse(txt) as { output?: unknown };
+              if (typeof parsed.output === "string" && parsed.output.trim()) {
+                preview = parsed.output.replace(/\s+/g, " ").trim().slice(-150);
+              }
+            } catch {
+              // ignore
+            }
+          } else if (txt.startsWith("[Micro-Compacted run_command")) {
+            preview = txt.slice(-150);
+          }
+          if (preview) {
+            commandFindings.push(`[cmd] ${meta.target.slice(0, 70)} => ${preview}`);
+          }
+        }
       }
     }
   }
 
   const goalBlock = userGoals.length > 0 ? userGoals.slice(-2).join(" | ") : "(continue active task)";
+  const findingLines = [
+    ...Array.from(confirmedRefs).slice(-12).map((r) => `- ${r}`),
+    ...commandFindings.slice(-6).map((c) => `- ${c}`),
+  ];
   const findingsBlock =
-    confirmedRefs.size > 0
-      ? Array.from(confirmedRefs).slice(-14).map((r) => `- ${r}`).join("\n")
+    findingLines.length > 0
+      ? findingLines.join("\n")
       : "- (none recorded in compacted span)";
   const editsBlock =
     editedFiles.size > 0
@@ -505,6 +564,33 @@ export async function semanticCompactConversationHistory<T extends ChatCompressi
   }
   for (const grp of keptTail) {
     compressed.push(...grp.items);
+  }
+
+  // Prevent compaction thrashing: if oversized tool payloads in keptTail still push compressed
+  // history near/over maxChars, trim individual bulky tail tool outputs cleanly with Head+Tail
+  // so afterChars drops safely below budget instead of re-triggering Tier-2 on the very next step.
+  if (totalConversationChars(compressed) > Math.round(maxChars * 0.9)) {
+    const tailItemCount = keptTail.reduce((acc, g) => acc + g.items.length, 0);
+    const tailStartIdx = Math.max(systemHead.length + 1, compressed.length - tailItemCount);
+    for (let i = tailStartIdx; i < compressed.length; i++) {
+      const m = compressed[i];
+      if (m.role !== "tool" || typeof m.content !== "string" || m.content.length <= 4_500) {
+        continue;
+      }
+      const isErr = /"ok"\s*:\s*false\b|"exitCode"\s*:\s*[1-9]|^Error\s*\(/i.test(
+        m.content.slice(0, 220)
+      );
+      const cap = isErr ? 6_000 : 4_000;
+      if (m.content.length > cap) {
+        const headLen = Math.round(cap * 0.6);
+        const tailLen = Math.round(cap * 0.32);
+        const omitted = m.content.length - headLen - tailLen;
+        compressed[i] = {
+          ...m,
+          content: `${m.content.slice(0, headLen)}\n... [Compaction tail-trim: ${omitted} middle chars omitted] ...\n${m.content.slice(-tailLen)}`,
+        };
+      }
+    }
   }
 
   const afterChars = totalConversationChars(compressed);
