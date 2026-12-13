@@ -355,9 +355,11 @@ export async function POST(request: Request) {
   } = parsed.data;
   // Read-only /plan mode is disabled permanently; Bitter AI always runs in full Auto execution mode.
   const isPlanMode = false;
-  const isLocalMode = Boolean(localContext?.enabled);
-  const canUseLocalFs = isLocalMode && isLocalDesktopRuntime();
-  const localCwd = localContext?.cwd?.trim() || getDefaultLocalCwd();
+  const canUseLocalFs = Boolean(localContext?.enabled) && isLocalDesktopRuntime();
+  const isLocalMode = canUseLocalFs;
+  const localCwd = canUseLocalFs
+    ? localContext?.cwd?.trim() || getDefaultLocalCwd()
+    : getDefaultLocalCwd();
 
   const attachmentLabels = attachments.map((a) =>
     a.kind === "image" ? `[Attached image: ${a.name}]` : `[Attached file: ${a.name}]`
@@ -777,6 +779,7 @@ export async function POST(request: Request) {
     "scrape_url",
     "deep_research",
     "reverse_image_search",
+    "generate_image",
   ]);
   const rawAgentTools = compactToolSchemas(
     pruneToolsForProfile(authorizedFullTools, toolProfile)
@@ -788,6 +791,11 @@ export async function POST(request: Request) {
           !PRIVACY_BLOCKED_WEB_TOOLS.has(t.function.name)
       )
     : rawAgentTools;
+  const allowedAgentToolNames = new Set(
+    agentTools
+      .filter((t): t is Extract<typeof t, { type: "function" }> => t.type === "function")
+      .map((t) => t.function.name)
+  );
   const isLeanNonCodingTurn = toolProfile === "casual" || toolProfile === "research";
   const repoOperationalBrief =
     agentPrefs.autoMemoryEnabled && isLocalMode && !isDesktopControlTurn && !isLeanNonCodingTurn
@@ -1664,8 +1672,8 @@ export async function POST(request: Request) {
           "rollback_checkpoint",
         ]);
 
-        // Auto Bitter Vane Search & Deep Research (Classifier -> Multi-Source Metasearch -> R1/R2 -> Hybrid Local -> Publisher)
-        if (autoDeepResearch && !request.signal.aborted) {
+        // Auto Bitter Vane Search & Deep Research (strictly disabled in Local-Only Privacy Mode)
+        if (autoDeepResearch && !agentPrefs.localOnlyPrivacyMode && !request.signal.aborted) {
           currentPlanSteps = [
             {
               title: isVaneSearchTurn
@@ -2734,9 +2742,8 @@ export async function POST(request: Request) {
                 );
 
                 // Fallback XML / JSON tool-call recovery:
-                // If model emitted `<tool_call><function=write_file>...` as text, parse & execute it cleanly!
-                // Never run XML tool recovery on final wrap-up step (which is strictly tool-free).
-                if (!isFinalWrapUpStep && !monologueLoopReason && toolCallMap.size === 0 && sanitizer.rawText) {
+                // Never run XML tool recovery on final wrap-up step or tool-disabled retries.
+                if (!isFinalWrapUpStep && !omitToolsForRetry && !monologueLoopReason && toolCallMap.size === 0 && sanitizer.rawText) {
                   const recoveredCalls = extractFallbackToolCalls(
                     sanitizer.rawText,
                     (i) => `xml_${randomUUID().slice(0, 8)}_${i}`
@@ -3098,17 +3105,22 @@ export async function POST(request: Request) {
                       ],
                       6
                     );
-                const wave2Chain = wave2Pool.length > 0 ? wave2Pool : ["auto"];
-                omitToolsForRetry = isFinalWrapUpStep;
-                omitReasoningForRetry = false;
-                coreToolsOnlyRetry = true;
-                fallbackFrom = fallbackFrom || modelChain[0];
-                send("status", {
-                  message: `Retrying automatically with ${wave2Chain[0] || "auto"}...`,
-                  toModel: wave2Chain[0] || "auto",
-                  rateLimited: true,
-                });
-                await runCandidateChain(wave2Chain);
+                const rawWave2Chain = wave2Pool.length > 0 ? wave2Pool : ["auto"];
+                const wave2Chain = agentPrefs.localOnlyPrivacyMode
+                  ? filterModelChainForLocalPrivacy(rawWave2Chain, refreshed.models)
+                  : rawWave2Chain;
+                if (wave2Chain.length > 0) {
+                  omitToolsForRetry = isFinalWrapUpStep;
+                  omitReasoningForRetry = false;
+                  coreToolsOnlyRetry = true;
+                  fallbackFrom = fallbackFrom || modelChain[0];
+                  send("status", {
+                    message: `Retrying automatically with ${wave2Chain[0] || "auto"}...`,
+                    toModel: wave2Chain[0] || "auto",
+                    rateLimited: true,
+                  });
+                  await runCandidateChain(wave2Chain);
+                }
               }
             }
           }
@@ -3537,10 +3549,17 @@ export async function POST(request: Request) {
             Awaited<ReturnType<typeof getFileDiagnostics>>
           >();
 
-          const safeParallelCalls = collectSafeLeadingParallelCalls(calls, {
-            isReadOnlyMcpTool: (name) =>
-              mcpBindingMap.has(name) && READONLY_MCP_TOOL_RE.test(name),
-          });
+          const safeParallelCalls = collectSafeLeadingParallelCalls(
+            calls.filter(
+              (c) =>
+                allowedAgentToolNames.has(c.name) &&
+                (!agentPrefs.localOnlyPrivacyMode || !PRIVACY_BLOCKED_WEB_TOOLS.has(c.name))
+            ),
+            {
+              isReadOnlyMcpTool: (name) =>
+                mcpBindingMap.has(name) && READONLY_MCP_TOOL_RE.test(name),
+            }
+          );
           if (safeParallelCalls.length >= 2) {
             const seenImageSavePaths = new Set<string>();
             const parallelTasks: Array<() => Promise<void>> = [];
@@ -3773,6 +3792,22 @@ export async function POST(request: Request) {
           traceRecorder.transition("execute_tools");
           for (const call of calls) {
             if (request.signal.aborted) break;
+            if (
+              !allowedAgentToolNames.has(call.name) ||
+              (agentPrefs.localOnlyPrivacyMode && PRIVACY_BLOCKED_WEB_TOOLS.has(call.name))
+            ) {
+              blockedCallsInStep += 1;
+              chatMessages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                content: JSON.stringify({
+                  ok: false,
+                  blocked: true,
+                  error: `Tool "${call.name}" is not authorized in this turn.`,
+                }),
+              });
+              continue;
+            }
             const toolStartedAt = Date.now();
             if (ACTION_GUARD_TOOLS.has(call.name)) {
               hadActionToolCall = true;
@@ -5026,7 +5061,12 @@ export async function POST(request: Request) {
                 let approvalCmd = "";
                 let validationError = "";
                 if (action === "commit") {
-                  const msg = String(args.message ?? "").trim().replace(/"/g, "'");
+                  const msg = String(args.message ?? "")
+                    .replace(/[\r\n$`\\;|&<>]/g, " ")
+                    .replace(/"/g, "'")
+                    .replace(/\s+/g, " ")
+                    .trim()
+                    .slice(0, 200);
                   if (!msg) {
                     validationError = "Commit message is required for git_action(commit).";
                   } else {
@@ -6421,8 +6461,7 @@ export async function POST(request: Request) {
                   !/\b(jangan|batal|cancel)\b/i.test(message);
 
                 const userExplicitlyConfirmed =
-                  isExplicitCloseRequest ||
-                  (msgLooksLikeApproval && (Boolean(args.confirmed) || prevAskedConfirmation));
+                  isExplicitCloseRequest || (msgLooksLikeApproval && prevAskedConfirmation);
 
                 if (safety.hardBlocked) {
                   send("tool_call", {
@@ -7372,8 +7411,8 @@ export async function POST(request: Request) {
         }
 
         // Auto-resolve any Google Vertex grounding / Bing / DDG redirect URLs in the final answer
-        // into clean direct article URLs so U9 inline pills open the exact publisher page.
-        if (assistantText.trim()) {
+        // (skipped in Local-Only Privacy Mode to guarantee zero outbound network traffic).
+        if (assistantText.trim() && !agentPrefs.localOnlyPrivacyMode) {
           const resolvedText = await resolveRedirectUrlsInMarkdown(assistantText);
           if (resolvedText !== assistantText) {
             assistantText = resolvedText;

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
 import {
   deleteEpisodicMemoryById,
   getMemoryAndSkillStats,
@@ -170,6 +171,9 @@ export async function GET(request: Request) {
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
 
   const { searchParams } = new URL(request.url);
   const cwd = searchParams.get("cwd") || undefined;
@@ -241,6 +245,9 @@ export async function POST(request: Request) {
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
   let body: Record<string, unknown> = {};
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -258,6 +265,9 @@ export async function DELETE(request: Request) {
   const auth = await resolveAuth(request);
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
   }
   const { searchParams } = new URL(request.url);
   const id = (searchParams.get("id") || "").trim();

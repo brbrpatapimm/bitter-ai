@@ -137,9 +137,17 @@ fn terminate_child_tree(child: &mut Child) {
 
 #[tauri::command]
 fn open_desktop_auth(url: String) -> Result<(), String> {
-    if !url.starts_with("http://localhost:")
-        && !url.starts_with("http://127.0.0.1:")
-        && !url.starts_with("https://")
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 2048
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        || trimmed.contains('@')
+    {
+        return Err("URL is not allowed".into());
+    }
+    if !trimmed.starts_with("http://localhost:")
+        && !trimmed.starts_with("http://127.0.0.1:")
+        && !trimmed.starts_with("https://")
     {
         return Err("URL is not allowed".into());
     }
@@ -147,21 +155,27 @@ fn open_desktop_auth(url: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let ps_escaped = url.replace('\'', "''");
-        let ps_script = format!("Start-Process '{}'", ps_escaped);
-
+        // Pass URL strictly out-of-band via environment variable (zero PowerShell string interpolation)
         let opened = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_script])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Start-Process -FilePath $env:BITTER_EXT_URL",
+            ])
+            .env("BITTER_EXT_URL", trimmed)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .or_else(|_| {
                 Command::new("explorer")
-                    .arg(&url)
+                    .arg(trimmed)
                     .spawn()
             })
             .or_else(|_| {
                 Command::new("rundll32")
-                    .args(["url.dll,FileProtocolHandler", &url])
+                    .args(["url.dll,FileProtocolHandler", trimmed])
                     .creation_flags(CREATE_NO_WINDOW)
                     .spawn()
             });
@@ -172,7 +186,7 @@ fn open_desktop_auth(url: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         Command::new("open")
-            .arg(&url)
+            .args(["--", trimmed])
             .spawn()
             .map_err(|e| format!("Failed to open browser: {}", e))?;
     }
@@ -180,7 +194,7 @@ fn open_desktop_auth(url: String) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         Command::new("xdg-open")
-            .arg(&url)
+            .args(["--", trimmed])
             .spawn()
             .map_err(|e| format!("Failed to open browser: {}", e))?;
     }

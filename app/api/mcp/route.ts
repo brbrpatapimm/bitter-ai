@@ -5,11 +5,13 @@ import path from "path";
 import {
   executeLocalShellCommand,
   getDefaultLocalCwd,
+  isLocalDesktopRuntime,
   listLocalEntries,
   readLocalFile,
   resolveLocalPath,
   writeLocalFile,
 } from "@/lib/local-fs";
+import { getTrustedOrigin, isExactLoopbackHost } from "@/lib/request-security";
 import { evaluateLocalCommandPolicy } from "@/lib/command-policy";
 import {
   reverseImageSearch,
@@ -352,17 +354,19 @@ function isLoopbackOrigin(origin: string): boolean {
 }
 
 function isLocalhostRequest(request: Request): boolean {
-  const host = (request.headers.get("host") || "").toLowerCase();
-  const forwarded = (request.headers.get("x-forwarded-for") || "").toLowerCase();
-  const hostOk =
-    host.startsWith("localhost") ||
-    host.startsWith("127.0.0.1") ||
-    host.startsWith("[::1]");
-  const fwdOk =
-    !forwarded ||
-    forwarded.includes("127.0.0.1") ||
-    forwarded.includes("::1") ||
-    forwarded.includes("localhost");
+  if (!isLocalDesktopRuntime()) {
+    return false;
+  }
+  const host = (request.headers.get("host") || "").trim();
+  if (!isExactLoopbackHost(host)) {
+    return false;
+  }
+
+  // Reject any proxy-forwarded traffic (only direct loopback connections are trusted)
+  const forwarded = (request.headers.get("x-forwarded-for") || "").trim();
+  if (forwarded) {
+    return false;
+  }
 
   // Defend against browser CSRF / cross-origin local RCE
   const origin = (request.headers.get("origin") || "").trim();
@@ -374,7 +378,7 @@ function isLocalhostRequest(request: Request): boolean {
     return false;
   }
 
-  return hostOk && fwdOk;
+  return true;
 }
 
 function rpcOk(id: unknown, result: unknown) {
@@ -771,7 +775,7 @@ export async function POST(request: Request) {
           );
         }
 
-        const origin = new URL(request.url).origin;
+        const origin = getTrustedOrigin(request);
         const targetCwd =
           typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : defaultCwd;
         const executionMode = args.execution_mode === "plan" ? "plan" : "auto";

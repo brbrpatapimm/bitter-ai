@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { validateLocalLoopbackBaseUrl } from "@/lib/request-security";
 import { readAgentPreferences, writeAgentPreferences } from "@/lib/agent-context";
 import { resetModelsCache } from "@/lib/llm";
 import {
@@ -15,6 +17,9 @@ export async function GET(request: Request) {
   const auth = await resolveAuth(request);
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
   }
   const { searchParams } = new URL(request.url);
   const force = searchParams.get("refresh") === "1";
@@ -37,6 +42,9 @@ export async function POST(request: Request) {
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
   let body: Record<string, unknown> = {};
   try {
     body = (await request.json()) as Record<string, unknown>;
@@ -56,13 +64,17 @@ export async function POST(request: Request) {
   }
   if (typeof body.customLocalLlmUrl === "string") {
     const cleaned = body.customLocalLlmUrl.trim();
-    if (!cleaned || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(cleaned)) {
-      patch.customLocalLlmUrl = cleaned;
+    if (!cleaned) {
+      patch.customLocalLlmUrl = "";
     } else {
-      return NextResponse.json(
-        { error: "Custom local LLM URL must be a loopback address (http://127.0.0.1:... or http://localhost:...)." },
-        { status: 400 }
-      );
+      const check = validateLocalLoopbackBaseUrl(cleaned);
+      if (!check.ok || !check.normalized) {
+        return NextResponse.json(
+          { error: check.error || "Custom local LLM URL must be a clean loopback address." },
+          { status: 400 }
+        );
+      }
+      patch.customLocalLlmUrl = check.normalized;
     }
   }
 

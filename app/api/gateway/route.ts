@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveAuth } from "@/lib/auth";
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { validateOutboundHttpUrl } from "@/lib/request-security";
 import {
   clearGatewayOverride,
   fetchLiveModels,
@@ -207,6 +209,9 @@ export async function GET(request: Request) {
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
   return NextResponse.json(await buildGatewayPayload(false));
 }
 
@@ -214,6 +219,9 @@ export async function POST(request: Request) {
   const auth = await resolveAuth(request);
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
   }
 
   let body: unknown;
@@ -254,6 +262,12 @@ export async function POST(request: Request) {
   }
 
   if (parsed.data.action === "fetch_preset_models") {
+    if (parsed.data.baseUrl) {
+      const check = validateOutboundHttpUrl(parsed.data.baseUrl, { allowLoopbackInDesktop: true });
+      if (!check.ok) {
+        return NextResponse.json({ error: check.error || "Invalid provider URL" }, { status: 400 });
+      }
+    }
     const result = await fetchPresetModels({
       id: parsed.data.id,
       protocol: parsed.data.protocol,
@@ -267,11 +281,19 @@ export async function POST(request: Request) {
 
   if (parsed.data.action === "save_preset_provider") {
     try {
+      const presetData = parsed.data;
+      const existingProvider = listCloudProviderPublicStatus().find((p) => p.id === presetData.id);
+      const baseUrlChanged =
+        typeof presetData.baseUrl === "string" &&
+        presetData.baseUrl.trim().length > 0 &&
+        existingProvider?.baseUrl &&
+        existingProvider.baseUrl.trim().replace(/\/+$/, "") !== presetData.baseUrl.trim().replace(/\/+$/, "");
       const saved = savePresetProviderConfig({
-        id: parsed.data.id,
-        apiKey: parsed.data.apiKey,
-        clearApiKey: parsed.data.clearApiKey,
-        enabled: parsed.data.enabled,
+        id: presetData.id,
+        apiKey: presetData.apiKey,
+        // Prevent exfiltrating stored API key by swapping baseUrl without supplying a new key
+        clearApiKey: presetData.clearApiKey || (Boolean(baseUrlChanged) && !presetData.apiKey?.trim()),
+        enabled: presetData.enabled,
         baseUrl: parsed.data.baseUrl,
         accountId: parsed.data.accountId,
         protocol: parsed.data.protocol,

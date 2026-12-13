@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveAuth } from "@/lib/auth";
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { isDangerousEnvVarName } from "@/lib/request-security";
 import { resetModelsCache } from "@/lib/llm";
 import {
   cancelAgyLoginFlow,
@@ -119,6 +121,9 @@ export async function GET(request: Request) {
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
   await warmAgyMetadata();
   return NextResponse.json(listProvidersHubStatus());
 }
@@ -127,6 +132,9 @@ export async function POST(request: Request) {
   const auth = await resolveAuth(request);
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
   }
 
   let body: unknown;
@@ -158,6 +166,12 @@ export async function POST(request: Request) {
     }
 
     if (data.action === "save_env_var") {
+      if (isDangerousEnvVarName(data.key)) {
+        return NextResponse.json(
+          { error: `Environment variable "${data.key}" is restricted for security.` },
+          { status: 400 }
+        );
+      }
       return NextResponse.json({
         ok: true,
         hub: saveHubProviderEnvVar({

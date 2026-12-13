@@ -3,6 +3,8 @@ import fs from "fs";
 import path from "path";
 import { z } from "zod";
 import { resolveAuth } from "@/lib/auth";
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { isSensitiveHostConfigDir, isUncPath, validateOutboundHttpUrl } from "@/lib/request-security";
 import { loadProjectInstructions } from "@/lib/agent-context";
 import {
   readMcpServers,
@@ -57,6 +59,9 @@ export async function GET(request: Request) {
   const auth = await resolveAuth(request);
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
   }
 
   const { searchParams } = new URL(request.url);
@@ -125,6 +130,9 @@ export async function POST(request: Request) {
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
 
   let body: unknown;
   try {
@@ -145,7 +153,15 @@ export async function POST(request: Request) {
   const importedRules: string[] = [];
   const importedMcp: string[] = [];
 
-  if (cwd && fs.existsSync(cwd) && Array.isArray(bundle.rules) && bundle.rules.length > 0) {
+  if (
+    cwd &&
+    !isUncPath(cwd) &&
+    !isSensitiveHostConfigDir(cwd) &&
+    fs.existsSync(cwd) &&
+    fs.statSync(cwd).isDirectory() &&
+    Array.isArray(bundle.rules) &&
+    bundle.rules.length > 0
+  ) {
     const allowedNames = new Set([
       "BITTER.md",
       "AGENTS.md",
@@ -154,15 +170,18 @@ export async function POST(request: Request) {
       ".cursorrules",
       ".windsurfrules",
     ]);
-    for (const rule of bundle.rules) {
-      const base = path.basename(rule.name);
-      const targetName = allowedNames.has(base) ? base : "BITTER.md";
-      const destPath = path.join(cwd, targetName);
-      try {
-        fs.writeFileSync(destPath, rule.content, "utf-8");
-        importedRules.push(targetName);
-      } catch {
-        // Ignore unwritable path
+    const realCwd = fs.realpathSync(cwd);
+    if (!isSensitiveHostConfigDir(realCwd)) {
+      for (const rule of bundle.rules) {
+        const base = path.basename(rule.name);
+        const targetName = allowedNames.has(base) ? base : "BITTER.md";
+        const destPath = path.join(realCwd, targetName);
+        try {
+          fs.writeFileSync(destPath, rule.content, "utf-8");
+          importedRules.push(targetName);
+        } catch {
+          // Ignore unwritable path
+        }
       }
     }
   }
@@ -173,7 +192,11 @@ export async function POST(request: Request) {
       const id = slugifyMcpId(srv.id || srv.name);
       if (existingIds.has(id)) continue;
       if (srv.transport === "stdio" && !srv.command) continue;
-      if (srv.transport === "http" && !srv.url) continue;
+      if (srv.transport === "http") {
+        if (!srv.url || !validateOutboundHttpUrl(srv.url, { allowLoopbackInDesktop: true }).ok) {
+          continue;
+        }
+      }
 
       const cfg: McpServerConfig = {
         id,
@@ -182,7 +205,8 @@ export async function POST(request: Request) {
         ...(srv.transport === "stdio"
           ? { command: srv.command, args: srv.args ?? [] }
           : { url: srv.url }),
-        enabled: true,
+        // Imported MCP servers default to disabled so users explicitly review commands/URLs before enabling
+        enabled: false,
         source: "imported",
         importedFrom: "Team Bundle",
         ...(srv.description ? { description: srv.description } : {}),

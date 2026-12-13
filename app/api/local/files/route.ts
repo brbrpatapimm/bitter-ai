@@ -10,6 +10,7 @@ import {
   listLocalWorkspaceFiles,
   writeLocalFile,
 } from "@/lib/local-fs";
+import { isSensitiveHostConfigDir, resolvePathConfinedToRoot } from "@/lib/request-security";
 
 const saveLocalFileSchema = z.object({
   cwd: z.string().trim().min(1).max(500),
@@ -52,7 +53,17 @@ export async function POST(request: Request) {
   }
 
   try {
-    const abs = writeLocalFile(parsed.data.path, parsed.data.content, parsed.data.cwd);
+    if (isSensitiveHostConfigDir(parsed.data.cwd)) {
+      return NextResponse.json({ error: "Writing to sensitive host config directories is blocked" }, { status: 403 });
+    }
+    const confined = resolvePathConfinedToRoot(parsed.data.path, parsed.data.cwd);
+    if (!confined.ok || !confined.resolved) {
+      return NextResponse.json(
+        { error: confined.error || "File path escapes workspace root" },
+        { status: 403 }
+      );
+    }
+    const abs = writeLocalFile(confined.resolved, parsed.data.content, parsed.data.cwd);
     const rel = path.relative(path.resolve(parsed.data.cwd), abs).replace(/\\/g, "/");
     return NextResponse.json({
       file: {

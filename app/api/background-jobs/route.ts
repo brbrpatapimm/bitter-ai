@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
 import {
   deleteBackgroundJob,
   discardBackgroundJobWorktree,
@@ -18,6 +19,9 @@ export async function GET(request: Request) {
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
   return NextResponse.json({ jobs: listBackgroundJobs() });
 }
 
@@ -25,6 +29,9 @@ export async function POST(request: Request) {
   const auth = await resolveAuth(request);
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
   }
 
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
@@ -36,6 +43,9 @@ export async function POST(request: Request) {
     const prompt = String(body.prompt ?? "").trim();
     if (!prompt) {
       return NextResponse.json({ error: "Prompt is required" }, { status: 400 });
+    }
+    if (prompt.length > 16_000) {
+      return NextResponse.json({ error: "Prompt exceeds maximum length (16,000 chars)" }, { status: 400 });
     }
     const job = enqueueBackgroundJob({
       workspaceId: String(body.workspaceId ?? "default"),

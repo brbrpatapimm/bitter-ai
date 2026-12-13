@@ -12,7 +12,7 @@
 [![Arena Eval](https://img.shields.io/badge/arena%20eval-90%2F90%20(100%25)-16a34a?style=flat-square&labelColor=26262b)](#evaluation--verification)
 [![Initiative Eval](https://img.shields.io/badge/initiative%20eval-15%2F15%20(100%25)-16a34a?style=flat-square&labelColor=26262b)](#evaluation--verification)
 
-[Download Latest Installer (v0.4.1)](https://github.com/brbrpatapimm/bitter-ai/releases/latest) · [Changelog](./CHANGELOG.md) · [Issues](https://github.com/brbrpatapimm/bitter-ai/issues)
+[Download Latest Installer (v0.4.2)](https://github.com/brbrpatapimm/bitter-ai/releases/latest) · [Changelog](./CHANGELOG.md) · [Issues](https://github.com/brbrpatapimm/bitter-ai/issues)
 
 </div>
 
@@ -60,7 +60,7 @@ bitter-ai/
 
 ### Option 1 — Windows Desktop Installer (Recommended)
 
-Download **`Bitter AI_0.4.1_x64-setup.exe`** from [GitHub Releases](https://github.com/brbrpatapimm/bitter-ai/releases/latest) and run the installer. The desktop bundle includes its own standalone Node runtime and embedded FreeLLMAPI gateway — no separate setup required.
+Download **`Bitter AI_0.4.2_x64-setup.exe`** from [GitHub Releases](https://github.com/brbrpatapimm/bitter-ai/releases/latest) and run the installer. The desktop bundle includes its own standalone Node runtime and embedded FreeLLMAPI gateway — no separate setup required.
 
 ### Option 2 — Local Development
 
@@ -110,7 +110,7 @@ Bitter AI ships with deterministic local verification harnesses covering core un
 | :--- | :--- | :--- |
 | TypeScript & Lint | `npx tsc --noEmit && npm run lint` | `0` errors / `0` issues |
 | Rust Host Check | `cargo check --manifest-path src-tauri/Cargo.toml` | `0` errors |
-| Core Unit Suite | `npm test` | **41/41 passing** |
+| Core Unit Suite | `npm test` | **42/42 passing** |
 | Arena Hardening Eval | `npm run eval:arena` | **90/90 (100%)** |
 | Local Mini SWE-bench | `npm run eval:swebench -- --dry-run` | **6/6 fixtures verified** |
 | Initiative & IQ Harness | `npm run eval:initiative` | **15/15 (100%)** |
@@ -119,4 +119,4 @@ Bitter AI ships with deterministic local verification harnesses covering core un
 
 ## Release History
 
-See [CHANGELOG.md](./CHANGELOG.md) for the complete version-by-version breakdown from `v0.1.0` through `v0.4.1`.
+See [CHANGELOG.md](./CHANGELOG.md) for the complete version-by-version breakdown from `v0.1.0` through `v0.4.2`.

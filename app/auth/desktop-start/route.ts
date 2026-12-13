@@ -1,24 +1,18 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient, type CookieOptions } from "@supabase/ssr";
 import { hasPendingDesktopHandoff } from "@/lib/desktop-auth";
-
-function getLocalOrigin(request: NextRequest): string {
-  const host = request.headers.get("x-forwarded-host") || request.headers.get("host");
-  const proto =
-    request.headers.get("x-forwarded-proto") ||
-    request.nextUrl.protocol.replace(":", "") ||
-    "http";
-  if (host && !host.startsWith("0.0.0.0")) {
-    return `${proto}://${host}`;
-  }
-  return request.nextUrl.origin.replace("0.0.0.0", "localhost");
-}
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { getTrustedOrigin } from "@/lib/request-security";
 
 export async function GET(request: NextRequest) {
+  const origin = getTrustedOrigin(request);
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
+
   const { searchParams } = request.nextUrl;
   const id = searchParams.get("id");
   const provider = searchParams.get("provider");
-  const origin = getLocalOrigin(request);
 
   if (!id || (provider !== "google" && provider !== "github") || !hasPendingDesktopHandoff(id)) {
     return NextResponse.redirect(`${origin}/login?error=auth`);

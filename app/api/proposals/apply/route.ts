@@ -3,6 +3,7 @@ import { z } from "zod";
 import { resolveAuth } from "@/lib/auth";
 import { persistWorkspaceFile } from "@/lib/workspace-files";
 import { isLocalDesktopRuntime, writeLocalFile } from "@/lib/local-fs";
+import { isSensitiveHostConfigDir, isUncPath } from "@/lib/request-security";
 import type { AgentToolItem } from "@/lib/types";
 
 const proposalActionSchema = z.object({
@@ -56,6 +57,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Proposal not found" }, { status: 404 });
   }
 
+  if (target.status !== "pending") {
+    return NextResponse.json({ error: "Proposal has already been resolved" }, { status: 409 });
+  }
+
   let savedFile = null;
   if (action === "apply") {
     const isAbsoluteLocal =
@@ -63,6 +68,9 @@ export async function POST(request: Request) {
       (/^[a-zA-Z]:[\\/]/.test(target.path) || target.path.startsWith("/"));
 
     if (isAbsoluteLocal) {
+      if (isUncPath(target.path) || target.path.split(/[\\/]/).includes("..") || isSensitiveHostConfigDir(target.path)) {
+        return NextResponse.json({ error: "Disallowed local proposal path" }, { status: 403 });
+      }
       writeLocalFile(target.path, target.proposedContent, "");
     } else {
       savedFile = await persistWorkspaceFile(

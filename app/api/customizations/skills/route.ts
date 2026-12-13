@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveAuth } from "@/lib/auth";
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { isAllowedGitHubSkillSource, isSensitiveHostConfigDir, isUncPath } from "@/lib/request-security";
 import {
   createManualSkill,
   deleteInstalledSkill,
@@ -54,6 +56,9 @@ export async function GET(request: Request) {
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
   const { searchParams } = new URL(request.url);
   const cwd = searchParams.get("cwd") || undefined;
   const skills = listAllSkills(cwd);
@@ -64,6 +69,9 @@ export async function POST(request: Request) {
   const auth = await resolveAuth(request);
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
   }
 
   let body: unknown;
@@ -81,7 +89,17 @@ export async function POST(request: Request) {
     );
   }
 
+  if (parsed.data.cwd && (isUncPath(parsed.data.cwd) || isSensitiveHostConfigDir(parsed.data.cwd))) {
+    return NextResponse.json({ error: "Workspace directory is not allowed" }, { status: 400 });
+  }
+
   if (parsed.data.action === "install_github") {
+    if (!isAllowedGitHubSkillSource(parsed.data.url)) {
+      return NextResponse.json(
+        { error: "Only https://github.com, https://raw.githubusercontent.com, or owner/repo shorthand is allowed." },
+        { status: 400 }
+      );
+    }
     const res = await installSkillFromGitHub({
       sourceUrl: parsed.data.url,
       scope: parsed.data.scope,
@@ -117,6 +135,9 @@ export async function PATCH(request: Request) {
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
 
   let body: unknown;
   try {
@@ -145,6 +166,9 @@ export async function DELETE(request: Request) {
   const auth = await resolveAuth(request);
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
   }
 
   const { searchParams } = new URL(request.url);

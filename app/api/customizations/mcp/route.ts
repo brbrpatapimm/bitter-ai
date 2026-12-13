@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveAuth } from "@/lib/auth";
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { validateOutboundHttpUrl } from "@/lib/request-security";
 import {
   deleteMcpServer,
   discoverExternalMcpServers,
@@ -110,6 +112,9 @@ export async function GET(request: Request) {
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
   const { searchParams } = new URL(request.url);
   const cwd = searchParams.get("cwd") || undefined;
   return NextResponse.json(buildOverviewResponse(request, cwd));
@@ -119,6 +124,9 @@ export async function POST(request: Request) {
   const auth = await resolveAuth(request);
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
   }
 
   let body: unknown;
@@ -142,7 +150,20 @@ export async function POST(request: Request) {
     const id = slugifyMcpId(data.id || data.name);
     const existing = readMcpServers().find((s) => s.id === id);
 
-    // Preserve existing secret values if the UI sends back a redacted placeholder (`••••`)
+    const nextCommand = (data.command || "").trim();
+    const nextArgs = (data.args || []).filter((a) => a.length > 0);
+    const nextUrl = (data.url || "").trim();
+
+    // Only preserve redacted secrets if transport and destination target are unchanged (prevents secret exfiltration via URL/command swap)
+    const destinationUnchanged =
+      !!existing &&
+      existing.transport === data.transport &&
+      (data.transport === "http"
+        ? (existing.url || "").trim() === nextUrl
+        : (existing.command || "").trim() === nextCommand &&
+          JSON.stringify(existing.args || []) === JSON.stringify(nextArgs));
+
+    // Preserve existing secret values ONLY if destination is unchanged and UI sends redacted placeholder (`••••`)
     const mergeSecrets = (
       incoming?: Record<string, string>,
       prev?: Record<string, string>
@@ -152,8 +173,10 @@ export async function POST(request: Request) {
       for (const [k, v] of Object.entries(incoming)) {
         const cleanK = k.trim();
         if (!cleanK) continue;
-        if (v.includes("••••") && prev?.[cleanK]) {
-          merged[cleanK] = prev[cleanK];
+        if (v.includes("••••")) {
+          if (destinationUnchanged && prev?.[cleanK]) {
+            merged[cleanK] = prev[cleanK];
+          }
         } else {
           merged[cleanK] = v;
         }
@@ -161,18 +184,28 @@ export async function POST(request: Request) {
       return Object.keys(merged).length > 0 ? merged : undefined;
     };
 
+    if (data.transport === "http") {
+      if (!nextUrl) {
+        return NextResponse.json({ error: "URL is required for HTTP/SSE MCP servers." }, { status: 400 });
+      }
+      const urlCheck = validateOutboundHttpUrl(nextUrl, { allowLoopbackInDesktop: true });
+      if (!urlCheck.ok) {
+        return NextResponse.json({ error: urlCheck.error || "Invalid HTTP MCP URL." }, { status: 400 });
+      }
+    }
+
     const nextServer: McpServerConfig = {
       id,
       name: data.name.trim(),
       transport: data.transport,
       ...(data.transport === "stdio"
         ? {
-            command: (data.command || "").trim(),
-            args: (data.args || []).filter((a) => a.length > 0),
+            command: nextCommand,
+            args: nextArgs,
             env: mergeSecrets(data.env, existing?.env),
           }
         : {
-            url: (data.url || "").trim(),
+            url: nextUrl,
             headers: mergeSecrets(data.headers, existing?.headers),
           }),
       enabled: data.enabled ?? existing?.enabled ?? true,
@@ -183,9 +216,6 @@ export async function POST(request: Request) {
 
     if (nextServer.transport === "stdio" && !nextServer.command) {
       return NextResponse.json({ error: "Command is required for stdio MCP servers." }, { status: 400 });
-    }
-    if (nextServer.transport === "http" && !nextServer.url) {
-      return NextResponse.json({ error: "URL is required for HTTP/SSE MCP servers." }, { status: 400 });
     }
 
     upsertMcpServer(nextServer);
@@ -267,6 +297,9 @@ export async function PATCH(request: Request) {
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
 
   let body: unknown;
   try {
@@ -289,6 +322,9 @@ export async function DELETE(request: Request) {
   const auth = await resolveAuth(request);
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
   }
 
   const { searchParams } = new URL(request.url);

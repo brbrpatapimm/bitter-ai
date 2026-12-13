@@ -1398,6 +1398,31 @@ export function ChatPane({
           </a>
         );
       },
+      img: ({
+        src,
+        alt,
+      }: {
+        src?: string | Blob;
+        alt?: string;
+      }) => {
+        const srcStr = typeof src === "string" ? src.trim() : "";
+        // Block automatic external HTTP(S) image loads in Markdown to prevent zero-click data exfiltration
+        if (!srcStr || isExternalHttpUrl(srcStr) || /^\/\//.test(srcStr)) {
+          return srcStr && isExternalHttpUrl(srcStr) ? (
+            <InlineUrlPill href={srcStr} text={alt || "External image"} />
+          ) : (
+            <span className="text-xs text-muted-foreground">[{alt || "Image"}]</span>
+          );
+        }
+        return (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={srcStr}
+            alt={alt || ""}
+            className="my-2 max-h-80 max-w-full rounded-lg border border-border object-contain"
+          />
+        );
+      },
       p: ({ children }: { children?: React.ReactNode }) => (
         <p>{groupInlineCitations(children)}</p>
       ),
@@ -3645,9 +3670,9 @@ function CommandCard({
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-card">
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
-        <div className="flex min-w-0 items-center gap-2">
-          <TerminalIcon className="size-4 shrink-0 stroke-[1.5] text-muted-foreground" />
-          <code className="truncate font-mono text-foreground">{req.command}</code>
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <TerminalIcon className="mt-0.5 size-4 shrink-0 stroke-[1.5] text-muted-foreground" />
+          <code className="break-all whitespace-pre-wrap font-mono text-foreground">{req.command}</code>
         </div>
 
         <div className="flex items-center gap-1.5">

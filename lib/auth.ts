@@ -4,6 +4,7 @@ import { createClient as createSupabaseClient, type SupabaseClient } from "@supa
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { verifySameOriginMutation } from "@/lib/request-security";
 import {
   findLocalCliTokenBinding,
   needsLocalCliBindingRefresh,
@@ -75,6 +76,12 @@ export async function resolveAuth(request?: Request): Promise<AuthContext | null
   } = await supabase.auth.getUser();
 
   if (user) {
+    if (request) {
+      const csrf = verifySameOriginMutation(request);
+      if (!csrf.ok) {
+        return null;
+      }
+    }
     await syncMirroredTokenIfNeeded(supabase, user.id, user.email ?? null);
     return {
       userId: user.id,

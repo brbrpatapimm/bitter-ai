@@ -51,7 +51,7 @@ export async function POST(request: Request) {
   }
 
   if (recordOnly && messageId && requestId) {
-    await updateCommandToolStatus(auth.db, messageId, requestId, {
+    await updateCommandToolStatus(auth.db, auth.userId, workspaceId, messageId, requestId, {
       status: "executed",
       output: recordedOutput ?? "",
       exitCode: recordedExitCode ?? 0,
@@ -64,7 +64,7 @@ export async function POST(request: Request) {
   }
 
   if (deny && messageId && requestId) {
-    await updateCommandToolStatus(auth.db, messageId, requestId, {
+    await updateCommandToolStatus(auth.db, auth.userId, workspaceId, messageId, requestId, {
       status: "denied",
       output: "Denied by user.",
       exitCode: 1,
@@ -75,7 +75,7 @@ export async function POST(request: Request) {
   const policy = evaluateCommandPolicy(command);
   if (!policy.allowed) {
     if (messageId && requestId) {
-      await updateCommandToolStatus(auth.db, messageId, requestId, {
+      await updateCommandToolStatus(auth.db, auth.userId, workspaceId, messageId, requestId, {
         status: "denied",
         output: policy.reason ?? "Command blocked.",
         exitCode: 126,
@@ -101,7 +101,7 @@ export async function POST(request: Request) {
   const result = executeWorkspaceCommand(ws.name, command, files);
 
   if (messageId && requestId) {
-    await updateCommandToolStatus(auth.db, messageId, requestId, {
+    await updateCommandToolStatus(auth.db, auth.userId, workspaceId, messageId, requestId, {
       status: "executed",
       output: result.output,
       exitCode: result.exitCode,
@@ -117,16 +117,24 @@ export async function POST(request: Request) {
 
 async function updateCommandToolStatus(
   db: NonNullable<Awaited<ReturnType<typeof resolveAuth>>>["db"],
+  userId: string,
+  workspaceId: string,
   messageId: string,
   requestId: string,
   patch: { status: "executed" | "denied"; output: string; exitCode: number }
 ) {
   const { data: msg } = await db
     .from("messages")
-    .select("tool_calls")
+    .select("tool_calls, conversations!inner(user_id, workspace_id)")
     .eq("id", messageId)
     .maybeSingle();
   if (!msg || !Array.isArray(msg.tool_calls)) return;
+
+  const convRel = msg.conversations as unknown as
+    | { user_id: string; workspace_id: string }
+    | Array<{ user_id: string; workspace_id: string }>;
+  const conv = Array.isArray(convRel) ? convRel[0] : convRel;
+  if (!conv || conv.user_id !== userId || conv.workspace_id !== workspaceId) return;
 
   const updated = (msg.tool_calls as AgentToolItem[]).map((item) =>
     item.id === requestId && item.kind === "run_command"

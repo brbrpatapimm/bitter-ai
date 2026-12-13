@@ -4,6 +4,7 @@ import fs from "fs";
 import path from "path";
 import { z } from "zod";
 import { hashCliToken, resolveAuth } from "@/lib/auth";
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
 import { getBitterDataDir } from "@/lib/mcp-store";
 import {
   removeLocalCliTokenBinding,
@@ -64,33 +65,33 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  // Mirror newly minted CLI token locally in ~/.bitter-ai so local MCP `bitter_send_prompt`
-  // works seamlessly without extra manual copy-paste on the same PC, and also bind encrypted
-  // user session so desktop installs without SUPABASE_SERVICE_ROLE_KEY can authenticate `btr_...` via RLS.
-  try {
-    const tokenFile = path.join(getBitterDataDir(), "local-mcp-token.json");
-    fs.writeFileSync(
-      tokenFile,
-      JSON.stringify({ token: rawToken, id: data?.id, updatedAt: new Date().toISOString() }, null, 2),
-      "utf8"
-    );
-    const { data: sessData } = await auth.db.auth.getSession();
-    const sess = sessData?.session;
-    if (data?.id && sess?.access_token && sess.refresh_token) {
-      saveLocalCliTokenBinding({
-        id: data.id,
-        rawToken,
-        tokenPrefix,
-        userId: auth.userId,
-        email: auth.email,
-        session: {
-          access_token: sess.access_token,
-          refresh_token: sess.refresh_token,
-        },
-      });
+  // Mirror newly minted CLI token locally ONLY on local desktop installs (with 0o600 permissions)
+  if (isLocalDesktopRuntime()) {
+    try {
+      const tokenFile = path.join(getBitterDataDir(), "local-mcp-token.json");
+      fs.writeFileSync(
+        tokenFile,
+        JSON.stringify({ token: rawToken, id: data?.id, updatedAt: new Date().toISOString() }, null, 2),
+        { encoding: "utf8", mode: 0o600 }
+      );
+      const { data: sessData } = await auth.db.auth.getSession();
+      const sess = sessData?.session;
+      if (data?.id && sess?.access_token && sess.refresh_token) {
+        saveLocalCliTokenBinding({
+          id: data.id,
+          rawToken,
+          tokenPrefix,
+          userId: auth.userId,
+          email: auth.email,
+          session: {
+            access_token: sess.access_token,
+            refresh_token: sess.refresh_token,
+          },
+        });
+      }
+    } catch {
+      // Non-fatal local cache
     }
-  } catch {
-    // Non-fatal local cache
   }
 
   return NextResponse.json({
@@ -111,16 +112,19 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ error: "Missing token id" }, { status: 400 });
   }
 
-  const { error } = await auth.db
+  const { data: deletedRows, error } = await auth.db
     .from("cli_tokens")
     .delete()
     .eq("id", id)
-    .eq("user_id", auth.userId);
+    .eq("user_id", auth.userId)
+    .select("id");
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  removeLocalCliTokenBinding(id);
+  if (isLocalDesktopRuntime() && Array.isArray(deletedRows) && deletedRows.length > 0) {
+    removeLocalCliTokenBinding(id);
+  }
   return NextResponse.json({ ok: true });
 }

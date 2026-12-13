@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
 import { listWorkspaceCheckpoints, rollbackToCheckpoint } from "@/lib/checkpoints";
-import { getDefaultLocalCwd, resolveLocalPath } from "@/lib/local-fs";
+import { getDefaultLocalCwd, isLocalDesktopRuntime, resolveLocalPath } from "@/lib/local-fs";
 
 function resolveSafeWorkspaceCwd(rawCwd: string | null | undefined): string {
   const fallback = getDefaultLocalCwd();
@@ -14,6 +14,9 @@ export async function GET(request: Request) {
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
 
   const url = new URL(request.url);
   const cwd = resolveSafeWorkspaceCwd(url.searchParams.get("cwd"));
@@ -25,6 +28,9 @@ export async function POST(request: Request) {
   const auth = await resolveAuth(request);
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
   }
 
   try {

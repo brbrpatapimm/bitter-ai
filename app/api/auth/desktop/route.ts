@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { z } from "zod";
 import { createDesktopHandoff, pollDesktopHandoff } from "@/lib/desktop-auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { getTrustedOrigin, verifySameOriginMutation } from "@/lib/request-security";
 
 const startSchema = z.object({
   provider: z.enum(["google", "github"]),
@@ -12,21 +13,32 @@ const startSchema = z.object({
 
 const reopenSchema = z.object({
   action: z.literal("open"),
-  url: z.string().url(),
+  url: z.string().url().max(1000),
 });
 
-function isAllowedLocalAuthUrl(target: string): boolean {
-  return (
-    target.startsWith("http://localhost:") ||
-    target.startsWith("http://127.0.0.1:")
-  );
+function normalizeAllowedLocalAuthUrl(target: string, expectedOrigin: string): string | null {
+  try {
+    const parsed = new URL(target);
+    const expected = new URL(expectedOrigin);
+    if (parsed.protocol !== "http:") return null;
+    if (parsed.username || parsed.password) return null;
+    if (parsed.hostname !== "localhost" && parsed.hostname !== "127.0.0.1") return null;
+    const targetPort = parsed.port || "80";
+    const expectedPort = expected.port || "80";
+    if (targetPort !== expectedPort) return null;
+    if (parsed.pathname !== "/auth/desktop-start") return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
 }
 
-function openSystemBrowser(url: string): boolean {
-  if (!isAllowedLocalAuthUrl(url)) return false;
+function openSystemBrowser(url: string, expectedOrigin: string): boolean {
+  const safeHref = normalizeAllowedLocalAuthUrl(url, expectedOrigin);
+  if (!safeHref) return false;
   try {
     if (process.platform === "win32") {
-      const escaped = url.replace(/'/g, "''");
+      // Pass validated URL out-of-band via env var — zero shell string interpolation
       const child = spawn(
         "powershell.exe",
         [
@@ -35,15 +47,20 @@ function openSystemBrowser(url: string): boolean {
           "-WindowStyle",
           "Hidden",
           "-Command",
-          `Start-Process '${escaped}'`,
+          "Start-Process -FilePath $env:BITTER_AUTH_URL",
         ],
-        { detached: true, stdio: "ignore", windowsHide: true }
+        {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+          env: { ...process.env, BITTER_AUTH_URL: safeHref },
+        }
       );
       child.unref();
       return true;
     }
     const bin = process.platform === "darwin" ? "open" : "xdg-open";
-    const child = spawn(bin, [url], { detached: true, stdio: "ignore" });
+    const child = spawn(bin, ["--", safeHref], { detached: true, stdio: "ignore" });
     child.unref();
     return true;
   } catch {
@@ -51,26 +68,25 @@ function openSystemBrowser(url: string): boolean {
   }
 }
 
-function getLocalOrigin(request: Request): string {
-  const url = new URL(request.url);
-  const host = request.headers.get("x-forwarded-host") || request.headers.get("host");
-  const proto =
-    request.headers.get("x-forwarded-proto") || url.protocol.replace(":", "") || "http";
-  if (host && !host.startsWith("0.0.0.0")) {
-    return `${proto}://${host}`;
-  }
-  return url.origin.replace("0.0.0.0", "localhost");
-}
-
 export async function POST(request: Request) {
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
+  const csrf = verifySameOriginMutation(request);
+  if (!csrf.ok) {
+    return NextResponse.json({ error: "Cross-origin request rejected" }, { status: 403 });
+  }
+
+  const origin = getTrustedOrigin(request);
   const body = await request.json().catch(() => null);
 
   const reopen = reopenSchema.safeParse(body);
   if (reopen.success) {
-    if (!isLocalDesktopRuntime() || !isAllowedLocalAuthUrl(reopen.data.url)) {
+    const safeUrl = normalizeAllowedLocalAuthUrl(reopen.data.url, origin);
+    if (!safeUrl) {
       return NextResponse.json({ error: "Not allowed" }, { status: 403 });
     }
-    const opened = openSystemBrowser(reopen.data.url);
+    const opened = openSystemBrowser(safeUrl, origin);
     return NextResponse.json({ opened });
   }
 
@@ -82,21 +98,24 @@ export async function POST(request: Request) {
   const id = randomBytes(24).toString("hex");
   createDesktopHandoff(id);
 
-  const origin = getLocalOrigin(request);
   const startUrl = `${origin}/auth/desktop-start?id=${encodeURIComponent(id)}&provider=${parsed.data.provider}`;
 
   let openedByServer = false;
-  if (parsed.data.openBrowser && isLocalDesktopRuntime()) {
-    openedByServer = openSystemBrowser(startUrl);
+  if (parsed.data.openBrowser) {
+    openedByServer = openSystemBrowser(startUrl, origin);
   }
 
   return NextResponse.json({ id, startUrl, openedByServer });
 }
 
 export async function GET(request: Request) {
+  if (!isLocalDesktopRuntime()) {
+    return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
+  }
+
   const { searchParams } = new URL(request.url);
   const id = searchParams.get("id");
-  if (!id) {
+  if (!id || !/^[a-f0-9]{48}$/.test(id)) {
     return NextResponse.json({ status: "expired" }, { status: 400 });
   }
 

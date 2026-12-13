@@ -2,30 +2,17 @@ import { NextResponse } from "next/server";
 import type { EmailOtpType } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { completeDesktopHandoff, failDesktopHandoff } from "@/lib/desktop-auth";
-
-function getSafeOrigin(request: Request): string {
-  const url = new URL(request.url);
-  const forwardedHost = request.headers.get("x-forwarded-host");
-  const host = forwardedHost || request.headers.get("host");
-  const proto =
-    request.headers.get("x-forwarded-proto") ||
-    url.protocol.replace(":", "") ||
-    "http";
-
-  if (host && !host.startsWith("0.0.0.0")) {
-    return `${proto}://${host}`;
-  }
-  return url.origin.replace("0.0.0.0", "localhost");
-}
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { getTrustedOrigin } from "@/lib/request-security";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
-  const origin = getSafeOrigin(request);
+  const origin = getTrustedOrigin(request);
   const code = searchParams.get("code");
   const tokenHash = searchParams.get("token_hash");
   const type = searchParams.get("type") as EmailOtpType | null;
   const errorCode = searchParams.get("error_code");
-  const desktopHandoff = searchParams.get("desktop_handoff");
+  const desktopHandoff = isLocalDesktopRuntime() ? searchParams.get("desktop_handoff") : null;
   const next = searchParams.get("next") ?? "/app";
   const safeNext = next.startsWith("/") && !next.startsWith("//") ? next : "/app";
 

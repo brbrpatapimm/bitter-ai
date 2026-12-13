@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { z } from "zod";
 import { resolveAuth } from "@/lib/auth";
 import { getDefaultLocalCwd, isLocalDesktopRuntime } from "@/lib/local-fs";
+import { isUncPath } from "@/lib/request-security";
 
 const folderActionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -15,6 +16,21 @@ const folderActionSchema = z.discriminatedUnion("action", [
     path: z.string().max(500).optional(),
   }),
 ]);
+
+function resolveExistingLocalDirectory(rawPath: string | undefined): string {
+  const candidate = rawPath?.trim();
+  if (candidate && !isUncPath(candidate)) {
+    try {
+      const real = fs.realpathSync(candidate);
+      if (fs.statSync(real).isDirectory()) {
+        return real;
+      }
+    } catch {
+      // Fall back to default workspace root
+    }
+  }
+  return getDefaultLocalCwd();
+}
 
 export async function POST(request: Request) {
   const auth = await resolveAuth(request);
@@ -33,7 +49,10 @@ export async function POST(request: Request) {
 
   if (parsed.data.action === "open") {
     const raw = parsed.data.path?.trim();
-    const target = raw && fs.existsSync(raw) ? raw : getDefaultLocalCwd();
+    if (raw && isUncPath(raw)) {
+      return NextResponse.json({ error: "Network UNC paths are not allowed" }, { status: 400 });
+    }
+    const target = resolveExistingLocalDirectory(raw);
     try {
       if (process.platform === "win32") {
         const child = spawn("explorer.exe", [target], {
@@ -43,7 +62,7 @@ export async function POST(request: Request) {
         child.unref();
       } else {
         const bin = process.platform === "darwin" ? "open" : "xdg-open";
-        const child = spawn(bin, [target], { detached: true, stdio: "ignore" });
+        const child = spawn(bin, ["--", target], { detached: true, stdio: "ignore" });
         child.unref();
       }
       return NextResponse.json({ opened: true, path: target });
@@ -55,21 +74,19 @@ export async function POST(request: Request) {
     }
   }
 
-  // Fallback native Windows folder picker via PowerShell STA
-  const rawStart = parsed.data.initialDir?.trim();
-  const startDir = rawStart && fs.existsSync(rawStart) ? rawStart : getDefaultLocalCwd();
+  // Fallback native Windows folder picker via PowerShell STA (out-of-band env var, zero string interpolation)
+  const startDir = resolveExistingLocalDirectory(parsed.data.initialDir);
 
   if (process.platform !== "win32") {
     return NextResponse.json({ path: null });
   }
 
-  const escaped = startDir.replace(/'/g, "''");
   const script = `
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
 $dlg.Description = "Select Workspace Folder"
-$dlg.SelectedPath = '${escaped}'
+$dlg.SelectedPath = $env:BITTER_PICKER_DIR
 $dlg.ShowNewFolderButton = $true
 if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   Write-Output $dlg.SelectedPath
@@ -78,7 +95,12 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
   const proc = spawnSync(
     "powershell.exe",
     ["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", script],
-    { encoding: "utf8", windowsHide: true, timeout: 120_000 }
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 120_000,
+      env: { ...process.env, BITTER_PICKER_DIR: startDir },
+    }
   );
 
   const picked = (proc.stdout || "").trim();
