@@ -1,6 +1,22 @@
 {
   "name": "bitter-ai",
   "version": "0.4.1",
+  "description": "Local-first autonomous AI coding desktop agent built with Next.js 15 & Tauri v2.",
+  "homepage": "https://github.com/brbrpatapimm/bitter-ai#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/brbrpatapimm/bitter-ai.git"
+  },
+  "keywords": [
+    "ai-agent",
+    "coding-agent",
+    "autonomous-agent",
+    "tauri",
+    "nextjs",
+    "mcp",
+    "local-llm",
+    "code-graph"
+  ],
   "private": true,
   "scripts": {
     "dev": "next dev",
