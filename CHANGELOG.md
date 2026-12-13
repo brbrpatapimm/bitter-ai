@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.1 — Zenitsu Ronin Kasa Compact Splash (#1) & 37° Katana Blade-Split Finale
+
+- **Zenitsu *Hekireki Issen* Ronin Kasa Compact Splash (`src-tauri/dist-splash/index.html`, `src-tauri/tauri.conf.json`, `src-tauri/src/main.rs`, `components/app/bitter-loading-screen.tsx`, `components/app/workspace-shell.tsx`)**: Replaced the obsidian flame emblem with Bitter AI's bespoke Ufotable-inspired Dark Seinen Pure Obsidian Silver **Ronin Kasa** in the compact **`364×168px`** horizontal splash (`396×200` transparent frameless Tauri window with full blade-split room), composited seamlessly onto `#0F0F11` with layered **Whispering Silver Ki Aura**, living eye & *koiguchi* star-glints, and **`#3 Razor Comet Filament + %`**.
+- **Synchronized 37° Katana Slash & Blade-Split Workspace Handoff**: Holds the coiled *Hekireki Issen* stance while the real workspace mounts silently inside hidden `main` (`>= 2180ms`), then triggers the **820ms Sakuga Finale** (`~3.0s` total) — coil anticipation → 50ms Ufotable 1-Frame Impact Flash → explosive lunge into the matched *Zanshin* 37° keyframe with afterimages → luminous **37° Goresan Pedang** + sparks → precision **37° Blade-Split** parting the splash card straight into the live workspace.
+
+---
+
 ## v0.4.0 — True Single-Splash 2-Window Architecture & Razor Comet Progress Bar
 
 - **True Native 2-Window Single-Splash (`src-tauri/tauri.conf.json`, `src-tauri/src/main.rs`, `src-tauri/capabilities/default.json`, `components/app/workspace-shell.tsx`)**: Eliminated double loading screens permanently by keeping `splash` (`376×184` transparent floating window) visible as the sole loading screen while loading `/app` completely inside a hidden `main` (`visible: false`) window in the background. Once `WorkspaceShell` finishes mounting real data & live models AND the 3-second splash completes, `splash` fades out and closes once while `main` reveals straight into the live workspace — zero second loading screen, zero opaque dark corner box, zero skeleton flash.

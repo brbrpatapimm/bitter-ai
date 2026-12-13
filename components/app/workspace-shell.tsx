@@ -189,11 +189,11 @@ export function WorkspaceShell({
     }
   }, []);
 
-  // Compact 3-second workspace boot gate:
-  // - On Desktop launch (?desktopReady=1), the compact floating 356x164 Tauri splash ALREADY ran the 3s boot & pre-warm,
-  //   so we mount the real workspace immediately and expand straight into the live app (zero fullscreen black loading screen!).
-  // - On Web / manual refresh, shows the same compact horizontal 356x164 card while loading real workspace & models for 3s.
-  const BOOT_MIN_DURATION_MS = 3000;
+  // Compact 3-second workspace boot gate (~2180ms Hekireki crouch + ~820ms Katana slash & 37° blade-split):
+  // - On Desktop launch (?desktopReady=1), the single floating 364x168 Tauri splash ALREADY runs the 3s boot & slash,
+  //   so we mount the real workspace silently inside hidden `main` and reveal straight into the live app!
+  // - On Web / manual refresh, shows the same compact horizontal 364x168 Ronin splash while loading real workspace & models.
+  const BOOT_PRE_SLASH_MS = 2180;
   const [bootVisible, setBootVisible] = React.useState(true);
   const [bootLeaving, setBootLeaving] = React.useState(false);
   const [bootProgress, setBootProgress] = React.useState(14);
@@ -221,7 +221,6 @@ export function WorkspaceShell({
     let workspaceReady = false;
     let finishing = false;
     let rafId = 0;
-    let finishTimer = 0;
     let hideTimer = 0;
 
     const waitTwoFrames = new Promise<void>((resolve) => {
@@ -260,20 +259,20 @@ export function WorkspaceShell({
       const tickBoot = (now: number) => {
         if (cancelled) return;
         const elapsed = Math.max(0, now - startedAt);
-        const ratio = Math.min(1, elapsed / BOOT_MIN_DURATION_MS);
+        const ratio = Math.min(1, elapsed / BOOT_PRE_SLASH_MS);
         const eased = 1 - Math.pow(1 - ratio, 2.2);
         const nextPct = workspaceReady
           ? Math.min(96, Math.round(10 + eased * 86))
           : Math.min(88, Math.round(10 + eased * 78));
 
         setBootProgress(nextPct);
-        if (elapsed >= 2200 && workspaceReady) {
+        if (elapsed >= 1650 && workspaceReady) {
           setBootStatus("Finalizing workspace");
-        } else if (elapsed >= 900) {
+        } else if (elapsed >= 800) {
           setBootStatus("Loading models & workspace");
         }
 
-        if (workspaceReady && elapsed >= BOOT_MIN_DURATION_MS && !finishing) {
+        if (workspaceReady && elapsed >= BOOT_PRE_SLASH_MS && !finishing) {
           finishing = true;
           setBootProgress(100);
           setBootStatus("Workspace ready");
@@ -281,13 +280,11 @@ export function WorkspaceShell({
           if (isTauriDesktop()) {
             void windowSetMode("workspace");
           }
-          finishTimer = window.setTimeout(() => {
-            if (cancelled) return;
-            setBootLeaving(true);
-            hideTimer = window.setTimeout(() => {
-              if (!cancelled) setBootVisible(false);
-            }, 340);
-          }, 120);
+          // Immediately trigger the 820ms Hekireki Issen Katana Slash + 37° Blade-Split Finale
+          setBootLeaving(true);
+          hideTimer = window.setTimeout(() => {
+            if (!cancelled) setBootVisible(false);
+          }, 840);
           return;
         }
 
@@ -305,7 +302,6 @@ export function WorkspaceShell({
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(rafId);
-      window.clearTimeout(finishTimer);
       window.clearTimeout(hideTimer);
       window.clearInterval(interval);
     };

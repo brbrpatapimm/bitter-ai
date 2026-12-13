@@ -289,18 +289,18 @@ fn reveal_main_and_close_splash(app_handle: tauri::AppHandle, mode: &'static str
     };
 
     thread::spawn(move || {
-        // Hold the ONE single compact splash smoothly for at least ~3.0s total
-        // (2840ms active + 160ms smooth fade-out) while hidden `main` already finished loading.
-        let min_active = Duration::from_millis(2840);
-        if let Some(remaining) = min_active.checked_sub(started.elapsed()) {
+        // Hold the ONE single compact Ronin splash smoothly until workspace is ready AND >= 2180ms,
+        // then unleash the 820ms Hekireki Issen Katana Slash + 37° Blade-Split Finale (~3.0s total!).
+        let min_pre_slash = Duration::from_millis(2180);
+        if let Some(remaining) = min_pre_slash.checked_sub(started.elapsed()) {
             thread::sleep(remaining);
         }
 
         if let Some(splash) = app_handle.get_webview_window("splash") {
             let _ = splash.eval(
-                "var f=document.getElementById('progressFill');if(f)f.style.width='100%';var p=document.getElementById('pctLabel');if(p)p.textContent='100%';var s=document.getElementById('status');if(s)s.textContent='Workspace ready';document.body&&document.body.classList.add('leaving');",
+                "if(typeof window.__bitterTriggerSlash==='function'){window.__bitterTriggerSlash();}else{document.body&&document.body.classList.add('leaving');}",
             );
-            thread::sleep(Duration::from_millis(160));
+            thread::sleep(Duration::from_millis(820));
         }
 
         if let Some(main_win) = app_handle.get_webview_window("main") {
