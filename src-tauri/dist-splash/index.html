@@ -32,32 +32,32 @@
       .stage {
         width: 100%;
         height: 100%;
-        padding: 12px;
+        padding: 10px;
         display: flex;
         align-items: center;
         justify-content: center;
-        transition: opacity 220ms var(--ease), transform 220ms var(--ease);
+        transition: opacity 200ms var(--ease), transform 200ms var(--ease);
       }
 
-      /* 02. Login-Matched Obsidian Card — identical to Bitter AI /app loading card */
+      /* Compact Minimalist Horizontal Obsidian Splash Card (356×164) */
       .card {
         position: relative;
-        width: 292px;
-        height: 296px;
-        border-radius: 16px;
+        width: 100%;
+        height: 100%;
+        border-radius: 18px;
         background: #19191b;
         border: 1px solid #262626;
-        padding: 32px 28px;
+        padding: 18px 22px 18px 18px;
         display: flex;
-        flex-direction: column;
+        flex-direction: row;
         align-items: center;
-        justify-content: center;
+        gap: 16px;
         box-shadow:
-          0 16px 36px rgba(0, 0, 0, 0.56),
+          0 14px 32px rgba(0, 0, 0, 0.54),
           0 2px 8px rgba(0, 0, 0, 0.36);
         opacity: 0;
         transform: translateY(4px) scale(0.985);
-        transition: opacity 280ms var(--ease), transform 280ms var(--ease);
+        transition: opacity 260ms var(--ease), transform 260ms var(--ease);
       }
 
       body.ready .card {
@@ -67,7 +67,7 @@
 
       body.leaving .stage {
         opacity: 0;
-        transform: scale(0.985);
+        transform: scale(0.98);
       }
 
       .close-btn {
@@ -79,7 +79,7 @@
         border: 0;
         border-radius: 999px;
         background: transparent;
-        color: rgba(237, 237, 237, 0.32);
+        color: rgba(237, 237, 237, 0.34);
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -92,27 +92,42 @@
         color: #f4f4f5;
       }
 
+      .emblem-slot {
+        width: 78px;
+        height: 82px;
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
       .flame-svg {
         display: block;
         overflow: visible;
       }
 
+      .content {
+        min-width: 0;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        padding-right: 10px;
+      }
+
       .title {
-        margin-top: 12px;
         font-size: 14.5px;
         font-weight: 600;
         letter-spacing: -0.015em;
         color: #ededed;
-        line-height: 1.3;
+        line-height: 1.25;
       }
 
       .subtitle {
-        margin-top: 4px;
+        margin-top: 3px;
         font-size: 11.5px;
         color: #9c9ca4;
-        line-height: 1.35;
-        text-align: center;
-        max-width: 230px;
+        line-height: 1.3;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -120,8 +135,9 @@
 
       /* Loading Box — Ref: Uiverse.io SteveBloX/wise-moose-53 */
       .progress-loader {
-        margin-top: 20px;
-        width: 164px;
+        margin-top: 14px;
+        width: 100%;
+        max-width: 184px;
         height: 10px;
         border-radius: 7px;
         background: rgba(236, 236, 238, 0.253);
@@ -129,7 +145,7 @@
       }
 
       .progress-fill {
-        width: 10%;
+        width: 8%;
         height: 10px;
         border-radius: 7px;
         background: #ffffff;
@@ -146,150 +162,154 @@
           </svg>
         </button>
 
-        <!-- 4x-Detail Katana Obsidian Claw Emblem (Frame-0 pre-populated so never blank) -->
-        <svg id="flame-svg" class="flame-svg" width="90" height="95" viewBox="0 0 120 126" aria-hidden="true" data-tauri-drag-region>
-          <defs>
-            <filter id="bl-s" x="-30%" y="-30%" width="160%" height="160%">
-              <feGaussianBlur stdDeviation="1.75" result="b" />
-              <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
-            </filter>
-            <filter id="fl-s" x="-45%" y="-45%" width="190%" height="190%">
-              <feGaussianBlur stdDeviation="7.5" />
-            </filter>
-            <filter id="vl-s" x="-35%" y="-35%" width="170%" height="170%">
-              <feGaussianBlur stdDeviation="1.6" />
-            </filter>
-            <filter id="pn-s" x="-80%" y="-80%" width="260%" height="260%">
-              <feGaussianBlur stdDeviation="1.3" result="pb" />
-              <feMerge><feMergeNode in="pb" /><feMergeNode in="SourceGraphic" /></feMerge>
-            </filter>
+        <!-- Left: 4x-Detail Katana Obsidian Claw Emblem (72px compact) -->
+        <div class="emblem-slot" data-tauri-drag-region>
+          <svg id="flame-svg" class="flame-svg" width="72" height="76" viewBox="0 0 120 126" aria-hidden="true" data-tauri-drag-region>
+            <defs>
+              <filter id="bl-s" x="-30%" y="-30%" width="160%" height="160%">
+                <feGaussianBlur stdDeviation="1.75" result="b" />
+                <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+              </filter>
+              <filter id="fl-s" x="-45%" y="-45%" width="190%" height="190%">
+                <feGaussianBlur stdDeviation="7.5" />
+              </filter>
+              <filter id="vl-s" x="-35%" y="-35%" width="170%" height="170%">
+                <feGaussianBlur stdDeviation="1.6" />
+              </filter>
+              <filter id="pn-s" x="-80%" y="-80%" width="260%" height="260%">
+                <feGaussianBlur stdDeviation="1.3" result="pb" />
+                <feMerge><feMergeNode in="pb" /><feMergeNode in="SourceGraphic" /></feMerge>
+              </filter>
 
-            <linearGradient id="gm-s" x1="0.20" y1="1" x2="0.86" y2="0">
-              <stop offset="0%" stop-color="#070709" stop-opacity="1" />
-              <stop offset="38%" stop-color="#202026" stop-opacity="0.98" />
-              <stop offset="74%" stop-color="#686875" stop-opacity="0.94" />
-              <stop offset="94%" stop-color="#d8d8e2" stop-opacity="0.88" />
-              <stop offset="100%" stop-color="#f4f4f8" stop-opacity="0.82" />
-            </linearGradient>
-            <linearGradient id="gs-s" x1="0.28" y1="1" x2="0.72" y2="0">
-              <stop offset="0%" stop-color="#0c0c0f" stop-opacity="0.97" />
-              <stop offset="48%" stop-color="#2f2f37" stop-opacity="0.93" />
-              <stop offset="84%" stop-color="#7c7c89" stop-opacity="0.84" />
-              <stop offset="100%" stop-color="#d0d0da" stop-opacity="0.68" />
-            </linearGradient>
-            <linearGradient id="gsub-s" x1="0.35" y1="1" x2="0.68" y2="0">
-              <stop offset="0%" stop-color="#121216" stop-opacity="0.85" />
-              <stop offset="60%" stop-color="#4a4a55" stop-opacity="0.72" />
-              <stop offset="100%" stop-color="#d4d4de" stop-opacity="0.52" />
-            </linearGradient>
-            <linearGradient id="gc-s" x1="0.25" y1="1" x2="0.75" y2="0">
-              <stop offset="0%" stop-color="#030304" stop-opacity="0.88" />
-              <stop offset="46%" stop-color="#4c4c56" stop-opacity="0.44" />
-              <stop offset="84%" stop-color="#ececf2" stop-opacity="0.36" />
-              <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
-            </linearGradient>
-            <linearGradient id="gcv-s" x1="0.2" y1="1" x2="0.8" y2="0">
-              <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
-              <stop offset="42%" stop-color="#d4d4de" stop-opacity="0.26" />
-              <stop offset="82%" stop-color="#ffffff" stop-opacity="0.18" />
-              <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
-            </linearGradient>
-            <linearGradient id="gsp-s" x1="0.2" y1="1" x2="0.8" y2="0">
-              <stop offset="0%" stop-color="#71717a" stop-opacity="0" />
-              <stop offset="45%" stop-color="#d4d4dc" stop-opacity="0.44" />
-              <stop offset="100%" stop-color="#ffffff" stop-opacity="0.82" />
-            </linearGradient>
-            <linearGradient id="gva-s" x1="0.3" y1="1" x2="0.7" y2="0">
-              <stop offset="0%" stop-color="#3f3f46" stop-opacity="0.24" />
-              <stop offset="60%" stop-color="#a1a1aa" stop-opacity="0.24" />
-              <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
-            </linearGradient>
-            <linearGradient id="gvb-s" x1="0.6" y1="1" x2="0.3" y2="0">
-              <stop offset="0%" stop-color="#27272a" stop-opacity="0.20" />
-              <stop offset="65%" stop-color="#9494a0" stop-opacity="0.20" />
-              <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
-            </linearGradient>
-            <linearGradient data-k="g-fang" id="gf-s" x1="0" y1="1" x2="1" y2="0">
-              <stop offset="0%" stop-color="#ffffff" stop-opacity="0.98" />
-              <stop offset="36%" stop-color="#d4d4de" stop-opacity="0.92" />
-              <stop offset="72%" stop-color="#52525c" stop-opacity="0.68" />
-              <stop offset="100%" stop-color="#18181b" stop-opacity="0" />
-            </linearGradient>
-            <linearGradient data-k="g-sheen-1" id="gsh1-s" gradientUnits="userSpaceOnUse" x1="0" y1="105" x2="70" y2="60">
-              <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
-              <stop offset="42%" stop-color="#ffffff" stop-opacity="0" />
-              <stop offset="50%" stop-color="#ffffff" stop-opacity="0.96" />
-              <stop offset="58%" stop-color="#ffffff" stop-opacity="0" />
-              <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
-            </linearGradient>
-            <linearGradient data-k="g-sheen-2" id="gsh2-s" gradientUnits="userSpaceOnUse" x1="0" y1="115" x2="70" y2="72">
-              <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
-              <stop offset="42%" stop-color="#ffffff" stop-opacity="0" />
-              <stop offset="50%" stop-color="#ffffff" stop-opacity="0.96" />
-              <stop offset="58%" stop-color="#ffffff" stop-opacity="0" />
-              <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
-            </linearGradient>
+              <linearGradient id="gm-s" x1="0.20" y1="1" x2="0.86" y2="0">
+                <stop offset="0%" stop-color="#070709" stop-opacity="1" />
+                <stop offset="38%" stop-color="#202026" stop-opacity="0.98" />
+                <stop offset="74%" stop-color="#686875" stop-opacity="0.94" />
+                <stop offset="94%" stop-color="#d8d8e2" stop-opacity="0.88" />
+                <stop offset="100%" stop-color="#f4f4f8" stop-opacity="0.82" />
+              </linearGradient>
+              <linearGradient id="gs-s" x1="0.28" y1="1" x2="0.72" y2="0">
+                <stop offset="0%" stop-color="#0c0c0f" stop-opacity="0.97" />
+                <stop offset="48%" stop-color="#2f2f37" stop-opacity="0.93" />
+                <stop offset="84%" stop-color="#7c7c89" stop-opacity="0.84" />
+                <stop offset="100%" stop-color="#d0d0da" stop-opacity="0.68" />
+              </linearGradient>
+              <linearGradient id="gsub-s" x1="0.35" y1="1" x2="0.68" y2="0">
+                <stop offset="0%" stop-color="#121216" stop-opacity="0.85" />
+                <stop offset="60%" stop-color="#4a4a55" stop-opacity="0.72" />
+                <stop offset="100%" stop-color="#d4d4de" stop-opacity="0.52" />
+              </linearGradient>
+              <linearGradient id="gc-s" x1="0.25" y1="1" x2="0.75" y2="0">
+                <stop offset="0%" stop-color="#030304" stop-opacity="0.88" />
+                <stop offset="46%" stop-color="#4c4c56" stop-opacity="0.44" />
+                <stop offset="84%" stop-color="#ececf2" stop-opacity="0.36" />
+                <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient id="gcv-s" x1="0.2" y1="1" x2="0.8" y2="0">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+                <stop offset="42%" stop-color="#d4d4de" stop-opacity="0.26" />
+                <stop offset="82%" stop-color="#ffffff" stop-opacity="0.18" />
+                <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient id="gsp-s" x1="0.2" y1="1" x2="0.8" y2="0">
+                <stop offset="0%" stop-color="#71717a" stop-opacity="0" />
+                <stop offset="45%" stop-color="#d4d4dc" stop-opacity="0.44" />
+                <stop offset="100%" stop-color="#ffffff" stop-opacity="0.82" />
+              </linearGradient>
+              <linearGradient id="gva-s" x1="0.3" y1="1" x2="0.7" y2="0">
+                <stop offset="0%" stop-color="#3f3f46" stop-opacity="0.24" />
+                <stop offset="60%" stop-color="#a1a1aa" stop-opacity="0.24" />
+                <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient id="gvb-s" x1="0.6" y1="1" x2="0.3" y2="0">
+                <stop offset="0%" stop-color="#27272a" stop-opacity="0.20" />
+                <stop offset="65%" stop-color="#9494a0" stop-opacity="0.20" />
+                <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient data-k="g-fang" id="gf-s" x1="0" y1="1" x2="1" y2="0">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.98" />
+                <stop offset="36%" stop-color="#d4d4de" stop-opacity="0.92" />
+                <stop offset="72%" stop-color="#52525c" stop-opacity="0.68" />
+                <stop offset="100%" stop-color="#18181b" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient data-k="g-sheen-1" id="gsh1-s" gradientUnits="userSpaceOnUse" x1="0" y1="105" x2="70" y2="60">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+                <stop offset="42%" stop-color="#ffffff" stop-opacity="0" />
+                <stop offset="50%" stop-color="#ffffff" stop-opacity="0.96" />
+                <stop offset="58%" stop-color="#ffffff" stop-opacity="0" />
+                <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient data-k="g-sheen-2" id="gsh2-s" gradientUnits="userSpaceOnUse" x1="0" y1="115" x2="70" y2="72">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+                <stop offset="42%" stop-color="#ffffff" stop-opacity="0" />
+                <stop offset="50%" stop-color="#ffffff" stop-opacity="0.96" />
+                <stop offset="58%" stop-color="#ffffff" stop-opacity="0" />
+                <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+              </linearGradient>
 
-            <mask id="mk-s">
-              <rect x="-45" y="-45" width="210" height="220" fill="white" />
-              <g data-k="mask-cuts">
-                <path d="M 11.4 95.8 L 63.8 60.8 L 19.6 102.0 Z" fill="black" />
-                <path d="M 14.8 108.0 L 67.4 73.4 L 23.0 114.2 Z" fill="black" />
+              <mask id="mk-s">
+                <rect x="-45" y="-45" width="210" height="220" fill="white" />
+                <g data-k="mask-cuts">
+                  <path d="M 11.4 95.8 L 63.8 60.8 L 19.6 102.0 Z" fill="black" />
+                  <path d="M 14.8 108.0 L 67.4 73.4 L 23.0 114.2 Z" fill="black" />
+                </g>
+              </mask>
+              <clipPath id="pc-s">
+                <path data-k="plume-clip" d="M 54.5 106.5 C 31.0 105.0, 26.5 82.0, 36.5 62.5 C 44.3 45.0, 57.9 37.5, 73.7 20.8 C 69.6 41.5, 83.7 57.5, 84.2 78.5 C 83.6 96.0, 72.5 106.8, 54.5 106.5 Z" />
+              </clipPath>
+            </defs>
+
+            <ellipse data-k="floor-shadow" cx="58" cy="107.5" rx="26" ry="5.5" fill="rgba(0,0,0,0.55)" filter="url(#fl-s)" />
+            <ellipse data-k="floor-aura" cx="58" cy="103.5" rx="31" ry="10.5" fill="rgba(218,218,226,0.16)" opacity="0.74" filter="url(#fl-s)" />
+
+            <g mask="url(#mk-s)">
+              <path data-k="veil-a" d="M 58 92 C 45 76, 48.0 51, 64.0 19.4 C 72.5 39, 82 64, 74 90 Z" fill="url(#gva-s)" filter="url(#vl-s)" />
+              <path data-k="veil-b" d="M 54 94 C 38 78, 41.0 56, 53.0 22.0 C 61.0 46, 62 68, 60 92 Z" fill="url(#gvb-s)" filter="url(#vl-s)" />
+              <g filter="url(#bl-s)">
+                <path data-k="sub-l" d="M 42 74 C 34 62, 35.7 46, 44.2 35.8 C 46.4 46, 48 60, 49 74 Z" fill="url(#gsub-s)" />
+                <path data-k="sub-r" d="M 76 76 C 84 64, 88.2 49, 88.4 35.9 C 81.0 48, 76 62, 74 76 Z" fill="url(#gsub-s)" />
+                <path data-k="right-tail" d="M 66.5 105.2 C 84.5 103.5, 92.5 87.5, 92.0 70.5 C 91.8 60.5, 94.8 52.5, 97.6 45.5 C 83.2 56.5, 76.0 69.5, 71.5 84.5 C 68.5 94.5, 60.5 105.5, 66.5 105.2 Z" fill="url(#gs-s)" stroke="rgba(244,244,248,0.26)" stroke-width="0.86" />
+                <path data-k="main-plume" d="M 54.5 106.5 C 31.0 105.0, 26.5 82.0, 36.5 62.5 C 44.3 45.0, 57.9 37.5, 73.7 20.8 C 69.6 41.5, 83.7 57.5, 84.2 78.5 C 83.6 96.0, 72.5 106.8, 54.5 106.5 Z" fill="url(#gm-s)" stroke="rgba(244,244,248,0.26)" stroke-width="0.86" />
+                <path data-k="left-scythe" d="M 43.0 104.5 C 25.5 101.0, 22.0 80.5, 27.1 63.0 C 29.3 54.0, 29.1 47.5, 33.1 43.6 C 40.7 53.5, 47.5 67.5, 52.0 84.5 C 54.5 95.5, 50.8 104.5, 43.0 104.5 Z" fill="url(#gs-s)" stroke="rgba(244,244,248,0.26)" stroke-width="0.86" />
+                <path data-k="right-core" d="M 69.5 99.8 C 79.5 97.5, 83.5 85.0, 83.2 73.0 C 84.1 66.0, 85.5 61.0, 87.2 57.3 C 78.5 65.5, 74.0 75.5, 71.5 87.0 C 69.8 94.5, 65.5 100.2, 69.5 99.8 Z" fill="url(#gc-s)" />
+                <path data-k="center-core" d="M 56.5 101.5 C 43.5 97.5, 43.0 79.5, 50.5 63.0 C 57.4 50.5, 63.8 44.5, 69.0 35.6 C 68.5 53.5, 74.5 70.5, 71.5 86.5 C 69.5 96.5, 63.0 102.2, 56.5 101.5 Z" fill="url(#gc-s)" />
+                <path data-k="left-core" d="M 43.5 99.5 C 34.5 96.5, 33.5 82.0, 36.5 69.5 C 37.3 62.0, 37.2 58.0, 38.0 55.8 C 42.5 63.0, 46.5 74.5, 48.0 87.5 C 49.0 95.0, 47.0 99.8, 43.5 99.5 Z" fill="url(#gc-s)" />
+                <g clip-path="url(#pc-s)">
+                  <path data-k="conv-1" d="M 52 96 Q 60 80, 62 66" fill="none" stroke="url(#gcv-s)" stroke-width="2.2" stroke-linecap="round" opacity="0.4" />
+                  <path data-k="conv-2" d="M 66 94 Q 62 78, 68 64" fill="none" stroke="url(#gcv-s)" stroke-width="1.4" stroke-linecap="round" opacity="0.3" />
+                </g>
+                <path data-k="spine-1" d="M 58.0 94.5 C 52.5 81.5, 54.5 66.5, 62.3 52.0 C 64.8 44.5, 68.1 38.5, 71.3 28.6" fill="none" stroke="url(#gsp-s)" stroke-width="1.10" stroke-linecap="round" />
+                <path data-k="spine-2" d="M 64.5 92.0 C 66.5 79.0, 67.3 66.0, 70.3 52.0 C 72.3 44.5, 72.5 39.0, 73.3 31.6" fill="none" stroke="url(#gsp-s)" stroke-width="0.72" stroke-linecap="round" opacity="0.55" />
+                <path data-k="rim-spec" d="M 69.6 41.5 C 80.5 52.5, 83.8 64.5, 84.2 78.5" fill="none" stroke="rgba(244,244,250,0.48)" stroke-width="1.05" stroke-linecap="round" opacity="0.48" />
               </g>
-            </mask>
-            <clipPath id="pc-s">
-              <path data-k="plume-clip" d="M 54.5 106.5 C 31.0 105.0, 26.5 82.0, 36.5 62.5 C 44.3 45.0, 57.9 37.5, 73.7 20.8 C 69.6 41.5, 83.7 57.5, 84.2 78.5 C 83.6 96.0, 72.5 106.8, 54.5 106.5 Z" />
-            </clipPath>
-          </defs>
-
-          <ellipse data-k="floor-shadow" cx="58" cy="107.5" rx="26" ry="5.5" fill="rgba(0,0,0,0.55)" filter="url(#fl-s)" />
-          <ellipse data-k="floor-aura" cx="58" cy="103.5" rx="31" ry="10.5" fill="rgba(218,218,226,0.16)" opacity="0.74" filter="url(#fl-s)" />
-
-          <g mask="url(#mk-s)">
-            <path data-k="veil-a" d="M 58 92 C 45 76, 48.0 51, 64.0 19.4 C 72.5 39, 82 64, 74 90 Z" fill="url(#gva-s)" filter="url(#vl-s)" />
-            <path data-k="veil-b" d="M 54 94 C 38 78, 41.0 56, 53.0 22.0 C 61.0 46, 62 68, 60 92 Z" fill="url(#gvb-s)" filter="url(#vl-s)" />
-            <g filter="url(#bl-s)">
-              <path data-k="sub-l" d="M 42 74 C 34 62, 35.7 46, 44.2 35.8 C 46.4 46, 48 60, 49 74 Z" fill="url(#gsub-s)" />
-              <path data-k="sub-r" d="M 76 76 C 84 64, 88.2 49, 88.4 35.9 C 81.0 48, 76 62, 74 76 Z" fill="url(#gsub-s)" />
-              <path data-k="right-tail" d="M 66.5 105.2 C 84.5 103.5, 92.5 87.5, 92.0 70.5 C 91.8 60.5, 94.8 52.5, 97.6 45.5 C 83.2 56.5, 76.0 69.5, 71.5 84.5 C 68.5 94.5, 60.5 105.5, 66.5 105.2 Z" fill="url(#gs-s)" stroke="rgba(244,244,248,0.26)" stroke-width="0.86" />
-              <path data-k="main-plume" d="M 54.5 106.5 C 31.0 105.0, 26.5 82.0, 36.5 62.5 C 44.3 45.0, 57.9 37.5, 73.7 20.8 C 69.6 41.5, 83.7 57.5, 84.2 78.5 C 83.6 96.0, 72.5 106.8, 54.5 106.5 Z" fill="url(#gm-s)" stroke="rgba(244,244,248,0.26)" stroke-width="0.86" />
-              <path data-k="left-scythe" d="M 43.0 104.5 C 25.5 101.0, 22.0 80.5, 27.1 63.0 C 29.3 54.0, 29.1 47.5, 33.1 43.6 C 40.7 53.5, 47.5 67.5, 52.0 84.5 C 54.5 95.5, 50.8 104.5, 43.0 104.5 Z" fill="url(#gs-s)" stroke="rgba(244,244,248,0.26)" stroke-width="0.86" />
-              <path data-k="right-core" d="M 69.5 99.8 C 79.5 97.5, 83.5 85.0, 83.2 73.0 C 84.1 66.0, 85.5 61.0, 87.2 57.3 C 78.5 65.5, 74.0 75.5, 71.5 87.0 C 69.8 94.5, 65.5 100.2, 69.5 99.8 Z" fill="url(#gc-s)" />
-              <path data-k="center-core" d="M 56.5 101.5 C 43.5 97.5, 43.0 79.5, 50.5 63.0 C 57.4 50.5, 63.8 44.5, 69.0 35.6 C 68.5 53.5, 74.5 70.5, 71.5 86.5 C 69.5 96.5, 63.0 102.2, 56.5 101.5 Z" fill="url(#gc-s)" />
-              <path data-k="left-core" d="M 43.5 99.5 C 34.5 96.5, 33.5 82.0, 36.5 69.5 C 37.3 62.0, 37.2 58.0, 38.0 55.8 C 42.5 63.0, 46.5 74.5, 48.0 87.5 C 49.0 95.0, 47.0 99.8, 43.5 99.5 Z" fill="url(#gc-s)" />
-              <g clip-path="url(#pc-s)">
-                <path data-k="conv-1" d="M 52 96 Q 60 80, 62 66" fill="none" stroke="url(#gcv-s)" stroke-width="2.2" stroke-linecap="round" opacity="0.4" />
-                <path data-k="conv-2" d="M 66 94 Q 62 78, 68 64" fill="none" stroke="url(#gcv-s)" stroke-width="1.4" stroke-linecap="round" opacity="0.3" />
-              </g>
-              <path data-k="spine-1" d="M 58.0 94.5 C 52.5 81.5, 54.5 66.5, 62.3 52.0 C 64.8 44.5, 68.1 38.5, 71.3 28.6" fill="none" stroke="url(#gsp-s)" stroke-width="1.10" stroke-linecap="round" />
-              <path data-k="spine-2" d="M 64.5 92.0 C 66.5 79.0, 67.3 66.0, 70.3 52.0 C 72.3 44.5, 72.5 39.0, 73.3 31.6" fill="none" stroke="url(#gsp-s)" stroke-width="0.72" stroke-linecap="round" opacity="0.55" />
-              <path data-k="rim-spec" d="M 69.6 41.5 C 80.5 52.5, 83.8 64.5, 84.2 78.5" fill="none" stroke="rgba(244,244,250,0.48)" stroke-width="1.05" stroke-linecap="round" opacity="0.48" />
             </g>
-          </g>
 
-          <g data-k="claw-group">
-            <path data-k="gap-1" d="M 25.0 95.0 L 62.0 61.8" fill="none" stroke="rgba(244,244,250,0.22)" stroke-width="2.1" stroke-linecap="round" opacity="0.6" filter="url(#pn-s)" />
-            <path data-k="gap-2" d="M 28.4 107.0 L 65.6 74.4" fill="none" stroke="rgba(244,244,250,0.18)" stroke-width="1.9" stroke-linecap="round" opacity="0.52" filter="url(#pn-s)" />
-            <path d="M 26.0 96.4 L 62.6 62.0" fill="none" stroke="rgba(0,0,0,0.70)" stroke-width="1.25" stroke-linecap="round" />
-            <path d="M 29.4 108.4 L 66.2 74.6" fill="none" stroke="rgba(0,0,0,0.64)" stroke-width="1.15" stroke-linecap="round" />
-            <path d="M 10.2 95.0 L 35.2 75.4 L 32.6 81.2 Z" fill="url(#gf-s)" />
-            <path d="M 13.6 107.2 L 39.0 87.4 L 36.4 93.2 Z" fill="url(#gf-s)" />
-            <path d="M 11.0 94.5 L 62.4 61.6" fill="none" stroke="rgba(244,244,248,0.64)" stroke-width="0.92" stroke-linecap="round" />
-            <path d="M 14.4 106.7 L 66.0 74.2" fill="none" stroke="rgba(244,244,248,0.54)" stroke-width="0.84" stroke-linecap="round" />
-            <path data-k="sheen-1" d="M 11.0 94.5 L 62.4 61.6" fill="none" stroke="url(#gsh1-s)" stroke-width="1.75" stroke-linecap="round" opacity="0" />
-            <path data-k="sheen-2" d="M 14.4 106.7 L 66.0 74.2" fill="none" stroke="url(#gsh2-s)" stroke-width="1.55" stroke-linecap="round" opacity="0" />
-            <circle data-k="tip-1" cx="62.6" cy="61.5" r="1.2" fill="#ffffff" opacity="0.55" filter="url(#pn-s)" />
-            <circle data-k="tip-2" cx="66.1" cy="74.1" r="1.05" fill="#e4e4ec" opacity="0.45" filter="url(#pn-s)" />
-          </g>
+            <g data-k="claw-group">
+              <path data-k="gap-1" d="M 25.0 95.0 L 62.0 61.8" fill="none" stroke="rgba(244,244,250,0.22)" stroke-width="2.1" stroke-linecap="round" opacity="0.6" filter="url(#pn-s)" />
+              <path data-k="gap-2" d="M 28.4 107.0 L 65.6 74.4" fill="none" stroke="rgba(244,244,250,0.18)" stroke-width="1.9" stroke-linecap="round" opacity="0.52" filter="url(#pn-s)" />
+              <path d="M 26.0 96.4 L 62.6 62.0" fill="none" stroke="rgba(0,0,0,0.70)" stroke-width="1.25" stroke-linecap="round" />
+              <path d="M 29.4 108.4 L 66.2 74.6" fill="none" stroke="rgba(0,0,0,0.64)" stroke-width="1.15" stroke-linecap="round" />
+              <path d="M 10.2 95.0 L 35.2 75.4 L 32.6 81.2 Z" fill="url(#gf-s)" />
+              <path d="M 13.6 107.2 L 39.0 87.4 L 36.4 93.2 Z" fill="url(#gf-s)" />
+              <path d="M 11.0 94.5 L 62.4 61.6" fill="none" stroke="rgba(244,244,248,0.64)" stroke-width="0.92" stroke-linecap="round" />
+              <path d="M 14.4 106.7 L 66.0 74.2" fill="none" stroke="rgba(244,244,248,0.54)" stroke-width="0.84" stroke-linecap="round" />
+              <path data-k="sheen-1" d="M 11.0 94.5 L 62.4 61.6" fill="none" stroke="url(#gsh1-s)" stroke-width="1.75" stroke-linecap="round" opacity="0" />
+              <path data-k="sheen-2" d="M 14.4 106.7 L 66.0 74.2" fill="none" stroke="url(#gsh2-s)" stroke-width="1.55" stroke-linecap="round" opacity="0" />
+              <circle data-k="tip-1" cx="62.6" cy="61.5" r="1.2" fill="#ffffff" opacity="0.55" filter="url(#pn-s)" />
+              <circle data-k="tip-2" cx="66.1" cy="74.1" r="1.05" fill="#e4e4ec" opacity="0.45" filter="url(#pn-s)" />
+            </g>
 
-          <g id="atmos-layer"></g>
-        </svg>
+            <g id="atmos-layer"></g>
+          </svg>
+        </div>
 
-        <div class="title" data-tauri-drag-region>Opening Bitter AI</div>
-        <div class="subtitle" id="status" data-tauri-drag-region>Starting local runtime</div>
-
-        <div class="progress-loader" aria-hidden="true">
-          <div class="progress-fill" id="progressFill"></div>
+        <!-- Right: Compact Title + Status + wise-moose-53 Progress Pill -->
+        <div class="content" data-tauri-drag-region>
+          <div class="title" data-tauri-drag-region>Bitter AI</div>
+          <div class="subtitle" id="status" data-tauri-drag-region>Starting local runtime</div>
+          <div class="progress-loader" aria-hidden="true">
+            <div class="progress-fill" id="progressFill"></div>
+          </div>
         </div>
       </section>
     </main>
@@ -401,7 +421,8 @@
         var KNOWN_STATUSES = {
           "Starting local runtime": true,
           "Warming model gateway": true,
-          "Connecting local workspace": true
+          "Preparing workspace": true,
+          "Workspace ready": true
         };
 
         function setSafeStatus(text) {
@@ -430,6 +451,7 @@
           }
         }
 
+        var TOTAL_MS = 2840;
         var startedAt = performance.now();
         var lastTs = null;
         var virtualTime = 0;
@@ -571,16 +593,18 @@
           floorAura.setAttribute("opacity", (0.70 + brC * 0.16).toFixed(3));
           floorShadow.setAttribute("rx", (26 - brC * 1.2).toFixed(2));
 
-          // Smooth progress across shared 3000ms boot budget (caps at ~62% during Tauri startup so /app finishes 62% -> 100%)
+          // Smooth 3-second wise-moose-53 progress fill
           var elapsed = now - startedAt;
-          var ratio = Math.min(1, elapsed / 3000);
+          var ratio = Math.min(1, elapsed / TOTAL_MS);
           var eased = 1 - Math.pow(1 - ratio, 2.2);
-          var pct = Math.min(68, Math.max(10, Math.round(10 + eased * 78)));
+          var pct = Math.min(100, Math.max(8, Math.round(8 + eased * 92)));
           if (progressFill) progressFill.style.width = pct + "%";
 
-          if (elapsed >= 1100) {
-            setSafeStatus("Connecting local workspace");
-          } else if (elapsed >= 450) {
+          if (elapsed >= 2520) {
+            setSafeStatus("Workspace ready");
+          } else if (elapsed >= 1500) {
+            setSafeStatus("Preparing workspace");
+          } else if (elapsed >= 650) {
             setSafeStatus("Warming model gateway");
           }
 

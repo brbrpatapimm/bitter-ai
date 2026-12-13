@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.9 — Compact Horizontal Floating Splash (356×164, Zero Fullscreen Black Loading Wall)
+
+- **Compact Minimalist Horizontal Loading Card (`src-tauri/dist-splash/index.html`, `src-tauri/tauri.conf.json`, `components/app/bitter-loading-screen.tsx`)**: Redesigned both the native Tauri startup window (`376×184` frameless floating capsule housing a `356×164` obsidian card) and web loading card into a sleek horizontal layout: 4×-detail **Katana Obsidian Claw (`72px`)** on the left, clean **`Bitter AI`** + live status + **`SteveBloX/wise-moose-53`** pill progress bar on the right.
+- **No Premature Fullscreen Maximize (`src-tauri/src/main.rs`, `app/app/loading.tsx`, `components/app/workspace-shell.tsx`)**: Desktop now stays in the small floating horizontal splash for the full 3-second boot while pre-warming `/api/models`, and only expands via `windowSetMode("workspace")` once the real workspace is painted and ready (`?desktopReady=1`) — completely eliminating the giant fullscreen black loading screen and double splash.
+
+---
+
 ## v0.3.8 — Unified Obsidian Claw Loading Screen Fix (SSR Emblem, Windows Reduced-Motion & Tauri Splash)
 
 - **Zero Blank Flame on SSR Load (`components/app/bitter-loading-screen.tsx`)**: Pre-rendered the complete Frame-0 **Katana Obsidian Claw** SVG directly in SSR JSX so the emblem is immediately visible from millisecond 0 during `app/app/loading.tsx` streaming and smoothly continues animating at 60fps once React hydrates.

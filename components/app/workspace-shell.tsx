@@ -189,22 +189,23 @@ export function WorkspaceShell({
     }
   }, []);
 
-  // 3-second unified workspace boot gate (carries over Tauri splash elapsed ms so total boot stays ~3s, zero skeleton)
+  // Compact 3-second workspace boot gate:
+  // - On Desktop launch (?desktopReady=1), the compact floating 356x164 Tauri splash ALREADY ran the 3s boot & pre-warm,
+  //   so we mount the real workspace immediately and expand straight into the live app (zero fullscreen black loading screen!).
+  // - On Web / manual refresh, shows the same compact horizontal 356x164 card while loading real workspace & models for 3s.
   const BOOT_MIN_DURATION_MS = 3000;
   const [bootVisible, setBootVisible] = React.useState(true);
   const [bootLeaving, setBootLeaving] = React.useState(false);
   const [bootProgress, setBootProgress] = React.useState(14);
-  const [bootStatus, setBootStatus] = React.useState("Connecting local workspace");
+  const [bootStatus, setBootStatus] = React.useState("Preparing workspace");
 
   React.useEffect(() => {
     let cancelled = false;
     const win = window as Window & { __BITTER_BOOT_START__?: number };
     const params = new URLSearchParams(window.location.search);
-    const rawElapsed = Number(params.get("bootElapsed") || "0");
-    const carriedMs =
-      Number.isFinite(rawElapsed) && rawElapsed > 0 ? Math.min(2200, rawElapsed) : 0;
-    if (params.has("bootElapsed")) {
-      params.delete("bootElapsed");
+    const desktopReady = params.get("desktopReady") === "1";
+    if (params.has("desktopReady")) {
+      params.delete("desktopReady");
       const nextSearch = params.toString();
       const nextUrl =
         window.location.pathname + (nextSearch ? `?${nextSearch}` : "") + window.location.hash;
@@ -214,7 +215,7 @@ export function WorkspaceShell({
     const startedAt =
       typeof win.__BITTER_BOOT_START__ === "number"
         ? win.__BITTER_BOOT_START__
-        : performance.now() - carriedMs;
+        : performance.now();
     win.__BITTER_BOOT_START__ = startedAt;
 
     let workspaceReady = false;
@@ -228,50 +229,73 @@ export function WorkspaceShell({
         window.requestAnimationFrame(() => resolve());
       });
     });
-    const modelsWithTimeout = Promise.race([
-      refreshLiveModels(),
-      new Promise<void>((resolve) => window.setTimeout(resolve, 2600)),
-    ]);
 
-    void Promise.all([waitTwoFrames, modelsWithTimeout]).finally(() => {
-      workspaceReady = true;
-    });
-
-    const tickBoot = (now: number) => {
-      if (cancelled) return;
-      const elapsed = Math.max(0, now - startedAt);
-      const ratio = Math.min(1, elapsed / BOOT_MIN_DURATION_MS);
-      const eased = 1 - Math.pow(1 - ratio, 2.2);
-      const nextPct = workspaceReady
-        ? Math.min(96, Math.round(6 + eased * 90))
-        : Math.min(88, Math.round(6 + eased * 82));
-
-      setBootProgress(nextPct);
-      if (elapsed >= 2200 && workspaceReady) {
-        setBootStatus("Finalizing workspace");
-      } else if (elapsed >= 900) {
-        setBootStatus("Loading models & workspace");
-      }
-
-      if (workspaceReady && elapsed >= BOOT_MIN_DURATION_MS && !finishing) {
-        finishing = true;
+    if (desktopReady) {
+      // Desktop compact 3s splash already finished & pre-warmed the server:
+      // expand straight into the live workspace as soon as real DOM has painted!
+      void refreshLiveModels();
+      void waitTwoFrames.then(() => {
+        if (cancelled) return;
+        delete win.__BITTER_BOOT_START__;
+        if (isTauriDesktop()) {
+          void windowSetMode("workspace");
+        }
         setBootProgress(100);
         setBootStatus("Workspace ready");
-        delete win.__BITTER_BOOT_START__;
-        finishTimer = window.setTimeout(() => {
-          if (cancelled) return;
-          setBootLeaving(true);
-          hideTimer = window.setTimeout(() => {
-            if (!cancelled) setBootVisible(false);
-          }, 400);
-        }, 120);
-        return;
-      }
+        setBootLeaving(true);
+        hideTimer = window.setTimeout(() => {
+          if (!cancelled) setBootVisible(false);
+        }, 160);
+      });
+    } else {
+      const modelsWithTimeout = Promise.race([
+        refreshLiveModels(),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 2600)),
+      ]);
+
+      void Promise.all([waitTwoFrames, modelsWithTimeout]).finally(() => {
+        workspaceReady = true;
+      });
+
+      const tickBoot = (now: number) => {
+        if (cancelled) return;
+        const elapsed = Math.max(0, now - startedAt);
+        const ratio = Math.min(1, elapsed / BOOT_MIN_DURATION_MS);
+        const eased = 1 - Math.pow(1 - ratio, 2.2);
+        const nextPct = workspaceReady
+          ? Math.min(96, Math.round(10 + eased * 86))
+          : Math.min(88, Math.round(10 + eased * 78));
+
+        setBootProgress(nextPct);
+        if (elapsed >= 2200 && workspaceReady) {
+          setBootStatus("Finalizing workspace");
+        } else if (elapsed >= 900) {
+          setBootStatus("Loading models & workspace");
+        }
+
+        if (workspaceReady && elapsed >= BOOT_MIN_DURATION_MS && !finishing) {
+          finishing = true;
+          setBootProgress(100);
+          setBootStatus("Workspace ready");
+          delete win.__BITTER_BOOT_START__;
+          if (isTauriDesktop()) {
+            void windowSetMode("workspace");
+          }
+          finishTimer = window.setTimeout(() => {
+            if (cancelled) return;
+            setBootLeaving(true);
+            hideTimer = window.setTimeout(() => {
+              if (!cancelled) setBootVisible(false);
+            }, 340);
+          }, 120);
+          return;
+        }
+
+        rafId = window.requestAnimationFrame(tickBoot);
+      };
 
       rafId = window.requestAnimationFrame(tickBoot);
-    };
-
-    rafId = window.requestAnimationFrame(tickBoot);
+    }
 
     const interval = window.setInterval(() => {
       if (document.hidden) return;
@@ -678,7 +702,6 @@ export function WorkspaceShell({
   React.useEffect(() => {
     if (!isTauriDesktop()) return;
     setIsDesktop(true);
-    windowSetMode("workspace");
     invokeTauri<string>("get_default_local_dir")
       .then((dir) => {
         if (dir) {

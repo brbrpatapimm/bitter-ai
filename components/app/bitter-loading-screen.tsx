@@ -672,13 +672,13 @@ export interface BitterLoadingScreenProps {
 }
 
 /**
- * 02. Login-Matched Obsidian Card loading screen with:
- * - 4x-Detail Katana Obsidian Claw emblem (Smoked Obsidian, SSR-visible from frame 0)
- * - Uiverse SteveBloX/wise-moose-53 rounded pill progress loader (immune to Windows reduced-motion freeze)
+ * Compact Minimalist Horizontal Obsidian Loading Card (356×164) with:
+ * - Left: 4x-Detail Katana Obsidian Claw emblem (72px, Smoked Obsidian, SSR-visible from frame 0)
+ * - Right: Bitter AI + status + Uiverse SteveBloX/wise-moose-53 rounded pill progress loader
  */
 export function BitterLoadingScreen({
   progress,
-  statusText = "Connecting local workspace",
+  statusText = "Preparing workspace",
   leaving = false,
   className,
 }: BitterLoadingScreenProps) {
@@ -692,38 +692,42 @@ export function BitterLoadingScreen({
       aria-label="Loading Bitter AI workspace"
       data-tauri-drag-region="deep"
       className={cn(
-        "bitter-loading-motion fixed inset-0 z-[1200] flex items-center justify-center bg-background p-6 text-foreground select-none transition-[opacity,transform] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
+        "bitter-loading-motion fixed inset-0 z-[1200] flex items-center justify-center bg-background p-4 text-foreground select-none transition-[opacity,transform] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]",
         leaving && "pointer-events-none scale-[0.985] opacity-0",
         className
       )}
     >
       <span className="sr-only">Loading Bitter AI workspace</span>
 
-      {/* 02. Login-Matched Obsidian Card */}
+      {/* Compact Horizontal Obsidian Card (~356×164) */}
       <div
         data-tauri-drag-region="deep"
-        className="flex w-[292px] max-w-full flex-col items-center rounded-2xl border border-border bg-card px-7 py-8 shadow-sm"
+        className="flex h-[164px] w-[356px] max-w-full flex-row items-center gap-4 rounded-[18px] border border-border bg-card px-5 py-4 shadow-sm"
       >
-        <KatanaObsidianEmblem size={90} speed={0.9} />
-
-        <div className="mt-3 text-[14.5px] font-semibold tracking-[-0.015em] text-foreground">
-          Opening Bitter AI
+        <div className="flex h-[82px] w-[78px] shrink-0 items-center justify-center">
+          <KatanaObsidianEmblem size={72} speed={0.9} />
         </div>
-        <div className="mt-1 text-[11.5px] text-muted-foreground">{statusText}</div>
 
-        {/* Loading Box — Ref: Uiverse.io SteveBloX/wise-moose-53 */}
-        <div
-          aria-hidden="true"
-          className="mt-5 h-[10px] w-[164px] overflow-hidden rounded-[7px] bg-black/[0.12] dark:bg-[rgba(236,236,238,0.253)]"
-        >
-          {isControlled ? (
-            <div
-              className="bitter-loading-motion h-[10px] rounded-[7px] bg-foreground transition-[width] duration-300 ease-[cubic-bezier(0.4,1.01,1,1)] dark:bg-white"
-              style={{ width: `${clamped}%` }}
-            />
-          ) : (
-            <div className="bitter-wise-moose-bar h-[10px] rounded-[7px] bg-foreground dark:bg-white" />
-          )}
+        <div className="flex min-w-0 flex-1 flex-col justify-center pr-1">
+          <div className="text-[14.5px] leading-tight font-semibold tracking-[-0.015em] text-foreground">
+            Bitter AI
+          </div>
+          <div className="mt-1 truncate text-[11.5px] text-muted-foreground">{statusText}</div>
+
+          {/* Loading Box — Ref: Uiverse.io SteveBloX/wise-moose-53 */}
+          <div
+            aria-hidden="true"
+            className="mt-3.5 h-[10px] w-full max-w-[184px] overflow-hidden rounded-[7px] bg-black/[0.12] dark:bg-[rgba(236,236,238,0.253)]"
+          >
+            {isControlled ? (
+              <div
+                className="bitter-loading-motion h-[10px] rounded-[7px] bg-foreground transition-[width] duration-300 ease-[cubic-bezier(0.4,1.01,1,1)] dark:bg-white"
+                style={{ width: `${clamped}%` }}
+              />
+            ) : (
+              <div className="bitter-wise-moose-bar h-[10px] rounded-[7px] bg-foreground dark:bg-white" />
+            )}
+          </div>
         </div>
       </div>
     </div>

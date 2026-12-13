@@ -928,9 +928,26 @@ fn main() {
                                     if let Some(gw_port) = managed_gateway_port {
                                         let _ = wait_for_gateway_ready(gw_port, Duration::from_secs(12));
                                     }
-                                    // Hand off rapidly once local server & gateway are ready;
-                                    // /app renders the 3s BitterLoadingScreen while mounting the live workspace.
-                                    let hold_before_fade = Duration::from_millis(180);
+                                    // Pre-warm /api/models on the local Next.js server during the compact 3s splash
+                                    // so the workspace opens hot immediately without any giant fullscreen loading screen.
+                                    let warm_port = port;
+                                    thread::spawn(move || {
+                                        if let Ok(mut stream) = TcpStream::connect_timeout(
+                                            &format!("127.0.0.1:{}", warm_port).parse().unwrap(),
+                                            Duration::from_millis(800),
+                                        ) {
+                                            let _ = stream.set_read_timeout(Some(Duration::from_millis(2400)));
+                                            let _ = stream.write_all(
+                                                b"GET /api/models HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                                            );
+                                            let mut buf = [0u8; 512];
+                                            let _ = stream.read(&mut buf);
+                                        }
+                                    });
+
+                                    // Keep compact horizontal 356x164 splash floating smoothly for 3.0s total
+                                    // (2840ms active + 160ms fade-out), then hand off directly to live workspace!
+                                    let hold_before_fade = Duration::from_millis(2840);
                                     if let Some(remaining) =
                                         hold_before_fade.checked_sub(splash_started.elapsed())
                                     {
@@ -941,8 +958,7 @@ fn main() {
                                             "document.body && document.body.classList.add('leaving');",
                                         );
                                         thread::sleep(Duration::from_millis(160));
-                                        let elapsed_ms = splash_started.elapsed().as_millis().min(2200);
-                                        let url_str = format!("http://localhost:{}/app?bootElapsed={}", port, elapsed_ms);
+                                        let url_str = format!("http://localhost:{}/app?desktopReady=1", port);
                                         if let Ok(url) = url_str.parse() {
                                             let _ = win.navigate(url);
                                         }

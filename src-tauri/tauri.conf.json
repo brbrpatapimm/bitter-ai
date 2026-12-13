@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Bitter AI",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "identifier": "com.bitterai.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -15,10 +15,10 @@
       {
         "label": "main",
         "title": "Bitter AI",
-        "width": 316,
-        "height": 320,
-        "minWidth": 300,
-        "minHeight": 300,
+        "width": 376,
+        "height": 184,
+        "minWidth": 340,
+        "minHeight": 164,
         "resizable": false,
         "center": true,
         "decorations": false,
