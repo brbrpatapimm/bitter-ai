@@ -940,8 +940,9 @@ fn main() {
                                         let _ = win.eval(
                                             "document.body && document.body.classList.add('leaving');",
                                         );
-                                        thread::sleep(Duration::from_millis(180));
-                                        let url_str = format!("http://localhost:{}/app", port);
+                                        thread::sleep(Duration::from_millis(160));
+                                        let elapsed_ms = splash_started.elapsed().as_millis().min(2200);
+                                        let url_str = format!("http://localhost:{}/app?bootElapsed={}", port, elapsed_ms);
                                         if let Ok(url) = url_str.parse() {
                                             let _ = win.navigate(url);
                                         }

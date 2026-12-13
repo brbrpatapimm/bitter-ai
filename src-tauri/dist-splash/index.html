@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="id" class="dark">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -7,14 +7,10 @@
     <style>
       :root {
         --ease: cubic-bezier(0.22, 1, 0.36, 1);
-        --mx: 50%;
-        --my: 0%;
       }
-
       * {
         box-sizing: border-box;
       }
-
       html,
       body {
         margin: 0;
@@ -33,187 +29,57 @@
         overflow: hidden;
       }
 
-      /* Tight-fit stage around the floating capsule — zero wasted outer space */
       .stage {
-        position: relative;
         width: 100%;
         height: 100%;
-        padding: 10px;
+        padding: 12px;
         display: flex;
         align-items: center;
         justify-content: center;
-        transition:
-          opacity 200ms var(--ease),
-          transform 200ms var(--ease);
+        transition: opacity 220ms var(--ease), transform 220ms var(--ease);
       }
 
-      /* Floating Frosted Capsule Dock (tight-fitted to window) */
-      .capsule {
+      /* 02. Login-Matched Obsidian Card — identical to Bitter AI /app loading card */
+      .card {
         position: relative;
-        width: 100%;
-        height: 100%;
-        border-radius: 22px;
-        padding: 20px 22px 18px;
+        width: 292px;
+        height: 296px;
+        border-radius: 16px;
+        background: #19191b;
+        border: 1px solid #262626;
+        padding: 32px 28px;
         display: flex;
         flex-direction: column;
-        justify-content: space-between;
-        background:
-          radial-gradient(ellipse 90% 55% at 50% -15%, rgba(255, 255, 255, 0.095) 0%, transparent 65%),
-          linear-gradient(180deg, rgba(24, 24, 27, 0.97) 0%, rgba(16, 16, 19, 0.985) 100%);
-        border: 1px solid rgba(255, 255, 255, 0.13);
+        align-items: center;
+        justify-content: center;
         box-shadow:
-          0 14px 32px rgba(0, 0, 0, 0.52),
-          0 2px 8px rgba(0, 0, 0, 0.35),
-          inset 0 1px 0 rgba(255, 255, 255, 0.14);
-        overflow: hidden;
+          0 16px 36px rgba(0, 0, 0, 0.56),
+          0 2px 8px rgba(0, 0, 0, 0.36);
         opacity: 0;
-        transform: translateY(6px) scale(0.98);
-        will-change: opacity, transform;
-        transition:
-          opacity 360ms var(--ease),
-          transform 360ms var(--ease);
+        transform: translateY(4px) scale(0.985);
+        transition: opacity 280ms var(--ease), transform 280ms var(--ease);
       }
 
-      body.ready .capsule {
+      body.ready .card {
         opacity: 1;
         transform: translateY(0) scale(1);
       }
 
-      /* Subtle interactive spotlight sheen inside capsule */
-      .capsule::before {
-        content: "";
-        position: absolute;
-        inset: 0;
-        background: radial-gradient(
-          200px circle at var(--mx) var(--my),
-          rgba(255, 255, 255, 0.065),
-          transparent 70%
-        );
-        pointer-events: none;
-      }
-
-      /* Fine top rim specular highlight */
-      .capsule::after {
-        content: "";
-        position: absolute;
-        top: 0;
-        left: 16%;
-        right: 16%;
-        height: 1px;
-        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
-        pointer-events: none;
-      }
-
-      /* Capsule Header: Brand + Version Pill + Subtle Close */
-      .capsule-head {
-        position: relative;
-        z-index: 2;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-      }
-
-      .brand {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        min-width: 0;
-      }
-
-      .icon-shell {
-        position: relative;
-        width: 42px;
-        height: 42px;
-        border-radius: 12px;
-        background: linear-gradient(155deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.03));
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        box-shadow:
-          0 6px 16px rgba(0, 0, 0, 0.38),
-          inset 0 1px 0 rgba(255, 255, 255, 0.18);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-        overflow: hidden;
-      }
-
-      .icon-shell::after {
-        content: "";
-        position: absolute;
-        inset: 0;
-        background: linear-gradient(
-          115deg,
-          transparent 30%,
-          rgba(255, 255, 255, 0.22) 50%,
-          transparent 70%
-        );
-        transform: translateX(-140%);
-        animation: iconSweep 3s var(--ease) 0.35s infinite;
-      }
-
-      @keyframes iconSweep {
-        0% { transform: translateX(-140%); }
-        42%, 100% { transform: translateX(160%); }
-      }
-
-      .icon-shell img {
-        width: 26px;
-        height: 26px;
-        object-fit: contain;
-        display: block;
-      }
-
-      .brand-copy {
-        min-width: 0;
-      }
-
-      .brand-name {
-        font-size: 15.5px;
-        font-weight: 600;
-        letter-spacing: -0.02em;
-        color: #f4f4f5;
-        line-height: 1.2;
-      }
-
-      .brand-sub {
-        margin-top: 2px;
-        font-size: 11.5px;
-        color: rgba(237, 237, 237, 0.48);
-        letter-spacing: -0.005em;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-
-      .head-right {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        flex-shrink: 0;
-      }
-
-      .version-pill {
-        height: 22px;
-        padding: 0 9px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 10.5px;
-        color: rgba(237, 237, 237, 0.65);
-        display: inline-flex;
-        align-items: center;
-        letter-spacing: 0.01em;
+      body.leaving .stage {
+        opacity: 0;
+        transform: scale(0.985);
       }
 
       .close-btn {
+        position: absolute;
+        top: 10px;
+        right: 10px;
         width: 22px;
         height: 22px;
         border: 0;
         border-radius: 999px;
         background: transparent;
-        color: rgba(237, 237, 237, 0.36);
+        color: rgba(237, 237, 237, 0.32);
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -222,303 +88,208 @@
       }
 
       .close-btn:hover {
-        background: rgba(255, 255, 255, 0.1);
+        background: rgba(255, 255, 255, 0.08);
         color: #f4f4f5;
       }
 
-      /* Progress Bar Track */
-      .progress-block {
-        position: relative;
-        z-index: 2;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
+      .flame-svg {
+        display: block;
+        overflow: visible;
       }
 
-      .pill-track {
-        position: relative;
-        width: 100%;
-        height: 4px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.09);
-        overflow: hidden;
+      .title {
+        margin-top: 12px;
+        font-size: 14.5px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        color: #ededed;
+        line-height: 1.3;
       }
 
-      .pill-fill {
-        position: relative;
-        height: 100%;
-        width: 6%;
-        border-radius: 999px;
-        background: linear-gradient(90deg, rgba(228, 228, 231, 0.8), #ffffff);
-        transition: width 140ms linear;
-        overflow: hidden;
-      }
-
-      .pill-fill::after {
-        content: "";
-        position: absolute;
-        inset: 0;
-        width: 48%;
-        background: linear-gradient(
-          90deg,
-          transparent,
-          rgba(255, 255, 255, 0.9),
-          transparent
-        );
-        animation: barSheen 1.6s var(--ease) infinite;
-      }
-
-      @keyframes barSheen {
-        0% { transform: translateX(-120%); }
-        100% { transform: translateX(320%); }
-      }
-
-      /* Status + Percentage Row */
-      .status-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-      }
-
-      .status-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        min-width: 0;
-      }
-
-      .icon-slot {
-        position: relative;
-        width: 12px;
-        height: 12px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-      }
-
-      .pulse-dot {
-        width: 6px;
-        height: 6px;
-        border-radius: 999px;
-        background: #ededed;
-        box-shadow: 0 0 8px rgba(255, 255, 255, 0.55);
-        animation: dotPulse 1.25s ease-in-out infinite;
-        transition: opacity 180ms var(--ease), transform 180ms var(--ease);
-      }
-
-      @keyframes dotPulse {
-        0%, 100% { opacity: 0.45; transform: scale(0.84); }
-        50% { opacity: 1; transform: scale(1.08); }
-      }
-
-      .check-svg {
-        position: absolute;
-        inset: 0;
-        width: 12px;
-        height: 12px;
-        opacity: 0;
-        transform: scale(0.7);
-        transition: opacity 200ms var(--ease), transform 200ms var(--ease);
-      }
-
-      .check-path {
-        fill: none;
-        stroke: #f4f4f5;
-        stroke-width: 2;
-        stroke-linecap: round;
-        stroke-linejoin: round;
-        stroke-dasharray: 20;
-        stroke-dashoffset: 20;
-        transition: stroke-dashoffset 260ms var(--ease) 40ms;
-      }
-
-      .status-pill.done .pulse-dot {
-        opacity: 0;
-        transform: scale(0.4);
-      }
-
-      .status-pill.done .check-svg {
-        opacity: 1;
-        transform: scale(1);
-      }
-
-      .status-pill.done .check-path {
-        stroke-dashoffset: 0;
-      }
-
-      .status-text {
-        font-size: 12.5px;
-        color: rgba(244, 244, 245, 0.85);
-        letter-spacing: -0.005em;
+      .subtitle {
+        margin-top: 4px;
+        font-size: 11.5px;
+        color: #9c9ca4;
+        line-height: 1.35;
+        text-align: center;
+        max-width: 230px;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
 
-      .pct-label {
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 11.5px;
-        font-variant-numeric: tabular-nums;
-        color: rgba(237, 237, 237, 0.48);
-        flex-shrink: 0;
+      /* Loading Box — Ref: Uiverse.io SteveBloX/wise-moose-53 */
+      .progress-loader {
+        margin-top: 20px;
+        width: 164px;
+        height: 10px;
+        border-radius: 7px;
+        background: rgba(236, 236, 238, 0.253);
+        overflow: hidden;
       }
 
-      /* 3-Stage Mini Pills (Runtime · Gateway · Ready) */
-      .stage-chips {
-        position: relative;
-        z-index: 2;
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 7px;
-        padding-top: 12px;
-        border-top: 1px solid rgba(255, 255, 255, 0.075);
-      }
-
-      .stage-chip {
-        height: 28px;
-        border-radius: 999px;
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        background: rgba(255, 255, 255, 0.025);
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        font-size: 11.5px;
-        font-weight: 500;
-        color: rgba(237, 237, 237, 0.42);
-        transition:
-          color 200ms var(--ease),
-          background-color 200ms var(--ease),
-          border-color 200ms var(--ease);
-      }
-
-      .chip-dot {
-        width: 5px;
-        height: 5px;
-        border-radius: 999px;
-        background: rgba(237, 237, 237, 0.25);
-        transition: background-color 200ms var(--ease), box-shadow 200ms var(--ease);
-      }
-
-      .stage-chip.active {
-        color: #f4f4f5;
-        background: rgba(255, 255, 255, 0.07);
-        border-color: rgba(255, 255, 255, 0.14);
-      }
-
-      .stage-chip.active .chip-dot {
-        background: #ededed;
-        box-shadow: 0 0 6px rgba(255, 255, 255, 0.65);
-      }
-
-      .stage-chip.done {
-        color: #f4f4f5;
-        background: rgba(255, 255, 255, 0.085);
-        border-color: rgba(255, 255, 255, 0.16);
-      }
-
-      .stage-chip.done .chip-dot {
-        background: #f4f4f5;
-      }
-
-      /* Crisp Exit Transition */
-      body.leaving .stage {
-        opacity: 0;
-        transform: scale(0.975);
-      }
-
-      @media (prefers-reduced-motion: reduce) {
-        .icon-shell::after,
-        .pill-fill::after,
-        .pulse-dot {
-          animation: none !important;
-        }
-        .capsule,
-        .stage {
-          transition: opacity 140ms ease !important;
-          transform: none !important;
-        }
+      .progress-fill {
+        width: 10%;
+        height: 10px;
+        border-radius: 7px;
+        background: #ffffff;
+        transition: width 220ms cubic-bezier(0.4, 1.01, 1, 1);
       }
     </style>
   </head>
   <body>
-    <main class="stage" id="stage" data-tauri-drag-region>
-      <section class="capsule" id="capsule" aria-live="polite" data-tauri-drag-region>
-        <div class="capsule-head" data-tauri-drag-region>
-          <div class="brand" data-tauri-drag-region>
-            <div class="icon-shell" data-tauri-drag-region>
-              <img
-                src="bitter-icon.png"
-                alt="Bitter AI"
-                width="26"
-                height="26"
-                draggable="false"
-              />
-            </div>
-            <div class="brand-copy" data-tauri-drag-region>
-              <div class="brand-name" data-tauri-drag-region>Bitter AI</div>
-              <div class="brand-sub" data-tauri-drag-region>Local Autonomous Workspace</div>
-            </div>
-          </div>
+    <main class="stage" data-tauri-drag-region>
+      <section class="card" aria-live="polite" data-tauri-drag-region>
+        <button class="close-btn" id="close-btn" type="button" aria-label="Close" title="Close">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
 
-          <div class="head-right">
-            <span class="version-pill" data-tauri-drag-region>v0.3.7</span>
-            <button
-              class="close-btn"
-              id="close-btn"
-              type="button"
-              aria-label="Close"
-              title="Close"
-            >
-              <svg
-                width="11"
-                height="11"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-              >
-                <path d="M18 6 6 18M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-        </div>
+        <!-- 4x-Detail Katana Obsidian Claw Emblem (Frame-0 pre-populated so never blank) -->
+        <svg id="flame-svg" class="flame-svg" width="90" height="95" viewBox="0 0 120 126" aria-hidden="true" data-tauri-drag-region>
+          <defs>
+            <filter id="bl-s" x="-30%" y="-30%" width="160%" height="160%">
+              <feGaussianBlur stdDeviation="1.75" result="b" />
+              <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+            </filter>
+            <filter id="fl-s" x="-45%" y="-45%" width="190%" height="190%">
+              <feGaussianBlur stdDeviation="7.5" />
+            </filter>
+            <filter id="vl-s" x="-35%" y="-35%" width="170%" height="170%">
+              <feGaussianBlur stdDeviation="1.6" />
+            </filter>
+            <filter id="pn-s" x="-80%" y="-80%" width="260%" height="260%">
+              <feGaussianBlur stdDeviation="1.3" result="pb" />
+              <feMerge><feMergeNode in="pb" /><feMergeNode in="SourceGraphic" /></feMerge>
+            </filter>
 
-        <div class="progress-block" data-tauri-drag-region>
-          <div class="pill-track" aria-hidden="true">
-            <div class="pill-fill" id="progressFill"></div>
-          </div>
+            <linearGradient id="gm-s" x1="0.20" y1="1" x2="0.86" y2="0">
+              <stop offset="0%" stop-color="#070709" stop-opacity="1" />
+              <stop offset="38%" stop-color="#202026" stop-opacity="0.98" />
+              <stop offset="74%" stop-color="#686875" stop-opacity="0.94" />
+              <stop offset="94%" stop-color="#d8d8e2" stop-opacity="0.88" />
+              <stop offset="100%" stop-color="#f4f4f8" stop-opacity="0.82" />
+            </linearGradient>
+            <linearGradient id="gs-s" x1="0.28" y1="1" x2="0.72" y2="0">
+              <stop offset="0%" stop-color="#0c0c0f" stop-opacity="0.97" />
+              <stop offset="48%" stop-color="#2f2f37" stop-opacity="0.93" />
+              <stop offset="84%" stop-color="#7c7c89" stop-opacity="0.84" />
+              <stop offset="100%" stop-color="#d0d0da" stop-opacity="0.68" />
+            </linearGradient>
+            <linearGradient id="gsub-s" x1="0.35" y1="1" x2="0.68" y2="0">
+              <stop offset="0%" stop-color="#121216" stop-opacity="0.85" />
+              <stop offset="60%" stop-color="#4a4a55" stop-opacity="0.72" />
+              <stop offset="100%" stop-color="#d4d4de" stop-opacity="0.52" />
+            </linearGradient>
+            <linearGradient id="gc-s" x1="0.25" y1="1" x2="0.75" y2="0">
+              <stop offset="0%" stop-color="#030304" stop-opacity="0.88" />
+              <stop offset="46%" stop-color="#4c4c56" stop-opacity="0.44" />
+              <stop offset="84%" stop-color="#ececf2" stop-opacity="0.36" />
+              <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+            </linearGradient>
+            <linearGradient id="gcv-s" x1="0.2" y1="1" x2="0.8" y2="0">
+              <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+              <stop offset="42%" stop-color="#d4d4de" stop-opacity="0.26" />
+              <stop offset="82%" stop-color="#ffffff" stop-opacity="0.18" />
+              <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+            </linearGradient>
+            <linearGradient id="gsp-s" x1="0.2" y1="1" x2="0.8" y2="0">
+              <stop offset="0%" stop-color="#71717a" stop-opacity="0" />
+              <stop offset="45%" stop-color="#d4d4dc" stop-opacity="0.44" />
+              <stop offset="100%" stop-color="#ffffff" stop-opacity="0.82" />
+            </linearGradient>
+            <linearGradient id="gva-s" x1="0.3" y1="1" x2="0.7" y2="0">
+              <stop offset="0%" stop-color="#3f3f46" stop-opacity="0.24" />
+              <stop offset="60%" stop-color="#a1a1aa" stop-opacity="0.24" />
+              <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+            </linearGradient>
+            <linearGradient id="gvb-s" x1="0.6" y1="1" x2="0.3" y2="0">
+              <stop offset="0%" stop-color="#27272a" stop-opacity="0.20" />
+              <stop offset="65%" stop-color="#9494a0" stop-opacity="0.20" />
+              <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+            </linearGradient>
+            <linearGradient data-k="g-fang" id="gf-s" x1="0" y1="1" x2="1" y2="0">
+              <stop offset="0%" stop-color="#ffffff" stop-opacity="0.98" />
+              <stop offset="36%" stop-color="#d4d4de" stop-opacity="0.92" />
+              <stop offset="72%" stop-color="#52525c" stop-opacity="0.68" />
+              <stop offset="100%" stop-color="#18181b" stop-opacity="0" />
+            </linearGradient>
+            <linearGradient data-k="g-sheen-1" id="gsh1-s" gradientUnits="userSpaceOnUse" x1="0" y1="105" x2="70" y2="60">
+              <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+              <stop offset="42%" stop-color="#ffffff" stop-opacity="0" />
+              <stop offset="50%" stop-color="#ffffff" stop-opacity="0.96" />
+              <stop offset="58%" stop-color="#ffffff" stop-opacity="0" />
+              <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+            </linearGradient>
+            <linearGradient data-k="g-sheen-2" id="gsh2-s" gradientUnits="userSpaceOnUse" x1="0" y1="115" x2="70" y2="72">
+              <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+              <stop offset="42%" stop-color="#ffffff" stop-opacity="0" />
+              <stop offset="50%" stop-color="#ffffff" stop-opacity="0.96" />
+              <stop offset="58%" stop-color="#ffffff" stop-opacity="0" />
+              <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+            </linearGradient>
 
-          <div class="status-row" data-tauri-drag-region>
-            <div class="status-pill" id="statusPill" data-tauri-drag-region>
-              <span class="icon-slot">
-                <span class="pulse-dot"></span>
-                <svg class="check-svg" viewBox="0 0 14 14">
-                  <path class="check-path" d="M2.8 7.3L5.6 10.1L11.2 4.2" />
-                </svg>
-              </span>
-              <span class="status-text" id="status" data-tauri-drag-region>Starting local runtime</span>
-            </div>
-            <span class="pct-label" id="pctLabel" data-tauri-drag-region>00%</span>
-          </div>
-        </div>
+            <mask id="mk-s">
+              <rect x="-45" y="-45" width="210" height="220" fill="white" />
+              <g data-k="mask-cuts">
+                <path d="M 11.4 95.8 L 63.8 60.8 L 19.6 102.0 Z" fill="black" />
+                <path d="M 14.8 108.0 L 67.4 73.4 L 23.0 114.2 Z" fill="black" />
+              </g>
+            </mask>
+            <clipPath id="pc-s">
+              <path data-k="plume-clip" d="M 54.5 106.5 C 31.0 105.0, 26.5 82.0, 36.5 62.5 C 44.3 45.0, 57.9 37.5, 73.7 20.8 C 69.6 41.5, 83.7 57.5, 84.2 78.5 C 83.6 96.0, 72.5 106.8, 54.5 106.5 Z" />
+            </clipPath>
+          </defs>
 
-        <div class="stage-chips" aria-hidden="true" data-tauri-drag-region>
-          <div class="stage-chip active" id="chip0">
-            <span class="chip-dot"></span>
-            <span>Runtime</span>
-          </div>
-          <div class="stage-chip" id="chip1">
-            <span class="chip-dot"></span>
-            <span>Gateway</span>
-          </div>
-          <div class="stage-chip" id="chip2">
-            <span class="chip-dot"></span>
-            <span>Ready</span>
-          </div>
+          <ellipse data-k="floor-shadow" cx="58" cy="107.5" rx="26" ry="5.5" fill="rgba(0,0,0,0.55)" filter="url(#fl-s)" />
+          <ellipse data-k="floor-aura" cx="58" cy="103.5" rx="31" ry="10.5" fill="rgba(218,218,226,0.16)" opacity="0.74" filter="url(#fl-s)" />
+
+          <g mask="url(#mk-s)">
+            <path data-k="veil-a" d="M 58 92 C 45 76, 48.0 51, 64.0 19.4 C 72.5 39, 82 64, 74 90 Z" fill="url(#gva-s)" filter="url(#vl-s)" />
+            <path data-k="veil-b" d="M 54 94 C 38 78, 41.0 56, 53.0 22.0 C 61.0 46, 62 68, 60 92 Z" fill="url(#gvb-s)" filter="url(#vl-s)" />
+            <g filter="url(#bl-s)">
+              <path data-k="sub-l" d="M 42 74 C 34 62, 35.7 46, 44.2 35.8 C 46.4 46, 48 60, 49 74 Z" fill="url(#gsub-s)" />
+              <path data-k="sub-r" d="M 76 76 C 84 64, 88.2 49, 88.4 35.9 C 81.0 48, 76 62, 74 76 Z" fill="url(#gsub-s)" />
+              <path data-k="right-tail" d="M 66.5 105.2 C 84.5 103.5, 92.5 87.5, 92.0 70.5 C 91.8 60.5, 94.8 52.5, 97.6 45.5 C 83.2 56.5, 76.0 69.5, 71.5 84.5 C 68.5 94.5, 60.5 105.5, 66.5 105.2 Z" fill="url(#gs-s)" stroke="rgba(244,244,248,0.26)" stroke-width="0.86" />
+              <path data-k="main-plume" d="M 54.5 106.5 C 31.0 105.0, 26.5 82.0, 36.5 62.5 C 44.3 45.0, 57.9 37.5, 73.7 20.8 C 69.6 41.5, 83.7 57.5, 84.2 78.5 C 83.6 96.0, 72.5 106.8, 54.5 106.5 Z" fill="url(#gm-s)" stroke="rgba(244,244,248,0.26)" stroke-width="0.86" />
+              <path data-k="left-scythe" d="M 43.0 104.5 C 25.5 101.0, 22.0 80.5, 27.1 63.0 C 29.3 54.0, 29.1 47.5, 33.1 43.6 C 40.7 53.5, 47.5 67.5, 52.0 84.5 C 54.5 95.5, 50.8 104.5, 43.0 104.5 Z" fill="url(#gs-s)" stroke="rgba(244,244,248,0.26)" stroke-width="0.86" />
+              <path data-k="right-core" d="M 69.5 99.8 C 79.5 97.5, 83.5 85.0, 83.2 73.0 C 84.1 66.0, 85.5 61.0, 87.2 57.3 C 78.5 65.5, 74.0 75.5, 71.5 87.0 C 69.8 94.5, 65.5 100.2, 69.5 99.8 Z" fill="url(#gc-s)" />
+              <path data-k="center-core" d="M 56.5 101.5 C 43.5 97.5, 43.0 79.5, 50.5 63.0 C 57.4 50.5, 63.8 44.5, 69.0 35.6 C 68.5 53.5, 74.5 70.5, 71.5 86.5 C 69.5 96.5, 63.0 102.2, 56.5 101.5 Z" fill="url(#gc-s)" />
+              <path data-k="left-core" d="M 43.5 99.5 C 34.5 96.5, 33.5 82.0, 36.5 69.5 C 37.3 62.0, 37.2 58.0, 38.0 55.8 C 42.5 63.0, 46.5 74.5, 48.0 87.5 C 49.0 95.0, 47.0 99.8, 43.5 99.5 Z" fill="url(#gc-s)" />
+              <g clip-path="url(#pc-s)">
+                <path data-k="conv-1" d="M 52 96 Q 60 80, 62 66" fill="none" stroke="url(#gcv-s)" stroke-width="2.2" stroke-linecap="round" opacity="0.4" />
+                <path data-k="conv-2" d="M 66 94 Q 62 78, 68 64" fill="none" stroke="url(#gcv-s)" stroke-width="1.4" stroke-linecap="round" opacity="0.3" />
+              </g>
+              <path data-k="spine-1" d="M 58.0 94.5 C 52.5 81.5, 54.5 66.5, 62.3 52.0 C 64.8 44.5, 68.1 38.5, 71.3 28.6" fill="none" stroke="url(#gsp-s)" stroke-width="1.10" stroke-linecap="round" />
+              <path data-k="spine-2" d="M 64.5 92.0 C 66.5 79.0, 67.3 66.0, 70.3 52.0 C 72.3 44.5, 72.5 39.0, 73.3 31.6" fill="none" stroke="url(#gsp-s)" stroke-width="0.72" stroke-linecap="round" opacity="0.55" />
+              <path data-k="rim-spec" d="M 69.6 41.5 C 80.5 52.5, 83.8 64.5, 84.2 78.5" fill="none" stroke="rgba(244,244,250,0.48)" stroke-width="1.05" stroke-linecap="round" opacity="0.48" />
+            </g>
+          </g>
+
+          <g data-k="claw-group">
+            <path data-k="gap-1" d="M 25.0 95.0 L 62.0 61.8" fill="none" stroke="rgba(244,244,250,0.22)" stroke-width="2.1" stroke-linecap="round" opacity="0.6" filter="url(#pn-s)" />
+            <path data-k="gap-2" d="M 28.4 107.0 L 65.6 74.4" fill="none" stroke="rgba(244,244,250,0.18)" stroke-width="1.9" stroke-linecap="round" opacity="0.52" filter="url(#pn-s)" />
+            <path d="M 26.0 96.4 L 62.6 62.0" fill="none" stroke="rgba(0,0,0,0.70)" stroke-width="1.25" stroke-linecap="round" />
+            <path d="M 29.4 108.4 L 66.2 74.6" fill="none" stroke="rgba(0,0,0,0.64)" stroke-width="1.15" stroke-linecap="round" />
+            <path d="M 10.2 95.0 L 35.2 75.4 L 32.6 81.2 Z" fill="url(#gf-s)" />
+            <path d="M 13.6 107.2 L 39.0 87.4 L 36.4 93.2 Z" fill="url(#gf-s)" />
+            <path d="M 11.0 94.5 L 62.4 61.6" fill="none" stroke="rgba(244,244,248,0.64)" stroke-width="0.92" stroke-linecap="round" />
+            <path d="M 14.4 106.7 L 66.0 74.2" fill="none" stroke="rgba(244,244,248,0.54)" stroke-width="0.84" stroke-linecap="round" />
+            <path data-k="sheen-1" d="M 11.0 94.5 L 62.4 61.6" fill="none" stroke="url(#gsh1-s)" stroke-width="1.75" stroke-linecap="round" opacity="0" />
+            <path data-k="sheen-2" d="M 14.4 106.7 L 66.0 74.2" fill="none" stroke="url(#gsh2-s)" stroke-width="1.55" stroke-linecap="round" opacity="0" />
+            <circle data-k="tip-1" cx="62.6" cy="61.5" r="1.2" fill="#ffffff" opacity="0.55" filter="url(#pn-s)" />
+            <circle data-k="tip-2" cx="66.1" cy="74.1" r="1.05" fill="#e4e4ec" opacity="0.45" filter="url(#pn-s)" />
+          </g>
+
+          <g id="atmos-layer"></g>
+        </svg>
+
+        <div class="title" data-tauri-drag-region>Opening Bitter AI</div>
+        <div class="subtitle" id="status" data-tauri-drag-region>Starting local runtime</div>
+
+        <div class="progress-loader" aria-hidden="true">
+          <div class="progress-fill" id="progressFill"></div>
         </div>
       </section>
     </main>
@@ -546,81 +317,274 @@
           });
         }
 
-        // Subtle pointer-reactive sheen inside capsule
-        var capsule = document.getElementById("capsule");
-        if (capsule) {
-          window.addEventListener("pointermove", function (e) {
-            var r = capsule.getBoundingClientRect();
-            capsule.style.setProperty("--mx", (e.clientX - r.left) + "px");
-            capsule.style.setProperty("--my", (e.clientY - r.top) + "px");
-          });
-        }
+        var SVG_NS = "http://www.w3.org/2000/svg";
+        var svg = document.getElementById("flame-svg");
+        var atmos = document.getElementById("atmos-layer");
 
-        var progressFill = document.getElementById("progressFill");
-        var pctLabel = document.getElementById("pctLabel");
-        var statusPill = document.getElementById("statusPill");
-        var statusEl = document.getElementById("status");
-        var chips = [
-          document.getElementById("chip0"),
-          document.getElementById("chip1"),
-          document.getElementById("chip2")
+        var EMBER_SPECS = [
+          { x0: 44, y0: 46, r: 1.45, dx: 4.5, rise: 34, speed: 0.19, phase: 0.04, kind: "near" },
+          { x0: 66, y0: 30, r: 1.65, dx: 8.0, rise: 38, speed: 0.16, phase: 0.22, kind: "near" },
+          { x0: 84, y0: 46, r: 1.35, dx: 6.2, rise: 32, speed: 0.21, phase: 0.44, kind: "near" },
+          { x0: 54, y0: 39, r: 1.25, dx: 4.0, rise: 36, speed: 0.18, phase: 0.63, kind: "near" },
+          { x0: 75, y0: 34, r: 1.30, dx: 7.2, rise: 35, speed: 0.20, phase: 0.81, kind: "near" },
+          { x0: 35, y0: 48, r: 1.15, dx: -2.0, rise: 30, speed: 0.22, phase: 0.93, kind: "near" },
+          { x0: 28, y0: 60, r: 0.95, dx: -3.5, rise: 38, speed: 0.13, phase: 0.12, kind: "mote" },
+          { x0: 93, y0: 56, r: 0.95, dx: 5.0, rise: 36, speed: 0.14, phase: 0.35, kind: "mote" },
+          { x0: 50, y0: 28, r: 0.85, dx: 5.5, rise: 30, speed: 0.12, phase: 0.56, kind: "mote" },
+          { x0: 80, y0: 38, r: 0.90, dx: 6.8, rise: 34, speed: 0.15, phase: 0.75, kind: "mote" },
+          { x0: 60, y0: 25, r: 0.80, dx: 3.8, rise: 26, speed: 0.13, phase: 0.90, kind: "mote" },
+          { x0: 61.5, y0: 62.0, r: 1.15, dx: 6.0, rise: 28, speed: 0.23, phase: 0.18, kind: "slash" },
+          { x0: 65.0, y0: 74.5, r: 1.05, dx: 7.0, rise: 26, speed: 0.20, phase: 0.54, kind: "slash" },
+          { x0: 46.0, y0: 73.0, r: 0.95, dx: 4.5, rise: 24, speed: 0.24, phase: 0.83, kind: "slash" }
+        ];
+        var WISP_CONFIGS = [
+          { x0: 78.0, y0: 21.5, dx: 8.5, dy: 16.0, speed: 0.20, phase: 0.00, scale: 1.00, amp: 4.2, maxA: 0.74 },
+          { x0: 71.0, y0: 25.0, dx: 6.5, dy: 15.0, speed: 0.18, phase: 0.48, scale: 0.78, amp: 3.6, maxA: 0.56 },
+          { x0: 31.5, y0: 40.5, dx: -3.0, dy: 14.0, speed: 0.19, phase: 0.26, scale: 0.74, amp: 3.2, maxA: 0.52 },
+          { x0: 95.5, y0: 44.5, dx: 5.5, dy: 13.5, speed: 0.21, phase: 0.72, scale: 0.70, amp: 3.4, maxA: 0.48 }
         ];
 
+        var wisps = [];
+        for (var wi = 0; wi < WISP_CONFIGS.length; wi++) {
+          var wpEl = document.createElementNS(SVG_NS, "path");
+          wpEl.setAttribute("fill", "url(#gsp-s)");
+          wpEl.setAttribute("opacity", "0");
+          atmos.appendChild(wpEl);
+          wisps.push(wpEl);
+        }
+        var emberNodes = [];
+        for (var ei = 0; ei < EMBER_SPECS.length; ei++) {
+          var em = EMBER_SPECS[ei];
+          var cEl = document.createElementNS(SVG_NS, "circle");
+          cEl.setAttribute("cx", em.x0);
+          cEl.setAttribute("cy", em.y0);
+          cEl.setAttribute("r", em.r);
+          cEl.setAttribute("fill", em.kind === "slash" ? "#ffffff" : em.kind === "mote" ? "#a1a1aa" : "#e4e4ec");
+          cEl.setAttribute("opacity", "0");
+          atmos.appendChild(cEl);
+          emberNodes.push(cEl);
+        }
+
+        function q(sel) { return svg.querySelector(sel); }
+        var floorShadow = q('[data-k="floor-shadow"]');
+        var floorAura = q('[data-k="floor-aura"]');
+        var veilA = q('[data-k="veil-a"]');
+        var veilB = q('[data-k="veil-b"]');
+        var subLickL = q('[data-k="sub-l"]');
+        var subLickR = q('[data-k="sub-r"]');
+        var rightTail = q('[data-k="right-tail"]');
+        var mainPlume = q('[data-k="main-plume"]');
+        var plumeClipPath = q('[data-k="plume-clip"]');
+        var leftScythe = q('[data-k="left-scythe"]');
+        var rightCore = q('[data-k="right-core"]');
+        var centerCore = q('[data-k="center-core"]');
+        var leftCore = q('[data-k="left-core"]');
+        var convRibbon1 = q('[data-k="conv-1"]');
+        var convRibbon2 = q('[data-k="conv-2"]');
+        var spinePrimary = q('[data-k="spine-1"]');
+        var spineSecondary = q('[data-k="spine-2"]');
+        var rimSpecular = q('[data-k="rim-spec"]');
+        var maskCuts = q('[data-k="mask-cuts"]');
+        var clawGroup = q('[data-k="claw-group"]');
+        var gapAura1 = q('[data-k="gap-1"]');
+        var gapAura2 = q('[data-k="gap-2"]');
+        var upperSheen = q('[data-k="sheen-1"]');
+        var lowerSheen = q('[data-k="sheen-2"]');
+        var tipSpark1 = q('[data-k="tip-1"]');
+        var tipSpark2 = q('[data-k="tip-2"]');
+        var gFang = q('[data-k="g-fang"]');
+        var gSheen1 = q('[data-k="g-sheen-1"]');
+        var gSheen2 = q('[data-k="g-sheen-2"]');
+
+        var progressFill = document.getElementById("progressFill");
+        var statusEl = document.getElementById("status");
         var KNOWN_STATUSES = {
           "Starting local runtime": true,
           "Warming model gateway": true,
-          "Preparing workspace": true,
-          "Workspace ready": true
+          "Connecting local workspace": true
         };
 
-        function setSafeStatus(text, isDone) {
-          if (!statusEl) return;
-          if (!KNOWN_STATUSES[statusEl.textContent]) return;
+        function setSafeStatus(text) {
+          if (!statusEl || !KNOWN_STATUSES[statusEl.textContent]) return;
           statusEl.textContent = text;
-          if (isDone && statusPill) statusPill.classList.add("done");
         }
 
-        function setChipState(idx, state) {
-          var el = chips[idx];
-          if (!el) return;
-          el.classList.remove("active", "done");
-          if (state) el.classList.add(state);
+        function h3(t, ph) {
+          return Math.sin(t + ph) * 0.56 + Math.sin(t * 1.72 + ph * 1.3) * 0.30 + Math.sin(t * 2.68 - ph * 0.7) * 0.14;
         }
 
-        var TOTAL_MS = 1350;
+        function updateSheen(grad, node, globalT, offsetSec, mult) {
+          var cyc = ((globalT + offsetSec) % 4.4) / 4.4;
+          if (cyc < 0.32) {
+            var p = cyc / 0.32;
+            var ease = p * p * (3 - 2 * p);
+            var xS = -18 + ease * 90;
+            var yS = 118 - ease * 60;
+            grad.setAttribute("x1", (xS - 16).toFixed(1));
+            grad.setAttribute("y1", (yS + 10.5).toFixed(1));
+            grad.setAttribute("x2", (xS + 16).toFixed(1));
+            grad.setAttribute("y2", (yS - 10.5).toFixed(1));
+            node.setAttribute("opacity", (Math.sin(p * Math.PI) * 0.9 * mult).toFixed(3));
+          } else {
+            node.setAttribute("opacity", "0");
+          }
+        }
+
         var startedAt = performance.now();
-
-        function easeOutCubic(t) {
-          return 1 - Math.pow(1 - t, 3);
-        }
+        var lastTs = null;
+        var virtualTime = 0;
 
         function tick(now) {
-          var elapsed = now - startedAt;
-          var linear = Math.min(1, Math.max(0, elapsed / TOTAL_MS));
-          var eased = easeOutCubic(linear);
-          var pct = Math.min(100, Math.max(4, Math.round(eased * 100)));
+          if (lastTs === null) lastTs = now;
+          var dt = Math.min(0.05, (now - lastTs) / 1000);
+          lastTs = now;
+          virtualTime += dt * 0.9;
 
-          if (progressFill) progressFill.style.width = pct + "%";
-          if (pctLabel) pctLabel.textContent = String(pct).padStart(2, "0") + "%";
+          var s = virtualTime * 0.85;
+          var wBase = h3(s * 1.16, 0.0);
+          var wMid = h3(s * 1.16, -0.58);
+          var wTip = h3(s * 1.16, -1.18);
+          var brC = Math.sin(s * 0.94 + 0.3) * 0.64 + Math.sin(s * 1.58) * 0.36;
 
-          if (elapsed >= 1120) {
-            setSafeStatus("Workspace ready", true);
-            setChipState(0, "done");
-            setChipState(1, "done");
-            setChipState(2, "done");
-          } else if (elapsed >= 720) {
-            setSafeStatus("Preparing workspace", false);
-            setChipState(0, "done");
-            setChipState(1, "done");
-            setChipState(2, "active");
-          } else if (elapsed >= 340) {
-            setSafeStatus("Warming model gateway", false);
-            setChipState(0, "done");
-            setChipState(1, "active");
-            setChipState(2, "");
+          var wL = h3(s * 1.10, 1.45);
+          var tL = h3(s * 1.10, 0.70);
+          var brL = Math.sin(s * 0.88 + 1.9) * 0.65 + Math.sin(s * 1.50 + 0.4) * 0.35;
+
+          var wR = h3(s * 1.06, 2.85);
+          var tR = h3(s * 1.06, 2.05);
+          var brR = Math.sin(s * 0.86 + 3.1) * 0.65 + Math.sin(s * 1.46 + 1.2) * 0.35;
+
+          var tipX = 77.8 + wTip * 4.8;
+          var tipY = 20.0 + brC * 4.0;
+          var mainD =
+            "M 54.5 106.5 C 31.0 105.0, 26.5 82.0, " + (36.5 + wBase * 1.8).toFixed(1) + " 62.5 " +
+            "C " + (45.5 + wMid * 3.0).toFixed(1) + " 45.0, " + (59.5 + wMid * 3.8).toFixed(1) + " 37.5, " + tipX.toFixed(1) + " " + tipY.toFixed(1) + " " +
+            "C " + (72.2 + wTip * 3.0).toFixed(1) + " 41.5, " + (84.8 + wMid * 2.8).toFixed(1) + " 57.5, " + (84.2 + wBase * 1.5).toFixed(1) + " 78.5 " +
+            "C 83.6 96.0, 72.5 106.8, 54.5 106.5 Z";
+          mainPlume.setAttribute("d", mainD);
+          plumeClipPath.setAttribute("d", mainD);
+
+          leftScythe.setAttribute(
+            "d",
+            "M 43.0 104.5 C 25.5 101.0, 22.0 80.5, " + (25.8 + wL * 1.7).toFixed(1) + " 63.0 " +
+            "C " + (27.5 + wL * 2.4).toFixed(1) + " 54.0, " + (27.5 + tL * 2.6).toFixed(1) + " 47.5, " + (30.8 + tL * 3.8).toFixed(1) + " " + (41.0 + brL * 3.6).toFixed(1) + " " +
+            "C " + (39.0 + wL * 2.2).toFixed(1) + " 53.5, 47.5 67.5, 52.0 84.5 C 54.5 95.5, 50.8 104.5, 43.0 104.5 Z"
+          );
+          rightTail.setAttribute(
+            "d",
+            "M 66.5 105.2 C 84.5 103.5, 92.5 87.5, " + (92.0 + wR * 1.9).toFixed(1) + " 70.5 " +
+            "C " + (91.8 + wR * 2.4).toFixed(1) + " 60.5, " + (93.5 + tR * 2.6).toFixed(1) + " 52.5, " + (95.8 + tR * 3.8).toFixed(1) + " " + (45.0 + brR * 3.6).toFixed(1) + " " +
+            "C " + (83.2 + wR * 2.0).toFixed(1) + " 56.5, 76.0 69.5, 71.5 84.5 C 68.5 94.5, 60.5 105.5, 66.5 105.2 Z"
+          );
+
+          var sL = Math.sin(s * 1.48 + 0.8);
+          var sR = Math.sin(s * 1.42 + 2.6);
+          subLickL.setAttribute("d", "M 42 74 C 34 62, " + (34 + sL * 2.4).toFixed(1) + " 46, " + (41.5 + sL * 3.8).toFixed(1) + " " + (33.5 + brL * 3.2).toFixed(1) + " C " + (45 + sL * 2.0).toFixed(1) + " 46, 48 60, 49 74 Z");
+          subLickR.setAttribute("d", "M 76 76 C 84 64, " + (87 + sR * 2.4).toFixed(1) + " 49, " + (86.5 + sR * 3.6).toFixed(1) + " " + (35.5 + brR * 3.4).toFixed(1) + " C " + (80 + sR * 2.0).toFixed(1) + " 48, 76 62, 74 76 Z");
+
+          centerCore.setAttribute(
+            "d",
+            "M 56.5 101.5 C 43.5 97.5, 43.0 79.5, " + (51.5 + wMid * 2.4).toFixed(1) + " 63.0 " +
+            "C " + (58.5 + wMid * 2.8).toFixed(1) + " 50.5, " + (66.5 + wTip * 3.2).toFixed(1) + " 44.5, " + (72.2 + wTip * 3.8).toFixed(1) + " " + (35.0 + brC * 3.2).toFixed(1) + " " +
+            "C " + (69.5 + wMid * 2.4).toFixed(1) + " 53.5, " + (74.5 + wBase * 1.7).toFixed(1) + " 70.5, 71.5 86.5 C 69.5 96.5, 63.0 102.2, 56.5 101.5 Z"
+          );
+          leftCore.setAttribute(
+            "d",
+            "M 43.5 99.5 C 34.5 96.5, 33.5 82.0, " + (35.2 + wL * 1.7).toFixed(1) + " 69.5 " +
+            "C " + (36.2 + tL * 1.9).toFixed(1) + " 62.0, " + (36.0 + tL * 2.1).toFixed(1) + " 58.0, " + (36.5 + tL * 2.5).toFixed(1) + " " + (54.0 + brL * 2.5).toFixed(1) + " " +
+            "C 42.5 63.0, 46.5 74.5, 48.0 87.5 C 49.0 95.0, 47.0 99.8, 43.5 99.5 Z"
+          );
+          rightCore.setAttribute(
+            "d",
+            "M 69.5 99.8 C 79.5 97.5, 83.5 85.0, " + (83.2 + wR * 1.7).toFixed(1) + " 73.0 " +
+            "C " + (83.2 + tR * 1.9).toFixed(1) + " 66.0, " + (84.5 + tR * 2.1).toFixed(1) + " 61.0, " + (86.0 + tR * 2.5).toFixed(1) + " " + (57.0 + brR * 2.5).toFixed(1) + " " +
+            "C 78.5 65.5, 74.0 75.5, 71.5 87.0 C 69.8 94.5, 65.5 100.2, 69.5 99.8 Z"
+          );
+
+          var cv1 = (s * 0.28) % 1;
+          var cvY1 = 100 - cv1 * 68;
+          convRibbon1.setAttribute("opacity", (Math.sin(cv1 * Math.PI) * 0.72).toFixed(3));
+          convRibbon1.setAttribute("d", "M " + (48 + cv1 * 12).toFixed(1) + " " + (cvY1 + 16).toFixed(1) + " Q " + (58 + wMid * 3 + cv1 * 8).toFixed(1) + " " + (cvY1 + 4).toFixed(1) + ", " + (55 + wTip * 3.5 + cv1 * 18).toFixed(1) + " " + (cvY1 - 12).toFixed(1));
+
+          var cv2 = (s * 0.28 + 0.5) % 1;
+          var cvY2 = 102 - cv2 * 66;
+          convRibbon2.setAttribute("opacity", (Math.sin(cv2 * Math.PI) * 0.62).toFixed(3));
+          convRibbon2.setAttribute("d", "M " + (64 + cv2 * 6).toFixed(1) + " " + (cvY2 + 15).toFixed(1) + " Q " + (58 - wMid * 2.5 + cv2 * 10).toFixed(1) + " " + (cvY2 + 2).toFixed(1) + ", " + (64 + wTip * 3 + cv2 * 12).toFixed(1) + " " + (cvY2 - 12).toFixed(1));
+
+          spinePrimary.setAttribute("d", "M 58.0 94.5 C 52.5 81.5, " + (55.5 + wMid * 2.4).toFixed(1) + " 66.5, " + (63.5 + wMid * 3.0).toFixed(1) + " 52.0 C " + (67.5 + wTip * 3.2).toFixed(1) + " 44.5, " + (71.5 + wTip * 4.0).toFixed(1) + " 38.5, " + (75.0 + wTip * 4.4).toFixed(1) + " " + (28.0 + brC * 3.4).toFixed(1));
+          spineSecondary.setAttribute("d", "M 64.5 92.0 C 66.5 79.0, " + (68.0 + wMid * 1.8).toFixed(1) + " 66.0, " + (72.5 + wTip * 2.6).toFixed(1) + " 52.0 C " + (74.8 + wTip * 3.0).toFixed(1) + " 44.5, " + (75.5 + wTip * 3.6).toFixed(1) + " 39.0, " + (76.8 + wTip * 4.2).toFixed(1) + " " + (31.0 + brC * 3.0).toFixed(1));
+          spineSecondary.setAttribute("opacity", (0.35 + (brC + 1) * 0.22).toFixed(3));
+
+          rimSpecular.setAttribute("d", "M " + (72.2 + wTip * 3.0).toFixed(1) + " 41.5 C " + (81.5 + wMid * 2.6).toFixed(1) + " 52.5, " + (84.8 + wMid * 2.4).toFixed(1) + " 64.5, " + (84.2 + wBase * 1.5).toFixed(1) + " 78.5");
+          rimSpecular.setAttribute("opacity", (0.32 + (wMid + 1) * 0.24).toFixed(3));
+
+          var vA = Math.sin(s * 0.9 - 1.1) * 5.6;
+          var vB = Math.sin(s * 0.82 + 1.8) * 5.2;
+          veilA.setAttribute("d", "M 58 92 C 45 76, " + (51 + vA * 0.6).toFixed(1) + " 51, " + (69 + vA).toFixed(1) + " " + (15 + Math.cos(s * 0.92) * 4.4).toFixed(1) + " C " + (76 + vA * 0.7).toFixed(1) + " 39, 82 64, 74 90 Z");
+          veilB.setAttribute("d", "M 54 94 C 38 78, " + (38 + vB * 0.6).toFixed(1) + " 56, " + (48 + vB).toFixed(1) + " " + (22 + Math.sin(s * 0.86) * 4.0).toFixed(1) + " C " + (56 + vB * 0.6).toFixed(1) + " 46, 62 68, 60 92 Z");
+
+          var xf = "translate(" + (wL * 0.42).toFixed(2) + ", " + (brC * 0.52).toFixed(2) + ")";
+          maskCuts.setAttribute("transform", xf);
+          clawGroup.setAttribute("transform", xf);
+
+          gFang.setAttribute("x2", (0.95 + wMid * 0.14).toFixed(2));
+          gFang.setAttribute("y2", (0.05 + brC * 0.12).toFixed(2));
+          gapAura1.setAttribute("opacity", (0.45 + (brC + 1) * 0.28).toFixed(3));
+          gapAura2.setAttribute("opacity", (0.38 + (brL + 1) * 0.24).toFixed(3));
+
+          updateSheen(gSheen1, upperSheen, virtualTime, 0, 1.0);
+          updateSheen(gSheen2, lowerSheen, virtualTime, 4.12, 0.85);
+
+          var sp1 = Math.pow((Math.sin(s * 2.1 + 0.4) + 1) * 0.5, 2.2);
+          var sp2 = Math.pow((Math.sin(s * 1.9 + 2.3) + 1) * 0.5, 2.2);
+          tipSpark1.setAttribute("opacity", (0.18 + sp1 * 0.72).toFixed(3));
+          tipSpark1.setAttribute("r", (0.9 + sp1 * 0.75).toFixed(2));
+          tipSpark2.setAttribute("opacity", (0.15 + sp2 * 0.65).toFixed(3));
+          tipSpark2.setAttribute("r", (0.8 + sp2 * 0.65).toFixed(2));
+
+          for (var i = 0; i < WISP_CONFIGS.length; i++) {
+            var wc = WISP_CONFIGS[i];
+            var wp = (s * wc.speed + wc.phase) % 1;
+            var wa = Math.sin(wp * Math.PI) * wc.maxA;
+            var wx = wc.x0 + Math.sin(wp * Math.PI * 2 + wc.phase * 6) * wc.amp + wp * wc.dx;
+            var wy = wc.y0 - wp * wc.dy;
+            var sc = wc.scale * (0.75 + (1 - wp) * 0.4);
+            wisps[i].setAttribute("opacity", wa.toFixed(3));
+            wisps[i].setAttribute("d", "M " + (wx - 2.6 * sc).toFixed(1) + " " + (wy + 7.4 * sc).toFixed(1) + " Q " + (wx + 3.8 * sc).toFixed(1) + " " + (wy + 1.4 * sc).toFixed(1) + ", " + (wx + 1.4 * sc).toFixed(1) + " " + (wy - 6.0 * sc).toFixed(1) + " Q " + (wx - 1.6 * sc).toFixed(1) + " " + (wy + 1.2 * sc).toFixed(1) + ", " + (wx - 2.6 * sc).toFixed(1) + " " + (wy + 7.4 * sc).toFixed(1) + " Z");
           }
 
-          if (linear < 1 && !document.body.classList.contains("leaving")) {
+          for (var j = 0; j < EMBER_SPECS.length; j++) {
+            var em = EMBER_SPECS[j];
+            var p = (s * em.speed + em.phase) % 1;
+            var easeOut = 1 - Math.pow(1 - p, 2);
+            var ex = em.x0 + Math.sin(p * Math.PI * 2.2 + em.phase * 8) * (em.kind === "mote" ? 4.8 : 3.2) + em.dx * p;
+            var ey = em.y0 - em.rise * easeOut;
+            var bell = p < 0.2 ? p / 0.2 : 1 - (p - 0.2) / 0.8;
+            var maxOp = em.kind === "mote" ? 0.36 : em.kind === "slash" ? 0.88 : 0.78;
+            emberNodes[j].setAttribute("cx", ex.toFixed(2));
+            emberNodes[j].setAttribute("cy", ey.toFixed(2));
+            emberNodes[j].setAttribute("r", Math.max(0.28, em.r * (0.62 + (1 - p) * 0.48)).toFixed(2));
+            emberNodes[j].setAttribute("opacity", Math.max(0, bell * maxOp).toFixed(3));
+          }
+
+          floorAura.setAttribute("rx", (31 + brC * 2.0).toFixed(2));
+          floorAura.setAttribute("opacity", (0.70 + brC * 0.16).toFixed(3));
+          floorShadow.setAttribute("rx", (26 - brC * 1.2).toFixed(2));
+
+          // Smooth progress across shared 3000ms boot budget (caps at ~62% during Tauri startup so /app finishes 62% -> 100%)
+          var elapsed = now - startedAt;
+          var ratio = Math.min(1, elapsed / 3000);
+          var eased = 1 - Math.pow(1 - ratio, 2.2);
+          var pct = Math.min(68, Math.max(10, Math.round(10 + eased * 78)));
+          if (progressFill) progressFill.style.width = pct + "%";
+
+          if (elapsed >= 1100) {
+            setSafeStatus("Connecting local workspace");
+          } else if (elapsed >= 450) {
+            setSafeStatus("Warming model gateway");
+          }
+
+          if (!document.body.classList.contains("leaving")) {
             requestAnimationFrame(tick);
           }
         }

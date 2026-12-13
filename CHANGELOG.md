@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.8 — Unified Obsidian Claw Loading Screen Fix (SSR Emblem, Windows Reduced-Motion & Tauri Splash)
+
+- **Zero Blank Flame on SSR Load (`components/app/bitter-loading-screen.tsx`)**: Pre-rendered the complete Frame-0 **Katana Obsidian Claw** SVG directly in SSR JSX so the emblem is immediately visible from millisecond 0 during `app/app/loading.tsx` streaming and smoothly continues animating at 60fps once React hydrates.
+- **Immune to Windows `prefers-reduced-motion` Progress Freeze (`app/globals.css`, `components/app/bitter-loading-screen.tsx`)**: Exempted `.bitter-wise-moose-bar` and `.bitter-loading-motion` from the global `prefers-reduced-motion: reduce` `0.01ms` kill rule so the `SteveBloX/wise-moose-53` progress pill always animates smoothly even when Windows "Animation effects" is turned off.
+- **Unified Desktop Tauri Splash (`src-tauri/dist-splash/index.html`, `src-tauri/tauri.conf.json`, `src-tauri/src/main.rs`, `app/app/loading.tsx`, `components/app/workspace-shell.tsx`)**: Replaced the legacy `Runtime / Gateway / Ready` Tauri splash capsule with the exact **02. Login-Matched Obsidian Card + 4× Katana Obsidian Claw + `wise-moose-53`** design (`316×320` compact frameless window) and passed `?bootElapsed=<ms>` into `/app` so cold desktop startup + workspace load share one unified 3-second boot flow with zero double-splash.
+
+---
+
 ## v0.3.7 — Obsidian Claw Loading Screen, Zero-Thrash Compaction, Web & Read Caps & Abort Kill
 
 - **New 3-Second Login-Matched Obsidian Card Loading Screen (`components/app/bitter-loading-screen.tsx`, `app/app/loading.tsx`, `components/app/workspace-shell.tsx`, `app/globals.css`, `src-tauri/src/main.rs`)**: Completely replaced the legacy `SidebarSkeleton` + `InboxSkeleton` loading screen with a bespoke Login-Matched Obsidian Card featuring the 4×-detail animated **Katana Obsidian Claw** emblem (28 coordinated micro-layers + Bitter 37° twin claws & brushed-titanium fangs) and a **SteveBloX/wise-moose-53** rounded pill progress loader. Mounts and loads the real workspace & live model catalog behind the overlay, holds cleanly for 3.0s (or until workspace readiness completes), and dissolves smoothly straight into the live workspace with zero skeleton flash.

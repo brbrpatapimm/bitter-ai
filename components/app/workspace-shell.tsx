@@ -189,20 +189,32 @@ export function WorkspaceShell({
     }
   }, []);
 
-  // 3-second workspace boot gate: loads real workspace & live models behind BitterLoadingScreen (zero skeleton)
+  // 3-second unified workspace boot gate (carries over Tauri splash elapsed ms so total boot stays ~3s, zero skeleton)
   const BOOT_MIN_DURATION_MS = 3000;
   const [bootVisible, setBootVisible] = React.useState(true);
   const [bootLeaving, setBootLeaving] = React.useState(false);
-  const [bootProgress, setBootProgress] = React.useState(6);
+  const [bootProgress, setBootProgress] = React.useState(14);
   const [bootStatus, setBootStatus] = React.useState("Connecting local workspace");
 
   React.useEffect(() => {
     let cancelled = false;
     const win = window as Window & { __BITTER_BOOT_START__?: number };
+    const params = new URLSearchParams(window.location.search);
+    const rawElapsed = Number(params.get("bootElapsed") || "0");
+    const carriedMs =
+      Number.isFinite(rawElapsed) && rawElapsed > 0 ? Math.min(2200, rawElapsed) : 0;
+    if (params.has("bootElapsed")) {
+      params.delete("bootElapsed");
+      const nextSearch = params.toString();
+      const nextUrl =
+        window.location.pathname + (nextSearch ? `?${nextSearch}` : "") + window.location.hash;
+      window.history.replaceState(null, "", nextUrl);
+    }
+
     const startedAt =
       typeof win.__BITTER_BOOT_START__ === "number"
         ? win.__BITTER_BOOT_START__
-        : performance.now();
+        : performance.now() - carriedMs;
     win.__BITTER_BOOT_START__ = startedAt;
 
     let workspaceReady = false;
