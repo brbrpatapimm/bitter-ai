@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Bitter AI",
-  "version": "0.3.9",
+  "version": "0.4.0",
   "identifier": "com.bitterai.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -13,8 +13,9 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "label": "main",
+        "label": "splash",
         "title": "Bitter AI",
+        "url": "index.html",
         "width": 376,
         "height": 184,
         "minWidth": 340,
@@ -24,6 +25,24 @@
         "decorations": false,
         "transparent": true,
         "shadow": false,
+        "alwaysOnTop": true,
+        "visible": true,
+        "theme": "Dark"
+      },
+      {
+        "label": "main",
+        "title": "Bitter AI",
+        "url": "about:blank",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 760,
+        "minHeight": 520,
+        "resizable": true,
+        "center": true,
+        "decorations": false,
+        "transparent": false,
+        "shadow": true,
+        "visible": false,
         "theme": "Dark"
       }
     ],

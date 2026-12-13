@@ -274,9 +274,9 @@ html[data-bitter-grid="true"] body::before {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion),
-  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion)::before,
-  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion)::after {
+  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion):not(.bitter-comet-head),
+  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion):not(.bitter-comet-head)::before,
+  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion):not(.bitter-comet-head)::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
@@ -566,20 +566,37 @@ html[data-bitter-grid="true"] body::before {
   transition: opacity 0.2s cubic-bezier(0.165, 0.84, 0.44, 1);
 }
 
-/* Bitter AI Loading Box — Ref: Uiverse.io SteveBloX/wise-moose-53 */
+/* Bitter AI Razor Comet Filament Progress Bar */
 @keyframes bitter-wise-moose {
   0% {
-    width: 8%;
+    width: 10%;
   }
-  50% {
-    width: 100%;
+  55% {
+    width: 96%;
   }
   100% {
-    width: 8%;
+    width: 10%;
+  }
+}
+
+@keyframes bitter-comet-pulse {
+  0%,
+  100% {
+    opacity: 0.78;
+    transform: translateY(-50%) scale(0.95);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-50%) scale(1.18);
   }
 }
 
 .bitter-wise-moose-bar {
   width: 22%;
-  animation: bitter-wise-moose 2.8s cubic-bezier(0.4, 1.01, 1, 1) infinite !important;
+  animation: bitter-wise-moose 2.8s cubic-bezier(0.22, 1, 0.36, 1) infinite !important;
+}
+
+.bitter-comet-head {
+  transform: translateY(-50%);
+  animation: bitter-comet-pulse 1.3s ease-in-out infinite !important;
 }

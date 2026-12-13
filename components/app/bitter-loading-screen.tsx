@@ -674,7 +674,7 @@ export interface BitterLoadingScreenProps {
 /**
  * Compact Minimalist Horizontal Obsidian Loading Card (356×164) with:
  * - Left: 4x-Detail Katana Obsidian Claw emblem (72px, Smoked Obsidian, SSR-visible from frame 0)
- * - Right: Bitter AI + status + Uiverse SteveBloX/wise-moose-53 rounded pill progress loader
+ * - Right: Bitter AI + status + #3 Razor Comet Filament + % progress bar
  */
 export function BitterLoadingScreen({
   progress,
@@ -683,7 +683,7 @@ export function BitterLoadingScreen({
   className,
 }: BitterLoadingScreenProps) {
   const isControlled = typeof progress === "number";
-  const clamped = isControlled ? Math.max(8, Math.min(100, progress)) : 0;
+  const clamped = isControlled ? Math.max(6, Math.min(100, Math.round(progress))) : 0;
 
   return (
     <div
@@ -712,21 +712,29 @@ export function BitterLoadingScreen({
           <div className="text-[14.5px] leading-tight font-semibold tracking-[-0.015em] text-foreground">
             Bitter AI
           </div>
-          <div className="mt-1 truncate text-[11.5px] text-muted-foreground">{statusText}</div>
+          <div className="mt-0.5 truncate text-[11.5px] text-muted-foreground">{statusText}</div>
 
-          {/* Loading Box — Ref: Uiverse.io SteveBloX/wise-moose-53 */}
-          <div
-            aria-hidden="true"
-            className="mt-3.5 h-[10px] w-full max-w-[184px] overflow-hidden rounded-[7px] bg-black/[0.12] dark:bg-[rgba(236,236,238,0.253)]"
-          >
-            {isControlled ? (
-              <div
-                className="bitter-loading-motion h-[10px] rounded-[7px] bg-foreground transition-[width] duration-300 ease-[cubic-bezier(0.4,1.01,1,1)] dark:bg-white"
-                style={{ width: `${clamped}%` }}
-              />
-            ) : (
-              <div className="bitter-wise-moose-bar h-[10px] rounded-[7px] bg-foreground dark:bg-white" />
-            )}
+          {/* #3 Razor Comet Filament + % */}
+          <div aria-hidden="true" className="mt-2.5 w-full max-w-[196px]">
+            <div className="mb-1.5 flex items-center justify-end">
+              <span className="font-mono text-[10px] leading-none text-muted-foreground tabular-nums">
+                {isControlled ? `${clamped}%` : "…"}
+              </span>
+            </div>
+            <div className="relative h-[3px] w-full rounded-full bg-black/[0.12] dark:bg-white/[0.12]">
+              {isControlled ? (
+                <div
+                  className="bitter-loading-motion relative h-full rounded-full bg-gradient-to-r from-neutral-500 via-neutral-800 to-neutral-950 transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] dark:from-[#71717a] dark:via-[#d4d4d8] dark:to-white"
+                  style={{ width: `${clamped}%` }}
+                >
+                  <span className="bitter-comet-head absolute -right-[2px] top-1/2 h-[6px] w-[6px] rounded-full bg-foreground dark:bg-white dark:shadow-[0_0_10px_rgba(255,255,255,0.95)]" />
+                </div>
+              ) : (
+                <div className="bitter-wise-moose-bar relative h-full rounded-full bg-gradient-to-r from-neutral-500 via-neutral-800 to-neutral-950 dark:from-[#71717a] dark:via-[#d4d4d8] dark:to-white">
+                  <span className="bitter-comet-head absolute -right-[2px] top-1/2 h-[6px] w-[6px] rounded-full bg-foreground dark:bg-white dark:shadow-[0_0_10px_rgba(255,255,255,0.95)]" />
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>

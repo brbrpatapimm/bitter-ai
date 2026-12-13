@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.0 — True Single-Splash 2-Window Architecture & Razor Comet Progress Bar
+
+- **True Native 2-Window Single-Splash (`src-tauri/tauri.conf.json`, `src-tauri/src/main.rs`, `src-tauri/capabilities/default.json`, `components/app/workspace-shell.tsx`)**: Eliminated double loading screens permanently by keeping `splash` (`376×184` transparent floating window) visible as the sole loading screen while loading `/app` completely inside a hidden `main` (`visible: false`) window in the background. Once `WorkspaceShell` finishes mounting real data & live models AND the 3-second splash completes, `splash` fades out and closes once while `main` reveals straight into the live workspace — zero second loading screen, zero opaque dark corner box, zero skeleton flash.
+- **#3 Razor Comet Filament + % Progress Bar (`src-tauri/dist-splash/index.html`, `components/app/bitter-loading-screen.tsx`, `app/globals.css`)**: Upgraded both desktop splash and web loading cards to the ultra-minimalist `3px` brushed-platinum progress filament with a softly pulsing glowing comet tip and quiet monospaced `tabular-nums` percentage readout (`6% → 100%`).
+
+---
+
 ## v0.3.9 — Compact Horizontal Floating Splash (356×164, Zero Fullscreen Black Loading Wall)
 
 - **Compact Minimalist Horizontal Loading Card (`src-tauri/dist-splash/index.html`, `src-tauri/tauri.conf.json`, `components/app/bitter-loading-screen.tsx`)**: Redesigned both the native Tauri startup window (`376×184` frameless floating capsule housing a `356×164` obsidian card) and web loading card into a sleek horizontal layout: 4×-detail **Katana Obsidian Claw (`72px`)** on the left, clean **`Bitter AI`** + live status + **`SteveBloX/wise-moose-53`** pill progress bar on the right.

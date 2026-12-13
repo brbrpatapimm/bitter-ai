@@ -231,21 +231,21 @@ export function WorkspaceShell({
     });
 
     if (desktopReady) {
-      // Desktop compact 3s splash already finished & pre-warmed the server:
-      // expand straight into the live workspace as soon as real DOM has painted!
-      void refreshLiveModels();
-      void waitTwoFrames.then(() => {
+      // Desktop 2-window single-splash architecture:
+      // `main` is completely HIDDEN while the single floating `splash` window is showing!
+      // Hide any in-page overlay immediately, finish loading real models & 2 paint frames,
+      // then invoke windowSetMode("workspace") which cleanly closes `splash` (after >=3s) and shows `main` ONCE!
+      setBootVisible(false);
+      const modelsWithTimeout = Promise.race([
+        refreshLiveModels(),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 2200)),
+      ]);
+      void Promise.all([waitTwoFrames, modelsWithTimeout]).finally(() => {
         if (cancelled) return;
         delete win.__BITTER_BOOT_START__;
         if (isTauriDesktop()) {
           void windowSetMode("workspace");
         }
-        setBootProgress(100);
-        setBootStatus("Workspace ready");
-        setBootLeaving(true);
-        hideTimer = window.setTimeout(() => {
-          if (!cancelled) setBootVisible(false);
-        }, 160);
       });
     } else {
       const modelsWithTimeout = Promise.race([

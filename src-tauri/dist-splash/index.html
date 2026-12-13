@@ -133,23 +133,61 @@
         text-overflow: ellipsis;
       }
 
-      /* Loading Box — Ref: Uiverse.io SteveBloX/wise-moose-53 */
-      .progress-loader {
-        margin-top: 14px;
+      /* #3 Razor Comet Filament + % */
+      .progress-wrap {
+        margin-top: 10px;
         width: 100%;
-        max-width: 184px;
-        height: 10px;
-        border-radius: 7px;
-        background: rgba(236, 236, 238, 0.253);
-        overflow: hidden;
+        max-width: 196px;
+      }
+
+      .progress-meta {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        margin-bottom: 6px;
+      }
+
+      .pct-label {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 10px;
+        font-variant-numeric: tabular-nums;
+        color: #71717a;
+        line-height: 1;
+      }
+
+      .progress-track {
+        position: relative;
+        width: 100%;
+        height: 3px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.12);
       }
 
       .progress-fill {
+        position: relative;
         width: 8%;
-        height: 10px;
-        border-radius: 7px;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #71717a 0%, #d4d4d8 58%, #ffffff 100%);
+        transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      .comet-head {
+        position: absolute;
+        right: -2px;
+        top: 50%;
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
         background: #ffffff;
-        transition: width 220ms cubic-bezier(0.4, 1.01, 1, 1);
+        box-shadow: 0 0 10px rgba(255, 255, 255, 0.95);
+        transform: translateY(-50%);
+        animation: cometPulse 1.3s ease-in-out infinite;
+      }
+
+      @keyframes cometPulse {
+        0%, 100% { opacity: 0.78; transform: translateY(-50%) scale(0.95); }
+        50%      { opacity: 1;    transform: translateY(-50%) scale(1.18); }
       }
     </style>
   </head>
@@ -303,12 +341,19 @@
           </svg>
         </div>
 
-        <!-- Right: Compact Title + Status + wise-moose-53 Progress Pill -->
+        <!-- Right: Compact Title + Status + #3 Razor Comet Filament + % -->
         <div class="content" data-tauri-drag-region>
           <div class="title" data-tauri-drag-region>Bitter AI</div>
           <div class="subtitle" id="status" data-tauri-drag-region>Starting local runtime</div>
-          <div class="progress-loader" aria-hidden="true">
-            <div class="progress-fill" id="progressFill"></div>
+          <div class="progress-wrap" aria-hidden="true" data-tauri-drag-region>
+            <div class="progress-meta">
+              <span class="pct-label" id="pctLabel">8%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill" id="progressFill">
+                <span class="comet-head"></span>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -333,7 +378,7 @@
         if (closeBtn) {
           closeBtn.addEventListener("click", function (e) {
             e.stopPropagation();
-            invokeCmd("plugin:window|close", "window_close");
+            invokeCmd("window_close", "plugin:window|close");
           });
         }
 
@@ -417,11 +462,13 @@
         var gSheen2 = q('[data-k="g-sheen-2"]');
 
         var progressFill = document.getElementById("progressFill");
+        var pctLabel = document.getElementById("pctLabel");
         var statusEl = document.getElementById("status");
         var KNOWN_STATUSES = {
           "Starting local runtime": true,
           "Warming model gateway": true,
           "Preparing workspace": true,
+          "Finalizing workspace": true,
           "Workspace ready": true
         };
 
@@ -593,18 +640,19 @@
           floorAura.setAttribute("opacity", (0.70 + brC * 0.16).toFixed(3));
           floorShadow.setAttribute("rx", (26 - brC * 1.2).toFixed(2));
 
-          // Smooth 3-second wise-moose-53 progress fill
+          // Smooth 3-second Razor Comet progress (reaches 96% and holds until real workspace triggers 100% + reveal)
           var elapsed = now - startedAt;
           var ratio = Math.min(1, elapsed / TOTAL_MS);
-          var eased = 1 - Math.pow(1 - ratio, 2.2);
-          var pct = Math.min(100, Math.max(8, Math.round(8 + eased * 92)));
+          var eased = 1 - Math.pow(1 - ratio, 2.15);
+          var pct = Math.min(96, Math.max(6, Math.round(6 + eased * 90)));
           if (progressFill) progressFill.style.width = pct + "%";
+          if (pctLabel) pctLabel.textContent = pct + "%";
 
-          if (elapsed >= 2520) {
-            setSafeStatus("Workspace ready");
-          } else if (elapsed >= 1500) {
+          if (elapsed >= 2350) {
+            setSafeStatus("Finalizing workspace");
+          } else if (elapsed >= 1450) {
             setSafeStatus("Preparing workspace");
-          } else if (elapsed >= 650) {
+          } else if (elapsed >= 600) {
             setSafeStatus("Warming model gateway");
           }
 

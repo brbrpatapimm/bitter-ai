@@ -16,6 +16,11 @@ use std::os::windows::process::CommandExt;
 
 struct ServerChild(Mutex<Option<Child>>);
 struct GatewayChild(Mutex<Option<Child>>);
+struct SplashBootState {
+    started: Instant,
+    revealed: bool,
+}
+struct SplashBoot(Mutex<SplashBootState>);
 
 #[cfg(target_os = "windows")]
 mod win_job {
@@ -224,7 +229,11 @@ async fn window_is_maximized(window: tauri::WebviewWindow) -> Result<bool, Strin
 }
 
 #[tauri::command]
-async fn window_close(window: tauri::WebviewWindow) -> Result<(), String> {
+async fn window_close(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == "splash" {
+        app.exit(0);
+        return Ok(());
+    }
     window.close().map_err(|e| e.to_string())
 }
 
@@ -266,9 +275,66 @@ fn apply_window_mode(window: &tauri::Window, mode: &str) {
     }
 }
 
+fn reveal_main_and_close_splash(app_handle: tauri::AppHandle, mode: &'static str) {
+    let started = {
+        let state = app_handle.state::<SplashBoot>();
+        let Ok(mut guard) = state.0.lock() else {
+            return;
+        };
+        if guard.revealed {
+            return;
+        }
+        guard.revealed = true;
+        guard.started
+    };
+
+    thread::spawn(move || {
+        // Hold the ONE single compact splash smoothly for at least ~3.0s total
+        // (2840ms active + 160ms smooth fade-out) while hidden `main` already finished loading.
+        let min_active = Duration::from_millis(2840);
+        if let Some(remaining) = min_active.checked_sub(started.elapsed()) {
+            thread::sleep(remaining);
+        }
+
+        if let Some(splash) = app_handle.get_webview_window("splash") {
+            let _ = splash.eval(
+                "var f=document.getElementById('progressFill');if(f)f.style.width='100%';var p=document.getElementById('pctLabel');if(p)p.textContent='100%';var s=document.getElementById('status');if(s)s.textContent='Workspace ready';document.body&&document.body.classList.add('leaving');",
+            );
+            thread::sleep(Duration::from_millis(160));
+        }
+
+        if let Some(main_win) = app_handle.get_webview_window("main") {
+            apply_window_mode(&main_win.as_ref().window(), mode);
+            let _ = main_win.show();
+            let _ = main_win.set_focus();
+        }
+
+        if let Some(splash) = app_handle.get_webview_window("splash") {
+            let _ = splash.close();
+        }
+    });
+}
+
 #[tauri::command]
-async fn window_set_mode(window: tauri::WebviewWindow, mode: String) -> Result<(), String> {
-    apply_window_mode(&window.as_ref().window(), &mode);
+async fn window_set_mode(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    mode: String,
+) -> Result<(), String> {
+    if window.label() == "main" {
+        let already_revealed = app
+            .state::<SplashBoot>()
+            .0
+            .lock()
+            .map(|g| g.revealed)
+            .unwrap_or(true);
+        if !already_revealed {
+            let target: &'static str = if mode == "auth" { "auth" } else { "workspace" };
+            reveal_main_and_close_splash(app, target);
+            return Ok(());
+        }
+        apply_window_mode(&window.as_ref().window(), &mode);
+    }
     Ok(())
 }
 
@@ -740,7 +806,10 @@ fn wait_for_http_ready(port: u16, timeout: Duration) -> bool {
 }
 
 fn set_splash_status(app_handle: &tauri::AppHandle, msg: &str) {
-    if let Some(win) = app_handle.get_webview_window("main") {
+    if let Some(win) = app_handle
+        .get_webview_window("splash")
+        .or_else(|| app_handle.get_webview_window("main"))
+    {
         let escaped = msg.replace('\\', "\\\\").replace('\'', "\\'");
         let _ = win.eval(&format!(
             "var el = document.getElementById('status'); if (el) el.textContent = '{}';",
@@ -753,20 +822,25 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(ServerChild(Mutex::new(None)))
         .manage(GatewayChild(Mutex::new(None)))
+        .manage(SplashBoot(Mutex::new(SplashBootState {
+            started: Instant::now(),
+            revealed: false,
+        })))
         .on_page_load(|webview, payload| {
+            if webview.label() != "main" {
+                return;
+            }
             if payload.event() == tauri::webview::PageLoadEvent::Finished {
                 let path = payload.url().path().to_string();
-                let target_mode = if path.starts_with("/app") {
-                    Some("workspace")
-                } else if path.starts_with("/login") {
-                    Some("auth")
-                } else {
-                    None
-                };
-                if let Some(mode) = target_mode {
-                    let win = webview.window();
+                let handle = webview.app_handle().clone();
+                if path.starts_with("/login") {
+                    reveal_main_and_close_splash(handle, "auth");
+                } else if path.starts_with("/app") {
+                    // WorkspaceShell invokes window_set_mode("workspace") once real DOM & models are ready.
+                    // Safety fallback: if for any reason IPC didn't fire within 4.5s, still reveal main cleanly.
                     thread::spawn(move || {
-                        apply_window_mode(&win, mode);
+                        thread::sleep(Duration::from_millis(4500));
+                        reveal_main_and_close_splash(handle, "workspace");
                     });
                 }
             }
@@ -786,10 +860,12 @@ fn main() {
             open_in_explorer
         ])
         .setup(|app| {
-            // Force live runtime WM_SETICON on Windows taskbar so stale Explorer icon caches never override the new logo
-            if let Some(win) = app.get_webview_window("main") {
-                if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
-                    let _ = win.set_icon(icon);
+            // Force live runtime WM_SETICON on Windows taskbar for both splash & main windows
+            for label in ["splash", "main"] {
+                if let Some(win) = app.get_webview_window(label) {
+                    if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+                        let _ = win.set_icon(icon);
+                    }
                 }
             }
 
@@ -921,46 +997,21 @@ fn main() {
                             }
 
                             let handle = app.handle().clone();
-                            let splash_started = Instant::now();
                             thread::spawn(move || {
                                 if wait_for_http_ready(port, Duration::from_secs(20)) {
                                     // If Bitter AI launched the embedded FreeLLMAPI gateway, give it a moment to finish booting
                                     if let Some(gw_port) = managed_gateway_port {
                                         let _ = wait_for_gateway_ready(gw_port, Duration::from_secs(12));
                                     }
-                                    // Pre-warm /api/models on the local Next.js server during the compact 3s splash
-                                    // so the workspace opens hot immediately without any giant fullscreen loading screen.
-                                    let warm_port = port;
-                                    thread::spawn(move || {
-                                        if let Ok(mut stream) = TcpStream::connect_timeout(
-                                            &format!("127.0.0.1:{}", warm_port).parse().unwrap(),
-                                            Duration::from_millis(800),
-                                        ) {
-                                            let _ = stream.set_read_timeout(Some(Duration::from_millis(2400)));
-                                            let _ = stream.write_all(
-                                                b"GET /api/models HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-                                            );
-                                            let mut buf = [0u8; 512];
-                                            let _ = stream.read(&mut buf);
-                                        }
-                                    });
 
-                                    // Keep compact horizontal 356x164 splash floating smoothly for 3.0s total
-                                    // (2840ms active + 160ms fade-out), then hand off directly to live workspace!
-                                    let hold_before_fade = Duration::from_millis(2840);
-                                    if let Some(remaining) =
-                                        hold_before_fade.checked_sub(splash_started.elapsed())
-                                    {
-                                        thread::sleep(remaining);
-                                    }
-                                    if let Some(win) = handle.get_webview_window("main") {
-                                        let _ = win.eval(
-                                            "document.body && document.body.classList.add('leaving');",
-                                        );
-                                        thread::sleep(Duration::from_millis(160));
+                                    // Load /app inside the HIDDEN `main` window right away while the single
+                                    // compact `splash` window stays visible! When WorkspaceShell finishes
+                                    // mounting & loading real data, it calls window_set_mode("workspace")
+                                    // which cleanly closes `splash` (after >=3s) and reveals `main` ONCE!
+                                    if let Some(main_win) = handle.get_webview_window("main") {
                                         let url_str = format!("http://localhost:{}/app?desktopReady=1", port);
                                         if let Ok(url) = url_str.parse() {
-                                            let _ = win.navigate(url);
+                                            let _ = main_win.navigate(url);
                                         }
                                     }
                                 } else {
