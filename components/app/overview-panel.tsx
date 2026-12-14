@@ -448,8 +448,8 @@ export function OverviewPanel({
               <TablerSubtaskIcon className="size-3.5" />
               <span>Sub-agents</span>
               {runningSubagentsCount > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-blue-500/30 bg-blue-500/10 px-1.5 py-0.2 text-[10px] font-medium text-blue-600 dark:text-[#60A5FA]">
-                  <span className="size-1.5 animate-pulse rounded-full bg-blue-500 dark:bg-[#60A5FA]" />
+                <span className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-1.5 py-0.2 text-[10px] font-medium text-foreground">
+                  <span className="size-1.5 animate-pulse rounded-full bg-foreground" />
                   <span>{runningSubagentsCount} active</span>
                 </span>
               )}
@@ -477,7 +477,7 @@ export function OverviewPanel({
                     className={cn(
                       "overflow-hidden rounded-lg border transition-colors",
                       agent.status === "running"
-                        ? "border-blue-500/35 bg-blue-500/[0.04]"
+                        ? "border-foreground/25 bg-secondary/45"
                         : "border-border/65 bg-secondary/20"
                     )}
                   >

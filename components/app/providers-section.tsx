@@ -1859,13 +1859,13 @@ export function ProvidersSection({
               </CardRow>
 
               {selectedProvider.id === "gemini" && !selectedProvider.agyInstalled && (
-                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-blue-500/25 bg-blue-500/[0.07] px-4 py-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-secondary/45 px-4 py-3 text-xs">
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <p className="font-medium text-foreground">
                       Unlock all Google AI Pro / Antigravity models (~20 models)
                     </p>
                     <p className="text-muted-foreground">
-                      Antigravity CLI (<code className="font-mono text-blue-600 dark:text-[#60A5FA]">agy</code>) is not installed on this PC yet, so Gemini only shows 4 legacy fallback models.
+                      Antigravity CLI (<code className="font-mono text-foreground">agy</code>) is not installed on this PC yet, so Gemini only shows 4 legacy fallback models.
                     </p>
                   </div>
                   <Button
@@ -1873,7 +1873,7 @@ export function ProvidersSection({
                     size="sm"
                     disabled={busyAction === "install"}
                     onClick={() => void handleInstallCli("gemini", "Antigravity")}
-                    className="shrink-0 bg-blue-600 text-xs text-white hover:bg-blue-700"
+                    className="shrink-0 text-xs"
                   >
                     {busyAction === "install" ? (
                       <Loader2 className="size-3.5 animate-spin" />

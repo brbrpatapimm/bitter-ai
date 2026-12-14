@@ -94,11 +94,6 @@ import { SubagentGroupCard } from "@/components/app/subagent-group-card";
 import { VisualDiffCard } from "@/components/app/visual-diff-card";
 import { QuestionDock } from "@/components/app/question-dock";
 import {
-  VoiceChatBar,
-  VoiceComposerButtons,
-  useVoiceChat,
-} from "@/components/app/voice-chat-bar";
-import {
   BUILTIN_SLASH_COMMANDS,
   ComposerAutocomplete,
   type MentionFileItem,
@@ -106,7 +101,7 @@ import {
 } from "@/components/app/composer-autocomplete";
 import { SmoothStreamingMarkdown } from "@/components/app/smooth-streaming-markdown";
 import { TablerSubtaskIcon } from "@/components/ui/tabler-icons";
-import { presets, press, springs, staggerDelay } from "@/lib/motion";
+import { presets, press, springs } from "@/lib/motion";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -581,7 +576,7 @@ function getFileExtensionBadge(raw: string): FileBadgeSpec | null {
     case "yml":
       return { label: "CFG", colorClass: "text-violet-600 dark:text-[#A78BFA]" };
     case "exe":
-      return { label: "EXE", colorClass: "text-blue-600 dark:text-[#60A5FA]" };
+      return { label: "EXE", colorClass: "text-muted-foreground" };
     default:
       return null;
   }
@@ -594,7 +589,7 @@ function renderUserMessageWithSlashHighlight(content: string): React.ReactNode {
   const rest = m[2];
   return (
     <>
-      <span className="inline-flex items-center rounded-md border border-blue-500/35 bg-blue-500/15 px-1.5 py-0.5 font-mono text-[12.5px] font-medium text-blue-600 dark:border-blue-400/35 dark:bg-blue-500/20 dark:text-[#60A5FA]">
+      <span className="inline-flex items-center rounded-md border border-border bg-secondary px-1.5 py-0.5 font-mono text-[12.5px] font-medium text-foreground">
         {cmd}
       </span>
       {rest}
@@ -624,7 +619,7 @@ function CodeBlock({
 
     if (fileBadge) {
       return (
-        <code className="inline-flex max-w-full items-baseline gap-1 rounded-[5px] border border-blue-500/20 bg-blue-500/[0.08] px-1.5 py-[1px] font-mono text-[12px] font-medium text-blue-600 break-words [overflow-wrap:anywhere] whitespace-pre-wrap dark:border-blue-400/18 dark:bg-blue-500/[0.1] dark:text-[#60A5FA]">
+        <code className="inline-flex max-w-full items-baseline gap-1 rounded-[5px] border border-border bg-secondary/70 px-1.5 py-[1px] font-mono text-[12px] font-medium text-foreground break-words [overflow-wrap:anywhere] whitespace-pre-wrap">
           <span className={cn("text-[9.5px] font-bold tracking-tight select-none", fileBadge.colorClass)}>
             {fileBadge.label}
           </span>
@@ -1194,7 +1189,28 @@ export function ChatPane({
   const [isDraggingOver, setIsDraggingOver] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [inboxQuery, setInboxQuery] = React.useState("");
-  const [inboxFilter, setInboxFilter] = React.useState<"all" | "active">("all");
+  const [inboxFilter, setInboxFilter] = React.useState<"all" | "active" | "running">("all");
+  const newChatLockRef = React.useRef<number>(0);
+  const triggerSafeNewChat = React.useCallback(
+    (prefillPrompt?: string) => {
+      const now = Date.now();
+      if (now - newChatLockRef.current < 350) return;
+      newChatLockRef.current = now;
+      onNewChat();
+      if (prefillPrompt) {
+        setInput(prefillPrompt);
+        setCursorPos(prefillPrompt.length);
+        window.requestAnimationFrame(() => {
+          const el = composerRef.current;
+          if (el) {
+            el.focus();
+            el.setSelectionRange(prefillPrompt.length, prefillPrompt.length);
+          }
+        });
+      }
+    },
+    [onNewChat]
+  );
   const [selectedIndex, setSelectedIndex] = React.useState(0);
   const [editingTitle, setEditingTitle] = React.useState(false);
   const [titleDraft, setTitleDraft] = React.useState("");
@@ -1442,49 +1458,14 @@ export function ChatPane({
     streamRevealedLenRef.current = len;
   }, []);
 
-  const voice = useVoiceChat({
-    onTranscript: (spokenText) => {
-      setInput((prev) => (prev.trim() ? `${prev.trimEnd()} ${spokenText}` : spokenText));
-      window.requestAnimationFrame(() => {
-        const el = composerRef.current;
-        if (el) {
-          el.focus();
-          el.selectionStart = el.value.length;
-          el.selectionEnd = el.value.length;
-        }
-      });
-    },
-    onAutoSend: async (spokenText) => {
-      await onSendMessage(spokenText);
-    },
-  });
-
-  const wasStreamingRef = React.useRef(false);
-  const lastSpokenMsgIdRef = React.useRef<string | null>(null);
-
   React.useEffect(() => {
     if (isStreaming) {
       streamRevealedLenRef.current = 0;
       setStreamStartedAt((prev) => prev ?? Date.now());
-      wasStreamingRef.current = true;
     } else {
       setStreamStartedAt(null);
-      if (wasStreamingRef.current) {
-        wasStreamingRef.current = false;
-        if (voice.voiceMode && !voice.ttsMuted && messages.length > 0) {
-          const lastMsg = messages[messages.length - 1];
-          if (
-            lastMsg?.role === "assistant" &&
-            lastMsg.content?.trim() &&
-            lastMsg.id !== lastSpokenMsgIdRef.current
-          ) {
-            lastSpokenMsgIdRef.current = lastMsg.id;
-            void voice.speakText(lastMsg.content);
-          }
-        }
-      }
     }
-  }, [isStreaming, messages, voice]);
+  }, [isStreaming]);
 
   const liveWingoToolCalls = React.useMemo<WingoToolCall[]>(() => {
     const out: WingoToolCall[] = streamingSteps.map((st) => ({
@@ -1934,13 +1915,24 @@ export function ChatPane({
     if (!matchesQuery) return false;
     if (inboxFilter === "active") {
       const isLive = streamingConvId === c.id;
-      const isRecent = nowMs - new Date(c.updated_at).getTime() < 30 * 60 * 1000;
+      const isRecent = nowMs - new Date(c.updated_at).getTime() < 60 * 60 * 1000;
       return isLive || isRecent;
+    }
+    if (inboxFilter === "running") {
+      return streamingConvId === c.id;
     }
     return true;
   });
 
-  const clampedIndex = Math.min(selectedIndex, Math.max(0, filteredInbox.length - 1));
+  const todayCutoff = nowMs - 24 * 60 * 60 * 1000;
+  const todayInbox = filteredInbox.filter(
+    (c) => new Date(c.updated_at).getTime() >= todayCutoff || streamingConvId === c.id
+  );
+  const earlierInbox = filteredInbox.filter(
+    (c) => new Date(c.updated_at).getTime() < todayCutoff && streamingConvId !== c.id
+  );
+  const flatInboxOrder = [...todayInbox, ...earlierInbox];
+  const clampedIndex = Math.min(selectedIndex, Math.max(0, flatInboxOrder.length - 1));
 
   React.useEffect(() => {
     if (!undoTarget || undoBusy) return;
@@ -1951,21 +1943,84 @@ export function ChatPane({
     return () => window.removeEventListener("keydown", onKey);
   }, [undoTarget, undoBusy]);
 
+  const renderInboxRow = (conv: ConversationData, idx: number) => {
+    const isRunning = streamingConvId === conv.id;
+    const isRecent = nowMs - new Date(conv.updated_at).getTime() < 60 * 60 * 1000;
+    const isKeyboardActive = idx === clampedIndex && Boolean(inboxQuery);
+
+    return (
+      <div
+        key={conv.id}
+        onClick={() => onSelectConversation(conv.id)}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onSelectConversation(conv.id);
+          }
+        }}
+        className={cn(
+          "group flex cursor-pointer items-center justify-between gap-4 px-3.5 py-2.5 transition-colors duration-120 hover:bg-secondary/50",
+          isKeyboardActive && "bg-secondary/60"
+        )}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          {isRunning ? (
+            <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-foreground shadow-[0_0_8px_rgba(255,255,255,0.55)]" />
+          ) : isRecent ? (
+            <span className="size-1.5 shrink-0 rounded-full bg-foreground/80" />
+          ) : (
+            <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40" />
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[13.5px] font-medium text-foreground">
+              {conv.title}
+            </div>
+            {conv.last_message_preview && (
+              <div className="mt-0.5 truncate text-[12px] text-muted-foreground">
+                {conv.last_message_preview}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2.5">
+          <span className="hidden rounded-md border border-border/80 bg-secondary/50 px-1.5 py-0.5 text-[11px] text-text-secondary sm:inline-block">
+            {wsNameMap.get(conv.workspace_id) || "Workspace"}
+          </span>
+          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+            {formatRelativeTime(conv.updated_at)}
+          </span>
+          <button
+            type="button"
+            aria-label={`Delete ${conv.title}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDeleteConversation(conv.id);
+            }}
+            className="rounded-md p-1 text-muted-foreground opacity-0 transition-opacity duration-120 hover:bg-secondary hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
+          >
+            <Trash2 className="size-3.5 stroke-[1.5]" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <>
-    <AnimatePresence mode="wait" initial={false}>
       {viewMode === "inbox" ? (
-        <motion.div
+        <div
           key="view-inbox"
-          {...presets.fade}
           className="flex h-full min-h-0 flex-col overflow-hidden bg-background"
         >
           <SmoothScrollArea>
-            <div className="mx-auto w-full max-w-[680px] px-6 py-12">
-              {/* Header matching referensi UI.avif */}
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-4">
-                  <h1 className="text-xl font-medium tracking-[-0.01em] text-foreground">
+            <div className="mx-auto w-full max-w-[720px] px-6 py-10">
+              {/* Quiet Command Inbox Header (#1 Linear × Cupertino) */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3.5">
+                  <h1 className="text-[19px] font-semibold tracking-[-0.02em] text-foreground">
                     Inbox
                   </h1>
 
@@ -1974,31 +2029,24 @@ export function ChatPane({
                       [
                         { id: "all", label: "All" },
                         { id: "active", label: "Recent" },
+                        { id: "running", label: "Running" },
                       ] as const
                     ).map((tab) => {
                       const active = inboxFilter === tab.id;
                       return (
-                        <motion.button
+                        <button
                           key={tab.id}
                           type="button"
-                          {...press}
                           onClick={() => setInboxFilter(tab.id)}
                           className={cn(
-                            "relative h-6 rounded-md px-2.5 text-xs transition-colors duration-150",
+                            "relative h-6 rounded-md px-2.5 text-xs transition-colors duration-120",
                             active
-                              ? "font-medium text-foreground"
+                              ? "bg-secondary font-medium text-foreground"
                               : "text-muted-foreground hover:text-foreground"
                           )}
                         >
-                          {active && (
-                            <motion.span
-                              layoutId="inbox-filter-pill"
-                              transition={springs.snappy}
-                              className="surface-active absolute inset-0 rounded-md"
-                            />
-                          )}
-                          <span className="relative z-10">{tab.label}</span>
-                        </motion.button>
+                          {tab.label}
+                        </button>
                       );
                     })}
                   </div>
@@ -2006,18 +2054,20 @@ export function ChatPane({
 
                 <Button
                   type="button"
-                  variant="ghost"
                   size="sm"
-                  onClick={onNewChat}
-                  className="h-8 gap-1.5 text-[13px] font-normal text-text-secondary hover:text-foreground"
+                  onClick={() => triggerSafeNewChat()}
+                  className="h-8 gap-2 rounded-lg px-3 text-[12.5px] font-medium"
                 >
-                  <Plus className="size-4" />
+                  <Plus className="size-3.5" />
                   <span>Start conversation</span>
+                  <span className="hidden rounded border border-background/20 bg-background/10 px-1 py-0.5 font-mono text-[10px] leading-none opacity-75 sm:inline">
+                    ⌘N
+                  </span>
                 </Button>
               </div>
 
               {/* Search Input with Keycaps */}
-              <div className="mt-4 flex h-10 items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 transition-colors duration-150 focus-within:border-foreground/28">
+              <div className="mt-4 flex h-[38px] items-center gap-2.5 rounded-[10px] border border-border bg-card px-3 transition-colors duration-150 focus-within:border-foreground/28">
                 <Search className="size-4 shrink-0 stroke-[1.5] text-muted-foreground" />
                 <input
                   data-bare-focus="true"
@@ -2027,19 +2077,19 @@ export function ChatPane({
                     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
                       e.preventDefault();
                       onOpenCommandPalette();
-                    } else if (e.key === "ArrowDown" && filteredInbox.length > 0) {
+                    } else if (e.key === "ArrowDown" && flatInboxOrder.length > 0) {
                       e.preventDefault();
-                      setSelectedIndex((i) => Math.min(filteredInbox.length - 1, i + 1));
-                    } else if (e.key === "ArrowUp" && filteredInbox.length > 0) {
+                      setSelectedIndex((i) => Math.min(flatInboxOrder.length - 1, i + 1));
+                    } else if (e.key === "ArrowUp" && flatInboxOrder.length > 0) {
                       e.preventDefault();
                       setSelectedIndex((i) => Math.max(0, i - 1));
-                    } else if (e.key === "Enter" && filteredInbox[clampedIndex]) {
+                    } else if (e.key === "Enter" && flatInboxOrder[clampedIndex]) {
                       e.preventDefault();
-                      onSelectConversation(filteredInbox[clampedIndex].id);
+                      onSelectConversation(flatInboxOrder[clampedIndex].id);
                     }
                   }}
-                  placeholder="Search..."
-                  className="h-full w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground"
+                  placeholder="Search conversations, workspaces, or snippets..."
+                  className="h-full w-full bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground"
                 />
                 {inboxQuery ? (
                   <button
@@ -2058,131 +2108,81 @@ export function ChatPane({
                 )}
               </div>
 
-              {/* Conversation Feed with Wingo UI Stagger Cascade */}
-              <div className="mt-4 overflow-hidden rounded-xl border border-border bg-card">
-                {filteredInbox.length === 0 ? (
-                  <div className="px-6 py-12 text-center">
-                    <p className="text-sm text-text-secondary">
-                      {inboxQuery
-                        ? "No matching conversations"
+              {/* Quiet Grouped Conversation Timeline */}
+              {flatInboxOrder.length === 0 ? (
+                <div className="mt-5 rounded-[14px] border border-dashed border-border/90 bg-card/40 px-6 py-11 text-center">
+                  <p className="text-[14px] font-medium text-foreground">
+                    {inboxQuery
+                      ? "No matching conversations"
+                      : inboxFilter === "running"
+                        ? "No running conversations right now"
                         : "No conversations in this workspace yet"}
-                    </p>
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="mt-4"
-                      onClick={onNewChat}
-                    >
-                      <Plus className="size-4" />
-                      <span>Start conversation</span>
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="divide-y divide-border">
-                    <AnimatePresence initial={false}>
-                      {filteredInbox.map((conv, idx) => {
-                        const isRunning = streamingConvId === conv.id;
-                        const isRecent =
-                          nowMs - new Date(conv.updated_at).getTime() < 60 * 60 * 1000;
-                        const isKeyboardActive = idx === clampedIndex && Boolean(inboxQuery);
-
-                        return (
-                          <motion.div
-                            key={conv.id}
-                            layout="position"
-                            initial={{ opacity: 0, y: 8 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            exit={{ opacity: 0, scale: 0.98 }}
-                            transition={{
-                              ...springs.smooth,
-                              delay: staggerDelay(idx, 0.03, 0.24),
-                            }}
-                            onClick={() => onSelectConversation(conv.id)}
-                            role="button"
-                            tabIndex={0}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                onSelectConversation(conv.id);
-                              }
-                            }}
-                            className={cn(
-                              "group cursor-pointer px-4 py-3.5 transition-colors duration-150 ease-[var(--motion-ease-out)] hover:bg-secondary/45",
-                              isKeyboardActive && "bg-secondary/55"
-                            )}
-                          >
-                            <div className="flex items-start justify-between gap-4">
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-2">
-                                  {isRunning ? (
-                                    <Loader2 className="size-3.5 shrink-0 animate-spin text-espresso" />
-                                  ) : isRecent ? (
-                                    <span className="size-1.5 shrink-0 rounded-full bg-espresso" />
-                                  ) : null}
-                                  <span className="truncate text-sm font-medium text-foreground">
-                                    {conv.title}
-                                  </span>
-                                  <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
-                                    {formatRelativeTime(conv.updated_at)}
-                                  </span>
-                                </div>
-                                <div className="mt-0.5 text-xs text-muted-foreground">
-                                  {wsNameMap.get(conv.workspace_id) || "Workspace"}
-                                </div>
-                              </div>
-
-                              <div className="flex shrink-0 items-center gap-2">
-                                <span className="text-xs text-muted-foreground">
-                                  {isRunning ? "Running" : "Idle"}
-                                </span>
-                                <button
-                                  type="button"
-                                  aria-label={`Delete ${conv.title}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onDeleteConversation(conv.id);
-                                  }}
-                                  className="rounded-md p-1 text-muted-foreground opacity-0 transition-opacity duration-150 hover:bg-secondary hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
-                                >
-                                  <Trash2 className="size-3.5 stroke-[1.5]" />
-                                </button>
-                              </div>
-                            </div>
-
-                            {conv.last_message_preview && (
-                              <div className="mt-2.5 flex items-end justify-between gap-4">
-                                <p className="line-clamp-2 text-[13px] leading-relaxed text-text-secondary">
-                                  {conv.last_message_preview}
-                                </p>
-                                <Button
-                                  type="button"
-                                  variant="secondary"
-                                  size="xs"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onSelectConversation(conv.id);
-                                  }}
-                                  className="shrink-0"
-                                >
-                                  <span>Open</span>
-                                  <ArrowUpRight className="size-3 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-                                </Button>
-                              </div>
-                            )}
-                          </motion.div>
-                        );
-                      })}
-                    </AnimatePresence>
-                  </div>
-                )}
-              </div>
+                  </p>
+                  <p className="mt-1 text-[12.5px] text-muted-foreground">
+                    {inboxQuery
+                      ? "Try another keyword or clear your filter."
+                      : "Start a new thread or pick a quick workflow below."}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="mt-4 h-8 gap-1.5 rounded-lg px-3.5 text-[12.5px]"
+                    onClick={() => triggerSafeNewChat()}
+                  >
+                    <Plus className="size-3.5" />
+                    <span>Start conversation</span>
+                  </Button>
+                  {!inboxQuery && (
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                      {[
+                        { label: "Inspect codebase", prompt: "Inspect this codebase architecture and summarize key files." },
+                        { label: "Fix failing tests", prompt: "Run tests, diagnose any failures, and fix them." },
+                        { label: "Review git diff", prompt: "Review the latest git diff for bugs or regressions." },
+                      ].map((chip) => (
+                        <button
+                          key={chip.label}
+                          type="button"
+                          onClick={() => triggerSafeNewChat(chip.prompt)}
+                          className="rounded-lg border border-border bg-card px-2.5 py-1 text-[12px] text-text-secondary transition-colors duration-120 hover:border-foreground/25 hover:bg-secondary/60 hover:text-foreground"
+                        >
+                          {chip.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="mt-5 space-y-5">
+                  {todayInbox.length > 0 && (
+                    <div>
+                      <div className="mb-2 pl-1 text-[11px] font-medium tracking-[0.06em] uppercase text-muted-foreground">
+                        Today
+                      </div>
+                      <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+                        {todayInbox.map((conv, idx) => renderInboxRow(conv, idx))}
+                      </div>
+                    </div>
+                  )}
+                  {earlierInbox.length > 0 && (
+                    <div>
+                      <div className="mb-2 pl-1 text-[11px] font-medium tracking-[0.06em] uppercase text-muted-foreground">
+                        Earlier
+                      </div>
+                      <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+                        {earlierInbox.map((conv, idx) =>
+                          renderInboxRow(conv, todayInbox.length + idx)
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </SmoothScrollArea>
-        </motion.div>
+        </div>
       ) : (
-        <motion.div
+        <div
           key="view-chat"
-          {...presets.fade}
           className="flex h-full min-h-0 flex-col overflow-hidden bg-background"
         >
           {/* Chat Subbar */}
@@ -2662,7 +2662,7 @@ export function ChatPane({
                   labels={BITTER_REASONING_LABELS}
                 />
                 {streamingPlan.length > 0 && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-500/25 bg-blue-500/[0.08] px-2.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-blue-600 dark:border-blue-400/25 dark:bg-blue-500/[0.12] dark:text-[#60A5FA]">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-secondary/70 px-2.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-foreground">
                     <Loader2 className="size-3 shrink-0 animate-spin" />
                     <span>
                       {streamingPlan.filter((s) => s.status === "done").length}/{streamingPlan.length} steps
@@ -2904,10 +2904,6 @@ export function ChatPane({
           onDismiss={() => onDismissQuestion?.()}
         />
 
-        <div className="mx-auto max-w-[680px]">
-          <VoiceChatBar voice={voice} />
-        </div>
-
         <form
           onSubmit={handleSubmit}
           data-composer="true"
@@ -2935,11 +2931,9 @@ export function ChatPane({
               : "max-w-[680px] rounded-xl p-2 shadow-[var(--surface-highlight)]",
             isDraggingOver
               ? "border-dashed border-foreground/45 bg-secondary/40"
-              : /^\/control-device(?:\s|$)/i.test(input)
-                ? "border-blue-500/55 shadow-[0_0_0_1px_rgba(59,130,246,0.18),0_0_18px_-6px_rgba(59,130,246,0.35)] focus-within:border-blue-500/80"
-                : /^\/[a-zA-Z0-9_:-]+(?:\s|$)/.test(input)
-                  ? "border-blue-500/35 focus-within:border-blue-500/60"
-                  : "border-border focus-within:border-foreground/28"
+              : /^\/[a-zA-Z0-9_:-]+(?:\s|$)/.test(input)
+                ? "border-foreground/30 focus-within:border-foreground/45"
+                : "border-border focus-within:border-foreground/28"
           )}
         >
           <input
@@ -3039,7 +3033,7 @@ export function ChatPane({
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 max-h-[180px] overflow-hidden px-2.5 py-1.5 text-sm leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-foreground"
                 >
-                  <span className="rounded-[4px] bg-blue-500/18 text-blue-600 ring-1 ring-blue-500/35 [box-decoration-break:clone] dark:bg-blue-500/22 dark:text-[#60A5FA] dark:ring-blue-400/35">
+                  <span className="rounded-[4px] bg-foreground/10 text-foreground ring-1 ring-foreground/20 [box-decoration-break:clone]">
                     {slashMatch[1]}
                   </span>
                   <span>{slashMatch[2]}</span>
@@ -3144,7 +3138,7 @@ export function ChatPane({
                 "relative z-10 block max-h-[180px] w-full resize-none bg-transparent px-2.5 py-1.5 text-sm leading-relaxed placeholder:text-muted-foreground",
                 isEmptyStartState ? "min-h-[44px]" : "min-h-[40px]",
                 /^\/[a-zA-Z0-9_:-]+/.test(input)
-                  ? "text-transparent caret-foreground selection:bg-blue-500/25"
+                  ? "text-transparent caret-foreground selection:bg-foreground/20"
                   : "text-foreground"
               )}
             />
@@ -3156,7 +3150,7 @@ export function ChatPane({
               isEmptyStartState ? "mt-2.5" : "mt-1"
             )}
           >
-            {/* Bottom-left: Attach + Voice Chat + active BITTER.md indicator */}
+            {/* Bottom-left: Attach + active BITTER.md indicator */}
             <div className="flex items-center gap-1.5">
               <Button
                 type="button"
@@ -3175,8 +3169,6 @@ export function ChatPane({
                   </span>
                 )}
               </Button>
-
-              <VoiceComposerButtons voice={voice} />
 
               {instructionFilesCount > 0 && (
                 <span
@@ -3282,9 +3274,8 @@ export function ChatPane({
           )}
         </div>
       </div>
-        </motion.div>
+        </div>
       )}
-    </AnimatePresence>
     {undoTarget && (
       <div
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"

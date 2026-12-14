@@ -274,14 +274,61 @@ html[data-bitter-grid="true"] body::before {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion):not(.bitter-comet-head),
-  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion):not(.bitter-comet-head)::before,
-  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion):not(.bitter-comet-head)::after {
+  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion):not(.bitter-comet-head):not(.bitter-update-filament),
+  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion):not(.bitter-comet-head):not(.bitter-update-filament)::before,
+  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion):not(.bitter-comet-head):not(.bitter-update-filament)::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* #5 Razor Filament Underline Dock — softened border & corner, glides smoothly even with reduced-motion */
+@keyframes bitter-update-filament-glide {
+  0% {
+    left: -45%;
+  }
+  100% {
+    left: 112%;
+  }
+}
+
+.bitter-update-filament {
+  position: relative;
+  overflow: hidden;
+}
+
+.bitter-update-filament::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 1px;
+  background: rgba(128, 128, 136, 0.14);
+  pointer-events: none;
+}
+
+.dark .bitter-update-filament::before {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.bitter-update-filament::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: -40%;
+  width: 42%;
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent, rgba(24, 24, 27, 0.85), transparent);
+  animation: bitter-update-filament-glide 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  pointer-events: none;
+}
+
+.dark .bitter-update-filament::after {
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.92), transparent);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.65);
 }
 
 [data-bare-focus="true"]:focus,

@@ -40,96 +40,168 @@ function drawStarGlint(
   c.translate(x, y);
   c.rotate(rot);
   c.globalCompositeOperation = "lighter";
-  c.globalAlpha = alpha;
-  c.shadowColor = "rgba(220,234,255,0.95)";
-  c.shadowBlur = 9;
+  c.globalAlpha = Math.min(1, alpha);
+  c.shadowColor = "rgba(244,244,246,0.92)";
+  c.shadowBlur = 7;
   c.fillStyle = "#ffffff";
-  const thin = Math.max(0.8, radius * 0.09);
+  const thin = Math.max(0.65, radius * 0.08);
   c.beginPath();
   c.moveTo(-radius * 1.35, 0);
   c.lineTo(-thin, -thin);
-  c.lineTo(0, -radius * 0.92);
+  c.lineTo(0, -radius * 0.94);
   c.lineTo(thin, -thin);
   c.lineTo(radius * 1.35, 0);
   c.lineTo(thin, thin);
-  c.lineTo(0, radius * 0.92);
+  c.lineTo(0, radius * 0.94);
   c.lineTo(-thin, thin);
   c.closePath();
   c.fill();
   c.beginPath();
-  c.arc(0, 0, Math.max(1.1, radius * 0.14), 0, Math.PI * 2);
+  c.arc(0, 0, Math.max(0.9, radius * 0.12), 0, Math.PI * 2);
   c.fill();
   c.restore();
 }
 
-function drawWhisperAura(
+function drawTaperedCurve(
   c: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
+  x0: number,
+  y0: number,
+  cx1: number,
+  cy1: number,
+  x1: number,
+  y1: number,
+  width: number,
+  alpha: number
+) {
+  if (alpha <= 0.01) return;
+  const steps = 14;
+  const left: Array<{ x: number; y: number }> = [];
+  const right: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i <= steps; i++) {
+    const f = i / steps;
+    const inv = 1 - f;
+    const x = inv * inv * x0 + 2 * inv * f * cx1 + f * f * x1;
+    const y = inv * inv * y0 + 2 * inv * f * cy1 + f * f * y1;
+    const tx = 2 * inv * (cx1 - x0) + 2 * f * (x1 - cx1);
+    const ty = 2 * inv * (cy1 - y0) + 2 * f * (y1 - cy1);
+    const len = Math.hypot(tx, ty) || 1;
+    const nx = -ty / len;
+    const ny = tx / len;
+    const taper = Math.sin(f * Math.PI);
+    const w = width * taper * taper;
+    left.push({ x: x + nx * w, y: y + ny * w });
+    right.push({ x: x - nx * w, y: y - ny * w });
+  }
+  c.save();
+  c.globalCompositeOperation = "lighter";
+  const g = c.createLinearGradient(x0, y0, x1, y1);
+  g.addColorStop(0, "rgba(255,255,255,0)");
+  g.addColorStop(0.38, `rgba(244,244,248,${Math.min(0.95, alpha).toFixed(3)})`);
+  g.addColorStop(0.68, `rgba(220,222,228,${Math.min(0.75, alpha * 0.72).toFixed(3)})`);
+  g.addColorStop(1, "rgba(255,255,255,0)");
+  c.fillStyle = g;
+  c.beginPath();
+  c.moveTo(left[0].x, left[0].y);
+  for (let i = 1; i <= steps; i++) c.lineTo(left[i].x, left[i].y);
+  for (let i = steps; i >= 0; i--) c.lineTo(right[i].x, right[i].y);
+  c.closePath();
+  c.fill();
+  c.restore();
+}
+
+const AURA_SEEDS = (() => {
+  const arr: Array<{ a: number; b: number; c: number; d: number; ph: number }> = [];
+  let s = 7252;
+  const rand = () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+  for (let i = 0; i < 14; i++) {
+    arr.push({ a: rand(), b: rand(), c: rand(), d: rand(), ph: rand() * Math.PI * 2 });
+  }
+  return arr;
+})();
+
+const HAORI_LANES = [
+  { sy: 0.24, ey: 0.31, bend: -9, w: 1.55 },
+  { sy: 0.32, ey: 0.36, bend: -6, w: 1.95 },
+  { sy: 0.39, ey: 0.44, bend: 5, w: 2.15 },
+  { sy: 0.47, ey: 0.49, bend: 7, w: 1.45 },
+  { sy: 0.62, ey: 0.68, bend: -5, w: 1.55 },
+  { sy: 0.80, ey: 0.85, bend: -4, w: 1.75 },
+];
+
+function drawHaoriSlipstreamAura(
+  c: CanvasRenderingContext2D,
+  lx: number,
+  ty: number,
   size: number,
   t: number,
   amp: number,
   layer: "back" | "front"
 ) {
+  const I = amp * 1.45;
   c.save();
   c.globalCompositeOperation = "lighter";
   if (layer === "back") {
-    const rg = c.createRadialGradient(cx, cy + size * 0.04, size * 0.06, cx, cy, size * 0.55);
-    rg.addColorStop(0, `rgba(210,224,245,${(0.085 * amp).toFixed(3)})`);
-    rg.addColorStop(0.55, `rgba(180,198,228,${(0.026 * amp).toFixed(3)})`);
+    const shX = lx + size * 0.56 - 10;
+    const shY = ty + size * 0.305 + 14;
+    const rg = c.createRadialGradient(shX, shY, 6, shX, shY, size * 0.45);
+    rg.addColorStop(0, `rgba(240,240,244,${Math.min(0.24, 0.1 * I).toFixed(3)})`);
     rg.addColorStop(1, "rgba(0,0,0,0)");
     c.fillStyle = rg;
     c.beginPath();
-    c.arc(cx, cy, size * 0.56, 0, Math.PI * 2);
+    c.arc(shX, shY, size * 0.45, 0, Math.PI * 2);
     c.fill();
 
-    for (let i = 0; i < 5; i++) {
-      const phase = (t * (0.95 + i * 0.17) + i * 1.37) % 1;
-      const op = Math.sin(phase * Math.PI) * 0.24 * amp;
-      const ang = -0.75 + (i / 4) * 1.5;
-      const x0 = cx + Math.sin(ang) * size * 0.28 - phase * size * 0.18;
-      const y0 = cy + size * 0.36 - phase * size * 0.44;
-      const len = size * (0.18 + (i % 3) * 0.07);
-      const sway = Math.sin(t * 7.4 + i * 2.1) * 4.8;
-      const lg = c.createLinearGradient(x0, y0, x0 - len * 0.7, y0 - len);
-      lg.addColorStop(0, "rgba(255,255,255,0)");
-      lg.addColorStop(0.5, `rgba(226,236,255,${op.toFixed(3)})`);
-      lg.addColorStop(1, "rgba(255,255,255,0)");
-      c.strokeStyle = lg;
-      c.lineWidth = 0.9;
-      c.lineCap = "round";
-      c.beginPath();
-      c.moveTo(x0, y0);
-      c.quadraticCurveTo(x0 - len * 0.25 + sway, y0 - len * 0.52, x0 - len * 0.65 - sway * 0.4, y0 - len);
-      c.stroke();
+    for (let i = 0; i < HAORI_LANES.length; i++) {
+      const ln = HAORI_LANES[i];
+      const p = (t * (0.95 + i * 0.11) + i * 0.17) % 1;
+      const alpha = Math.sin(p * Math.PI) * 0.48 * I;
+      const xHead = lx + size * (0.95 - p * 0.72);
+      const len = size * (0.32 + (i % 2) * 0.12);
+      const y0 = ty + size * ln.sy + Math.sin(t * 3.2 + i) * 2.5;
+      const y1 = ty + size * ln.ey + Math.cos(t * 2.8 + i) * 3.0;
+      drawTaperedCurve(
+        c,
+        xHead,
+        y0,
+        xHead - len * 0.48,
+        (y0 + y1) * 0.5 + ln.bend,
+        xHead - len,
+        y1,
+        ln.w,
+        alpha
+      );
     }
   } else {
     for (let j = 0; j < 3; j++) {
-      const sp = (t * (1.42 + j * 0.28) + j * 0.33) % 1;
-      const wOp = Math.sin(sp * Math.PI) * 0.28 * amp;
-      const sx = cx + size * 0.42 - sp * size * 0.86;
-      const sy = cy - size * 0.22 + j * (size * 0.19) + Math.sin(sp * Math.PI) * 4.5;
-      const wLen = size * (0.2 + (j % 2) * 0.09);
-      const g = c.createLinearGradient(sx, sy, sx - wLen, sy + 4);
-      g.addColorStop(0, "rgba(255,255,255,0)");
-      g.addColorStop(0.45, `rgba(238,244,255,${wOp.toFixed(3)})`);
-      g.addColorStop(1, "rgba(255,255,255,0)");
-      c.strokeStyle = g;
-      c.lineWidth = j % 2 === 0 ? 1.0 : 0.75;
-      c.lineCap = "round";
-      c.beginPath();
-      c.moveTo(sx, sy);
-      c.quadraticCurveTo(sx - wLen * 0.5, sy - 3.2, sx - wLen, sy + 2.2);
-      c.stroke();
+      const fp = (t * (1.25 + j * 0.18) + j * 0.33) % 1;
+      const fAlpha = Math.sin(fp * Math.PI) * 0.42 * I;
+      const fx0 = lx + size * (0.94 - fp * 0.76);
+      const fy0 = ty + size * (0.28 + j * 0.21);
+      const fLen = size * 0.26;
+      drawTaperedCurve(
+        c,
+        fx0,
+        fy0,
+        fx0 - fLen * 0.5,
+        fy0 - 4 + j * 3,
+        fx0 - fLen,
+        fy0 + 2,
+        1.05,
+        fAlpha
+      );
     }
-    for (let k = 0; k < 6; k++) {
-      const p = (t * (0.65 + (k % 4) * 0.22) + k * 0.19) % 1;
-      const px = cx + size * 0.34 - p * size * 0.78 + Math.sin(t * 5 + k) * 3;
-      const py = cy + size * 0.4 - p * size * 0.58;
-      const sOp = Math.sin(p * Math.PI) * 0.76 * amp;
-      c.fillStyle = `rgba(244,248,255,${sOp.toFixed(3)})`;
+    for (let k = 0; k < 12; k++) {
+      const sd = AURA_SEEDS[k];
+      const mp = (t * (0.75 + sd.a * 0.5) + sd.b) % 1;
+      const mx = lx + size * (0.92 - mp * 0.94);
+      const my = ty + size * (0.2 + sd.c * 0.68) + Math.sin(mp * 6 + sd.ph) * 3;
+      const mOp = Math.min(0.88, Math.sin(mp * Math.PI) * 0.64 * I);
+      c.fillStyle = `rgba(250,250,252,${mOp.toFixed(3)})`;
       c.beginPath();
-      c.arc(px, py, k % 3 === 0 ? 1.2 : 0.85, 0, Math.PI * 2);
+      c.arc(mx, my, 0.75 + sd.d * 0.65, 0, Math.PI * 2);
       c.fill();
     }
   }
@@ -175,18 +247,18 @@ function drawGoresanPedang(c: CanvasRenderingContext2D, slashElapsed: number) {
 
   c.globalCompositeOperation = "lighter";
   c.globalAlpha = alpha * 0.94;
-  c.shadowColor = "rgba(210,228,255,0.95)";
-  c.shadowBlur = 15;
+  c.shadowColor = "rgba(244,244,246,0.92)";
+  c.shadowBlur = 14;
 
   const midX = lerp(x0, cx, 0.52);
   const midY = lerp(y0, cy, 0.52);
-  const thick = 4.2 * alpha + 1.0;
+  const thick = 4.0 * alpha + 0.9;
 
   const ag = c.createLinearGradient(x0, y0, x1, y1);
   ag.addColorStop(0, "rgba(255,255,255,0)");
-  ag.addColorStop(0.18, "rgba(205,222,255,0.86)");
+  ag.addColorStop(0.18, "rgba(232,232,238,0.85)");
   ag.addColorStop(0.55, "#ffffff");
-  ag.addColorStop(0.88, "rgba(205,222,255,0.86)");
+  ag.addColorStop(0.88, "rgba(232,232,238,0.85)");
   ag.addColorStop(1, "rgba(255,255,255,0)");
 
   c.beginPath();
@@ -198,8 +270,8 @@ function drawGoresanPedang(c: CanvasRenderingContext2D, slashElapsed: number) {
   c.fill();
 
   c.globalAlpha = alpha;
-  c.shadowBlur = 6;
-  const coreT = 1.55 * alpha + 0.3;
+  c.shadowBlur = 5;
+  const coreT = 1.45 * alpha + 0.25;
   c.beginPath();
   c.moveTo(x0, y0);
   c.quadraticCurveTo(midX + px * coreT, midY + py * coreT, cx, cy);
@@ -208,8 +280,8 @@ function drawGoresanPedang(c: CanvasRenderingContext2D, slashElapsed: number) {
   c.fillStyle = "#ffffff";
   c.fill();
 
-  c.globalAlpha = alpha * 0.58;
-  c.strokeStyle = "#dce8ff";
+  c.globalAlpha = alpha * 0.56;
+  c.strokeStyle = "#e4e4e7";
   c.lineWidth = 0.95;
   c.beginPath();
   c.moveTo(x0 + 26, y0 - 6);
@@ -234,7 +306,7 @@ function drawGoresanPedang(c: CanvasRenderingContext2D, slashElapsed: number) {
       if (cutP < sparks[s].f) continue;
       const sx = lerp(x0, x1, sparks[s].f) + sparks[s].vx * sp;
       const sy = lerp(y0, y1, sparks[s].f) + sparks[s].vy * sp;
-      c.strokeStyle = s % 2 === 0 ? "#ffffff" : "#c6d8ff";
+      c.strokeStyle = s % 2 === 0 ? "#ffffff" : "#d4d4d8";
       c.lineWidth = s % 2 === 0 ? 1.4 : 1.0;
       c.beginPath();
       c.moveTo(sx, sy);
@@ -384,54 +456,53 @@ export function BitterLoadingScreen({
 
       let sx = 0;
       let sy = 0;
-      let scale = 1.0;
       let useSlashImg = false;
-      let auraAmp = 0.86 + Math.sin(t * 4.2) * 0.14;
-      let eyeFlare = 0.42 + Math.sin(t * 3.8) * 0.22;
-      let hiltFlare = 0.48 + Math.sin(t * 5.2 + 0.8) * 0.24;
+      let auraAmp = 1.0;
+      let eyeFlare = 0.42 + Math.sin(t * 3.1) * 0.16;
+      let hiltFlare = 0.48 + Math.sin(t * 4.0 + 0.7) * 0.2;
       let impactInvert = false;
       let ghostTrail = 0;
 
       if (slashElapsed < 0) {
-        sy = Math.sin(t * 4.4) * 1.1;
-        scale = 1 + Math.sin(t * 4.4) * 0.008;
+        // 100% static Zenitsu avatar during loading — zero bobbing, zero grow/shrink!
+        sx = 0;
+        sy = 0;
       } else if (slashElapsed < 150) {
         const cp = easeInOutCubic(slashElapsed / 150);
-        sx = -5.5 * cp;
-        sy = 3.5 * cp;
-        scale = 1 + 0.03 * cp;
-        auraAmp = 1.2 + 0.85 * cp;
-        eyeFlare = 0.7 + 1.2 * Math.sin(cp * Math.PI);
-        hiltFlare = 0.8 + 1.5 * Math.sin(cp * Math.PI);
+        sx = -4.5 * cp;
+        sy = 2.5 * cp;
+        auraAmp = 1.15 + 0.7 * cp;
+        eyeFlare = 0.7 + 1.1 * Math.sin(cp * Math.PI);
+        hiltFlare = 0.8 + 1.4 * Math.sin(cp * Math.PI);
       } else if (slashElapsed < 200) {
         impactInvert = true;
         useSlashImg = true;
-        sx = 3;
-        sy = -2;
-        scale = 1.045;
-        auraAmp = 2.0;
+        sx = 2.5;
+        sy = -1.5;
+        auraAmp = 1.8;
       } else if (slashElapsed < 430) {
         const dp = easeOutQuart((slashElapsed - 200) / 230);
         useSlashImg = true;
-        sx = lerp(-10, 7, dp);
-        sy = lerp(3, -1.5, dp);
-        scale = lerp(1.06, 1.015, dp);
+        sx = lerp(-8, 6, dp);
+        sy = lerp(2, -1, dp);
         ghostTrail = 1 - dp;
-        auraAmp = lerp(1.85, 1.05, dp);
-        eyeFlare = lerp(1.2, 0.55, dp);
+        auraAmp = lerp(1.65, 1.0, dp);
+        eyeFlare = lerp(1.1, 0.5, dp);
         hiltFlare = 0;
       } else {
         useSlashImg = true;
         const zp = clamp((slashElapsed - 430) / 380, 0, 1);
-        sx = lerp(7, 5, zp);
-        sy = lerp(-1.5, 0, zp);
-        scale = 1.015;
-        auraAmp = lerp(1.05, 0.7, zp);
+        sx = lerp(6, 4.5, zp);
+        sy = lerp(-1, 0, zp);
+        auraAmp = lerp(1.0, 0.7, zp);
         eyeFlare = 0.45;
         hiltFlare = 0;
       }
 
-      drawWhisperAura(bctx, cx + sx, cy + sy, imgSize, t, auraAmp, "back");
+      const lx = cx + sx - imgSize * 0.5;
+      const ty = cy + sy - imgSize * 0.5;
+
+      drawHaoriSlipstreamAura(bctx, lx, ty, imgSize, t, auraAmp, "back");
 
       const activeImg = useSlashImg ? imgSlash : imgStart;
       if (activeImg.complete && activeImg.naturalWidth > 0) {
@@ -439,37 +510,33 @@ export function BitterLoadingScreen({
           signaledReady = true;
           setCanvasReady(true);
         }
-        const drawW = imgSize * scale;
-        const drawH = imgSize * scale;
 
         if (ghostTrail > 0.04) {
           bctx.save();
           bctx.globalCompositeOperation = "lighten";
           bctx.globalAlpha = ghostTrail * 0.28;
-          bctx.drawImage(imgStart, cx + sx - 12 - drawW * 0.5, cy + sy + 1 - drawH * 0.5, drawW, drawH);
+          bctx.drawImage(imgStart, lx - 11, ty + 1, imgSize, imgSize);
           bctx.globalAlpha = ghostTrail * 0.42;
-          bctx.drawImage(imgSlash, cx + sx - 5.5 - drawW * 0.5, cy + sy - drawH * 0.5, drawW, drawH);
+          bctx.drawImage(imgSlash, lx - 5, ty, imgSize, imgSize);
           bctx.restore();
         }
 
         bctx.save();
         bctx.globalCompositeOperation = "lighten";
-        bctx.drawImage(activeImg, cx + sx - drawW * 0.5, cy + sy - drawH * 0.5, drawW, drawH);
+        bctx.drawImage(activeImg, lx, ty, imgSize, imgSize);
         bctx.restore();
 
-        const lx = cx + sx - drawW * 0.5;
-        const ty = cy + sy - drawH * 0.5;
         if (!useSlashImg) {
-          drawStarGlint(bctx, lx + drawW * 0.774, ty + drawH * 0.29, 5.8 + eyeFlare * 4.2, Math.min(1, eyeFlare), t * 0.4);
-          drawStarGlint(bctx, lx + drawW * 0.6, ty + drawH * 0.495, 8.2 + hiltFlare * 7.0, Math.min(1, hiltFlare), 0);
+          drawStarGlint(bctx, lx + imgSize * 0.774, ty + imgSize * 0.29, 4.6 + eyeFlare * 3.4, Math.min(1, eyeFlare), t * 0.3);
+          drawStarGlint(bctx, lx + imgSize * 0.6, ty + imgSize * 0.495, 7.2 + hiltFlare * 5.2, Math.min(1, hiltFlare), 0);
         } else {
-          drawStarGlint(bctx, lx + drawW * 0.602, ty + drawH * 0.262, 5.2 + eyeFlare * 3.8, Math.min(1, eyeFlare), 0.2);
-          const bGlint = slashElapsed < 650 ? clamp(1 - (slashElapsed - 200) / 450, 0, 1) : 0.26;
-          drawStarGlint(bctx, lx + drawW * 0.855, ty + drawH * 0.205, 9.5 + bGlint * 8.5, bGlint, 0.64);
+          drawStarGlint(bctx, lx + imgSize * 0.602, ty + imgSize * 0.262, 4.8 + eyeFlare * 3.2, Math.min(1, eyeFlare), 0.2);
+          const bGlint = slashElapsed < 650 ? clamp(1 - (slashElapsed - 200) / 450, 0, 1) : 0.25;
+          drawStarGlint(bctx, lx + imgSize * 0.855, ty + imgSize * 0.205, 8.8 + bGlint * 7.2, bGlint, 0.64);
         }
       }
 
-      drawWhisperAura(bctx, cx + sx, cy + sy, imgSize, t, auraAmp, "front");
+      drawHaoriSlipstreamAura(bctx, lx, ty, imgSize, t, auraAmp, "front");
 
       const rx = 158;
       const rw = CARD_W - rx - 20;
@@ -495,8 +562,8 @@ export function BitterLoadingScreen({
       bctx.fill();
 
       const fg = bctx.createLinearGradient(rx, barY, rx + fillW, barY);
-      fg.addColorStop(0, "rgba(255,255,255,0.24)");
-      fg.addColorStop(0.75, "rgba(232,238,250,0.88)");
+      fg.addColorStop(0, "rgba(255,255,255,0.22)");
+      fg.addColorStop(0.75, "rgba(244,244,246,0.88)");
       fg.addColorStop(1, "#ffffff");
       bctx.fillStyle = fg;
       bctx.beginPath();
@@ -504,11 +571,11 @@ export function BitterLoadingScreen({
       bctx.fill();
 
       bctx.save();
-      bctx.shadowColor = "rgba(225,238,255,0.92)";
-      bctx.shadowBlur = 10;
+      bctx.shadowColor = "rgba(255,255,255,0.90)";
+      bctx.shadowBlur = 9;
       bctx.fillStyle = "#ffffff";
       bctx.beginPath();
-      bctx.arc(rx + fillW, barY + 1.5, 2.9 + Math.sin(t * 4.8) * 0.3, 0, Math.PI * 2);
+      bctx.arc(rx + fillW, barY + 1.5, 2.7, 0, Math.PI * 2);
       bctx.fill();
       bctx.restore();
 
@@ -546,19 +613,15 @@ export function BitterLoadingScreen({
       }
 
       let gAlpha = 1;
-      let gScale = 1;
       if (slashElapsed >= 560) {
         const ep = clamp((slashElapsed - 560) / 240, 0, 1);
         gAlpha = 1 - ep;
-        gScale = 1 + ep * 0.024;
       }
 
       if (gAlpha > 0.005) {
         ctx.save();
         ctx.globalAlpha = gAlpha;
-        ctx.translate(PAD_X + CARD_W * 0.5 + recoilX, PAD_Y + CARD_H * 0.5 + recoilY);
-        ctx.scale(gScale, gScale);
-        ctx.translate(-CARD_W * 0.5, -CARD_H * 0.5);
+        ctx.translate(PAD_X + recoilX, PAD_Y + recoilY);
 
         if (slashElapsed >= 330) {
           const sp = easeOutQuart(clamp((slashElapsed - 330) / 460, 0, 1));
@@ -666,7 +729,7 @@ export function BitterLoadingScreen({
                     )}
                     style={isControlled ? { width: `${clamped}%` } : undefined}
                   >
-                    <span className="bitter-comet-head absolute -right-[2px] top-1/2 h-[6px] w-[6px] rounded-full bg-white shadow-[0_0_10px_rgba(225,238,255,0.92)]" />
+                    <span className="bitter-comet-head absolute -right-[2px] top-1/2 h-[6px] w-[6px] rounded-full bg-white shadow-[0_0_9px_rgba(255,255,255,0.90)]" />
                   </div>
                 </div>
                 <span className="min-w-[30px] text-right font-mono text-[10.5px] font-semibold text-white/88 tabular-nums">

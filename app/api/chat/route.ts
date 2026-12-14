@@ -298,6 +298,7 @@ const chatSchema = z
   .object({
     conversationId: z.string().uuid().optional(),
     workspaceId: z.string().uuid().optional(),
+    clientRequestId: z.string().trim().max(120).optional(),
     message: z.string().trim().max(32000).default(""),
     attachments: z.array(attachmentSchema).max(6).optional(),
     modelPreset: z.string().trim().min(1).max(120).optional(),
@@ -314,6 +315,15 @@ const chatSchema = z
     (data) => data.message.length > 0 || (data.attachments?.length ?? 0) > 0,
     { message: "Message or attachment is required" }
   );
+
+const NEW_CONV_DEDUP_WINDOW_MS = 12_000;
+const gChatDedup = globalThis as unknown as {
+  __bitterNewConvDedup?: Map<string, { conversationId: string; ts: number }>;
+};
+if (!gChatDedup.__bitterNewConvDedup) {
+  gChatDedup.__bitterNewConvDedup = new Map();
+}
+const recentNewConvMap = gChatDedup.__bitterNewConvDedup;
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -425,25 +435,40 @@ export async function POST(request: Request) {
   }
 
   if (!conversationId) {
-    const title = titleSeed.slice(0, 48).replace(/\s+/g, " ").trim() || "New chat";
-    const { data: createdConv, error: convErr } = await auth.db
-      .from("conversations")
-      .insert({
-        workspace_id: workspaceId,
-        user_id: auth.userId,
-        title,
-        model_preset: effectivePreset,
-      })
-      .select("id")
-      .single();
-
-    if (convErr || !createdConv) {
-      return NextResponse.json(
-        { error: convErr?.message ?? "Failed to create conversation" },
-        { status: 500 }
-      );
+    const nowTs = Date.now();
+    for (const [k, v] of recentNewConvMap.entries()) {
+      if (nowTs - v.ts > NEW_CONV_DEDUP_WINDOW_MS) {
+        recentNewConvMap.delete(k);
+      }
     }
-    conversationId = createdConv.id;
+    const dedupKey = parsed.data.clientRequestId
+      ? `req:${auth.userId}:${parsed.data.clientRequestId}`
+      : `msg:${auth.userId}:${workspaceId}:${titleSeed.slice(0, 80).toLowerCase()}`;
+    const existingRecent = recentNewConvMap.get(dedupKey);
+    if (existingRecent && nowTs - existingRecent.ts <= NEW_CONV_DEDUP_WINDOW_MS) {
+      conversationId = existingRecent.conversationId;
+    } else {
+      const title = titleSeed.slice(0, 48).replace(/\s+/g, " ").trim() || "New chat";
+      const { data: createdConv, error: convErr } = await auth.db
+        .from("conversations")
+        .insert({
+          workspace_id: workspaceId,
+          user_id: auth.userId,
+          title,
+          model_preset: effectivePreset,
+        })
+        .select("id")
+        .single();
+
+      if (convErr || !createdConv) {
+        return NextResponse.json(
+          { error: convErr?.message ?? "Failed to create conversation" },
+          { status: 500 }
+        );
+      }
+      conversationId = createdConv.id;
+      recentNewConvMap.set(dedupKey, { conversationId: createdConv.id, ts: nowTs });
+    }
   } else if (modelPreset) {
     await auth.db
       .from("conversations")

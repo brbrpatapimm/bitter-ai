@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useTheme } from "next-themes";
 import { motion } from "motion/react";
-import { Eye, PanelLeft, PanelRight, Search, Settings } from "lucide-react";
+import { Loader2, PanelLeft, PanelRight, RotateCcw, Search, Settings } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { press, springs } from "@/lib/motion";
@@ -160,6 +160,14 @@ export function WorkspaceShell({
     "inbox" | "chat" | "explore" | "agents" | "automations"
   >("inbox");
   const [activeAutomationsCount, setActiveAutomationsCount] = React.useState(0);
+  const [availableUpdate, setAvailableUpdate] = React.useState<{
+    hasUpdate: boolean;
+    latestVersion: string | null;
+    releaseUrl: string | null;
+    canAutoInstall: boolean;
+  } | null>(null);
+  const [applyingUpdate, setApplyingUpdate] = React.useState(false);
+  const newChatDebounceRef = React.useRef<number>(0);
   const handleSendMessageRef = React.useRef<((msg: string) => Promise<void>) | null>(null);
   const [messages, setMessages] = React.useState<MessageData[]>([]);
   const [files, setFiles] = React.useState<WorkspaceFileData[]>(initialFiles);
@@ -708,6 +716,90 @@ export function WorkspaceShell({
       .catch(() => {});
   }, []);
 
+  // Quietly check GitHub releases for newer version (shows Restart to Update button ONLY when a new version exists)
+  React.useEffect(() => {
+    let active = true;
+    const checkUpdates = async () => {
+      try {
+        const res = await fetch("/api/updates/apply", { cache: "no-store" });
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as {
+          hasUpdate?: boolean;
+          latestVersion?: string | null;
+          releaseUrl?: string | null;
+          canAutoInstall?: boolean;
+        };
+        if (active && data.hasUpdate && data.latestVersion) {
+          setAvailableUpdate({
+            hasUpdate: true,
+            latestVersion: data.latestVersion,
+            releaseUrl: data.releaseUrl ?? null,
+            canAutoInstall: Boolean(data.canAutoInstall),
+          });
+        } else if (active) {
+          setAvailableUpdate(null);
+        }
+      } catch {
+        // Silent background check
+      }
+    };
+    const bootTimer = window.setTimeout(() => void checkUpdates(), 3500);
+    const poll = window.setInterval(() => {
+      if (!document.hidden) void checkUpdates();
+    }, 30 * 60_000);
+    return () => {
+      active = false;
+      window.clearTimeout(bootTimer);
+      window.clearInterval(poll);
+    };
+  }, []);
+
+  const handleRestartToUpdate = React.useCallback(async () => {
+    if (applyingUpdate || !availableUpdate?.hasUpdate) return;
+    if (!availableUpdate.canAutoInstall) {
+      if (availableUpdate.releaseUrl) {
+        window.open(availableUpdate.releaseUrl, "_blank", "noopener,noreferrer");
+      }
+      return;
+    }
+    setApplyingUpdate(true);
+    const toastId = toast.loading(
+      `Downloading Bitter AI v${availableUpdate.latestVersion}...`
+    );
+    try {
+      const res = await fetch("/api/updates/apply", { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        releaseUrl?: string | null;
+      };
+      if (!res.ok || !data.ok) {
+        toast.error(data.error || "Update failed", { id: toastId });
+        if (data.releaseUrl || availableUpdate.releaseUrl) {
+          window.open(
+            data.releaseUrl || availableUpdate.releaseUrl!,
+            "_blank",
+            "noopener,noreferrer"
+          );
+        }
+        setApplyingUpdate(false);
+        return;
+      }
+      toast.success(
+        `Installing v${availableUpdate.latestVersion} · Restarting Bitter AI...`,
+        { id: toastId }
+      );
+      window.setTimeout(() => {
+        if (isTauriDesktop()) {
+          void invokeTauri("window_close").catch(() => {});
+        }
+      }, 600);
+    } catch {
+      toast.error("Failed to trigger update", { id: toastId });
+      setApplyingUpdate(false);
+    }
+  }, [applyingUpdate, availableUpdate]);
+
   // Sync localCwd & Right Panel File Explorer whenever active workspace or its linked folder changes
   React.useEffect(() => {
     if (!isDesktop || !activeWorkspace) return;
@@ -848,6 +940,10 @@ export function WorkspaceShell({
   };
 
   const handleNewChat = async (workspaceId?: string) => {
+    const now = Date.now();
+    if (now - newChatDebounceRef.current < 260) return;
+    newChatDebounceRef.current = now;
+
     cancelAutoRetryCountdown();
     setExecutionMode("auto");
     const wsId = workspaceId || activeWorkspaceId;
@@ -866,8 +962,6 @@ export function WorkspaceShell({
     setActiveModelUsed(null);
     setFallbackFrom(null);
     setViewMode("chat");
-    setShowEditor(true);
-    setRightTab("overview");
   };
 
   const handleRenameConversation = async (id: string, title: string) => {
@@ -1181,6 +1275,7 @@ export function WorkspaceShell({
       }));
     };
 
+    const clientRequestId = `${targetWorkspaceId}_${runId}_${Date.now()}`;
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
@@ -1189,6 +1284,7 @@ export function WorkspaceShell({
         body: JSON.stringify({
           conversationId: currentConvId ?? undefined,
           workspaceId: targetWorkspaceId,
+          clientRequestId,
           message: cleanText,
           attachments:
             attachments.length > 0
@@ -2731,6 +2827,25 @@ export function WorkspaceShell({
         </div>
 
         <div className="flex items-center gap-1">
+          {availableUpdate?.hasUpdate && (
+            <button
+              type="button"
+              disabled={applyingUpdate}
+              onClick={() => void handleRestartToUpdate()}
+              title={`Update to Bitter AI v${availableUpdate.latestVersion} and restart`}
+              className="bitter-update-filament inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-foreground/[0.08] bg-foreground/[0.03] px-2.5 text-xs font-medium text-foreground/90 transition-colors duration-150 hover:border-foreground/[0.16] hover:bg-foreground/[0.06] hover:text-foreground disabled:cursor-wait disabled:opacity-70 dark:border-white/[0.055] dark:bg-white/[0.025] dark:hover:border-white/[0.12] dark:hover:bg-white/[0.05]"
+            >
+              {applyingUpdate ? (
+                <Loader2 className="size-3 animate-spin" />
+              ) : (
+                <RotateCcw className="size-3 stroke-[1.8]" />
+              )}
+              <span>
+                {applyingUpdate ? "Updating..." : "Restart to Update"}
+              </span>
+            </button>
+          )}
+
           <motion.button
             type="button"
             {...press}
@@ -2744,30 +2859,6 @@ export function WorkspaceShell({
               <Kbd className="h-4 min-w-4 px-1 text-[10px]">K</Kbd>
             </span>
           </motion.button>
-
-          <Button
-            type="button"
-            variant={monitorSettings.enabled ? "secondary" : "ghost"}
-            size="sm"
-            title={
-              monitorSettings.enabled
-                ? `Live Screen Monitor active (${monitorSettings.intervalSec}s) · Click to configure`
-                : "Screen Monitor off · Click to open Monitor settings"
-            }
-            onClick={() => {
-              setSettingsTab("monitor");
-              setSettingsOpen(true);
-            }}
-            className="h-7 gap-1.5 px-2.5 text-xs"
-          >
-            <Eye className="size-3.5" />
-            {monitorSettings.enabled && (
-              <>
-                <span className="size-1.5 animate-pulse rounded-full bg-positive" />
-                <span className="hidden md:inline">Monitoring</span>
-              </>
-            )}
-          </Button>
 
           <Button
             type="button"

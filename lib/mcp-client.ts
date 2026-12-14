@@ -1,6 +1,36 @@
 import "server-only";
+import fs from "fs";
+import path from "path";
 import { spawn, type ChildProcess } from "child_process";
-import { readMcpServers, type McpServerConfig } from "@/lib/mcp-store";
+import { getBitterDataDir, readMcpServers, type McpServerConfig } from "@/lib/mcp-store";
+
+const MCP_LOG_MAX_BYTES = 512 * 1024;
+
+function appendMcpLog(
+  level: "INFO" | "WARN" | "ERROR",
+  serverId: string,
+  message: string
+): void {
+  try {
+    const logDir = path.join(getBitterDataDir(), "logs");
+    fs.mkdirSync(logDir, { recursive: true });
+    const logFile = path.join(logDir, "mcp.log");
+    try {
+      const st = fs.statSync(logFile);
+      if (st.size > MCP_LOG_MAX_BYTES) {
+        const tail = fs.readFileSync(logFile, "utf8").slice(-Math.floor(MCP_LOG_MAX_BYTES / 2));
+        fs.writeFileSync(logFile, tail, "utf8");
+      }
+    } catch {
+      // File may not exist yet
+    }
+    const cleanMsg = message.replace(/\r?\n/g, " ").trim().slice(0, 600);
+    const line = `${new Date().toISOString()} [${level}] [${serverId}] ${cleanMsg}\n`;
+    fs.appendFileSync(logFile, line, "utf8");
+  } catch {
+    // Non-fatal logging failure
+  }
+}
 
 export interface McpToolDefinition {
   name: string;
@@ -450,7 +480,9 @@ function createPersistentStdioSession(
     session.closed = true;
     if (session.idleTimer) clearTimeout(session.idleTimer);
     if (stdioSessions.get(server.id) === session) stdioSessions.delete(server.id);
-    failAll(`Failed to spawn MCP server "${command}": ${err.message}`);
+    const msg = `Failed to spawn MCP server "${command}": ${err.message}`;
+    appendMcpLog("ERROR", server.id, msg);
+    failAll(msg);
   });
 
   child.on("exit", (code) => {
@@ -460,7 +492,11 @@ function createPersistentStdioSession(
     const hint = session.stderrText.trim()
       ? ` (${session.stderrText.trim().slice(0, 200)})`
       : "";
-    failAll(`MCP process exited with code ${code ?? "null"}${hint}`);
+    const msg = `MCP process exited with code ${code ?? "null"}${hint}`;
+    if (code !== 0 && code !== null) {
+      appendMcpLog("WARN", server.id, msg);
+    }
+    failAll(msg);
   });
 
   const sendRaw = (
@@ -531,7 +567,7 @@ function createPersistentStdioSession(
 
 async function getOrCreateStdioSession(
   server: McpServerConfig,
-  initTimeoutMs = 14_000
+  initTimeoutMs = 7_500
 ): Promise<PersistentStdioSession> {
   const fingerprint = buildStdioFingerprint(server);
   const existing = stdioSessions.get(server.id);
@@ -643,16 +679,27 @@ export async function inspectMcpServer(
         latencyMs: Date.now() - t0,
       };
       toolsCache.set(server.id, { result, fetchedAt: Date.now() });
+      appendMcpLog(
+        "INFO",
+        server.id,
+        `Connected (${server.transport}) in ${result.latencyMs}ms · ${tools.length} tools`
+      );
       return result;
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : "Failed to connect to MCP server";
       const result: McpInspectionResult = {
         serverId: server.id,
         ok: false,
         tools: [],
         latencyMs: Date.now() - t0,
-        error: err instanceof Error ? err.message : "Failed to connect to MCP server",
+        error: errMsg,
       };
       toolsCache.set(server.id, { result, fetchedAt: Date.now() });
+      appendMcpLog(
+        "ERROR",
+        server.id,
+        `Inspection failed in ${result.latencyMs}ms (quarantined 10m): ${errMsg}`
+      );
       return result;
     }
   })();

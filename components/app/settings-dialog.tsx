@@ -874,6 +874,92 @@ export function SettingsDialog({
     router.refresh();
   };
 
+  // Buttery 60fps inertia smooth wheel scrolling for Settings main panel (0% idle CPU burn)
+  const settingsMainScrollRef = React.useRef<HTMLElement | null>(null);
+  React.useEffect(() => {
+    if (!open) return;
+    const el = settingsMainScrollRef.current;
+    if (!el) return;
+
+    let rafId: number | null = null;
+    let targetTop = el.scrollTop;
+    let currentTop = el.scrollTop;
+    let lastTs = 0;
+
+    const clampScroll = (v: number) =>
+      Math.max(0, Math.min(Math.max(0, el.scrollHeight - el.clientHeight), v));
+
+    const step = (ts: number) => {
+      const dt = lastTs ? Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000)) : 1 / 60;
+      lastTs = ts;
+      const alpha = 1 - Math.exp(-13.5 * dt);
+      currentTop += (targetTop - currentTop) * alpha;
+
+      if (Math.abs(targetTop - currentTop) < 0.35) {
+        el.scrollTop = targetTop;
+        currentTop = targetTop;
+        rafId = null;
+        lastTs = 0;
+        return;
+      }
+
+      el.scrollTop = currentTop;
+      rafId = window.requestAnimationFrame(step);
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) < 0.01) return;
+      // Let nested scrollable containers (e.g. code/select popovers) handle their own wheel
+      let node = e.target as HTMLElement | null;
+      while (node && node !== el) {
+        const style = window.getComputedStyle(node);
+        const canScrollY =
+          (style.overflowY === "auto" || style.overflowY === "scroll") &&
+          node.scrollHeight > node.clientHeight + 2;
+        if (canScrollY) return;
+        node = node.parentElement;
+      }
+      if (el.scrollHeight <= el.clientHeight + 1) return;
+
+      e.preventDefault();
+      let dy = e.deltaY;
+      if (e.deltaMode === 1) dy *= 28;
+      else if (e.deltaMode === 2) dy *= el.clientHeight * 0.85;
+
+      if (rafId === null) {
+        currentTop = el.scrollTop;
+        targetTop = el.scrollTop;
+      }
+      targetTop = clampScroll(targetTop + dy * 0.96);
+      if (rafId === null) {
+        lastTs = 0;
+        rafId = window.requestAnimationFrame(step);
+      }
+    };
+
+    const onManualScroll = () => {
+      if (rafId === null) {
+        currentTop = el.scrollTop;
+        targetTop = el.scrollTop;
+      }
+    };
+
+    el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("scroll", onManualScroll, { passive: true });
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("scroll", onManualScroll);
+    };
+  }, [open, activeTab]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const el = settingsMainScrollRef.current;
+    if (el) el.scrollTop = 0;
+  }, [open, activeTab]);
+
   if (!open) return null;
 
   const activeNavMeta =
@@ -959,8 +1045,11 @@ export function SettingsDialog({
         </nav>
       </aside>
 
-      {/* Right Content Canvas — strictly left-aligned */}
-      <main className="min-w-0 flex-1 overflow-y-auto px-4 py-5 sm:px-7 md:px-9 md:py-6">
+      {/* Right Content Canvas — strictly left-aligned with 60fps smooth wheel inertia */}
+      <main
+        ref={settingsMainScrollRef}
+        className="min-w-0 flex-1 overflow-y-auto px-4 py-5 will-change-scroll sm:px-7 md:px-9 md:py-6"
+      >
         <div className="w-full max-w-[920px] space-y-6 text-left">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-xl font-semibold tracking-[-0.015em] text-foreground">

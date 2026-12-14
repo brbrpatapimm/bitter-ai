@@ -211,7 +211,7 @@ export function RightPanel({
                 <span className="relative z-10">{tab.label}</span>
                 {tab.live && (
                   <span
-                    className="relative z-10 size-1.5 animate-pulse rounded-full bg-blue-500 dark:bg-[#60A5FA]"
+                    className="relative z-10 size-1.5 animate-pulse rounded-full bg-foreground"
                     title={`${runningSubagentsCount} sub-agent(s) running`}
                   />
                 )}
