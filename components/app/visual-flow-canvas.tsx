@@ -238,8 +238,8 @@ function StudioFlowSvg({
                 d={edge.pathD}
                 fill="none"
                 stroke="currentColor"
-                strokeOpacity={isActive ? 0.56 : 0.17}
-                strokeWidth={isActive ? 1.5 : 1.1}
+                strokeOpacity={isActive ? 0.64 : 0.26}
+                strokeWidth={isActive ? 1.5 : 1.15}
                 strokeDasharray={edge.isFeedback ? "4 3" : undefined}
                 markerEnd={`url(#${isActive ? `bitter-arrow-active-${filterId}` : `bitter-arrow-dim-${filterId}`})`}
                 className="transition-[stroke-opacity,stroke-width] duration-200"
@@ -251,10 +251,10 @@ function StudioFlowSvg({
                 }}
                 cx={edge.startX}
                 cy={edge.startY}
-                r={isActive ? 2.4 : 1.9}
+                r={isActive ? 2.4 : 1.95}
                 fill="currentColor"
                 filter={`url(#bitter-bead-${filterId})`}
-                opacity={isActive ? 0.92 : 0.26}
+                opacity={isActive ? 0.94 : 0.36}
               />
               {trimmedLabel && (
                 <g>
@@ -264,10 +264,10 @@ function StudioFlowSvg({
                     width={pillW}
                     height={17}
                     rx={5}
-                    fill="var(--background)"
-                    fillOpacity={0.94}
+                    className="fill-[#f7f7f9] dark:fill-[#0b0b0e]"
+                    fillOpacity={0.96}
                     stroke="currentColor"
-                    strokeOpacity={isActive ? 0.24 : 0.1}
+                    strokeOpacity={isActive ? 0.28 : 0.14}
                     strokeWidth={0.85}
                   />
                   <text
@@ -275,7 +275,7 @@ function StudioFlowSvg({
                     y={edge.labelY + 1.5}
                     textAnchor="middle"
                     fill="currentColor"
-                    fillOpacity={isActive ? 0.88 : 0.54}
+                    fillOpacity={isActive ? 0.92 : 0.68}
                     fontSize="9.5"
                     className="font-mono"
                   >
@@ -313,7 +313,7 @@ function StudioFlowSvg({
                   onSelectNode(node.id);
                 }
               }}
-              style={{ opacity: isDimmed ? 0.34 : 1 }}
+              style={{ opacity: isDimmed ? 0.72 : 1 }}
               className="group/gnode cursor-pointer outline-none transition-opacity duration-200"
             >
               <rect
@@ -322,8 +322,8 @@ function StudioFlowSvg({
                 width={node.width}
                 height={node.height}
                 rx={11}
-                fill="var(--background)"
-                fillOpacity={0.9}
+                className="fill-[#ffffff] dark:fill-[#0e0e12]"
+                fillOpacity={0.92}
               />
               <rect
                 x={node.x}
@@ -332,11 +332,11 @@ function StudioFlowSvg({
                 height={node.height}
                 rx={11}
                 fill="currentColor"
-                fillOpacity={isSelected ? 0.095 : 0.025}
+                fillOpacity={isSelected ? 0.09 : 0.02}
                 stroke="currentColor"
-                strokeOpacity={isSelected ? 0.8 : 0.17}
-                strokeWidth={isSelected ? 1.35 : 1}
-                className="transition-[fill-opacity,stroke-opacity] duration-150 group-hover/gnode:[fill-opacity:0.06] group-hover/gnode:[stroke-opacity:0.42]"
+                strokeOpacity={isSelected ? 0.78 : 0.22}
+                strokeWidth={isSelected ? 1.35 : 1.05}
+                className="transition-[fill-opacity,stroke-opacity] duration-150 group-hover/gnode:[fill-opacity:0.06] group-hover/gnode:[stroke-opacity:0.46]"
               />
 
               {/* Subtle monochrome status dot */}
@@ -461,12 +461,12 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
         setPan({ x: 0, y: 0 });
         return;
       }
-      const padX = 56;
-      const padY = 48;
+      const padX = 36;
+      const padY = 28;
       const availW = Math.max(240, vp.clientWidth - padX);
       const availH = Math.max(220, vp.clientHeight - padY);
       const fitScale = Math.min(availW / layout.width, availH / layout.height, 1.45);
-      const clamped = Math.max(0.4, Math.min(1.45, Number(fitScale.toFixed(2))));
+      const clamped = Math.max(0.5, Math.min(1.45, Number(fitScale.toFixed(2))));
       setZoom(clamped);
       setPan({ x: 0, y: 0 });
       if (withFeedback) {
@@ -670,10 +670,10 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
                   exit={{ opacity: 0, scale: 0.98, y: 6 }}
                   transition={springs.smooth}
                   onClick={(e) => e.stopPropagation()}
-                  className="flex h-[90vh] w-[94vw] max-w-[1440px] flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
+                  className="flex h-[90vh] w-[94vw] max-w-[1440px] flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl dark:border-white/[0.09] dark:bg-[#101013]"
                 >
                   {/* Top Studio Header Bar */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-card px-4 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-card px-4 py-2.5 dark:border-white/[0.06] dark:bg-[#101013]">
                     <div className="flex min-w-0 items-center gap-2.5">
                       <div className="flex size-6 shrink-0 items-center justify-center rounded-md border border-border/80 bg-secondary/50 text-foreground/80">
                         <GitBranch className="size-3.5 stroke-[1.75]" />
@@ -852,7 +852,7 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
                     </div>
                   </div>
 
-                  {/* Full-Width Interactive Canvas with B1 · Obsidian Vignette + Micro-Dots */}
+                  {/* Full-Width Interactive Canvas with Exact B1 · Obsidian Vignette + Micro-Dots */}
                   <div className="flex min-h-0 flex-1 flex-col">
                     <div
                       ref={viewportRef}
@@ -861,26 +861,32 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
                       onPointerUp={handleCanvasPointerUp}
                       onPointerCancel={handleCanvasPointerUp}
                       onWheel={handleCanvasWheel}
-                      style={{
-                        backgroundImage:
-                          "radial-gradient(ellipse 68% 62% at 50% 44%, color-mix(in srgb, currentColor 5.5%, transparent) 0%, transparent 72%)",
-                      }}
                       className={cn(
-                        "relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-background text-foreground",
+                        "relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[#f7f7f9] text-foreground dark:bg-[#0b0b0e]",
                         dragging ? "cursor-grabbing" : "cursor-grab"
                       )}
                     >
+                      {/* B1 Soft Central Spotlight + Deep Obsidian Edge Vignette */}
+                      <div
+                        aria-hidden
+                        style={{
+                          background:
+                            "radial-gradient(ellipse 68% 62% at 50% 44%, rgba(255,255,255,0.045) 0%, rgba(11,11,14,0) 70%)",
+                        }}
+                        className="pointer-events-none absolute inset-0 hidden dark:block dark:shadow-[inset_0_0_120px_rgba(0,0,0,0.65)]"
+                      />
+
                       {/* B1 Vignette-Masked Micro-Dots Layer */}
                       <div
                         aria-hidden
                         style={{
                           backgroundImage:
-                            "radial-gradient(color-mix(in srgb, currentColor 13%, transparent) 1px, transparent 1px)",
+                            "radial-gradient(color-mix(in srgb, currentColor 12%, transparent) 1px, transparent 1px)",
                           backgroundSize: "22px 22px",
                           maskImage:
-                            "radial-gradient(ellipse 76% 76% at 50% 50%, black 24%, transparent 92%)",
+                            "radial-gradient(ellipse 75% 75% at 50% 50%, black 25%, transparent 92%)",
                           WebkitMaskImage:
-                            "radial-gradient(ellipse 76% 76% at 50% 50%, black 24%, transparent 92%)",
+                            "radial-gradient(ellipse 75% 75% at 50% 50%, black 25%, transparent 92%)",
                         }}
                         className="pointer-events-none absolute inset-0"
                       />
@@ -915,7 +921,7 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
 
                     {/* Bottom Hairline Node Inspector Bar */}
                     {selectedNode && (
-                      <div className="border-t border-border/80 bg-card/90 px-4 py-2.5">
+                      <div className="border-t border-border/80 bg-card/90 px-4 py-2.5 dark:border-white/[0.06] dark:bg-[#101013]">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex flex-wrap items-center gap-2 text-xs">
