@@ -5130,6 +5130,16 @@ public class McpTool {
     assert.ok(/never by habit/i.test(prompt), "Core prompt must discourage habitual tables while allowing judgment-based tables");
   });
 
+  await check("v0.4.11 resizable panel stability: deterministic group/panel/handle IDs and panel orders", async () => {
+    const wsSrc = fs.readFileSync(path.resolve(root, "components/app/workspace-shell.tsx"), "utf8");
+    assert.ok(wsSrc.includes('id="bitter-workspace-panels"'), "ResizablePanelGroup must have deterministic id");
+    assert.ok(wsSrc.includes('id="bitter-panel-sidebar"') && wsSrc.includes("order={1}"), "Sidebar panel must have id + order=1");
+    assert.ok(wsSrc.includes('id="bitter-panel-main"') && wsSrc.includes("order={2}"), "Main panel must have id + order=2");
+    assert.ok(wsSrc.includes('id="bitter-panel-editor"') && wsSrc.includes("order={3}"), "Editor panel must have id + order=3");
+    const resSrc = fs.readFileSync(path.resolve(root, "components/ui/resizable.tsx"), "utf8");
+    assert.ok(resSrc.includes('id = "bitter-panel-group"'), "ResizablePanelGroup must provide safe deterministic default id");
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
   localFs.shutdownWarmPowerShellWorker();
 }

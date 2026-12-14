@@ -2962,10 +2962,16 @@ export function WorkspaceShell({
 
       {/* Main 3-Panel Body (kept mounted while Settings is open so streams/state never drop) */}
       <div className={cn("min-h-0 flex-1 overflow-hidden", settingsOpen && "hidden")}>
-        <ResizablePanelGroup direction="horizontal" className="h-full">
+        <ResizablePanelGroup
+          id="bitter-workspace-panels"
+          direction="horizontal"
+          className="h-full"
+        >
           {showSidebar && (
             <>
               <ResizablePanel
+                id="bitter-panel-sidebar"
+                order={1}
                 defaultSize={19}
                 minSize={15}
                 maxSize={28}
@@ -3026,11 +3032,13 @@ export function WorkspaceShell({
                       />
                 </div>
               </ResizablePanel>
-              <ResizableHandle />
+              <ResizableHandle id="bitter-handle-sidebar" />
             </>
           )}
 
           <ResizablePanel
+            id="bitter-panel-main"
+            order={2}
             defaultSize={showEditor ? 57 : 81}
             minSize={32}
             className="h-full min-h-0 overflow-hidden"
@@ -3194,8 +3202,10 @@ export function WorkspaceShell({
 
           {showEditor && (
             <>
-              <ResizableHandle />
+              <ResizableHandle id="bitter-handle-editor" />
               <ResizablePanel
+                id="bitter-panel-editor"
+                order={3}
                 defaultSize={24}
                 minSize={20}
                 maxSize={36}

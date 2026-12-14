@@ -6,10 +6,12 @@ import { cn } from "@/lib/utils";
 
 function ResizablePanelGroup({
   className,
+  id = "bitter-panel-group",
   ...props
 }: React.ComponentProps<typeof ResizablePrimitive.PanelGroup>) {
   return (
     <ResizablePrimitive.PanelGroup
+      id={id}
       data-slot="resizable-panel-group"
       className={cn(
         "flex h-full w-full data-[panel-group-direction=vertical]:flex-col",
