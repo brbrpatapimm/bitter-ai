@@ -437,11 +437,12 @@ export function Sidebar({
                         isOpen && "rotate-90"
                       )}
                     />
-                    {ws.local_path ? (
-                      <FolderOpen className="size-4 shrink-0 stroke-[1.5] text-foreground/80" />
-                    ) : (
-                      <Folder className="size-4 shrink-0 stroke-[1.5] text-muted-foreground" />
-                    )}
+                    <Folder
+                      className={cn(
+                        "size-4 shrink-0 stroke-[1.5] transition-colors duration-150",
+                        isActiveWs ? "text-foreground/85" : "text-muted-foreground"
+                      )}
+                    />
                     <span className="truncate">{ws.name}</span>
                     {ws.pinned && (
                       <Pin className="size-3 shrink-0 stroke-[1.5] text-muted-foreground" />
