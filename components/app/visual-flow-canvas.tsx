@@ -5,9 +5,9 @@ import { createPortal } from "react-dom";
 import {
   ArrowDownUp,
   ArrowLeftRight,
+  Check,
   ChevronLeft,
   ChevronRight,
-  Code2,
   CornerDownRight,
   Download,
   GitBranch,
@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { CopyButton } from "@/components/ui/copy-button";
 import { springs } from "@/lib/motion";
@@ -69,63 +70,6 @@ function collectRelatedNodeIds(
   }
 
   return { relatedNodes, activeEdgeIds };
-}
-
-function escapeRegExp(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function findMatchingSourceLines(
-  rawLines: string[],
-  node: VisualFlowNode | undefined
-): Set<number> {
-  const matched = new Set<number>();
-  if (!node) return matched;
-
-  const idClean = node.id.trim();
-  const labelClean = node.label.trim().toLowerCase();
-  const shortLabel = labelClean.slice(0, 18);
-  const idRe =
-    idClean.length >= 1
-      ? new RegExp(`(?:^|[^A-Za-z0-9_])${escapeRegExp(idClean)}(?:\\s*[\\[\\(\\{\\->=:]|$)`)
-      : null;
-
-  rawLines.forEach((line, idx) => {
-    const lower = line.toLowerCase();
-    if (labelClean.length >= 3 && lower.includes(labelClean)) {
-      matched.add(idx);
-      return;
-    }
-    if (shortLabel.length >= 6 && lower.includes(shortLabel)) {
-      matched.add(idx);
-      return;
-    }
-    if (idRe && idRe.test(line)) {
-      matched.add(idx);
-    }
-  });
-
-  return matched;
-}
-
-function findNodeForSourceLine(
-  line: string,
-  nodes: VisualFlowNode[]
-): VisualFlowNode | null {
-  const lower = line.toLowerCase();
-  for (const node of nodes) {
-    const lbl = node.label.trim().toLowerCase();
-    if (lbl.length >= 3 && lower.includes(lbl)) return node;
-  }
-  for (const node of nodes) {
-    const idClean = node.id.trim();
-    if (!idClean) continue;
-    const re = new RegExp(
-      `(?:^|[^A-Za-z0-9_])${escapeRegExp(idClean)}(?:\\s*[\\[\\(\\{\\->=:]|$)`
-    );
-    if (re.test(line)) return node;
-  }
-  return null;
 }
 
 interface StudioSvgProps {
@@ -258,7 +202,7 @@ function StudioFlowSvg({
           markerHeight="5.5"
           orient="auto-start-reverse"
         >
-          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="currentColor" fillOpacity="0.7" />
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="currentColor" fillOpacity="0.72" />
         </marker>
         <marker
           id={`bitter-arrow-dim-${filterId}`}
@@ -269,7 +213,7 @@ function StudioFlowSvg({
           markerHeight="5.5"
           orient="auto-start-reverse"
         >
-          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="currentColor" fillOpacity="0.22" />
+          <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="currentColor" fillOpacity="0.24" />
         </marker>
       </defs>
 
@@ -294,7 +238,7 @@ function StudioFlowSvg({
                 d={edge.pathD}
                 fill="none"
                 stroke="currentColor"
-                strokeOpacity={isActive ? 0.56 : 0.16}
+                strokeOpacity={isActive ? 0.56 : 0.17}
                 strokeWidth={isActive ? 1.5 : 1.1}
                 strokeDasharray={edge.isFeedback ? "4 3" : undefined}
                 markerEnd={`url(#${isActive ? `bitter-arrow-active-${filterId}` : `bitter-arrow-dim-${filterId}`})`}
@@ -321,9 +265,9 @@ function StudioFlowSvg({
                     height={17}
                     rx={5}
                     fill="var(--background)"
-                    fillOpacity={0.92}
+                    fillOpacity={0.94}
                     stroke="currentColor"
-                    strokeOpacity={isActive ? 0.22 : 0.09}
+                    strokeOpacity={isActive ? 0.24 : 0.1}
                     strokeWidth={0.85}
                   />
                   <text
@@ -331,7 +275,7 @@ function StudioFlowSvg({
                     y={edge.labelY + 1.5}
                     textAnchor="middle"
                     fill="currentColor"
-                    fillOpacity={isActive ? 0.86 : 0.52}
+                    fillOpacity={isActive ? 0.88 : 0.54}
                     fontSize="9.5"
                     className="font-mono"
                   >
@@ -379,7 +323,7 @@ function StudioFlowSvg({
                 height={node.height}
                 rx={11}
                 fill="var(--background)"
-                fillOpacity={0.88}
+                fillOpacity={0.9}
               />
               <rect
                 x={node.x}
@@ -390,7 +334,7 @@ function StudioFlowSvg({
                 fill="currentColor"
                 fillOpacity={isSelected ? 0.095 : 0.025}
                 stroke="currentColor"
-                strokeOpacity={isSelected ? 0.8 : 0.16}
+                strokeOpacity={isSelected ? 0.8 : 0.17}
                 strokeWidth={isSelected ? 1.35 : 1}
                 className="transition-[fill-opacity,stroke-opacity] duration-150 group-hover/gnode:[fill-opacity:0.06] group-hover/gnode:[stroke-opacity:0.42]"
               />
@@ -458,14 +402,15 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
   const [selectedId, setSelectedId] = React.useState<string>(defaultNodeId);
   const [simulating, setSimulating] = React.useState(false);
   const [direction, setDirection] = React.useState<FlowLayoutDirection>("auto");
-  const [showSource, setShowSource] = React.useState(true);
   const [zoom, setZoom] = React.useState(1);
   const [pan, setPan] = React.useState({ x: 0, y: 0 });
   const [dragging, setDragging] = React.useState(false);
+  const [exportingSvg, setExportingSvg] = React.useState(false);
+  const [exportedRecently, setExportedRecently] = React.useState(false);
+  const [fitPulse, setFitPulse] = React.useState(false);
 
   const viewportRef = React.useRef<HTMLDivElement | null>(null);
   const svgRef = React.useRef<SVGSVGElement | null>(null);
-  const sourceLineRefs = React.useRef<Map<number, HTMLButtonElement>>(new Map());
   const dragOriginRef = React.useRef<{ x: number; y: number; panX: number; panY: number } | null>(
     null
   );
@@ -475,15 +420,8 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
     [graph, direction]
   );
 
-  const rawLines = React.useMemo(() => rawCode.replace(/\r\n/g, "\n").split("\n"), [rawCode]);
-
   const selectedNode =
     graph.nodes.find((n) => n.id === selectedId) ?? graph.nodes[0];
-
-  const matchedSourceLines = React.useMemo(
-    () => findMatchingSourceLines(rawLines, selectedNode),
-    [rawLines, selectedNode]
-  );
 
   const activeStepIdx = React.useMemo(() => {
     const idx = graph.steps.findIndex((s) => s.nodeId === selectedId);
@@ -515,34 +453,42 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
     }
   }, [graph.nodes, selectedId, defaultNodeId]);
 
-  const fitToViewport = React.useCallback(() => {
-    const vp = viewportRef.current;
-    if (!vp) {
-      setZoom(1);
+  const fitToViewport = React.useCallback(
+    (withFeedback = false) => {
+      const vp = viewportRef.current;
+      if (!vp || vp.clientWidth < 80 || vp.clientHeight < 80) {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+        return;
+      }
+      const padX = 56;
+      const padY = 48;
+      const availW = Math.max(240, vp.clientWidth - padX);
+      const availH = Math.max(220, vp.clientHeight - padY);
+      const fitScale = Math.min(availW / layout.width, availH / layout.height, 1.45);
+      const clamped = Math.max(0.4, Math.min(1.45, Number(fitScale.toFixed(2))));
+      setZoom(clamped);
       setPan({ x: 0, y: 0 });
-      return;
-    }
-    const pad = 44;
-    const availW = Math.max(240, vp.clientWidth - pad);
-    const availH = Math.max(220, vp.clientHeight - pad);
-    const fitScale = Math.min(availW / layout.width, availH / layout.height, 1.12);
-    const clamped = Math.max(0.42, Math.min(1.12, Number(fitScale.toFixed(2))));
-    setZoom(clamped);
-    setPan({ x: 0, y: 0 });
-  }, [layout.width, layout.height]);
+      if (withFeedback) {
+        setFitPulse(true);
+        window.setTimeout(() => setFitPulse(false), 450);
+      }
+    },
+    [layout.width, layout.height]
+  );
 
   React.useEffect(() => {
     if (!studioOpen) return;
-    const raf = window.requestAnimationFrame(() => fitToViewport());
-    return () => window.cancelAnimationFrame(raf);
-  }, [studioOpen, showSource, layout.direction, fitToViewport]);
-
-  React.useEffect(() => {
-    if (!studioOpen || !showSource || matchedSourceLines.size === 0) return;
-    const firstIdx = Math.min(...Array.from(matchedSourceLines));
-    const el = sourceLineRefs.current.get(firstIdx);
-    el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [studioOpen, showSource, matchedSourceLines]);
+    // Double rAF guarantees the portal modal has finalized measured dimensions before fitting
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => fitToViewport(false));
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [studioOpen, layout.direction, fitToViewport]);
 
   React.useEffect(() => {
     if (!studioOpen || !simulating || graph.steps.length === 0) return;
@@ -576,32 +522,70 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
     setSelectedId(graph.steps[nextIdx].nodeId);
   };
 
-  const handleExportSvg = () => {
+  const handleExportSvg = async () => {
     const svgEl = svgRef.current;
-    if (!svgEl) return;
-    const isDark = document.documentElement.classList.contains("dark");
-    const fg = isDark ? "#f2f2f5" : "#141418";
-    const bg = isDark ? "#0e0e11" : "#fafafa";
-    const clone = svgEl.cloneNode(true) as SVGSVGElement;
-    clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-    clone.setAttribute(
-      "style",
-      `color:${fg};background:${bg};font-family:-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif;`
-    );
-    const serialized = new XMLSerializer()
-      .serializeToString(clone)
-      .replace(/var\(--background\)/g, bg);
-    const blob = new Blob([serialized], { type: "image/svg+xml;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    const safeName = graph.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "");
-    a.href = url;
-    a.download = `${safeName || "bitter-flow"}.svg`;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (!svgEl || exportingSvg) return;
+    setExportingSvg(true);
+    try {
+      const isDark = document.documentElement.classList.contains("dark");
+      const fg = isDark ? "#f2f2f5" : "#141418";
+      const bg = isDark ? "#0b0b0e" : "#fafafa";
+      const clone = svgEl.cloneNode(true) as SVGSVGElement;
+      clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      clone.setAttribute("width", String(layout.width));
+      clone.setAttribute("height", String(layout.height));
+      clone.setAttribute(
+        "style",
+        `color:${fg};background:${bg};font-family:-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif;`
+      );
+      const serialized = new XMLSerializer()
+        .serializeToString(clone)
+        .replace(/var\(--background\)/g, bg);
+
+      const safeName =
+        graph.title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "") || "bitter-flow";
+      const fileName = `${safeName}.svg`;
+
+      // Prefer native local Downloads export in Tauri Desktop (WebView2 ignores blob <a download>)
+      try {
+        const res = await fetch("/api/local/export-svg", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fileName, svgContent: serialized }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { fileName?: string; savedPath?: string };
+          setExportedRecently(true);
+          window.setTimeout(() => setExportedRecently(false), 1800);
+          toast.success(`SVG disimpan ke Downloads`, {
+            description: data.fileName || fileName,
+          });
+          return;
+        }
+      } catch {
+        // Fall through to standard browser blob download on web
+      }
+
+      const blob = new Blob([serialized], { type: "image/svg+xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1200);
+      setExportedRecently(true);
+      window.setTimeout(() => setExportedRecently(false), 1800);
+      toast.success(`SVG diunduh`, { description: fileName });
+    } catch {
+      toast.error("Gagal mengekspor SVG");
+    } finally {
+      setExportingSvg(false);
+    }
   };
 
   const handleAskSelected = () => {
@@ -651,12 +635,6 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
     setZoom((prev) => Math.max(0.35, Math.min(2.2, Number((prev * factor).toFixed(2)))));
   };
 
-  const previewTrail = React.useMemo(() => {
-    const labels = graph.nodes.map((n) => n.label);
-    if (labels.length <= 3) return labels.join(" → ");
-    return `${labels[0]} → ${labels[1]} → … → ${labels[labels.length - 1]}`;
-  }, [graph.nodes]);
-
   const sourceBadge =
     lang?.trim() ||
     (graph.sourceKind === "mermaid"
@@ -680,7 +658,7 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.16 }}
-                className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-4 backdrop-blur-md"
+                className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
                 onClick={() => {
                   setSimulating(false);
                   setStudioOpen(false);
@@ -695,13 +673,15 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
                   className="flex h-[90vh] w-[94vw] max-w-[1440px] flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
                 >
                   {/* Top Studio Header Bar */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-4 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-card px-4 py-2.5">
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <GitBranch className="size-4 shrink-0 text-muted-foreground" />
+                      <div className="flex size-6 shrink-0 items-center justify-center rounded-md border border-border/80 bg-secondary/50 text-foreground/80">
+                        <GitBranch className="size-3.5 stroke-[1.75]" />
+                      </div>
                       <span className="truncate text-[13px] font-semibold tracking-tight text-foreground">
                         {graph.title}
                       </span>
-                      <span className="rounded-md border border-border bg-secondary/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                      <span className="rounded-md border border-border/80 bg-secondary/45 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                         {sourceBadge}
                       </span>
                       <span className="hidden text-xs text-muted-foreground sm:inline">
@@ -718,8 +698,8 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
                           className={cn(
                             "inline-flex h-6 items-center gap-1.5 rounded-md px-2 text-[11px] font-medium transition-colors",
                             simulating
-                              ? "bg-foreground text-background"
-                              : "text-foreground/90 hover:bg-secondary"
+                              ? "border border-foreground/20 bg-foreground/14 text-foreground"
+                              : "text-foreground/85 hover:bg-secondary"
                           )}
                         >
                           {simulating ? (
@@ -816,45 +796,39 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
                         </button>
                         <button
                           type="button"
-                          onClick={fitToViewport}
+                          onClick={() => fitToViewport(true)}
                           title="Fit diagram to canvas"
-                          className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                          className={cn(
+                            "inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors",
+                            fitPulse
+                              ? "bg-foreground/15 text-foreground"
+                              : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                          )}
                         >
                           <Scan className="size-3" />
                           <span>Fit</span>
                         </button>
                       </div>
 
-                      {/* Dual-Pane Live Source Toggle */}
-                      <button
-                        type="button"
-                        onClick={() => setShowSource((v) => !v)}
-                        title="Toggle Live Source pane"
-                        className={cn(
-                          "inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition-colors",
-                          showSource
-                            ? "border-foreground/25 bg-foreground/10 text-foreground"
-                            : "border-border/80 bg-secondary/35 text-muted-foreground hover:bg-secondary hover:text-foreground"
-                        )}
-                      >
-                        <Code2 className="size-3" />
-                        <span>Source</span>
-                      </button>
-
                       {/* Export SVG */}
                       <button
                         type="button"
-                        onClick={handleExportSvg}
-                        title="Download standalone SVG"
-                        className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-secondary/35 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                        disabled={exportingSvg}
+                        onClick={() => void handleExportSvg()}
+                        title="Save standalone SVG to Downloads"
+                        className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-secondary/35 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
                       >
-                        <Download className="size-3" />
-                        <span>SVG</span>
+                        {exportedRecently ? (
+                          <Check className="size-3 text-foreground" />
+                        ) : (
+                          <Download className="size-3" />
+                        )}
+                        <span>{exportedRecently ? "Saved" : "SVG"}</span>
                       </button>
 
                       <CopyButton
                         value={rawCode}
-                        copyLabel="Copy source"
+                        copyLabel="Copy diagram source"
                         copiedLabel="Copied"
                         size="sm"
                         variant="ghost"
@@ -878,182 +852,130 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
                     </div>
                   </div>
 
-                  {/* Dual-Pane Body: Interactive Graph Canvas (Left) + Live Source (Right) */}
-                  <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-                    {/* Left: Interactive Pan & Zoom Dot-Grid Canvas */}
-                    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                  {/* Full-Width Interactive Canvas with B1 · Obsidian Vignette + Micro-Dots */}
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <div
+                      ref={viewportRef}
+                      onPointerDown={handleCanvasPointerDown}
+                      onPointerMove={handleCanvasPointerMove}
+                      onPointerUp={handleCanvasPointerUp}
+                      onPointerCancel={handleCanvasPointerUp}
+                      onWheel={handleCanvasWheel}
+                      style={{
+                        backgroundImage:
+                          "radial-gradient(ellipse 68% 62% at 50% 44%, color-mix(in srgb, currentColor 5.5%, transparent) 0%, transparent 72%)",
+                      }}
+                      className={cn(
+                        "relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-background text-foreground",
+                        dragging ? "cursor-grabbing" : "cursor-grab"
+                      )}
+                    >
+                      {/* B1 Vignette-Masked Micro-Dots Layer */}
                       <div
-                        ref={viewportRef}
-                        onPointerDown={handleCanvasPointerDown}
-                        onPointerMove={handleCanvasPointerMove}
-                        onPointerUp={handleCanvasPointerUp}
-                        onPointerCancel={handleCanvasPointerUp}
-                        onWheel={handleCanvasWheel}
+                        aria-hidden
                         style={{
                           backgroundImage:
-                            "radial-gradient(color-mix(in srgb, currentColor 11%, transparent) 1px, transparent 1px)",
-                          backgroundSize: "20px 20px",
+                            "radial-gradient(color-mix(in srgb, currentColor 13%, transparent) 1px, transparent 1px)",
+                          backgroundSize: "22px 22px",
+                          maskImage:
+                            "radial-gradient(ellipse 76% 76% at 50% 50%, black 24%, transparent 92%)",
+                          WebkitMaskImage:
+                            "radial-gradient(ellipse 76% 76% at 50% 50%, black 24%, transparent 92%)",
                         }}
-                        className={cn(
-                          "relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-background text-foreground",
-                          dragging ? "cursor-grabbing" : "cursor-grab"
-                        )}
-                      >
-                        <div
-                          style={{
-                            transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-                            transformOrigin: "center center",
-                            transition: dragging ? "none" : "transform 140ms cubic-bezier(0.22, 1, 0.36, 1)",
-                          }}
-                        >
-                          <StudioFlowSvg
-                            graph={graph}
-                            layout={layout}
-                            selectedId={selectedId}
-                            simulating={simulating}
-                            onSelectNode={(id) => {
-                              setSimulating(false);
-                              setSelectedId(id);
-                            }}
-                            svgRef={svgRef}
-                          />
-                        </div>
+                        className="pointer-events-none absolute inset-0"
+                      />
 
-                        <div className="pointer-events-none absolute right-3 bottom-2.5 rounded-full border border-border/50 bg-card/70 px-2.5 py-0.5 font-mono text-[10px] text-muted-foreground/75 backdrop-blur-sm">
-                          Drag · Scroll
-                        </div>
+                      <div
+                        className="relative z-10"
+                        style={{
+                          transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                          transformOrigin: "center center",
+                          transition: dragging
+                            ? "none"
+                            : "transform 160ms cubic-bezier(0.22, 1, 0.36, 1)",
+                        }}
+                      >
+                        <StudioFlowSvg
+                          graph={graph}
+                          layout={layout}
+                          selectedId={selectedId}
+                          simulating={simulating}
+                          onSelectNode={(id) => {
+                            setSimulating(false);
+                            setSelectedId(id);
+                          }}
+                          svgRef={svgRef}
+                        />
                       </div>
 
-                      {/* Bottom Hairline Node Inspector Bar */}
-                      {selectedNode && (
-                        <div className="border-t border-border bg-card/90 px-4 py-2.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="flex flex-wrap items-center gap-2 text-xs">
-                                <span className="rounded border border-border bg-secondary/70 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-                                  {selectedNode.badge}
-                                </span>
-                                <span className="font-medium text-foreground">
-                                  {selectedNode.label}
-                                </span>
-                                <span className="text-muted-foreground opacity-50">·</span>
-                                <span className="truncate text-muted-foreground">
-                                  {detailLine}
-                                </span>
-                              </div>
-
-                              {(neighbors.incoming.length > 0 ||
-                                neighbors.outgoing.length > 0) && (
-                                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                                  {neighbors.incoming.map((n) => (
-                                    <button
-                                      key={`in-${n.id}`}
-                                      type="button"
-                                      onClick={() => {
-                                        setSimulating(false);
-                                        setSelectedId(n.id);
-                                      }}
-                                      className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-secondary/40 px-2 py-0.5 text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground"
-                                    >
-                                      <span className="opacity-60">←</span>
-                                      <span className="max-w-[160px] truncate">{n.label}</span>
-                                    </button>
-                                  ))}
-                                  {neighbors.outgoing.map((n) => (
-                                    <button
-                                      key={`out-${n.id}`}
-                                      type="button"
-                                      onClick={() => {
-                                        setSimulating(false);
-                                        setSelectedId(n.id);
-                                      }}
-                                      className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-secondary/40 px-2 py-0.5 text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground"
-                                    >
-                                      <span className="opacity-60">→</span>
-                                      <span className="max-w-[160px] truncate">{n.label}</span>
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-
-                            {onAskAboutNode && (
-                              <button
-                                type="button"
-                                onClick={handleAskSelected}
-                                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-foreground/20 bg-foreground px-2.5 text-[11.5px] font-medium text-background transition-opacity hover:opacity-90"
-                              >
-                                <CornerDownRight className="size-3" />
-                                <span>Ask Node</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )}
+                      <div className="pointer-events-none absolute right-3 bottom-2.5 z-10 rounded-full border border-border/50 bg-card/70 px-2.5 py-0.5 font-mono text-[10px] text-muted-foreground/75 backdrop-blur-sm">
+                        Drag · Scroll
+                      </div>
                     </div>
 
-                    {/* Right: Minimalist Editorial Live Source Pane (Dual-Pane) */}
-                    {showSource && (
-                      <div className="flex h-[34%] w-full shrink-0 flex-col border-t border-border/80 bg-background/60 lg:h-full lg:w-[32%] lg:min-w-[290px] lg:max-w-[420px] lg:border-t-0 lg:border-l">
-                        <div className="flex items-center justify-between px-4 py-2.5">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[11.5px] font-medium tracking-tight text-foreground/85">
-                              Source
-                            </span>
-                            <span className="font-mono text-[10px] text-muted-foreground/60">
-                              {sourceBadge}
-                            </span>
-                          </div>
-                          <CopyButton
-                            value={rawCode}
-                            copyLabel="Copy source"
-                            copiedLabel="Copied"
-                            size="sm"
-                            variant="ghost"
-                            className="h-6 w-6 text-muted-foreground/70 hover:text-foreground"
-                          />
-                        </div>
+                    {/* Bottom Hairline Node Inspector Bar */}
+                    {selectedNode && (
+                      <div className="border-t border-border/80 bg-card/90 px-4 py-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="rounded border border-border bg-secondary/70 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                                {selectedNode.badge}
+                              </span>
+                              <span className="font-medium text-foreground">
+                                {selectedNode.label}
+                              </span>
+                              <span className="text-muted-foreground opacity-50">·</span>
+                              <span className="truncate text-muted-foreground">
+                                {detailLine}
+                              </span>
+                            </div>
 
-                        <div className="min-h-0 flex-1 overflow-auto px-2 pb-4 font-mono text-[12px] leading-[1.65]">
-                          {rawLines.map((line, idx) => {
-                            const isHighlighted = matchedSourceLines.has(idx);
-                            const linkedNode = findNodeForSourceLine(line, graph.nodes);
-                            return (
-                              <button
-                                key={idx}
-                                ref={(el) => {
-                                  if (el) sourceLineRefs.current.set(idx, el);
-                                  else sourceLineRefs.current.delete(idx);
-                                }}
-                                type="button"
-                                onClick={() => {
-                                  if (linkedNode) {
-                                    setSimulating(false);
-                                    setSelectedId(linkedNode.id);
-                                  }
-                                }}
-                                className={cn(
-                                  "flex w-full items-start gap-3 border-l-[1.5px] py-1 pr-3 pl-2.5 text-left transition-colors duration-150",
-                                  isHighlighted
-                                    ? "border-foreground/75 bg-foreground/[0.055] text-foreground"
-                                    : "border-transparent text-muted-foreground/70 hover:bg-foreground/[0.025] hover:text-foreground/90",
-                                  linkedNode ? "cursor-pointer" : "cursor-default"
-                                )}
-                              >
-                                <span
-                                  className={cn(
-                                    "w-4 shrink-0 select-none text-right text-[10.5px] tabular-nums transition-opacity",
-                                    isHighlighted ? "opacity-65" : "opacity-25"
-                                  )}
-                                >
-                                  {idx + 1}
-                                </span>
-                                <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
-                                  {line || " "}
-                                </span>
-                              </button>
-                            );
-                          })}
+                            {(neighbors.incoming.length > 0 ||
+                              neighbors.outgoing.length > 0) && (
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                {neighbors.incoming.map((n) => (
+                                  <button
+                                    key={`in-${n.id}`}
+                                    type="button"
+                                    onClick={() => {
+                                      setSimulating(false);
+                                      setSelectedId(n.id);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-secondary/40 px-2 py-0.5 text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground"
+                                  >
+                                    <span className="opacity-60">←</span>
+                                    <span className="max-w-[180px] truncate">{n.label}</span>
+                                  </button>
+                                ))}
+                                {neighbors.outgoing.map((n) => (
+                                  <button
+                                    key={`out-${n.id}`}
+                                    type="button"
+                                    onClick={() => {
+                                      setSimulating(false);
+                                      setSelectedId(n.id);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-secondary/40 px-2 py-0.5 text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground"
+                                  >
+                                    <span className="opacity-60">→</span>
+                                    <span className="max-w-[180px] truncate">{n.label}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {onAskAboutNode && (
+                            <button
+                              type="button"
+                              onClick={handleAskSelected}
+                              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-foreground/[0.14] bg-foreground/[0.06] px-2.5 text-[11.5px] font-medium text-foreground/90 transition-colors hover:border-foreground/[0.26] hover:bg-foreground/[0.11] hover:text-foreground"
+                            >
+                              <CornerDownRight className="size-3 opacity-80" />
+                              <span>Ask Node</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     )}
@@ -1068,27 +990,19 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
 
   return (
     <>
-      {/* 08 · Minimalist Chat Trigger Card — keeps chat crisp & opens Dual-Pane Studio on click */}
-      <div className="my-3 flex items-center justify-between gap-3 rounded-xl border border-border/90 bg-card/60 px-3.5 py-2.5 transition-colors hover:border-foreground/20">
+      {/* Minimalist 1-Line Obsidian Chat Trigger Card (keeps GitBranch icon, no long trail, dark Open Graph button) */}
+      <div className="my-3 flex items-center justify-between gap-3 rounded-xl border border-border/90 bg-card/55 px-3.5 py-2.5 transition-colors hover:border-foreground/20">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <div className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/80 bg-secondary/55 text-foreground/80">
             <GitBranch className="size-3.5 stroke-[1.75]" />
           </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="truncate text-[13px] font-medium text-foreground">
-                {graph.title}
-              </span>
-              <span className="shrink-0 rounded border border-border/80 bg-secondary/50 px-1.5 py-px font-mono text-[10px] text-muted-foreground">
-                {sourceBadge}
-              </span>
-              <span className="shrink-0 text-[11px] text-muted-foreground">
-                · {graph.nodes.length} nodes
-              </span>
-            </div>
-            <p className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground/80">
-              {previewTrail}
-            </p>
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-[13px] font-medium text-foreground">
+              {graph.title}
+            </span>
+            <span className="shrink-0 text-[11.5px] text-muted-foreground">
+              · {graph.nodes.length} nodes
+            </span>
           </div>
         </div>
 
@@ -1104,9 +1018,9 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
           <button
             type="button"
             onClick={() => setStudioOpen(true)}
-            className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-foreground px-2.5 text-[11.5px] font-medium text-background transition-opacity hover:opacity-90"
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-foreground/[0.13] bg-foreground/[0.055] px-2.5 text-[11.5px] font-medium text-foreground/90 transition-colors hover:border-foreground/[0.24] hover:bg-foreground/[0.105] hover:text-foreground"
           >
-            <Maximize2 className="size-3" />
+            <Maximize2 className="size-3 opacity-80" />
             <span>Open Graph</span>
           </button>
         </div>

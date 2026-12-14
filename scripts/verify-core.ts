@@ -5179,7 +5179,9 @@ public class McpTool {
 
     const canvasSrc = fs.readFileSync(path.resolve(root, "components/app/visual-flow-canvas.tsx"), "utf8");
     assert.ok(canvasSrc.includes("Open Graph"), "Inline chat card must render Open Graph trigger button");
-    assert.ok(canvasSrc.includes("findMatchingSourceLines"), "Dual-Pane Live Source must sync node <-> source lines");
+    assert.ok(canvasSrc.includes("/api/local/export-svg"), "SVG export must use native local export route for Tauri desktop");
+    assert.ok(canvasSrc.includes("B1 Vignette-Masked Micro-Dots"), "Canvas must render B1 Obsidian Vignette + Micro-Dots background");
+    assert.ok(!canvasSrc.includes("Live Source"), "Right-hand Source pane must stay removed for clean full-width graph view");
   });
 
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);

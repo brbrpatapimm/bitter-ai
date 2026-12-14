@@ -1101,23 +1101,48 @@ export function computeVisualFlowLayout(
         labelX = startX + (endX - startX) * 0.52;
         labelY = startY + (endY - startY) * 0.48;
       } else if (src.y >= dst.y + dst.height - 4) {
-        // Staggered upward feedback loop curving cleanly along dedicated right-margin lanes
+        // Staggered upward feedback loop curving cleanly along dedicated right-margin lanes.
+        // If another sibling sits to the right of `src` on the same row, drop slightly under
+        // the row first so the dashed path never cuts behind sibling nodes!
         isFeedback = true;
-        const laneX = contentRightEdge + 26 + feedbackLaneIdx * 28;
+        const laneIdx = feedbackLaneIdx;
+        const laneX = contentRightEdge + 26 + laneIdx * 28;
         feedbackLaneIdx += 1;
-        startX = src.x + src.width;
-        startY = src.y + src.height / 2;
+        const hasRightSibling = layoutNodes.some(
+          (other) =>
+            other.id !== src.id &&
+            Math.abs(other.y - src.y) < 18 &&
+            other.x > src.x + src.width - 4
+        );
         endX = dst.x + dst.width;
-        endY = dst.y + dst.height / 2 + Math.min(12, (feedbackLaneIdx - 1) * 5);
-        const r = 14;
-        pathD = [
-          `M ${startX} ${startY}`,
-          `L ${laneX - r} ${startY}`,
-          `Q ${laneX} ${startY} ${laneX} ${startY - r}`,
-          `L ${laneX} ${endY + r}`,
-          `Q ${laneX} ${endY} ${laneX - r} ${endY}`,
-          `L ${endX} ${endY}`,
-        ].join(" ");
+        endY = dst.y + dst.height / 2 + Math.min(12, laneIdx * 5);
+        const r = 12;
+        if (hasRightSibling) {
+          startX = src.x + src.width / 2;
+          startY = src.y + src.height;
+          const underY = src.y + src.height + 14 + laneIdx * 8;
+          pathD = [
+            `M ${startX} ${startY}`,
+            `L ${startX} ${underY - r / 2}`,
+            `Q ${startX} ${underY} ${startX + r} ${underY}`,
+            `L ${laneX - r} ${underY}`,
+            `Q ${laneX} ${underY} ${laneX} ${underY - r}`,
+            `L ${laneX} ${endY + r}`,
+            `Q ${laneX} ${endY} ${laneX - r} ${endY}`,
+            `L ${endX} ${endY}`,
+          ].join(" ");
+        } else {
+          startX = src.x + src.width;
+          startY = src.y + src.height / 2;
+          pathD = [
+            `M ${startX} ${startY}`,
+            `L ${laneX - r} ${startY}`,
+            `Q ${laneX} ${startY} ${laneX} ${startY - r}`,
+            `L ${laneX} ${endY + r}`,
+            `Q ${laneX} ${endY} ${laneX - r} ${endY}`,
+            `L ${endX} ${endY}`,
+          ].join(" ");
+        }
         labelX = laneX - 6;
         labelY = (startY + endY) / 2;
       } else {
