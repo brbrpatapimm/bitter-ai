@@ -105,26 +105,11 @@ export function AgentPlanCard({
   const [open, setOpen] = React.useState<boolean>(() => !allDone || hasFailed);
   const userToggledRef = React.useRef(false);
   const wasActiveRef = React.useRef(hasActive);
-  const startedAtRef = React.useRef<number | null>(hasActive ? Date.now() : null);
-  const [elapsedMs, setElapsedMs] = React.useState<number | null>(null);
 
-  // Track live elapsed duration while steps are actively executing
+  // Track active run state for auto-collapse without running a second duplicate countdown timer
   React.useEffect(() => {
     if (hasActive) {
       wasActiveRef.current = true;
-      if (startedAtRef.current === null) {
-        startedAtRef.current = Date.now();
-      }
-      const tick = () => {
-        if (startedAtRef.current !== null) {
-          setElapsedMs(Date.now() - startedAtRef.current);
-        }
-      };
-      tick();
-      const timer = setInterval(tick, 250);
-      return () => clearInterval(timer);
-    } else if (startedAtRef.current !== null) {
-      setElapsedMs(Date.now() - startedAtRef.current);
     }
   }, [hasActive]);
 
@@ -149,10 +134,7 @@ export function AgentPlanCard({
 
   const doneCount = steps.filter((s) => s.status === "done").length;
   const activeStep = steps.find((s) => s.status === "in_progress");
-  const rightMeta =
-    typeof elapsedMs === "number" && elapsedMs >= 100
-      ? `${(elapsedMs / 1000).toFixed(1)}s`
-      : `${doneCount}/${steps.length}`;
+  const rightMeta = `${doneCount}/${steps.length}`;
 
   const handleToggle = () => {
     userToggledRef.current = true;

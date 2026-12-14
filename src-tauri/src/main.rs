@@ -145,10 +145,7 @@ fn open_desktop_auth(url: String) -> Result<(), String> {
     {
         return Err("URL is not allowed".into());
     }
-    if !trimmed.starts_with("http://localhost:")
-        && !trimmed.starts_with("http://127.0.0.1:")
-        && !trimmed.starts_with("https://")
-    {
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
         return Err("URL is not allowed".into());
     }
 

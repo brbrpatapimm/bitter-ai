@@ -505,9 +505,9 @@ html[data-bitter-grid="true"] body::before {
   text-decoration-color: currentColor;
 }
 
-/* U9 Soft Pill + Multi-Source Stack inline citation links (exact Graphite Monochrome) */
+/* U9 Soft Pill + Multi-Source Stack inline citation links (clear clickable blue text) */
 .bitter-prose a.bitter-url-pill {
-  color: #71717a;
+  color: #2563eb;
   background-color: #ececef;
   text-decoration: none;
   overflow-wrap: normal;
@@ -516,17 +516,17 @@ html[data-bitter-grid="true"] body::before {
 .bitter-prose a.bitter-url-pill:hover,
 .group\/stack:hover .bitter-prose a.bitter-url-pill,
 .bitter-prose .group\/stack:hover a.bitter-url-pill {
-  color: #18181b;
+  color: #1d4ed8;
   background-color: #e1e1e6;
   text-decoration: none;
 }
 .dark .bitter-prose a.bitter-url-pill {
-  color: #84848e;
+  color: #60a5fa;
   background-color: #222225;
 }
 .dark .bitter-prose a.bitter-url-pill:hover,
 .dark .bitter-prose .group\/stack:hover a.bitter-url-pill {
-  color: #ededee;
+  color: #93c5fd;
   background-color: #2d2d32;
 }
 

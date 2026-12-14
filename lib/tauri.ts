@@ -152,3 +152,23 @@ export async function openInExplorer(targetPath?: string): Promise<boolean> {
     return false;
   }
 }
+
+export async function openExternalUrl(rawUrl: string): Promise<boolean> {
+  const trimmed = rawUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+
+  if (isTauriDesktop()) {
+    try {
+      await invokeTauri("open_desktop_auth", { url: trimmed });
+      return true;
+    } catch {
+      // Fall through to window.open fallback
+    }
+  }
+
+  if (typeof window !== "undefined") {
+    window.open(trimmed, "_blank", "noopener,noreferrer");
+    return true;
+  }
+  return false;
+}

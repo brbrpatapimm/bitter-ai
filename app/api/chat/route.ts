@@ -254,7 +254,6 @@ import {
   SemanticStuckDetector,
 } from "@/lib/swe-diagnostics";
 import {
-  ACTION_OR_CODING_TASK_RE,
   buildBitterSelfHelpBlock,
   buildSlashCommandCliHintBlock,
   classifyTurnComplexity,
@@ -345,6 +344,7 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
 
 
 export async function POST(request: Request) {
+  const reqStartMs = Date.now();
   const auth = await resolveAuth(request);
   if (!auth) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -382,57 +382,128 @@ export async function POST(request: Request) {
   let workspaceName = "Default";
   let conversationId = parsed.data.conversationId;
 
-  if (conversationId) {
-    const { data: conv } = await auth.db
-      .from("conversations")
-      .select("id, workspace_id, model_preset")
-      .eq("id", conversationId)
-      .eq("user_id", auth.userId)
-      .maybeSingle();
+  const preControlCmd = parseControlDeviceCommand(message);
+  const isLikelyControlDevice =
+    canUseLocalFs &&
+    !isPlanMode &&
+    (preControlCmd.invoked || isPureDesktopControlTurn(preControlCmd.instruction));
+  if (isLikelyControlDevice) {
+    warmAppAutomationWorker();
+  }
 
+  const wantsExplicitMcp =
+    /\b(mcp|figma|mobbin|supabase|shadcn|tabler|wingo|rspy|remote[-_ ]?spy|inbound[-_ ]?spy|spy[-_ ]?namecall|spy[-_ ]?closure|codebase[-_ ]?memory|graph)\b/i.test(
+      message
+    );
+
+  // Batch ALL independent lookups into ONE single parallel round-trip (eliminates 3-4 sequential DB trips + 1.8s MCP stall!)
+  const [
+    convLookup,
+    wsLookup,
+    profLookup,
+    priorHistoryLookup,
+    fileLookup,
+    liveCatalog,
+    mcpBindings,
+  ] = await Promise.all([
+    conversationId
+      ? auth.db
+          .from("conversations")
+          .select("id, workspace_id, model_preset")
+          .eq("id", conversationId)
+          .eq("user_id", auth.userId)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+    workspaceId
+      ? auth.db
+          .from("workspaces")
+          .select("id, name")
+          .eq("id", workspaceId)
+          .eq("user_id", auth.userId)
+          .maybeSingle()
+      : auth.db
+          .from("workspaces")
+          .select("id, name")
+          .eq("user_id", auth.userId)
+          .order("created_at", { ascending: true })
+          .limit(1)
+          .maybeSingle(),
+    !modelPreset
+      ? auth.db
+          .from("profiles")
+          .select("default_model")
+          .eq("id", auth.userId)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+    conversationId
+      ? auth.db
+          .from("messages")
+          .select("role, content, tool_calls")
+          .eq("conversation_id", conversationId)
+          .order("created_at", { ascending: false })
+          .limit(24)
+      : Promise.resolve({ data: [] as Array<{ role: string; content: string; tool_calls: unknown }> }),
+    !canUseLocalFs && workspaceId
+      ? auth.db
+          .from("files")
+          .select("path, content")
+          .eq("workspace_id", workspaceId)
+          .order("path", { ascending: true })
+      : Promise.resolve({ data: [] as Array<{ path: string; content: string }> }),
+    fetchLiveModels(),
+    isLikelyControlDevice && !wantsExplicitMcp
+      ? Promise.resolve([] as ActiveMcpToolBinding[])
+      : loadActiveMcpToolBindings({
+          maxWaitMs: wantsExplicitMcp ? 1_200 : 0,
+        }).catch(() => [] as ActiveMcpToolBinding[]),
+  ]);
+
+  if (conversationId) {
+    const conv = convLookup.data;
     if (!conv) {
       return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
     }
     workspaceId = conv.workspace_id;
   }
 
-  if (!workspaceId) {
-    const { data: firstWs } = await auth.db
-      .from("workspaces")
-      .select("id, name")
-      .eq("user_id", auth.userId)
-      .order("created_at", { ascending: true })
-      .limit(1)
-      .maybeSingle();
-
-    if (!firstWs) {
-      return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
-    }
-    workspaceId = firstWs.id;
-    workspaceName = firstWs.name || "Default";
-  } else {
-    const { data: ws } = await auth.db
+  let resolvedWs = wsLookup.data;
+  if (workspaceId && resolvedWs?.id !== workspaceId) {
+    const { data: exactWs } = await auth.db
       .from("workspaces")
       .select("id, name")
       .eq("id", workspaceId)
       .eq("user_id", auth.userId)
       .maybeSingle();
+    resolvedWs = exactWs;
+  }
+  if (!resolvedWs) {
+    return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
+  }
+  workspaceId = resolvedWs.id;
+  workspaceName = resolvedWs.name || "Default";
 
-    if (!ws) {
-      return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
-    }
-    workspaceName = ws.name || "Default";
+  const effectivePreset = modelPreset || profLookup.data?.default_model || "balanced";
+
+  // Cloud-only fallback if workspaceId was only resolved after conv/first-workspace lookup
+  let fileRows = (fileLookup.data ?? []) as Array<{ path: string; content: string }>;
+  if (!canUseLocalFs && !parsed.data.workspaceId && workspaceId) {
+    const { data: fallbackFiles } = await auth.db
+      .from("files")
+      .select("path, content")
+      .eq("workspace_id", workspaceId)
+      .order("path", { ascending: true });
+    fileRows = (fallbackFiles ?? []) as Array<{ path: string; content: string }>;
   }
 
-  let effectivePreset = modelPreset;
-  if (!effectivePreset) {
-    const { data: prof } = await auth.db
-      .from("profiles")
-      .select("default_model")
-      .eq("id", auth.userId)
-      .maybeSingle();
-    effectivePreset = prof?.default_model || "balanced";
-  }
+  const priorHistoryRows = (priorHistoryLookup.data ?? []) as Array<{
+    role: string;
+    content: string;
+    tool_calls: unknown;
+  }>;
+
+  const currentTurnId = randomUUID();
+  let isRegenerateRetry = false;
+  const lastMsgRow = priorHistoryRows[0];
 
   if (!conversationId) {
     const nowTs = Date.now();
@@ -469,48 +540,49 @@ export async function POST(request: Request) {
       conversationId = createdConv.id;
       recentNewConvMap.set(dedupKey, { conversationId: createdConv.id, ts: nowTs });
     }
-  } else if (modelPreset) {
-    await auth.db
-      .from("conversations")
-      .update({
-        model_preset: modelPreset,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", conversationId)
-      .eq("user_id", auth.userId);
-  }
-
-  const isExistingConversation = Boolean(parsed.data.conversationId);
-  let isRegenerateRetry = false;
-  const currentTurnId = randomUUID();
-  if (isExistingConversation) {
-    const { data: lastMsgRow } = await auth.db
+    // Fire user-message DB insert in background so the LLM stream starts without waiting an extra HTTPS trip
+    void auth.db
       .from("messages")
-      .select("role, content")
-      .eq("conversation_id", conversationId)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
+      .insert({
+        conversation_id: conversationId,
+        role: "user",
+        content: storedUserContent,
+      })
+      .then(() => {}, () => {});
+  } else {
+    if (modelPreset) {
+      void auth.db
+        .from("conversations")
+        .update({
+          model_preset: modelPreset,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", conversationId)
+        .eq("user_id", auth.userId)
+        .then(() => {}, () => {});
+    }
     if (
       lastMsgRow?.role === "user" &&
       lastMsgRow.content === storedUserContent
     ) {
       isRegenerateRetry = true;
     } else {
-      await auth.db.from("messages").insert({
-        conversation_id: conversationId,
-        role: "user",
-        content: storedUserContent,
-      });
+      void auth.db
+        .from("messages")
+        .insert({
+          conversation_id: conversationId,
+          role: "user",
+          content: storedUserContent,
+        })
+        .then(() => {}, () => {});
     }
-  } else {
-    await auth.db.from("messages").insert({
-      conversation_id: conversationId,
-      role: "user",
-      content: storedUserContent,
-    });
   }
+
+  // Construct historyRows identically to post-insert DESC order without waiting on a 2nd messages query!
+  const historyRows = isRegenerateRetry
+    ? priorHistoryRows
+    : [{ role: "user", content: storedUserContent, tool_calls: null }, ...priorHistoryRows.slice(0, 23)];
+
   if (conversationId) {
     recordLocalSessionMessage({
       conversationId,
@@ -522,47 +594,6 @@ export async function POST(request: Request) {
       },
     });
   }
-
-  const preControlCmd = parseControlDeviceCommand(message);
-  const isLikelyControlDevice =
-    canUseLocalFs &&
-    !isPlanMode &&
-    (preControlCmd.invoked || isPureDesktopControlTurn(preControlCmd.instruction));
-  if (isLikelyControlDevice) {
-    warmAppAutomationWorker();
-  }
-
-  const wantsExplicitMcp =
-    /\b(mcp|figma|mobbin|supabase|shadcn|tabler|wingo|rspy|remote[-_ ]?spy|inbound[-_ ]?spy|spy[-_ ]?namecall|spy[-_ ]?closure|codebase[-_ ]?memory|graph)\b/i.test(
-      message
-    );
-  const isQuickShortPrompt =
-    !isExistingConversation &&
-    !wantsExplicitMcp &&
-    attachments.length === 0 &&
-    message.trim().length < 140 &&
-    !ACTION_OR_CODING_TASK_RE.test(message);
-
-  const [{ data: fileRows }, { data: historyRows }, liveCatalog, mcpBindings] =
-    await Promise.all([
-      auth.db
-        .from("files")
-        .select("path, content")
-        .eq("workspace_id", workspaceId)
-        .order("path", { ascending: true }),
-      auth.db
-        .from("messages")
-        .select("role, content, tool_calls")
-        .eq("conversation_id", conversationId)
-        .order("created_at", { ascending: false })
-        .limit(24),
-      fetchLiveModels(),
-      isLikelyControlDevice && !wantsExplicitMcp
-        ? Promise.resolve([] as ActiveMcpToolBinding[])
-        : loadActiveMcpToolBindings({
-            maxWaitMs: isQuickShortPrompt ? 0 : 1_800,
-          }).catch(() => [] as ActiveMcpToolBinding[]),
-    ]);
 
   const suppressedSkills = getSuppressedSkillNames();
   const enabledSkills = listAllSkills(isLocalMode ? localCwd : undefined).filter(
@@ -7641,6 +7672,7 @@ export async function POST(request: Request) {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
+      "X-Bitter-Setup-Ms": String(Date.now() - reqStartMs),
     },
   });
 }

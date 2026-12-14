@@ -21,7 +21,7 @@ import {
 import { Logo } from "@/components/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { DesktopWindowControls } from "@/components/desktop-window-controls";
-import { invokeTauri, isTauriDesktop, pickLocalFolder, windowSetMode } from "@/lib/tauri";
+import { invokeTauri, isTauriDesktop, openExternalUrl, pickLocalFolder, windowSetMode } from "@/lib/tauri";
 import {
   loadAllWorkspaceMeta,
   removeWorkspaceMeta,
@@ -714,6 +714,32 @@ export function WorkspaceShell({
         }
       })
       .catch(() => {});
+
+    // Intercept ALL external http(s):// link clicks inside Tauri WebView2 and open them
+    // directly in the user's system default browser (WebView2 blocks target="_blank" popups).
+    const onDocumentLinkClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const rawHref = (anchor.getAttribute("href") || "").trim();
+      if (!/^https?:\/\//i.test(rawHref)) return;
+      try {
+        const parsed = new URL(rawHref);
+        const isSameOrigin = parsed.origin === window.location.origin;
+        if (isSameOrigin && anchor.target !== "_blank") return;
+      } catch {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      void openExternalUrl(rawHref);
+    };
+
+    document.addEventListener("click", onDocumentLinkClick, true);
+    return () => {
+      document.removeEventListener("click", onDocumentLinkClick, true);
+    };
   }, []);
 
   // Quietly check GitHub releases for newer version (shows Restart to Update button ONLY when a new version exists)
@@ -758,7 +784,7 @@ export function WorkspaceShell({
     if (applyingUpdate || !availableUpdate?.hasUpdate) return;
     if (!availableUpdate.canAutoInstall) {
       if (availableUpdate.releaseUrl) {
-        window.open(availableUpdate.releaseUrl, "_blank", "noopener,noreferrer");
+        void openExternalUrl(availableUpdate.releaseUrl);
       }
       return;
     }

@@ -192,24 +192,20 @@ export function formatTokens(count: number, locale?: string, { compact = true }:
 
 export type DurationStyle = "long" | "short" | "narrow";
 
-const unit = (value: number, name: "hour" | "minute" | "second", locale: string | undefined, style: DurationStyle, fraction = 0) =>
-  getNumberFormatter(locale, { style: "unit", unit: name, unitDisplay: style, maximumFractionDigits: fraction }).format(value);
-
-// "0.4 sec", "2.4 sec", "42 sec", "2 min, 5 sec", "1 hr, 12 min" (short, en-US): tenths below 10 s, then whole units,
-// at most two units
-export function formatDuration(ms: number, { locale, style = "short" }: { locale?: string; style?: DurationStyle } = {}): string {
+// Clean whole-second duration formatting: "1s", "2s", "42s", "1m 5s", "1h 12m" (no decimals)
+export function formatDuration(ms: number, { style = "short" }: { locale?: string; style?: DurationStyle } = {}): string {
+  void style;
   const total = Number.isFinite(ms) ? Math.max(0, ms) : 0;
-  const seconds = total / 1000;
-  if (seconds < 10) return unit(Math.floor(seconds * 10) / 10, "second", locale, style, 1);
-  if (seconds < 60) return unit(Math.floor(seconds), "second", locale, style);
-  const minutes = Math.floor(seconds / 60);
+  const wholeSeconds = Math.max(1, Math.floor(total / 1000));
+  if (wholeSeconds < 60) return `${wholeSeconds}s`;
+  const minutes = Math.floor(wholeSeconds / 60);
   if (minutes < 60) {
-    const rest = Math.floor(seconds % 60);
-    return rest ? `${unit(minutes, "minute", locale, style)} ${unit(rest, "second", locale, style)}` : unit(minutes, "minute", locale, style);
+    const rest = wholeSeconds % 60;
+    return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
   }
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
-  return rest ? `${unit(hours, "hour", locale, style)} ${unit(rest, "minute", locale, style)}` : unit(hours, "hour", locale, style);
+  return rest ? `${hours}h ${rest}m` : `${hours}h`;
 }
 
 // a stopwatch: "0:42", "12:05", "1:02:03"

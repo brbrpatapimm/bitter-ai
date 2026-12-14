@@ -69,8 +69,48 @@ async function syncMirroredTokenIfNeeded(
   }
 }
 
+const LOCAL_SESSION_CACHE_TTL_MS = 30_000;
+const gAuthCache = globalThis as unknown as {
+  __bitterLocalSessionAuthCache?: Map<
+    string,
+    { userId: string; email: string | null; expiresAt: number }
+  >;
+};
+if (!gAuthCache.__bitterLocalSessionAuthCache) {
+  gAuthCache.__bitterLocalSessionAuthCache = new Map();
+}
+const localSessionAuthCache = gAuthCache.__bitterLocalSessionAuthCache;
+
 export async function resolveAuth(request?: Request): Promise<AuthContext | null> {
   const supabase = await createClient();
+
+  // Fast-path for local desktop loopback sessions: verify CSRF first on every request,
+  // then reuse a short 30s user-identity cache keyed by the exact session cookie hash
+  // so every chat message doesn't pay a 300-500ms remote Supabase auth.getUser() HTTPS round-trip.
+  const rawCookie = request?.headers.get("cookie") ?? "";
+  const cookieKey =
+    isLocalDesktopRuntime() && rawCookie.length > 0
+      ? createHash("sha256").update(rawCookie).digest("hex")
+      : null;
+
+  if (cookieKey) {
+    const cached = localSessionAuthCache.get(cookieKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      if (request) {
+        const csrf = verifySameOriginMutation(request);
+        if (!csrf.ok) {
+          return null;
+        }
+      }
+      return {
+        userId: cached.userId,
+        email: cached.email,
+        db: supabase,
+        via: "session",
+      };
+    }
+  }
+
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -82,7 +122,15 @@ export async function resolveAuth(request?: Request): Promise<AuthContext | null
         return null;
       }
     }
-    await syncMirroredTokenIfNeeded(supabase, user.id, user.email ?? null);
+    if (cookieKey) {
+      if (localSessionAuthCache.size > 16) localSessionAuthCache.clear();
+      localSessionAuthCache.set(cookieKey, {
+        userId: user.id,
+        email: user.email ?? null,
+        expiresAt: Date.now() + LOCAL_SESSION_CACHE_TTL_MS,
+      });
+    }
+    void syncMirroredTokenIfNeeded(supabase, user.id, user.email ?? null);
     return {
       userId: user.id,
       email: user.email ?? null,

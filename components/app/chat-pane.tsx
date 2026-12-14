@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { useTheme } from "next-themes";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -76,7 +75,6 @@ import { CopyButton } from "@/components/ui/copy-button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Kbd } from "@/components/ui/kbd";
-import MatrixOrb from "@/components/ui/matrix-orb";
 import { ReasoningIndicator } from "@/components/ui/reasoning-indicator";
 import {
   ToolCallTimeline,
@@ -145,10 +143,10 @@ import type {
 } from "@/lib/types";
 
 const BITTER_REASONING_LABELS = {
-  thinking: "Bitter AI is thinking",
-  thought: (d: string) => `Thought for ${d}`,
+  thinking: "Thinking",
+  thought: (d: string) => `Thought ${d}`,
   thoughtBriefly: "Thought briefly",
-  stopped: (d: string) => `Stopped after ${d}`,
+  stopped: (d: string) => `Stopped · ${d}`,
   show: "Show",
   hide: "Hide",
 };
@@ -1173,9 +1171,6 @@ export function ChatPane({
   onAnswerQuestion,
   onDismissQuestion,
 }: ChatPaneProps) {
-  const { resolvedTheme } = useTheme();
-  const orbColor = resolvedTheme === "light" ? "#171717" : "#ededed";
-
   const [input, setInput] = React.useState("");
   const [undoTarget, setUndoTarget] = React.useState<{
     messageId: string;
@@ -2639,15 +2634,18 @@ export function ChatPane({
               transition={springs.smooth}
               className="min-w-0 max-w-full space-y-3"
             >
-              {/* Wingo UI Mini MatrixOrb + Shimmering Reasoning Timer + Live Auto-Switch Pill */}
+              {/* Minimalist Zenitsu Avatar + Quiet "Thinking · 1s" Indicator (zero duplicate steps/timer) */}
               <div className="flex flex-wrap items-center gap-2">
-                <MatrixOrb
-                  state="thinking"
-                  size={24}
-                  dots={7}
-                  color={orbColor}
-                  showLabel={false}
-                />
+                <span className="inline-flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border/80 bg-[#0F0F11]">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src="/splash/ronin-start.jpg"
+                    alt=""
+                    width={28}
+                    height={28}
+                    className="size-7 object-contain mix-blend-lighten"
+                  />
+                </span>
                 <ReasoningIndicator
                   streaming={!streamingText}
                   startedAt={streamStartedAt ?? undefined}
@@ -2657,21 +2655,13 @@ export function ChatPane({
                   size="sm"
                   className="shrink-0"
                   classNames={{
-                    label: "overflow-visible text-clip whitespace-nowrap pr-1.5",
+                    label: "overflow-visible text-clip whitespace-nowrap pr-2",
                   }}
                   labels={BITTER_REASONING_LABELS}
                 />
-                {streamingPlan.length > 0 && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-secondary/70 px-2.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-foreground">
-                    <Loader2 className="size-3 shrink-0 animate-spin" />
-                    <span>
-                      {streamingPlan.filter((s) => s.status === "done").length}/{streamingPlan.length} steps
-                    </span>
-                  </span>
-                )}
                 {streamingStatus && (
                   <span className="inline-flex min-w-0 max-w-[360px] items-center gap-1.5 rounded-full border border-border bg-secondary/70 px-2.5 py-0.5 text-[11px] text-text-secondary">
-                    <Loader2 className="size-3 shrink-0 animate-spin text-amber-500 dark:text-[#E5B567]" />
+                    <Loader2 className="size-3 shrink-0 animate-spin text-muted-foreground" />
                     <span className="truncate">{streamingStatus}</span>
                   </span>
                 )}

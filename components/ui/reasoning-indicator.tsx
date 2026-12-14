@@ -234,16 +234,11 @@ export function ReasoningIndicator(
     if (collapse) setOpen(false);
   }, [streaming, autoCollapse, open, setOpen]);
 
-  // tenths tick every 100ms below 10 s, then whole seconds every 1000ms (pure dual-ticker, no render-time setState)
+  // Clean whole-second ticker (1000ms) for 1s, 2s, 3s display without 100ms decimal churn
   const pinned = now !== undefined;
   const ticking = streaming && !pinned;
   const coarse = useTicker(ticking, 1000);
-  const coarseElapsed = streaming ? getElapsed({ startedAt }, coarse) : null;
-  const fine = useTicker(
-    ticking && (coarseElapsed === null || coarseElapsed < 10_000),
-    100,
-  );
-  const clock = pinned ? toMs(now) : (fine ?? coarse);
+  const clock = pinned ? toMs(now) : coarse;
   const elapsed = streaming
     ? getElapsed({ startedAt }, clock)
     : getElapsed({ startedAt, endedAt, durationMs });
@@ -299,7 +294,7 @@ export function ReasoningIndicator(
     <span
       data-slot="reasoning-indicator-label"
       className={cn(
-        "min-w-0 truncate pr-1.5 font-medium",
+        "shrink-0 whitespace-nowrap pr-1 font-medium",
         animated && SHIMMER,
         classNames?.label,
       )}

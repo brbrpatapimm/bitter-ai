@@ -112,7 +112,7 @@ const toolsCache = gMcp.__bitterMcpToolsCache;
 const inspectInFlight = gMcp.__bitterMcpInFlight;
 const stdioSessions = gMcp.__bitterMcpStdioSessions;
 const TOOLS_CACHE_TTL_MS = 15 * 60_000;
-const FAILED_CACHE_TTL_MS = 10 * 60_000;
+const FAILED_CACHE_TTL_MS = 30 * 60_000;
 
 function terminateProcessTree(pid: number | undefined): void {
   if (!pid || pid <= 0) return;
@@ -657,7 +657,7 @@ export async function inspectMcpServer(
             initMeta: meta,
           };
         },
-        12_000
+        6_500
       );
 
       const tools: McpToolDefinition[] = rawTools.map((t) => ({
@@ -853,8 +853,27 @@ export const MAX_MCP_TOOLS_PER_SERVER = 120;
 export const MAX_TOTAL_MCP_TOOLS = 240;
 
 /**
+ * Fires background inspection for all enabled MCP servers without blocking the caller.
+ * Safe to invoke on app boot (/api/models) so healthy MCP servers are warm before turn 1.
+ */
+export function warmActiveMcpServersInBackground(): void {
+  const enabledServers = readMcpServers().filter((s) => s.enabled);
+  if (enabledServers.length === 0) return;
+  for (const server of enabledServers.slice(0, MAX_ACTIVE_MCP_SERVERS)) {
+    const cached = toolsCache.get(server.id);
+    const cacheTtl = cached?.result.ok ? TOOLS_CACHE_TTL_MS : FAILED_CACHE_TTL_MS;
+    if (cached && Date.now() - cached.fetchedAt < cacheTtl) continue;
+    if (inspectInFlight.has(server.id)) continue;
+    void inspectMcpServer(server, false).catch(() => {});
+  }
+}
+
+/**
  * Loads tool schemas and official server `instructions` from all currently enabled MCP servers
- * in parallel. Uses cached schemas in 0ms and bounds cold/slow server startup by `maxWaitMs`.
+ * in parallel.
+ * - `maxWaitMs === 0`: true 0ms non-blocking mode (returns cached tools immediately and warms cold servers in background).
+ * - `maxWaitMs > 0`: waits at most `maxWaitMs` for cold servers, then defers slow ones to background warm-up.
+ * - `maxWaitMs < 0`: waits unbounded for full inspection (used by explicit diagnostics/tests).
  */
 export async function loadActiveMcpToolBindings(options?: {
   maxWaitMs?: number;
@@ -866,15 +885,31 @@ export async function loadActiveMcpToolBindings(options?: {
 
   const inspections = await Promise.all(
     enabledServers.slice(0, MAX_ACTIVE_MCP_SERVERS).map(async (server) => {
-      const inspectPromise = inspectMcpServer(server, false);
-      if (maxWaitMs <= 0) {
-        return { server, result: await inspectPromise };
-      }
-
       const cached = toolsCache.get(server.id);
       const cacheTtl = cached?.result.ok ? TOOLS_CACHE_TTL_MS : FAILED_CACHE_TTL_MS;
       if (cached && Date.now() - cached.fetchedAt < cacheTtl) {
         return { server, result: cached.result };
+      }
+
+      const inspectPromise = inspectMcpServer(server, false);
+
+      // True 0ms non-blocking mode: trigger background warm-up, never block this turn!
+      if (maxWaitMs === 0) {
+        void inspectPromise.catch(() => {});
+        return {
+          server,
+          result: {
+            serverId: server.id,
+            ok: false,
+            tools: [],
+            latencyMs: 0,
+            error: `Warming MCP server (${server.name}) in background`,
+          } as McpInspectionResult,
+        };
+      }
+
+      if (maxWaitMs < 0) {
+        return { server, result: await inspectPromise };
       }
 
       let timer: ReturnType<typeof setTimeout> | null = null;
