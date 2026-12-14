@@ -5498,6 +5498,15 @@ public class McpTool {
     assert.ok(routeSrc.includes("? 420_000"), "High-context ACP budget must be raised to 420_000 chars");
     assert.ok(routeSrc.includes("keepRecentMessages: 14"), "Micro-compact must preserve last 14 messages to prevent amnesia");
     assert.ok(routeSrc.includes("buildLazyMcpDirectoryPrompt("), "chat/route.ts must wire Lazy MCP Directory for >25 MCP tools");
+
+    // 5. v0.9.1 bugfix: conversation actions must accept optimistic `local_*` message IDs without 400 Invalid action payload
+    const actionsSrc = fs.readFileSync(
+      path.resolve(root, "app/api/conversations/[id]/actions/route.ts"),
+      "utf8"
+    );
+    assert.ok(!actionsSrc.includes("messageId: z.string().uuid()"), "actions/route.ts must not reject optimistic local_* messageId with strict uuid()");
+    assert.ok(!actionsSrc.includes("upToMessageId: z.string().uuid()"), "actions/route.ts must not reject optimistic local_* upToMessageId with strict uuid()");
+    assert.ok(actionsSrc.includes("resolveMessageIndex("), "actions/route.ts must gracefully resolve optimistic message IDs");
   });
 
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);

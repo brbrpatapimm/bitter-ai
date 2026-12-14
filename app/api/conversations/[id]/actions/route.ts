@@ -14,7 +14,9 @@ export const dynamic = "force-dynamic";
 const actionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("fork"),
-    upToMessageId: z.string().uuid().optional(),
+    upToMessageId: z.string().min(1).max(128).optional(),
+    messageIndex: z.number().int().min(0).optional(),
+    messageContent: z.string().max(4000).optional(),
   }),
   z.object({
     action: z.literal("clear"),
@@ -25,13 +27,15 @@ const actionSchema = z.discriminatedUnion("action", [
   }),
   z.object({
     action: z.literal("approve_plan"),
-    messageId: z.string().uuid(),
+    messageId: z.string().min(1).max(128),
   }),
   z.object({
     action: z.literal("undo_to_point"),
-    messageId: z.string().uuid(),
+    messageId: z.string().min(1).max(128),
+    messageIndex: z.number().int().min(0).optional(),
+    messageContent: z.string().max(4000).optional(),
     rollbackFiles: z.boolean().optional().default(true),
-    localCwd: z.string().max(400).optional(),
+    localCwd: z.string().max(1000).nullable().optional(),
   }),
 ]);
 
@@ -106,13 +110,57 @@ export async function POST(
 
   const msgList = existingMsgs ?? [];
 
+  // Resolve target message index by exact DB id first, then gracefully fall back for
+  // optimistic client IDs (`local_<ts>_<runId>`) created before stream completion.
+  const resolveMessageIndex = (
+    targetId: string | undefined,
+    fallbackIndex?: number,
+    fallbackContent?: string
+  ): number => {
+    if (targetId) {
+      const byId = msgList.findIndex((m) => m.id === targetId);
+      if (byId >= 0) return byId;
+    }
+    const cleanContent = typeof fallbackContent === "string" ? fallbackContent.trim() : "";
+    if (cleanContent) {
+      for (let i = msgList.length - 1; i >= 0; i--) {
+        if ((msgList[i].content || "").trim() === cleanContent) {
+          return i;
+        }
+      }
+    }
+    if (
+      typeof fallbackIndex === "number" &&
+      Number.isInteger(fallbackIndex) &&
+      fallbackIndex >= 0 &&
+      fallbackIndex < msgList.length
+    ) {
+      return fallbackIndex;
+    }
+    return -1;
+  };
+
   // 1c. UNDO_TO_POINT (Antigravity-style rewind):
   // Deletes target message & everything after it, resets stateful ACP session so AI 100% forgets
   // rewound turns, returns target user prompt to restore into composer, and optionally rolls back
   // local workspace file checkpoints recorded at or after that turn.
   if (data.action === "undo_to_point") {
-    const idx = msgList.findIndex((m) => m.id === data.messageId);
+    const idx = resolveMessageIndex(data.messageId, data.messageIndex, data.messageContent);
     if (idx < 0) {
+      // Optimistic client-only message not persisted yet: still reset ACP session cleanly
+      if (data.messageId.startsWith("local_")) {
+        const acpSessionReset = await invalidateAcpSessionForConversation(id);
+        return NextResponse.json({
+          ok: true,
+          messages: msgList,
+          removedCount: 0,
+          restoredPrompt: data.messageContent || "",
+          acpSessionReset,
+          rolledBackCheckpoints: 0,
+          restoredFiles: [],
+          deletedFiles: [],
+        });
+      }
       return NextResponse.json({ error: "Target message not found" }, { status: 404 });
     }
 
@@ -188,8 +236,12 @@ export async function POST(
   // 2. FORK: branch conversation (full or up to a chosen message) into a new independent session
   if (data.action === "fork") {
     let slice = msgList;
-    if (data.upToMessageId) {
-      const idx = msgList.findIndex((m) => m.id === data.upToMessageId);
+    if (data.upToMessageId || data.messageIndex !== undefined) {
+      const idx = resolveMessageIndex(
+        data.upToMessageId,
+        data.messageIndex,
+        data.messageContent
+      );
       if (idx >= 0) {
         slice = msgList.slice(0, idx + 1);
       }

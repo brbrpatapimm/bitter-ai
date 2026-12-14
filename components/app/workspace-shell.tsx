@@ -2021,11 +2021,20 @@ export function WorkspaceShell({
       return;
     }
     const toastId = toast.loading("Forking conversation...");
+    const forkIdx = upToMessageId
+      ? messages.findIndex((m) => m.id === upToMessageId)
+      : -1;
+    const forkTarget = forkIdx >= 0 ? messages[forkIdx] : undefined;
     try {
       const res = await fetch(`/api/conversations/${activeConversationId}/actions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "fork", upToMessageId }),
+        body: JSON.stringify({
+          action: "fork",
+          upToMessageId,
+          messageIndex: forkIdx >= 0 ? forkIdx : undefined,
+          messageContent: forkTarget?.content?.slice(0, 4000),
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data.conversation) {
@@ -2090,6 +2099,8 @@ export function WorkspaceShell({
       handleStopStreaming();
     }
     const toastId = toast.loading("Mengembalikan percakapan & reset konteks AI...");
+    const undoIdx = messages.findIndex((m) => m.id === messageId);
+    const undoTarget = undoIdx >= 0 ? messages[undoIdx] : undefined;
     try {
       const res = await fetch(`/api/conversations/${activeConversationId}/actions`, {
         method: "POST",
@@ -2097,6 +2108,8 @@ export function WorkspaceShell({
         body: JSON.stringify({
           action: "undo_to_point",
           messageId,
+          messageIndex: undoIdx >= 0 ? undoIdx : undefined,
+          messageContent: undoTarget?.content?.slice(0, 4000),
           rollbackFiles,
           localCwd: isDesktop && terminalMode === "local" ? localCwd : undefined,
         }),
