@@ -5112,6 +5112,24 @@ public class McpTool {
     assert.ok(chatPaneSrc.includes("function parseAskQuotedUserMessage"), "parseAskQuotedUserMessage must strip raw '>' into capsule");
   });
 
+  await check("v0.4.10 concise personality: no reflexive table habit, judgment-driven table usage & lean core prompt", async () => {
+    const skillsSrc = fs.readFileSync(path.resolve(root, "lib/skills-store.ts"), "utf8");
+    assert.ok(!skillsSrc.includes("1 compact table + short bullets"), "bitter-concise must NOT force a default table on every Q&A");
+    assert.ok(skillsSrc.includes("Decide by your own judgment"), "bitter-concise must defer table usage to Bitter AI's own judgment");
+
+    const iqMod = (await import(
+      pathToFileURL(path.resolve(root, "lib/harness-iq.ts")).href
+    )) as typeof import("@/lib/harness-iq");
+    const prompt = iqMod.buildHighIqLocalSystemPrompt({
+      localCwd: "C:\\demo",
+      controlDeviceAuthorized: true,
+      hasEnabledSkills: true,
+      autoSubagentsEnabled: true,
+    });
+    assert.ok(prompt.length < 2900, `Core prompt exceeded IQ-01 budget: ${prompt.length}`);
+    assert.ok(/never by habit/i.test(prompt), "Core prompt must discourage habitual tables while allowing judgment-based tables");
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
   localFs.shutdownWarmPowerShellWorker();
 }

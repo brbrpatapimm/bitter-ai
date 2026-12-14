@@ -6859,7 +6859,7 @@ export async function POST(request: Request) {
                 chatMessages.push({
                   role: "system",
                   content:
-                    "<subagent_synthesis_required>\nYou received completed reports from parallel sub-agents above (each includes a resumable `subagent_id` for `message_subagent`). Synthesize ALL their findings directly into the exact format (table, path:line evidence, recommendations) and language requested by the user. Do NOT ignore their reports or reply with generic follow-up questions.\n</subagent_synthesis_required>",
+                    "<subagent_synthesis_required>\nYou received completed reports from parallel sub-agents above (each includes a resumable `subagent_id` for `message_subagent`). Synthesize ALL their findings directly into the clearest concise format (direct prose/bullets, path:line evidence, recommendations — or a compact table only if genuinely clearer) in the user's language. Do NOT ignore their reports or reply with generic follow-up questions.\n</subagent_synthesis_required>",
                 });
               }
             } else if (call.name === "message_subagent") {
