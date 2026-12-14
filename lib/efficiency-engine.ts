@@ -299,3 +299,114 @@ export class SerialToolBatchTracker {
     return null;
   }
 }
+
+interface CachedFileReadEntry {
+  step: number;
+  toolCallId: string;
+  contentHash: string;
+  lineCount: number;
+}
+
+function fastContentHash(text: string): string {
+  // Deterministic 64-bit dual-FNV1a hash (fast, zero crypto import needed, collision-safe for file dedup)
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${text.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
+/**
+ * Collects tool_call_ids whose full (un-micro-compacted) tool output still lives
+ * inside `messages`, guaranteeing FileReadDedupCache never returns a cache hit for
+ * a file read that was already pruned or dropped during compaction.
+ */
+export function collectUncompactedToolCallIds(
+  messages: ReadonlyArray<{ role?: string; tool_call_id?: string; content?: unknown }>
+): Set<string> {
+  const ids = new Set<string>();
+  for (const msg of messages) {
+    if (msg.role !== "tool" || typeof msg.tool_call_id !== "string" || !msg.tool_call_id) {
+      continue;
+    }
+    const text = typeof msg.content === "string" ? msg.content : "";
+    if (text.length >= 40 && !text.startsWith("[micro-compacted ") && !text.startsWith("[read_file cache hit]")) {
+      ids.add(msg.tool_call_id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Disk-verified `read_file` deduplication cache for long multi-step turns.
+ * Prevents the model from injecting the exact same unchanged file slice 5-15x into
+ * conversation history while always returning fresh content if even 1 byte changed
+ * on disk or if the prior read was compacted away.
+ */
+export class FileReadDedupCache {
+  private readonly entries = new Map<string, CachedFileReadEntry>();
+
+  private normPath(filePath: string): string {
+    return filePath.replace(/\\/g, "/").trim().toLowerCase();
+  }
+
+  private makeKey(filePath: string, startLine?: number, endLine?: number): string {
+    return `${this.normPath(filePath)}|${startLine ?? 1}|${endLine ?? "end"}`;
+  }
+
+  checkAndRecord(params: {
+    filePath: string;
+    startLine?: number;
+    endLine?: number;
+    content: string;
+    step: number;
+    toolCallId: string;
+    activeFullToolCallIds: Set<string>;
+  }): { hit: boolean; previousStep?: number; lineCount: number; stub?: string } {
+    const key = this.makeKey(params.filePath, params.startLine, params.endLine);
+    const contentHash = fastContentHash(params.content);
+    const lineCount = params.content ? params.content.split(/\r?\n/).length : 0;
+    const prev = this.entries.get(key);
+
+    if (
+      prev &&
+      prev.contentHash === contentHash &&
+      params.activeFullToolCallIds.has(prev.toolCallId) &&
+      params.step - prev.step <= 12
+    ) {
+      const rangeLabel = `L${params.startLine ?? 1}-${params.endLine ?? lineCount}`;
+      return {
+        hit: true,
+        previousStep: prev.step,
+        lineCount,
+        stub: `[read_file cache hit] ${params.filePath} (${rangeLabel}, ${lineCount} lines) is UNCHANGED on disk since step ${prev.step} and is still in your active context above. Proceed directly with edit_file or request a different start_line/end_line.`,
+      };
+    }
+
+    this.entries.set(key, {
+      step: params.step,
+      toolCallId: params.toolCallId,
+      contentHash,
+      lineCount,
+    });
+    return { hit: false, lineCount };
+  }
+
+  invalidatePath(filePath: string): void {
+    const prefix = `${this.normPath(filePath)}|`;
+    for (const key of Array.from(this.entries.keys())) {
+      if (key.startsWith(prefix)) {
+        this.entries.delete(key);
+      }
+    }
+  }
+
+  invalidateAll(): void {
+    this.entries.clear();
+  }
+}

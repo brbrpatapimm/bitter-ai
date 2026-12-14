@@ -57,10 +57,10 @@ const MICRO_COMPACTABLE_READ_TOOLS = new Set([
 ]);
 
 const MCP_READONLY_MICRO_COMPACT_RE =
-  /^mcp__[^_]+__(?:get_|list_|read_|search_|find_|dump_|inspect_|check_|recall_|query_|script_grep|gc_scan|describe_|fetch_|browse_|view_|show_|preview_|ping$)/i;
+  /^mcp__[a-z0-9_-]+?__(?:get_|list_|read_|search_|find_|dump_|inspect_|check_|recall_|query_|script_grep|gc_scan|describe_|fetch_|browse_|view_|show_|preview_|ping$)/i;
 
 const MCP_MUTATING_EXCLUDE_RE =
-  /^mcp__[^_]+__(?:write_|edit_|create_|update_|delete_|remove_|execute|eval$|live_reload|fire_remote|send_input|click_|type_|set_|inject|launch_)/i;
+  /^mcp__[a-z0-9_-]+?__(?:write_|edit_|create_|update_|delete_|remove_|execute|eval$|live_reload|fire_remote|send_input|click_|type_|set_|inject|launch_)/i;
 
 /**
  * Returns true if a tool is a read-only exploration tool (built-in or MCP) whose

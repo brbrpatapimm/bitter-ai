@@ -5381,6 +5381,125 @@ public class McpTool {
     assert.ok(chatPaneSrc.lastIndexOf('data-live-update="lead"') < zenitsuIdx, "Live update lead must render ABOVE Zenitsu Thinking + steps");
   });
 
+  await check("v0.9.0 Long-Turn Efficiency: high-context ACP budget, underscore MCP micro-compact, FileReadDedupCache & Lazy MCP Catalog", async () => {
+    const compactor = (await import(
+      pathToFileURL(path.resolve(root, "lib/context-compactor.ts")).href
+    )) as typeof import("@/lib/context-compactor");
+    const effMod = (await import(
+      pathToFileURL(path.resolve(root, "lib/efficiency-engine.ts")).href
+    )) as typeof import("@/lib/efficiency-engine");
+    const tokOpt = (await import(
+      pathToFileURL(path.resolve(root, "lib/token-optimizer.ts")).href
+    )) as typeof import("@/lib/token-optimizer");
+    const toolDefs = (await import(
+      pathToFileURL(path.resolve(root, "lib/chat/tool-definitions.ts")).href
+    )) as typeof import("@/lib/chat/tool-definitions");
+
+    // 1. Underscore MCP server IDs (e.g. minecraft_mcp, wingo_ui, supabase_mcp) must micro-compact read-only calls while sparing mutating calls
+    assert.equal(compactor.isMicroCompactableReadTool("mcp__minecraft_mcp__list_mods"), true);
+    assert.equal(compactor.isMicroCompactableReadTool("mcp__minecraft_mcp__inspect_class"), true);
+    assert.equal(compactor.isMicroCompactableReadTool("mcp__wingo_ui__get_component"), true);
+    assert.equal(compactor.isMicroCompactableReadTool("mcp__minecraft_mcp__execute"), false);
+    assert.equal(compactor.isMicroCompactableReadTool("mcp__supabase_mcp__update_row"), false);
+
+    // 2. Disk-verified FileReadDedupCache deduplicates unchanged active reads, misses on edits/micro-compaction
+    const dedupCache = new effMod.FileReadDedupCache();
+    const sampleJava = "public class AutoFarmScreen {\n".repeat(40);
+    const msgsActive = [
+      { role: "tool", tool_call_id: "tc_r1", content: sampleJava },
+    ];
+    const activeIds0 = effMod.collectUncompactedToolCallIds([]);
+    const first = dedupCache.checkAndRecord({
+      filePath: "C:\\Auto Farm\\AutoFarmScreen.java",
+      startLine: 1,
+      endLine: 200,
+      content: sampleJava,
+      step: 1,
+      toolCallId: "tc_r1",
+      activeFullToolCallIds: activeIds0,
+    });
+    assert.equal(first.hit, false, "Initial read must not be a cache hit");
+
+    const activeIds1 = effMod.collectUncompactedToolCallIds(msgsActive);
+    const dup = dedupCache.checkAndRecord({
+      filePath: "C:/Auto Farm/AutoFarmScreen.java",
+      startLine: 1,
+      endLine: 200,
+      content: sampleJava,
+      step: 4,
+      toolCallId: "tc_r2",
+      activeFullToolCallIds: activeIds1,
+    });
+    assert.equal(dup.hit, true, "Identical unchanged file slice still in active context must hit cache");
+    assert.ok(dup.stub?.includes("[read_file cache hit]") && dup.stub?.includes("step 1"));
+
+    // Modified file on disk (even 1 byte) MUST miss cache immediately
+    const changed = dedupCache.checkAndRecord({
+      filePath: "C:/Auto Farm/AutoFarmScreen.java",
+      startLine: 1,
+      endLine: 200,
+      content: sampleJava + "// edited\n",
+      step: 5,
+      toolCallId: "tc_r3",
+      activeFullToolCallIds: activeIds1,
+    });
+    assert.equal(changed.hit, false, "Modified file content on disk must bypass dedup cache");
+
+    // Micro-compacted prior read MUST miss cache so model never gets stuck on a pruned message
+    const prunedIds = effMod.collectUncompactedToolCallIds([
+      { role: "tool", tool_call_id: "tc_r3", content: "[micro-compacted read_file result: 40 lines]" },
+    ]);
+    const afterPrune = dedupCache.checkAndRecord({
+      filePath: "C:/Auto Farm/AutoFarmScreen.java",
+      startLine: 1,
+      endLine: 200,
+      content: sampleJava + "// edited\n",
+      step: 6,
+      toolCallId: "tc_r4",
+      activeFullToolCallIds: prunedIds,
+    });
+    assert.equal(afterPrune.hit, false, "Pruned/micro-compacted read must miss dedup cache");
+
+    // 3. Lazy MCP Catalog compresses >25 MCP tools dramatically & resolves requested server schemas on demand
+    const fakeBindings = Array.from({ length: 40 }, (_, i) => ({
+      functionName: i < 20 ? `mcp__real__tool_${i}` : `mcp__tabler__icon_${i}`,
+      server: i < 20 ? { id: "real", name: "real" } : { id: "tabler", name: "Tabler Icons" },
+      tool: {
+        name: i < 20 ? `tool_${i}` : `icon_${i}`,
+        description: `Detailed description for MCP tool #${i} with rich parameter documentation.`,
+        inputSchema: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "Search query string for the MCP tool" },
+            limit: { type: "number", description: "Maximum results to return" },
+          },
+        },
+      },
+    }));
+    const lazyDir = tokOpt.buildLazyMcpDirectoryPrompt(fakeBindings);
+    const fullSchemasSize = JSON.stringify(fakeBindings.map((b) => b.tool)).length;
+    assert.ok(lazyDir.includes('<mcp_servers mode="lazy"'), "Lazy directory must emit <mcp_servers mode='lazy'>");
+    assert.ok(lazyDir.includes("mcp__tabler__icon_20"), "Lazy directory must list tool names cleanly");
+    assert.ok(lazyDir.length < fullSchemasSize * 0.45, `Lazy directory (${lazyDir.length}) must be <45% of full schemas (${fullSchemasSize})`);
+
+    const resolvedTabler = tokOpt.resolveLazyMcpToolSchemas(fakeBindings, { server: "tabler" });
+    assert.equal(resolvedTabler.ok, true);
+    assert.equal(resolvedTabler.tools.length, 20);
+    assert.ok(resolvedTabler.tools.every((t) => t.server === "tabler"));
+
+    const toolsWithLazy = toolDefs.buildAgentTools(true, "C:\\demo", true, [], "auto", true, true);
+    assert.ok(
+      toolsWithLazy.some((t) => t.type === "function" && t.function.name === "load_mcp_tools"),
+      "buildAgentTools(..., hasLazyMcp=true) must expose load_mcp_tools"
+    );
+
+    // 4. Runtime route.ts uses 420K ACP budget, keepRecentMessages=14, and Lazy MCP Catalog
+    const routeSrc = fs.readFileSync(path.resolve(root, "app/api/chat/route.ts"), "utf8");
+    assert.ok(routeSrc.includes("? 420_000"), "High-context ACP budget must be raised to 420_000 chars");
+    assert.ok(routeSrc.includes("keepRecentMessages: 14"), "Micro-compact must preserve last 14 messages to prevent amnesia");
+    assert.ok(routeSrc.includes("buildLazyMcpDirectoryPrompt("), "chat/route.ts must wire Lazy MCP Directory for >25 MCP tools");
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
   localFs.shutdownWarmPowerShellWorker();
 }

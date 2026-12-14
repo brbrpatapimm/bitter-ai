@@ -190,9 +190,12 @@ import {
   withToolRecovery,
 } from "@/lib/harness-iq";
 import {
+  buildLazyMcpDirectoryPrompt,
   buildUnifiedStaticToolCatalog,
   capToolsForProviderApi,
+  LAZY_MCP_TOOL_THRESHOLD,
   PRIVACY_BLOCKED_WEB_TOOLS,
+  resolveLazyMcpToolSchemas,
 } from "@/lib/token-optimizer";
 import {
   executeLocalShellCommand,
@@ -254,6 +257,8 @@ import {
   SemanticStuckDetector,
 } from "@/lib/swe-diagnostics";
 import {
+  collectUncompactedToolCallIds,
+  FileReadDedupCache,
   resolveAdaptiveStepEffort,
   SerialToolBatchTracker,
 } from "@/lib/efficiency-engine";
@@ -762,17 +767,23 @@ export async function POST(request: Request) {
       ].join("\n")
     : "";
 
-  // Unified MCP Exposure: keep all user-enabled MCP servers consistently attached so the
-  // LLM decides semantically in any language and prompt-prefix KV caches stay stable.
+  // Unified MCP Exposure + Lazy MCP Catalog (v0.9.0):
+  // Keep all user-enabled MCP servers consistently visible with zero language-regex hiding.
+  // When >25 MCP tools are connected (e.g. 6 servers / 130+ tools), use Antigravity-style
+  // Lazy MCP Directory + `load_mcp_tools` to save ~85% upfront schema tokens while keeping
+  // every MCP tool callable on demand across both ACP XML and native JSON APIs.
   const activeMcpBindings = mcpBindings;
+  const useLazyMcpCatalog =
+    isLocalMode && activeMcpBindings.length > LAZY_MCP_TOOL_THRESHOLD;
 
   const fullAgentTools = buildAgentTools(
     isLocalMode,
     localCwd,
     enabledSkills.length > 0,
-    activeMcpBindings,
+    useLazyMcpCatalog ? [] : activeMcpBindings,
     isPlanMode ? "plan" : "auto",
-    agentPrefs.autoMemoryEnabled
+    agentPrefs.autoMemoryEnabled,
+    useLazyMcpCatalog
   );
 
   const CONTROL_DEVICE_GATED_TOOLS = new Set(["control_app", "inspect_app_ui"]);
@@ -830,11 +841,13 @@ export async function POST(request: Request) {
   const agentTools = buildUnifiedStaticToolCatalog(authorizedFullTools, {
     localOnlyPrivacyMode: agentPrefs.localOnlyPrivacyMode,
   });
-  const allowedAgentToolNames = new Set(
-    agentTools
+  const allowedAgentToolNames = new Set([
+    ...agentTools
       .filter((t): t is Extract<typeof t, { type: "function" }> => t.type === "function")
-      .map((t) => t.function.name)
-  );
+      .map((t) => t.function.name),
+    // Always allow invoking any connected lazy MCP tool directly as well as via `load_mcp_tools`
+    ...(useLazyMcpCatalog ? activeMcpBindings.map((b) => b.functionName) : []),
+  ]);
   const repoOperationalBrief =
     agentPrefs.autoMemoryEnabled && isLocalMode
       ? buildRepoOperationalBrief(workspaceMemoryScope, { cwd: localCwd })
@@ -867,13 +880,15 @@ export async function POST(request: Request) {
   }
   const mcpPromptBlock =
     activeMcpBindings.length > 0
-      ? [
-          "",
-          "<connected_mcp_servers>",
-          `Live MCP tools attached (${activeMcpBindings.length} mcp__* functions). Call directly when relevant.`,
-          ...mcpInstructionBlocks,
-          "</connected_mcp_servers>",
-        ].join("\n")
+      ? useLazyMcpCatalog
+        ? buildLazyMcpDirectoryPrompt(activeMcpBindings)
+        : [
+            "",
+            "<connected_mcp_servers>",
+            `Live MCP tools attached (${activeMcpBindings.length} mcp__* functions). Call directly when relevant.`,
+            ...mcpInstructionBlocks,
+            "</connected_mcp_servers>",
+          ].join("\n")
       : "";
 
   const liveScreenContextBlock = isLocalMode ? buildLiveScreenContextPrompt() : "";
@@ -2030,17 +2045,20 @@ export async function POST(request: Request) {
         let forceFreshAcpSessionNextStep = false;
         const writeFileCountByPath = new Map<string, number>();
         const serialBatchTracker = new SerialToolBatchTracker();
+        const fileReadDedupCache = new FileReadDedupCache();
+        const loadedLazyMcpTools = new Map<string, OpenAI.Chat.Completions.ChatCompletionTool>();
         let lastStepHadToolError = false;
         let lastVerificationClean = false;
 
         const computeStepBudgetChars = () => {
           const activeTargetModel = stickyWorkingModel || modelChain[0] || "";
           const isHighContextAcpModel = /^antigravity::/i.test(activeTargetModel);
-          // Keep 100+ step ACP sessions fast & crisp (~35k tokens) and reset server-side ACP session on Tier-2 compact
+          // High-context ACP models (200K-1M windows) keep warm server-side KV-cache up to ~105K tokens
+          // so long 20-40 step builds do NOT thrash compaction or reset sessions mid-turn.
           return isHighContextAcpModel
-            ? 140_000
+            ? 420_000
             : isLocalMode
-              ? 68_000
+              ? 96_000
               : 44_000;
         };
 
@@ -2109,12 +2127,12 @@ export async function POST(request: Request) {
               )
             );
           } else {
-            // Tier 1: Zero-LLM Micro-Compaction prunes stale (>2 steps) read-only built-in & MCP payloads
-            // while preserving tool_call_id (100% ACP KV-cache safe!) and all edits/errors.
+            // Tier 1: Zero-LLM Micro-Compaction prunes stale (>3-4 steps) read-only built-in & MCP payloads
+            // while keeping the last 14 messages intact (preventing amnesia on freshly read files!).
             if (step >= 2) {
               const microRes = microCompactConversationHistory(
                 chatMessages as unknown as ChatCompressionMessage[],
-                { keepRecentMessages: 6, minToolCharsToPrune: 650 }
+                { keepRecentMessages: 14, minToolCharsToPrune: 650 }
               );
               if (microRes.compactedCount > 0) {
                 chatMessages.splice(
@@ -2136,15 +2154,15 @@ export async function POST(request: Request) {
               }
             }
 
-            // Tier 2: Structured LLM Semantic Auto-Compaction + Dead-End Ledger when over budget
-            // Guard against compaction thrashing: enforce >=5-step cooldown unless hard 1.35x ceiling is breached,
-            // and only reset the stateful ACP session when compaction genuinely dropped >=2 groups & saved >=15%.
+            // Tier 2: Structured LLM Semantic Auto-Compaction + Dead-End Ledger when over budget.
+            // Guard against compaction-amnesia spirals: enforce >=8-step cooldown unless hard 1.35x ceiling
+            // is breached, and only reset the stateful ACP session when genuinely heavy history was dropped.
             const statsBeforeTier2 = computeContextBudgetStats(
               chatMessages as unknown as ChatCompressionMessage[],
               stepCompressBudget
             );
             const tier2CooldownReady =
-              step - lastSemanticCompactStep >= 5 ||
+              step - lastSemanticCompactStep >= 8 ||
               statsBeforeTier2.usedChars > Math.round(stepCompressBudget * 1.35);
             if (statsBeforeTier2.usedChars > stepCompressBudget && tier2CooldownReady) {
               const semRes = await semanticCompactConversationHistory(
@@ -2163,8 +2181,16 @@ export async function POST(request: Request) {
               );
               if (semRes.compacted) {
                 lastSemanticCompactStep = step;
-                if (semRes.droppedGroups >= 2 && semRes.savedPct >= 15) {
-                  // Reset stateful server-side ACP session ONLY when compaction meaningfully reduced history
+                fileReadDedupCache.invalidateAll();
+                const isHighContextAcpActive = /^antigravity::/i.test(
+                  stickyWorkingModel || modelChain[0] || ""
+                );
+                if (
+                  semRes.droppedGroups >= 3 &&
+                  semRes.savedPct >= 30 &&
+                  (!isHighContextAcpActive || semRes.beforeChars >= 360_000)
+                ) {
+                  // Reset stateful server-side ACP session ONLY when compaction trimmed genuinely heavy history
                   forceFreshAcpSessionNextStep = true;
                 }
                 traceRecorder.recordGuard(
@@ -2294,13 +2320,17 @@ export async function POST(request: Request) {
                   safeEffort;
               }
               if (!omitToolsForRetry && modelSupportsTools) {
+                const effectiveTurnTools =
+                  loadedLazyMcpTools.size > 0
+                    ? [...agentTools, ...Array.from(loadedLazyMcpTools.values())]
+                    : agentTools;
                 reqPayload.tools = coreToolsOnlyRetry
                   ? agentTools.filter(
                       (t) =>
                         t.type === "function" && !t.function.name.startsWith("mcp__")
                     )
                   : capToolsForProviderApi(
-                      agentTools,
+                      effectiveTurnTools,
                       targetModel,
                       `${message}\n${recentContextText}`
                     );
@@ -4936,32 +4966,58 @@ export async function POST(request: Request) {
                 args.end_line ?? args.endLine ?? args.EndLine
               );
               let resultText = "";
+              const activeFullToolCallIds = collectUncompactedToolCallIds(
+                chatMessages as unknown as Array<{ role?: string; tool_call_id?: string; content?: unknown }>
+              );
               if (canUseLocalFs) {
                 const readRes =
                   preExecutedReadFile.get(call.id) ??
                   readLocalFile(rawPath, currentLocalCwd);
                 if (!readRes.error) {
                   fileTimeTracker.recordRead(readRes.resolvedPath);
+                  const dedup = fileReadDedupCache.checkAndRecord({
+                    filePath: readRes.resolvedPath,
+                    startLine,
+                    endLine,
+                    content: readRes.content ?? "",
+                    step,
+                    toolCallId: call.id,
+                    activeFullToolCallIds,
+                  });
+                  resultText = dedup.hit && dedup.stub
+                    ? dedup.stub
+                    : formatFileWithHashAnchors(readRes.content ?? "", startLine, endLine, {
+                        maxUnslicedLines: 450,
+                        maxSliceLines: 600,
+                        includeHeader: true,
+                      });
+                } else {
+                  resultText = `Error (${readRes.resolvedPath}): ${readRes.error}`;
                 }
-                resultText = readRes.error
-                  ? `Error (${readRes.resolvedPath}): ${readRes.error}`
-                  : formatFileWithHashAnchors(readRes.content ?? "", startLine, endLine, {
-                      maxUnslicedLines: 450,
-                      maxSliceLines: 600,
-                      includeHeader: true,
-                    });
               } else {
                 try {
                   const norm = normalizeWorkspacePath(rawPath);
                   const content = fileMap.get(norm);
-                  resultText =
-                    content !== undefined
-                      ? formatFileWithHashAnchors(content, startLine, endLine, {
+                  if (content !== undefined) {
+                    const dedup = fileReadDedupCache.checkAndRecord({
+                      filePath: norm,
+                      startLine,
+                      endLine,
+                      content,
+                      step,
+                      toolCallId: call.id,
+                      activeFullToolCallIds,
+                    });
+                    resultText = dedup.hit && dedup.stub
+                      ? dedup.stub
+                      : formatFileWithHashAnchors(content, startLine, endLine, {
                           maxUnslicedLines: 450,
                           maxSliceLines: 600,
                           includeHeader: true,
-                        })
-                      : `File not found: ${norm}`;
+                        });
+                  } else {
+                    resultText = `File not found: ${norm}`;
+                  }
                 } catch {
                   resultText = "Invalid file path";
                 }
@@ -5494,6 +5550,7 @@ export async function POST(request: Request) {
                 if (editRes.ok) {
                   cleanPreviewCounts.clear();
                   fileTimeTracker.recordWrite(editRes.resolvedPath);
+                  fileReadDedupCache.invalidatePath(editRes.resolvedPath);
                   const proposal: FileProposal = {
                     id: call.id,
                     kind: "write_file",
@@ -5678,6 +5735,7 @@ export async function POST(request: Request) {
                 toolsUsed.push("write_file");
                 if (canUseLocalFs) {
                   fileTimeTracker.recordWrite(finalPath);
+                  fileReadDedupCache.invalidatePath(finalPath);
                 }
               }
               collectedToolItems.push(proposal);
@@ -7223,6 +7281,37 @@ export async function POST(request: Request) {
                   : JSON.stringify({
                       error: `Skill "${args.name}" is not installed or is currently disabled.`,
                     }),
+              });
+            } else if (call.name === "load_mcp_tools") {
+              const serverFilter = typeof args.server === "string" ? args.server : undefined;
+              const queryFilter = typeof args.query === "string" ? args.query : undefined;
+              const resolved = resolveLazyMcpToolSchemas(activeMcpBindings, {
+                server: serverFilter,
+                query: queryFilter,
+              });
+              for (const t of resolved.tools) {
+                const binding = mcpBindingMap.get(t.name);
+                if (binding && !loadedLazyMcpTools.has(t.name)) {
+                  loadedLazyMcpTools.set(t.name, {
+                    type: "function",
+                    function: {
+                      name: binding.functionName,
+                      description: `[MCP: ${binding.server.name}] ${binding.tool.description}`.slice(0, 260),
+                      parameters: t.parameters as OpenAI.FunctionParameters,
+                    },
+                  });
+                }
+              }
+              toolsUsed.push("load_mcp_tools");
+              send("tool_call", {
+                name: "load_mcp_tools",
+                path: serverFilter || queryFilter || "all",
+                count: resolved.tools.length,
+              });
+              chatMessages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                content: JSON.stringify(resolved),
               });
             } else if (mcpBindingMap.has(call.name)) {
               const binding = mcpBindingMap.get(call.name)!;

@@ -288,6 +288,106 @@ export function buildUnifiedStaticToolCatalog(
   return compactToolSchemas([...core, ...mcp]);
 }
 
+export const LAZY_MCP_TOOL_THRESHOLD = 25;
+
+export interface LazyMcpBindingLike {
+  functionName: string;
+  server: { id: string; name: string };
+  tool: { name: string; description: string; inputSchema: Record<string, unknown> };
+  serverInstructions?: string;
+}
+
+/**
+ * Builds an ultra-compact Antigravity/Claude-Code-style lazy MCP directory when a user
+ * enables many MCP servers (>25 tools total). Lists only server IDs and tool names
+ * (~1-2 tokens/tool, 85-90% smaller than full JSON schemas) with zero language regexes,
+ * letting the LLM call `load_mcp_tools(server)` on demand or invoke any `mcp__*` tool directly.
+ */
+export function buildLazyMcpDirectoryPrompt(bindings: LazyMcpBindingLike[]): string {
+  if (bindings.length === 0) return "";
+  const byServer = new Map<string, { id: string; name: string; tools: string[]; instructions?: string }>();
+  for (const b of bindings) {
+    const existing = byServer.get(b.server.id);
+    if (existing) {
+      existing.tools.push(b.functionName);
+    } else {
+      byServer.set(b.server.id, {
+        id: b.server.id,
+        name: b.server.name,
+        tools: [b.functionName],
+        instructions: b.serverInstructions,
+      });
+    }
+  }
+
+  const lines: string[] = [
+    "",
+    `<mcp_servers mode="lazy" servers="${byServer.size}" total_tools="${bindings.length}">`,
+    "Lazy MCP Catalog active (saves ~85% input tokens). Call `load_mcp_tools(server)` or `load_mcp_tools(query)` to inspect exact parameter schemas before calling an MCP tool, or invoke any `mcp__*` tool directly if its parameters are clear:",
+  ];
+  const sortedServers = Array.from(byServer.values()).sort((a, b) => a.id.localeCompare(b.id));
+  for (const srv of sortedServers) {
+    const sortedNames = [...srv.tools].sort();
+    lines.push(`- ${srv.id} (${srv.name}, ${sortedNames.length} tools): ${sortedNames.join(", ")}`);
+  }
+  for (const srv of sortedServers) {
+    if (srv.instructions) {
+      lines.push(`<mcp_server_instructions server="${srv.name}">\n${srv.instructions}\n</mcp_server_instructions>`);
+    }
+  }
+  lines.push("</mcp_servers>");
+  return lines.join("\n");
+}
+
+/**
+ * Resolves full parameter schemas and concise descriptions for requested lazy MCP
+ * server(s) or tool query — called dynamically by the LLM via `load_mcp_tools`.
+ */
+export function resolveLazyMcpToolSchemas(
+  bindings: LazyMcpBindingLike[],
+  params: { server?: string; query?: string; maxResults?: number }
+): {
+  ok: boolean;
+  matchedCount: number;
+  servers: string[];
+  tools: Array<{
+    name: string;
+    server: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  }>;
+} {
+  const srvFilter = (params.server || "").trim().toLowerCase();
+  const qFilter = (params.query || "").trim().toLowerCase();
+  const maxResults = Math.min(40, Math.max(1, params.maxResults ?? 24));
+
+  const matched = bindings.filter((b) => {
+    const srvMatch =
+      !srvFilter ||
+      b.server.id.toLowerCase() === srvFilter ||
+      b.server.name.toLowerCase().includes(srvFilter) ||
+      b.server.id.toLowerCase().includes(srvFilter);
+    if (!srvMatch) return false;
+    if (!qFilter) return true;
+    const hay = `${b.functionName} ${b.tool.name} ${b.tool.description}`.toLowerCase();
+    return qFilter.split(/\s+/).every((tok) => hay.includes(tok));
+  });
+
+  const sliced = matched.slice(0, maxResults);
+  const serverSet = Array.from(new Set(sliced.map((b) => b.server.id)));
+  return {
+    ok: sliced.length > 0,
+    matchedCount: matched.length,
+    servers: serverSet,
+    tools: sliced.map((b) => ({
+      name: b.functionName,
+      server: b.server.id,
+      description: trimDescription(b.tool.description, 160) || "",
+      parameters: (compactSchemaNode(b.tool.inputSchema, 0, { dense: true }) as Record<string, unknown>) || {},
+    })),
+  };
+}
+
 /**
  * Ensures OpenAI-compatible JSON tool-calling APIs (OpenAI, OpenRouter, Groq, etc.)
  * never exceed their 128-tool hard limit when multiple large MCP servers are enabled,

@@ -405,6 +405,28 @@ const MANAGE_DEV_SERVER_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   },
 };
 
+const LOAD_MCP_TOOLS_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "load_mcp_tools",
+    description:
+      "Inspect full parameter schemas and descriptions for connected lazy MCP servers or tools listed in `<mcp_servers>`. Pass `server` (e.g. 'tabler', 'minecraft-mcp', 'shadcn') and/or `query` (e.g. 'icon', 'inspect').",
+    parameters: {
+      type: "object",
+      properties: {
+        server: {
+          type: "string",
+          description: "Optional MCP server id or name (e.g. 'tabler', 'minecraft-mcp')",
+        },
+        query: {
+          type: "string",
+          description: "Optional keyword filter across MCP tool names and descriptions",
+        },
+      },
+    },
+  },
+};
+
 const PRESENT_UI_REFERENCES_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   type: "function",
   function: {
@@ -819,7 +841,8 @@ export function buildAgentTools(
   hasSkills: boolean,
   mcpBindings: ActiveMcpToolBinding[],
   executionMode: AgentExecutionMode,
-  autoMemoryEnabled: boolean
+  autoMemoryEnabled: boolean,
+  hasLazyMcp = false
 ): OpenAI.Chat.Completions.ChatCompletionTool[] {
   const isPlanMode = executionMode === "plan";
   const mcpToolDefs: OpenAI.Chat.Completions.ChatCompletionTool[] = mcpBindings.map(
@@ -854,6 +877,7 @@ export function buildAgentTools(
       UPDATE_PLAN_TOOL,
       ASK_USER_TOOL,
       PRESENT_UI_REFERENCES_TOOL,
+      ...(hasLazyMcp ? [LOAD_MCP_TOOLS_TOOL] : []),
       SPAWN_SUBAGENTS_TOOL,
       MESSAGE_SUBAGENT_TOOL,
       SOLVE_WITH_TOURNAMENT_TOOL,
