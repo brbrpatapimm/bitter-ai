@@ -5340,6 +5340,47 @@ public class McpTool {
     assert.ok(firstOpt.html?.includes("&quot;Live&quot;"), "HTML entities inside options JSON must stay intact");
   });
 
+  await check("v0.8.0 Live Update (01 · Pure Seamless Above Steps): stream extraction, SSE event, untouched Zenitsu Thinking & steps UI", async () => {
+    const streamGuard = (await import(
+      pathToFileURL(path.resolve(root, "lib/stream-guard.ts")).href
+    )) as typeof import("@/lib/stream-guard");
+    const iqMod = (await import(
+      pathToFileURL(path.resolve(root, "lib/harness-iq.ts")).href
+    )) as typeof import("@/lib/harness-iq");
+
+    // 1. Clean live-update extraction preserves user-facing confirmation and strips markup/noise
+    const goodUpdate = streamGuard.extractCleanLiveUpdateText(
+      "Ya, tentu saja bisa. Di Fabric 1.21.11 kita bisa render custom Screen dengan blur native & rounded rect.\n<tool_call><function=list_files></function></tool_call>"
+    );
+    assert.equal(
+      goodUpdate,
+      "Ya, tentu saja bisa. Di Fabric 1.21.11 kita bisa render custom Screen dengan blur native & rounded rect."
+    );
+    assert.equal(streamGuard.extractCleanLiveUpdateText('{"ok": true}'), null, "Raw JSON must not become a live update");
+    assert.equal(streamGuard.extractCleanLiveUpdateText("Safety: Safe"), null, "Classifier output must not become a live update");
+    assert.equal(streamGuard.extractCleanLiveUpdateText("```ts\nconst x = 1;\n```"), null, "Code fence blocks must not become a live update");
+
+    // 2. Core prompt stays strictly under IQ-01 2900-char budget while encouraging live updates
+    const corePrompt = iqMod.buildHighIqLocalSystemPrompt({
+      localCwd: "C:\\demo",
+      controlDeviceAuthorized: true,
+      hasEnabledSkills: true,
+      autoSubagentsEnabled: true,
+    });
+    assert.ok(corePrompt.includes("LIVE UPDATES"), "Core prompt must mention natural live updates");
+    assert.ok(corePrompt.length < 2900, `Core prompt exceeded IQ-01 budget: ${corePrompt.length}`);
+
+    // 3. Backend emits live_update SSE events and frontend renders Lead above untouched Zenitsu Thinking logo + steps
+    const routeSrc = fs.readFileSync(path.resolve(root, "app/api/chat/route.ts"), "utf8");
+    assert.ok(routeSrc.includes('send("live_update", liveItem)'), "chat/route.ts must emit live_update SSE events");
+    const chatPaneSrc = fs.readFileSync(path.resolve(root, "components/app/chat-pane.tsx"), "utf8");
+    const leadIdx = chatPaneSrc.indexOf('data-live-update="lead"');
+    const zenitsuIdx = chatPaneSrc.indexOf('src="/splash/ronin-start.jpg"');
+    const progressIdx = chatPaneSrc.indexOf('data-live-update="progress"');
+    assert.ok(leadIdx > 0 && zenitsuIdx > 0 && progressIdx > 0, "ChatPane must render lead & progress live updates alongside untouched Zenitsu Thinking logo");
+    assert.ok(chatPaneSrc.lastIndexOf('data-live-update="lead"') < zenitsuIdx, "Live update lead must render ABOVE Zenitsu Thinking + steps");
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
   localFs.shutdownWarmPowerShellWorker();
 }

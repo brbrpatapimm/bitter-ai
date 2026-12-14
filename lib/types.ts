@@ -114,6 +114,14 @@ export interface UiReferenceShowcaseItem {
   options: UiReferenceOption[];
 }
 
+export interface LiveUpdateItem {
+  id: string;
+  kind: "live_update";
+  text: string;
+  phase?: "lead" | "progress";
+  createdAt?: string;
+}
+
 export interface SkillUsedEntry {
   slug: string;
   name: string;
@@ -201,7 +209,8 @@ export type AgentToolItem =
   | UserQuestionItem
   | ResearchSourcesItem
   | FollowUpSuggestionsItem
-  | UiReferenceShowcaseItem;
+  | UiReferenceShowcaseItem
+  | LiveUpdateItem;
 
 export interface BackgroundAgentSession {
   key: string;

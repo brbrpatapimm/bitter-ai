@@ -135,6 +135,7 @@ import type {
   FileProposal,
   FollowUpSuggestionsItem,
   ImagePreviewItem,
+  LiveUpdateItem,
   MessageData,
   PlanStep,
   QueuedChatMessage,
@@ -1714,7 +1715,8 @@ export function ChatPane({
         item.kind === "ask_user" ||
         item.kind === "research_sources" ||
         item.kind === "follow_up_chips" ||
-        item.kind === "ui_references"
+        item.kind === "ui_references" ||
+        item.kind === "live_update"
       )
         continue;
       if (item.kind === "write_file") {
@@ -2696,6 +2698,24 @@ export function ChatPane({
                 transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
                 className="group min-w-0 max-w-full space-y-3"
               >
+                {/* 01 · Pure Seamless Live Update Lead (above untouched step-by-step & automated steps) */}
+                {tools
+                  .filter(
+                    (item): item is LiveUpdateItem =>
+                      item.kind === "live_update" &&
+                      item.phase !== "progress" &&
+                      item.text.trim() !== (msg.content || "").trim()
+                  )
+                  .map((item) => (
+                    <div
+                      key={item.id}
+                      data-live-update="lead"
+                      className="min-w-0 max-w-full"
+                    >
+                      <MemoizedMarkdown content={item.text} components={markdownComponents} />
+                    </div>
+                  ))}
+
                 {tools
                   .filter((item) => item.kind === "plan")
                   .map((item) => (
@@ -2750,6 +2770,24 @@ export function ChatPane({
                         !isStreaming ? (q) => void onSendMessage(q) : undefined
                       }
                     />
+                  ))}
+
+                {/* 01 · Pure Seamless Interleaved Live Update Progress (below steps, above final reply) */}
+                {tools
+                  .filter(
+                    (item): item is LiveUpdateItem =>
+                      item.kind === "live_update" &&
+                      item.phase === "progress" &&
+                      item.text.trim() !== (msg.content || "").trim()
+                  )
+                  .map((item) => (
+                    <div
+                      key={item.id}
+                      data-live-update="progress"
+                      className="min-w-0 max-w-full text-foreground/85"
+                    >
+                      <MemoizedMarkdown content={item.text} components={markdownComponents} />
+                    </div>
                   ))}
 
                 {msg.content && (
@@ -2914,6 +2952,22 @@ export function ChatPane({
               transition={springs.smooth}
               className="min-w-0 max-w-full space-y-3"
             >
+              {/* 01 · Pure Seamless Live Update Lead (appears immediately above untouched Zenitsu Thinking + steps) */}
+              {streamingTools
+                .filter(
+                  (item): item is LiveUpdateItem =>
+                    item.kind === "live_update" && item.phase !== "progress"
+                )
+                .map((item) => (
+                  <div
+                    key={item.id}
+                    data-live-update="lead"
+                    className="min-w-0 max-w-full"
+                  >
+                    <MemoizedMarkdown content={item.text} components={markdownComponents} />
+                  </div>
+                ))}
+
               {/* Minimalist Zenitsu Avatar + Quiet "Thinking · 1s" Indicator (zero duplicate steps/timer) */}
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border/80 bg-[#0F0F11]">
@@ -3011,6 +3065,22 @@ export function ChatPane({
                     item={item}
                     reportMarkdown={streamingText || undefined}
                   />
+                ))}
+
+              {/* 01 · Pure Seamless Interleaved Live Update Progress (below untouched automated steps) */}
+              {streamingTools
+                .filter(
+                  (item): item is LiveUpdateItem =>
+                    item.kind === "live_update" && item.phase === "progress"
+                )
+                .map((item) => (
+                  <div
+                    key={item.id}
+                    data-live-update="progress"
+                    className="min-w-0 max-w-full text-foreground/85"
+                  >
+                    <MemoizedMarkdown content={item.text} components={markdownComponents} />
+                  </div>
                 ))}
 
               {streamingText && (

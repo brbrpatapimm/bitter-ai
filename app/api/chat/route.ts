@@ -216,6 +216,7 @@ import {
 import {
   ACP_NATIVE_TOOL_REJECTED_MARKER,
   detectMonologueLoop,
+  extractCleanLiveUpdateText,
   extractFallbackToolCalls,
   extractImplicitUserQuestion,
   formatAutoStepForTool,
@@ -275,6 +276,7 @@ import type {
   FileProposal,
   FollowUpSuggestionsItem,
   ImagePreviewItem,
+  LiveUpdateItem,
   PlanApprovalItem,
   PlanChecklistItem,
   PlanStep,
@@ -1284,6 +1286,27 @@ export async function POST(request: Request) {
       };
 
       const collectedToolItems: AgentToolItem[] = [];
+      const emittedLiveUpdateSigs = new Set<string>();
+      let emittedLiveUpdateCount = 0;
+      const emitLiveUpdate = (rawText: string) => {
+        if (emittedLiveUpdateCount >= 6) return;
+        const clean = extractCleanLiveUpdateText(rawText);
+        if (!clean) return;
+        const sig = clean.toLowerCase().replace(/\s+/g, " ").slice(0, 140);
+        if (emittedLiveUpdateSigs.has(sig)) return;
+        emittedLiveUpdateSigs.add(sig);
+        const phase: "lead" | "progress" = emittedLiveUpdateCount === 0 ? "lead" : "progress";
+        emittedLiveUpdateCount += 1;
+        const liveItem: LiveUpdateItem = {
+          id: `live_${randomUUID().slice(0, 8)}`,
+          kind: "live_update",
+          text: clean,
+          phase,
+          createdAt: new Date().toISOString(),
+        };
+        collectedToolItems.push(liveItem);
+        send("live_update", liveItem);
+      };
       let assistantText = "";
       let modelUsed = modelChain[0] ?? "auto";
       let fallbackFrom: string | null = null;
@@ -2645,6 +2668,10 @@ export async function POST(request: Request) {
                   if (choice.delta?.tool_calls) {
                     if (!rolledBackForToolCall) {
                       rolledBackForToolCall = true;
+                      const preToolDraft = stepText || sanitizer.visibleText;
+                      if (preToolDraft.trim()) {
+                        emitLiveUpdate(preToolDraft);
+                      }
                       if (assistantText !== assistantTextBeforeAttempt) {
                         assistantText = assistantTextBeforeAttempt;
                         stepText = "";
@@ -2806,6 +2833,9 @@ export async function POST(request: Request) {
                     isSubstantiveReplyWithPlanOnly(recoveredCalls, sanitizer.visibleText) ||
                     Boolean(recoveredDraftSig && recoveredDraftSig === lastDraftSignature);
                   if (recoveredCalls.length > 0 && !preserveRecoveredText) {
+                    if (sanitizer.visibleText.trim()) {
+                      emitLiveUpdate(sanitizer.visibleText);
+                    }
                     if (assistantText !== "") {
                       assistantText = "";
                       stepText = "";

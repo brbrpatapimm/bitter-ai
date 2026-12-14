@@ -1521,3 +1521,28 @@ export function stripMetaSelfTalk(text: string): string {
   });
   return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
+
+/**
+ * Extracts clean, user-facing interleaved live-update prose emitted right before
+ * a tool call (e.g. confirming a user question or announcing a phase transition).
+ * Filters out raw markup, JSON/code blocks, safety-classifier noise, and meta self-talk.
+ */
+export function extractCleanLiveUpdateText(raw: string): string | null {
+  if (!raw || !raw.trim()) return null;
+  const cleaned = stripMetaSelfTalk(raw)
+    .replace(/<tool_call[\s\S]*$/i, "")
+    .replace(/<function\s*=[\s\S]*$/i, "")
+    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, "")
+    .trim();
+  if (cleaned.length < 12) return null;
+  if (/^\s*Safety:\s*(?:Safe|Unsafe)\b/i.test(cleaned)) return null;
+  if (/^\s*[{[]\s*"/.test(cleaned)) return null;
+  if (cleaned.includes("```")) return null;
+  if (cleaned.length <= 650) return cleaned;
+  const sliced = cleaned.slice(0, 650);
+  const lastPeriod = Math.max(sliced.lastIndexOf(". "), sliced.lastIndexOf("!\n"), sliced.lastIndexOf("?\n"));
+  if (lastPeriod >= 280) {
+    return sliced.slice(0, lastPeriod + 1).trim();
+  }
+  return `${sliced.trimEnd()}…`;
+}

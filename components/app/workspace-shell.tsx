@@ -1695,6 +1695,16 @@ export function WorkspaceShell({
               tools: [...cur.tools, diffItem],
             }));
           }
+        } else if (eventName === "live_update") {
+          const liveItem = payload as unknown as import("@/lib/types").LiveUpdateItem;
+          if (liveItem && typeof liveItem.text === "string" && liveItem.text.trim()) {
+            updateConvStream(streamKey, (cur) => ({
+              ...cur,
+              tools: cur.tools.some((t) => t.id === liveItem.id)
+                ? cur.tools
+                : [...cur.tools, liveItem],
+            }));
+          }
         } else if (eventName === "ui_references") {
           const uiItem = payload as unknown as import("@/lib/types").UiReferenceShowcaseItem;
           if (uiItem && Array.isArray(uiItem.options) && uiItem.options.length > 0) {
