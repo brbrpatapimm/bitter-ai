@@ -555,7 +555,7 @@ export async function semanticCompactConversationHistory<T extends ChatCompressi
 
   const summaryMsg = {
     role: "system",
-    content: summaryBlock,
+    content: `${summaryBlock}\n\n(Internal memory snapshot only — NEVER echo or output <context_summary> tags to the user; answer the user's request directly in natural prose.)`,
   } as T;
 
   const compressed: T[] = [...systemHead, summaryMsg];

@@ -25,6 +25,7 @@ export const ACP_NATIVE_TOOL_REJECTED_MARKER =
 
 const HIDDEN_BLOCK_PAIRS: Array<{ open: RegExp; close: RegExp }> = [
   { open: /<bitter_acp_native_tool_rejected\b[^>]*>/i, close: /<\/bitter_acp_native_tool_rejected>/i },
+  { open: /<context_summary\b[^>]*>/i, close: /<\/context_summary>/i },
   { open: /<think\b[^>]*>/i, close: /<\/think>/i },
   { open: /<thought\b[^>]*>/i, close: /<\/thought>/i },
   { open: /<reasoning\b[^>]*>/i, close: /<\/reasoning>/i },
@@ -47,13 +48,15 @@ const HIDDEN_BLOCK_PAIRS: Array<{ open: RegExp; close: RegExp }> = [
 ];
 
 const STRAY_CONTROL_TAG_RE = new RegExp(
-  `<\\/?\\s*(?:(?:[｜|]\\s*){1,2}DSML\\s*(?:[｜|]\\s*){1,2}(?:function_calls|calls|invoke|parameter)|(?:bitter_acp_native_tool_rejected|think|thought|reasoning|tool_call|function_call|function|parameter|invoke))\\b[^>]*>`,
+  `<\\/?\\s*(?:(?:[｜|]\\s*){1,2}DSML\\s*(?:[｜|]\\s*){1,2}(?:function_calls|calls|invoke|parameter)|(?:bitter_acp_native_tool_rejected|context_summary|think|thought|reasoning|tool_call|function_call|function|parameter|invoke))\\b[^>]*>`,
   "gi"
 );
 
 const PARTIAL_OPEN_PREFIXES = [
   "<bitter_acp",
   "</bitter_acp",
+  "<context_summary",
+  "</context_summary",
   "<think",
   "<thought",
   "<reasoning",
@@ -1495,7 +1498,10 @@ const META_SELF_TALK_LINE_RE =
  */
 export function stripMetaSelfTalk(text: string): string {
   if (!text || !text.trim()) return "";
-  const lines = text.split(/\r?\n/);
+  const withoutInternalXml = text
+    .replace(/<context_summary\b[^>]*>[\s\S]*?<\/context_summary>/gi, "")
+    .replace(/<\/?context_summary\b[^>]*>/gi, "");
+  const lines = withoutInternalXml.split(/\r?\n/);
   const kept = lines.filter((line) => {
     const t = line.trim();
     if (!t) return true;

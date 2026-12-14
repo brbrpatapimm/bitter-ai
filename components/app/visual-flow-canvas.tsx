@@ -92,7 +92,7 @@ function GhostOutlineFlowSvg({
   activeEdgesRef.current = activeEdgeIds;
 
   // Silky 60fps requestAnimationFrame signal bead loop along real SVG Bézier paths
-  // (immune to Windows prefers-reduced-motion: reduce CSS overrides)
+  // (immune to Windows prefers-reduced-motion: reduce CSS overrides; pauses when tab is hidden)
   React.useEffect(() => {
     let rafId = 0;
     let lastTs = performance.now();
@@ -104,6 +104,11 @@ function GhostOutlineFlowSvg({
     });
 
     const tick = (now: number) => {
+      if (document.hidden) {
+        lastTs = now;
+        rafId = 0;
+        return;
+      }
       const dt = Math.min(0.05, Math.max(0, (now - lastTs) / 1000));
       lastTs = now;
       const mult = simulatingRef.current ? 1.85 : 1.0;
@@ -136,8 +141,21 @@ function GhostOutlineFlowSvg({
       rafId = window.requestAnimationFrame(tick);
     };
 
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
+    const onVisibilityChange = () => {
+      if (!document.hidden && rafId === 0) {
+        lastTs = performance.now();
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    if (!document.hidden) {
+      rafId = window.requestAnimationFrame(tick);
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
+    };
   }, [layout.edges]);
 
   return (

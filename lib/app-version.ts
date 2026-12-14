@@ -1,1 +1,1 @@
-export const BITTER_APP_VERSION = "0.4.5";
+export const BITTER_APP_VERSION = "0.4.6";

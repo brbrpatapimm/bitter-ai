@@ -267,13 +267,22 @@ export class SemanticStuckDetector {
   private consecutiveRegressionRuns = 0;
   private pivotsIssued = 0;
 
+  private hashFullTarget(text: string): string {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(36);
+  }
+
   recordAction(toolName: string, target: string): void {
     const cleanTarget = (target || "").replace(/\s+/g, " ").trim();
-    // Preserve both head and tail so distinct long scripts sharing a common boilerplate prefix
-    // (e.g. `Add-Type -AssemblyName UIAutomationClient...`) do not falsely collide as identical.
+    // Hash the FULL normalized target for long scripts so two distinct PowerShell/Python
+    // queries sharing the same boilerplate header AND footer never falsely collide as identical.
     const fpTarget =
       cleanTarget.length > 96
-        ? `${cleanTarget.slice(0, 48)}…${cleanTarget.slice(-44)}`
+        ? `${cleanTarget.slice(0, 44)}…#${this.hashFullTarget(cleanTarget)}`
         : cleanTarget;
     const fp = `${toolName}:${fpTarget}`;
     this.actionFingerprints.push(fp);

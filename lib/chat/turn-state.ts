@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { getBitterDataDir } from "@/lib/mcp-store";
 import { NON_DESKTOP_RESEARCH_OR_INFO_RE } from "@/lib/app-automation";
+import { redactSecrets } from "@/lib/secret-mask";
 import type { ChatTurnMode } from "@/lib/chat/intent-router";
 
 export type TurnPhase =
@@ -182,8 +183,8 @@ export class TurnTraceRecorder {
       name: entry.name,
       ok: entry.ok,
       durationMs: Math.max(0, Math.round(entry.durationMs)),
-      ...(entry.error ? { error: entry.error.slice(0, 240) } : {}),
-      ...(entry.target ? { target: entry.target.slice(0, 260) } : {}),
+      ...(entry.error ? { error: redactSecrets(entry.error).slice(0, 240) } : {}),
+      ...(entry.target ? { target: redactSecrets(entry.target).slice(0, 260) } : {}),
     });
   }
 

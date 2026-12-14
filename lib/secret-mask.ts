@@ -11,12 +11,13 @@ export function maskApiKey(apiKey: string): string {
 }
 
 const KNOWN_KEY_TOKEN_RE =
-  /\b(?:sk-[a-zA-Z0-9._-]{8,}|gsk_[a-zA-Z0-9._-]{8,}|csk_[a-zA-Z0-9._-]{8,}|nvapi-[a-zA-Z0-9._-]{8,}|AIza[a-zA-Z0-9._-]{16,}|hf_[a-zA-Z0-9._-]{8,}|ghp_[a-zA-Z0-9._-]{8,}|github_pat_[a-zA-Z0-9._-]{8,}|xai-[a-zA-Z0-9._-]{8,}|sk-or-v1-[a-zA-Z0-9._-]{8,})\b/g;
+  /\b(?:sk-[a-zA-Z0-9._-]{8,}|gsk_[a-zA-Z0-9._-]{8,}|csk_[a-zA-Z0-9._-]{8,}|nvapi-[a-zA-Z0-9._-]{8,}|AIza[a-zA-Z0-9._-]{16,}|hf_[a-zA-Z0-9._-]{8,}|ghp_[a-zA-Z0-9._-]{8,}|github_pat_[a-zA-Z0-9._-]{8,}|xai-[a-zA-Z0-9._-]{8,}|sk-or-v1-[a-zA-Z0-9._-]{8,}|mcmcp_[a-zA-Z0-9._-]{8,})\b/g;
 
-const BEARER_HEADER_RE = /(Authorization\s*:\s*Bearer\s+)(\S+)/gi;
+// Matches any `Bearer <token>` regardless of header syntax (HTTP colon, PowerShell `=`, JSON, curl)
+const BEARER_TOKEN_RE = /(\bBearer\s+)([A-Za-z0-9._~+/=-]{10,})/gi;
 
 const INLINE_ASSIGNMENT_RE =
-  /((?:\$?(?:api_?key|secret|token|key))\s*=\s*['"]?)([a-zA-Z0-9._-]{10,})(['"]?)/gi;
+  /((?:\$?['"]?(?:api_?key|auth_?token|access_?token|secret|token|key)['"]?)\s*[:=]\s*['"]?)([a-zA-Z0-9._-]{10,})(['"]?)/gi;
 
 export function redactSecrets(
   text: string,
@@ -35,7 +36,7 @@ export function redactSecrets(
     }
   }
 
-  out = out.replace(BEARER_HEADER_RE, (_m, prefix: string, token: string) => {
+  out = out.replace(BEARER_TOKEN_RE, (_m, prefix: string, token: string) => {
     return `${prefix}${maskApiKey(token)}`;
   });
 

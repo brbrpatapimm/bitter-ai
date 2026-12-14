@@ -210,9 +210,9 @@ export function reflectAndLearnFromTurn(
     // 4. Autonomous Closed-Loop Procedural Skill Distillation:
     // Only distill reusable procedural skills from genuine engineering/automation workflows that
     // encountered & recovered from a real procedural failure — NEVER from pure web-search Q&A,
-    // empty search results, malformed tool schemas, or loop-breaker nudges.
+    // ad-hoc general chat exploration with generic `exitCode=1`, malformed tool schemas, or loop nudges.
     const NON_PROCEDURAL_ERROR_RE =
-      /^(?:(?:failed|error)\.?$|no relevant search results|command is empty|invalid\s+\w+\s+arguments|already_in_context|loop breaker|exploration|web research budget|file read cap)/i;
+      /^(?:(?:failed|error)\.?$|exitcode\s*=\s*\d+$|no relevant search results|command is empty|invalid\s+\w+\s+arguments|already_in_context|loop breaker|exploration|web research budget|file read cap)/i;
     const realFailedSteps = trace.tools
       .filter((t) => {
         if (t.ok) return false;
@@ -222,7 +222,7 @@ export function reflectAndLearnFromTurn(
         return true;
       })
       .slice(0, 3);
-    const hasSubstantiveActionTool = trace.tools.some(
+    const hasDurableEngineeringTool = trace.tools.some(
       (t) =>
         t.ok &&
         (t.name === "write_file" ||
@@ -230,18 +230,18 @@ export function reflectAndLearnFromTurn(
           t.name === "run_verification" ||
           t.name === "preview_web" ||
           t.name === "control_app" ||
-          t.name.startsWith("mcp__") ||
-          (t.name === "run_command" && Boolean((t.target || "").trim())))
+          t.name.startsWith("mcp__"))
     );
+    const isEngineeringOrDesktopMode =
+      trace.turnMode === "coding" || trace.turnMode === "desktop";
     const qualifiesForAutoDistill =
       trace.outcome === "success" &&
       trace.tools.length >= 4 &&
       trace.recoveredErrors >= 1 &&
       trace.unrecoveredErrors === 0 &&
-      trace.turnMode !== "plan" &&
-      trace.turnMode !== "research" &&
+      isEngineeringOrDesktopMode &&
       realFailedSteps.length >= 1 &&
-      hasSubstantiveActionTool;
+      hasDurableEngineeringTool;
 
     if (qualifiesForAutoDistill) {
       const failedSteps = realFailedSteps;
@@ -257,6 +257,9 @@ export function reflectAndLearnFromTurn(
         "subfolder", "folder", "file", "files", "project", "workspace", "trial", "god", "test",
         "buat", "buatkan", "bangun", "bikin", "tulis", "ubah", "edit", "fix", "perbaiki",
         "pakai", "gunakan", "memakai", "lengkap", "murni", "sekarang", "lanjut", "semua",
+        "sepertinya", "ooke", "okay", "menemukan", "nemu", "kedip", "lewat", "langsung",
+        "masukan", "nyala", "mati", "biasa", "lebih", "sangat", "banget", "cuma", "cuman",
+        "dulu", "nanti", "lagi", "tadi", "kayak", "seperti",
         "the", "and", "for", "with", "from", "into", "that", "this", "build", "create",
         "make", "write", "implement", "add", "update", "run", "using", "zero", "dependency",
         "please", "help", "find", "show", "give", "what", "where", "when", "check", "look",
