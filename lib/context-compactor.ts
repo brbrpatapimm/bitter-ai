@@ -3,6 +3,7 @@ import {
   totalConversationChars,
   type ChatCompressionMessage,
 } from "@/lib/bitter-guards";
+import { extractCodeSymbolManifest } from "@/lib/efficiency-engine";
 
 export interface DeadEndEntry {
   tool: string;
@@ -330,7 +331,7 @@ function buildDeterministicSemanticSummary<T extends ChatCompressionMessage>(
   deadEnds: DeadEndEntry[]
 ): string {
   const userGoals: string[] = [];
-  const editedFiles = new Set<string>();
+  const editedFiles = new Map<string, string>();
   const confirmedRefs = new Set<string>();
   const commandFindings: string[] = [];
   const activeErrors: string[] = [];
@@ -349,7 +350,23 @@ function buildDeterministicSemanticSummary<T extends ChatCompressionMessage>(
             const args = JSON.parse(tc.function?.arguments || "{}") as Record<string, unknown>;
             const p = typeof args.path === "string" ? args.path.trim() : "";
             if ((name === "edit_file" || name === "write_file") && p) {
-              editedFiles.add(p);
+              let sym = editedFiles.get(p) || "";
+              const body =
+                typeof args.content === "string"
+                  ? args.content
+                  : typeof args.replacement === "string"
+                    ? args.replacement
+                    : "";
+              if (body) {
+                const prunedSymMatch = /\|\s*symbols:\s*([^\]]+)\]/i.exec(body);
+                if (prunedSymMatch) {
+                  sym = prunedSymMatch[1].trim();
+                } else {
+                  const extracted = extractCodeSymbolManifest(body, p);
+                  if (extracted) sym = extracted;
+                }
+              }
+              editedFiles.set(p, sym);
             } else if (p) {
               const s = args.start_line ?? args.startLine;
               confirmedRefs.add(s ? `${p}:${String(s)}` : p);
@@ -400,7 +417,9 @@ function buildDeterministicSemanticSummary<T extends ChatCompressionMessage>(
       : "- (none recorded in compacted span)";
   const editsBlock =
     editedFiles.size > 0
-      ? Array.from(editedFiles).map((f) => `- ${f}`).join("\n")
+      ? Array.from(editedFiles.entries())
+          .map(([f, sym]) => (sym ? `- ${f} (${sym})` : `- ${f}`))
+          .join("\n")
       : "- (no file edits applied yet)";
   const deadEndsBlock =
     deadEnds.length > 0

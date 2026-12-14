@@ -333,9 +333,12 @@ function createPersistentStdioSession(
   const args = server.args ?? [];
   const isWin = process.platform === "win32";
   const isDirectWinExe = isWin && /\.exe$/i.test(command);
+  // Strip Windows extended-length UNC prefix (`\\?\`) from process.cwd() so cmd.exe/npx never warns
+  const safeCwd = isWin ? process.cwd().replace(/^\\\\\?\\/, "") : process.cwd();
 
   const child = isDirectWinExe
     ? spawn(command, args, {
+        cwd: safeCwd,
         stdio: ["pipe", "pipe", "pipe"],
         shell: false,
         windowsHide: true,
@@ -346,6 +349,7 @@ function createPersistentStdioSession(
       })
     : isWin
       ? spawn(quoteWindowsArg(command), args.map(quoteWindowsArg), {
+          cwd: safeCwd,
           stdio: ["pipe", "pipe", "pipe"],
           shell: true,
           windowsHide: true,
@@ -355,6 +359,7 @@ function createPersistentStdioSession(
           },
         })
       : spawn(command, args, {
+          cwd: safeCwd,
           stdio: ["pipe", "pipe", "pipe"],
           shell: false,
           env: {

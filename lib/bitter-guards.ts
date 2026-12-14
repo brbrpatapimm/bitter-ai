@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { extractCodeSymbolManifest } from "@/lib/efficiency-engine";
 
 /**
  * Prevents write_file from accidentally wiping or truncating an existing large file.
@@ -618,7 +619,13 @@ function compactToolCallArguments(name: string, rawArgs: string): string {
         (k === "content" || k === "replacement" || k === "target" || k === "old_text" || k === "new_text")
       ) {
         const pathLabel = typeof parsed.path === "string" ? parsed.path : name;
-        slim[k] = `[pruned ${v.length} chars already applied to ${pathLabel}]`;
+        const symManifest =
+          k === "content" || k === "replacement" || k === "new_text"
+            ? extractCodeSymbolManifest(v, typeof parsed.path === "string" ? parsed.path : undefined)
+            : "";
+        slim[k] = symManifest
+          ? `[pruned ${v.length} chars already applied to ${pathLabel} | symbols: ${symManifest}]`
+          : `[pruned ${v.length} chars already applied to ${pathLabel}]`;
       } else if (typeof v === "string" && v.length > 600) {
         slim[k] = `${v.slice(0, 240)}... [pruned ${v.length - 240} chars]`;
       } else {

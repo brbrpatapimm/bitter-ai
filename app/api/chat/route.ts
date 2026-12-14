@@ -254,6 +254,10 @@ import {
   SemanticStuckDetector,
 } from "@/lib/swe-diagnostics";
 import {
+  resolveAdaptiveStepEffort,
+  SerialToolBatchTracker,
+} from "@/lib/efficiency-engine";
+import {
   buildBitterSelfHelpBlock,
   buildSlashCommandCliHintBlock,
   classifyTurnComplexity,
@@ -2020,6 +2024,9 @@ export async function POST(request: Request) {
 
         let forceFreshAcpSessionNextStep = false;
         const writeFileCountByPath = new Map<string, number>();
+        const serialBatchTracker = new SerialToolBatchTracker();
+        let lastStepHadToolError = false;
+        let lastVerificationClean = false;
 
         const computeStepBudgetChars = () => {
           const activeTargetModel = stickyWorkingModel || modelChain[0] || "";
@@ -2262,10 +2269,14 @@ export async function POST(request: Request) {
               const candidateMeta = liveCatalogById.get(targetModel);
               const modelSupportsTools = candidateMeta?.supportsTools !== false;
               if (candidateMeta?.supportsReasoning && !omitReasoningForRetry) {
-                const mappedEffort =
-                  isActiveDesktopContext
-                    ? "low"
-                    : mapEffortToReasoningParam(effectiveEffort);
+                const adaptiveEffort = resolveAdaptiveStepEffort({
+                  baseEffort: effectiveEffort,
+                  stepIndex: step,
+                  hadRecentError: lastStepHadToolError,
+                  verificationPassedCleanly: lastVerificationClean,
+                  isActiveDesktopContext,
+                });
+                const mappedEffort = mapEffortToReasoningParam(adaptiveEffort);
                 // Prevent Nemotron high-effort tool-call reasoning-in-content loops
                 const safeEffort =
                   targetModel.toLowerCase().includes("nemotron") &&
@@ -7245,6 +7256,32 @@ export async function POST(request: Request) {
               content:
                 "<web_pacing_nudge>\nYou have already executed 8+ web_search/scrape_url calls in this turn. Synthesize your verified findings into a concise, well-cited answer NOW unless one critical concrete fact is still missing (hard budget caps at 12 calls).\n</web_pacing_nudge>",
             });
+          }
+
+          // Track serial single-tool streaks & adaptive effort signals across steps
+          const stepHadError = traceRecorder.finalize({ outcome: "partial", assistantChars: 0 }).unrecoveredErrors > 0;
+          lastStepHadToolError = stepHadError;
+          const latestDigest = stuckDetector.getLastTestDigest();
+          const ranCleanVerifyThisStep =
+            !stepHadError &&
+            calls.some((c) => c.name === "run_verification" || c.name === "preview_web");
+          if (calls.some((c) => c.name === "write_file" || c.name === "edit_file")) {
+            lastVerificationClean = false;
+          } else if (
+            ranCleanVerifyThisStep ||
+            (!stepHadError && latestDigest !== null && latestDigest.failedCount === 0 && latestDigest.errorCount === 0)
+          ) {
+            lastVerificationClean = true;
+          }
+          if (!isPlanMode && !isDesktopControlTurn) {
+            const batchTip = serialBatchTracker.recordStep(calls.map((c) => c.name));
+            if (batchTip) {
+              traceRecorder.recordGuard("efficiency:serial_batch_tip");
+              chatMessages.push({
+                role: "system",
+                content: `<efficiency_tip>\n${batchTip}\n</efficiency_tip>`,
+              });
+            }
           }
 
           // OpenHands-inspired Oscillation & Blind Re-Read Stuck Detector:

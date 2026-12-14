@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { extractOfficeTextFromFile, extractPdfTextFromBuffer } from "@/lib/doc-extract";
+import { distillShellOutput } from "@/lib/efficiency-engine";
 
 export function isLocalDesktopRuntime(): boolean {
   return process.env.BITTER_LOCAL_MODE === "1";
@@ -760,14 +761,15 @@ export async function executeLocalShellCommand(
 
     proc.on("close", (code) => {
       if (timedOut || aborted) return;
+      const exitCode = typeof code === "number" ? code : 0;
       const parts: string[] = [];
       if (stdout.trim()) parts.push(stdout.trimEnd());
       if (stderr.trim()) parts.push(stderr.trimEnd());
-      let combined = parts.join("\n") || "(completed with no output)";
-      if (combined.length > 24_000) {
-        combined = combined.slice(0, 24_000) + "\n... (output truncated)";
-      }
-      finish(combined, typeof code === "number" ? code : 0);
+      const rawCombined = parts.join("\n");
+      const combined = rawCombined
+        ? distillShellOutput(rawCombined, { exitCode, maxChars: 18_000 }) || "(completed with no output)"
+        : "(completed with no output)";
+      finish(combined, exitCode);
     });
   });
 }
