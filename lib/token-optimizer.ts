@@ -163,23 +163,33 @@ function trimDescription(text: string | undefined, maxLen: number): string | und
 function compactSchemaNode(
   node: unknown,
   depth = 0,
-  opts?: { dense?: boolean }
+  opts?: { dense?: boolean; inPropertiesMap?: boolean }
 ): unknown {
   if (depth > 6 || !node || typeof node !== "object") return node;
-  if (Array.isArray(node)) return node.map((v) => compactSchemaNode(v, depth + 1, opts));
+  if (Array.isArray(node)) return node.map((v) => compactSchemaNode(v, depth + 1, { dense: opts?.dense }));
 
   const dense = Boolean(opts?.dense);
+  const inPropertiesMap = Boolean(opts?.inPropertiesMap);
   const rec = node as Record<string, unknown>;
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(rec)) {
-    if (dense && (key === "$schema" || key === "title" || (key === "additionalProperties" && value === false))) {
+    if (
+      dense &&
+      !inPropertiesMap &&
+      (key === "$schema" ||
+        (key === "title" && typeof value === "string") ||
+        (key === "additionalProperties" && value === false))
+    ) {
       continue;
     }
-    if (key === "description" && typeof value === "string") {
+    if (!inPropertiesMap && key === "description" && typeof value === "string") {
       const limit = dense ? (depth <= 1 ? 56 : 44) : depth <= 1 ? 120 : 96;
       out[key] = trimDescription(value, limit);
     } else {
-      out[key] = compactSchemaNode(value, depth + 1, opts);
+      out[key] = compactSchemaNode(value, depth + 1, {
+        dense,
+        inPropertiesMap: !inPropertiesMap && key === "properties",
+      });
     }
   }
   return out;
@@ -227,6 +237,56 @@ export function estimateToolsTokenFootprint(
 }
 
 const CLI_BRIDGE_MODEL_RE = /^(?:antigravity|gemini-cli|claude-cli|codex-cli)::/i;
+
+export const PRIVACY_BLOCKED_WEB_TOOLS = new Set([
+  "web_search",
+  "scrape_url",
+  "deep_research",
+  "reverse_image_search",
+  "generate_image",
+]);
+
+/**
+ * Builds Bitter AI's Unified Static Tool Catalog (Claude Code / Antigravity architecture):
+ *  - Language-agnostic: NEVER hides core or user-enabled MCP tools based on keyword regex guesses.
+ *  - Deterministic static ordering (sorted core tools, then sorted MCP tools) so provider and
+ *    ACP prompt-prefix KV caches hit cleanly across every turn (75-90% input savings).
+ *  - Applies schema compaction and optional local-only privacy filtering in one place.
+ */
+export function buildUnifiedStaticToolCatalog(
+  tools: OpenAI.Chat.Completions.ChatCompletionTool[],
+  options?: { localOnlyPrivacyMode?: boolean }
+): OpenAI.Chat.Completions.ChatCompletionTool[] {
+  const filtered = options?.localOnlyPrivacyMode
+    ? tools.filter(
+        (t) =>
+          t.type !== "function" ||
+          !PRIVACY_BLOCKED_WEB_TOOLS.has(t.function.name)
+      )
+    : tools;
+
+  const core: OpenAI.Chat.Completions.ChatCompletionTool[] = [];
+  const mcp: OpenAI.Chat.Completions.ChatCompletionTool[] = [];
+  for (const tool of filtered) {
+    if (tool.type === "function" && tool.function.name.startsWith("mcp__")) {
+      mcp.push(tool);
+    } else {
+      core.push(tool);
+    }
+  }
+  const byName = (
+    a: OpenAI.Chat.Completions.ChatCompletionTool,
+    b: OpenAI.Chat.Completions.ChatCompletionTool
+  ) => {
+    const na = a.type === "function" ? a.function.name : "";
+    const nb = b.type === "function" ? b.function.name : "";
+    return na.localeCompare(nb);
+  };
+  core.sort(byName);
+  mcp.sort(byName);
+
+  return compactToolSchemas([...core, ...mcp]);
+}
 
 /**
  * Ensures OpenAI-compatible JSON tool-calling APIs (OpenAI, OpenRouter, Groq, etc.)

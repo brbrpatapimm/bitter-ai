@@ -248,7 +248,7 @@ function cleanXmlParamValue(raw: string): string {
  * JSON string literal (common in large 15KB batch `edit_file` `edits=[...]` arrays),
  * escapes control characters strictly inside double-quoted strings and retries `JSON.parse`.
  */
-function parseLenientJson(raw: string): { ok: boolean; value: unknown } {
+export function parseLenientJson(raw: string): { ok: boolean; value: unknown } {
   try {
     return { ok: true, value: JSON.parse(raw) };
   } catch {
@@ -313,7 +313,19 @@ function tryCoerceJsonValue(val: string): unknown {
  */
 function decodeXmlParamEntities(key: string, val: string): string {
   const lowerKey = key.toLowerCase();
-  if (lowerKey === "content" || lowerKey === "target" || lowerKey === "replacement") {
+  if (
+    lowerKey === "content" ||
+    lowerKey === "target" ||
+    lowerKey === "replacement" ||
+    lowerKey === "options" ||
+    lowerKey === "edits" ||
+    lowerKey === "questions" ||
+    lowerKey === "html"
+  ) {
+    return val;
+  }
+  const trimmed = val.trimStart();
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
     return val;
   }
   if (!/&(?:amp|lt|gt|quot|apos|#39|#x27);/i.test(val)) {

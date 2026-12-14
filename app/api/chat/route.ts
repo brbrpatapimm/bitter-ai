@@ -183,7 +183,6 @@ import {
 import { executeSandboxedCommand, type SandboxMode } from "@/lib/sandbox-exec";
 import {
   buildPromptMasterBrief,
-  filterRelevantMcpBindings,
   isDirectSimpleCommand,
 } from "@/lib/prompt-master";
 import {
@@ -191,10 +190,9 @@ import {
   withToolRecovery,
 } from "@/lib/harness-iq";
 import {
+  buildUnifiedStaticToolCatalog,
   capToolsForProviderApi,
-  classifyToolProfile,
-  compactToolSchemas,
-  pruneToolsForProfile,
+  PRIVACY_BLOCKED_WEB_TOOLS,
 } from "@/lib/token-optimizer";
 import {
   executeLocalShellCommand,
@@ -225,6 +223,7 @@ import {
   looksLikePassiveDeferral,
   looksLikeUnfulfilledActionAnnouncement,
   normalizeToolCalls,
+  parseLenientJson,
   sanitizeHistoryAssistantText,
   shouldInjectResumeCheckpoint,
   StreamSanitizer,
@@ -723,7 +722,12 @@ export async function POST(request: Request) {
     );
   }
 
-  const effectiveEffort: EffortLevel = isDesktopControlTurn
+  // Structural desktop-continuation flag (explicit /control-device or real desktop tool used on prior turn).
+  // Never downgrade effort or blind the core brain based solely on fragile language-keyword guesses.
+  const isExplicitDesktopFastTurn =
+    controlCmd.invoked || intent.previousTurnUsedDesktopTools;
+
+  const effectiveEffort: EffortLevel = isExplicitDesktopFastTurn
     ? "low"
     : requestedEffort
       ? requestedEffort
@@ -733,17 +737,14 @@ export async function POST(request: Request) {
           ? "high"
           : agentPrefs.defaultEffort;
   const liveCatalogById = new Map(liveCatalog.models.map((m) => [m.id, m]));
-  const projectInstructions =
-    isLocalMode && !isDesktopControlTurn
-      ? loadProjectInstructions(localCwd)
-      : { files: [], promptBlock: "" };
+  const projectInstructions = isLocalMode
+    ? loadProjectInstructions(localCwd)
+    : { files: [], promptBlock: "" };
   const workspaceMemoryScope = workspaceId || localCwd || "global";
-  const autoMemoryBlock = !isDesktopControlTurn
-    ? buildAutoMemoryPromptBlock(workspaceId || localCwd)
-    : "";
-  const bitterMemoryBlock = !isDesktopControlTurn ? buildBitterMemoryPromptBlock() : "";
+  const autoMemoryBlock = buildAutoMemoryPromptBlock(workspaceId || localCwd);
+  const bitterMemoryBlock = buildBitterMemoryPromptBlock();
   const episodicMemoryRecall =
-    agentPrefs.autoMemoryEnabled && !isDesktopControlTurn && message.trim()
+    agentPrefs.autoMemoryEnabled && message.trim()
       ? buildEpisodicMemoryPromptBlock(message, workspaceMemoryScope)
       : { block: "", count: 0 };
   const effortAndStyleBlock = buildEffortAndStylePromptBlock(effectiveEffort, agentPrefs);
@@ -759,11 +760,9 @@ export async function POST(request: Request) {
       ].join("\n")
     : "";
 
-  const activeMcpBindings = filterRelevantMcpBindings(
-    mcpBindings,
-    message,
-    recentContextText
-  );
+  // Unified MCP Exposure: keep all user-enabled MCP servers consistently attached so the
+  // LLM decides semantically in any language and prompt-prefix KV caches stay stable.
+  const activeMcpBindings = mcpBindings;
 
   const fullAgentTools = buildAgentTools(
     isLocalMode,
@@ -822,50 +821,25 @@ export async function POST(request: Request) {
     return true;
   });
 
-  // Dynamic Intent-Based Tool Pruning + Schema Compaction (saves 45–85% input tokens per step)
-  const toolProfile = classifyToolProfile({
-    message,
-    recentContext: recentContextText,
-    isDesktopControlTurn,
-    isActiveDesktopContext,
-    isPlanMode,
-    isDeepCoding,
-    autoDeepResearch,
-    hasAttachments: attachments.length > 0,
-    hasImageAttachments,
-    hasDirectSkill: Boolean(directInvokedSkill),
-    hasRelevantMcp: activeMcpBindings.length > 0,
+  // Unified Static Tool Catalog + Static Prefix Cache (v0.7.0):
+  // Never prune core or enabled MCP tools via fragile language-keyword regexes.
+  // Keeping the exact same compacted, deterministically sorted tool catalog across turns
+  // gives the LLM 100% autonomous initiative in ANY language AND maximizes prefix KV-cache hits.
+  const agentTools = buildUnifiedStaticToolCatalog(authorizedFullTools, {
+    localOnlyPrivacyMode: agentPrefs.localOnlyPrivacyMode,
   });
-  const PRIVACY_BLOCKED_WEB_TOOLS = new Set([
-    "web_search",
-    "scrape_url",
-    "deep_research",
-    "reverse_image_search",
-    "generate_image",
-  ]);
-  const rawAgentTools = compactToolSchemas(
-    pruneToolsForProfile(authorizedFullTools, toolProfile)
-  );
-  const agentTools = agentPrefs.localOnlyPrivacyMode
-    ? rawAgentTools.filter(
-        (t) =>
-          t.type !== "function" ||
-          !PRIVACY_BLOCKED_WEB_TOOLS.has(t.function.name)
-      )
-    : rawAgentTools;
   const allowedAgentToolNames = new Set(
     agentTools
       .filter((t): t is Extract<typeof t, { type: "function" }> => t.type === "function")
       .map((t) => t.function.name)
   );
-  const isLeanNonCodingTurn = toolProfile === "casual" || toolProfile === "research";
   const repoOperationalBrief =
-    agentPrefs.autoMemoryEnabled && isLocalMode && !isDesktopControlTurn && !isLeanNonCodingTurn
+    agentPrefs.autoMemoryEnabled && isLocalMode
       ? buildRepoOperationalBrief(workspaceMemoryScope, { cwd: localCwd })
       : { block: "", count: 0, chars: 0 };
 
   const skillsPromptBlock =
-    enabledSkills.length > 0 && !directInvokedSkill && !isDesktopControlTurn && !isLeanNonCodingTurn
+    enabledSkills.length > 0 && !directInvokedSkill
       ? [
           "",
           "<available_skills>",
@@ -890,7 +864,7 @@ export async function POST(request: Request) {
     );
   }
   const mcpPromptBlock =
-    activeMcpBindings.length > 0 && !isDesktopControlTurn && !isLeanNonCodingTurn
+    activeMcpBindings.length > 0
       ? [
           "",
           "<connected_mcp_servers>",
@@ -902,41 +876,39 @@ export async function POST(request: Request) {
 
   const liveScreenContextBlock = isLocalMode ? buildLiveScreenContextPrompt() : "";
   const shouldProbeBrowserCdp =
-    isDesktopControlTurn &&
+    isExplicitDesktopFastTurn &&
     !/\b(roblox|notepad|vlc|calc|calculator|paint|explorer)\b/i.test(controlCmd.instruction);
   const liveBrowserContextBlock = shouldProbeBrowserCdp
     ? await getCompactLiveBrowserContext()
     : "";
-  const desktopIntelligenceBlock = isActiveDesktopContext
-    ? [
-        "",
-        "<bitter_computer_use>",
-        "FULL AUTO-INITIATIVE COMPUTER USE ACTIVE — follow Bitter Device Observe -> Act -> Verify loop:",
-        "0. SPEED & INITIATIVE FIRST: Minimize total turns! Pick the fastest, cleanest path automatically — for opening/closing apps (Discord, Chrome, Spotify, Notepad, etc.), you may use `control_app` OR Windows CLI (`run_command` with `Stop-Process`/`taskkill`/`Start-Process` — especially for tray apps like Discord that minimize instead of exiting on WM_CLOSE). If an app may already be open, call control_app(action='launch', target='<app>') once. For Chromium browser tabs via CDP (`batch`, `navigate_url`, `search_youtube`, `click_element`, `type_text`, `extract_page`, `eval_js`), act DIRECTLY without taking unnecessary screenshots unless you genuinely need visual `(x_pct, y_pct)` coordinates. For creative/productivity apps supported by Bitter CLI (GIMP, Blender, OBS Studio, LibreOffice, Inkscape, Audacity, Draw.io, Shotcut, Kdenlive, Obsidian, Calibre), prefer Layer-1 `cli-anything-<app> --json` via `run_command` before GUI pixel clicking.",
-        "1. OBSERVE WHEN VISUAL: Only when interacting with visual/canvas/Direct3D/unknown UI, call `capture_screenshot(app=...)` (with 0-100% percentage grid) and/or `control_app(action='mouse_position')` / `inspect_app_ui`. For all visual mouse clicks/moves/drags, ALWAYS use `x_pct` and `y_pct` (0-100%) read from the screenshot grid — NEVER pass raw pixels from downscaled screenshots.",
-        "2. STAY IN TARGET APP (NO BROWSER DETOUR): If the target desktop/Direct3D/game app (e.g., RobloxPlayerBeta, Notepad, VLC, Discord) is already open, interact DIRECTLY inside that app via `capture_screenshot(app=...)` + `mouse_click(app=..., x_pct=..., y_pct=...)` — NEVER detour into Brave or call `extract_page` unless the user asked for the browser.",
-        "3. ACT ATOMICALLY: Prefer `mouse_sequence` when chaining click -> wait -> type -> press_key (e.g. clicking a search box, waiting 150ms, typing a game title with `press_enter=true` in ONE single call!). Use CDP (`batch`, `click_element`, `type_text`, `eval_js`) only for Chromium tabs.",
-        "4. EXECUTION-UNTIL-DONE: NEVER stop early to write a manual step-by-step tutorial or list of coordinates for the user when target `(x_pct, y_pct)` is visible. Immediately execute the clicks, typing, scrolling, and Play/Join action until the task is genuinely complete. Skip final `capture_screenshot` if tool results already confirmed success and the user did not request a screenshot.",
-        "5. VERIFY STATE: Every mouse action returns `cursor`, `activeWindow`, and `elapsedMs`. If one target doesn't launch gameplay, click a clear game thumbnail card or center Play CTA rather than repeating identical clicks.",
-        "6. SAFETY & LANGUAGE LOCK: UAC/OS security dialogs (`consent`, `Windows Security`, `regedit`, `diskpart`) are hard-blocked. If `abortedByKillSwitch` returns true, STOP immediately. ALWAYS reply and write any `ask_user` question in the exact language of the user's message (Indonesian if the user wrote Indonesian).",
-        "</bitter_computer_use>",
-        ...(isDesktopControlTurn
-          ? [
-              "<desktop_intelligence_rules>",
-              "- Live browser/screen state ALWAYS overrides stale chat history. Never refuse or re-ask based on an old 'not found' reply from earlier in the conversation — execute or inspect live now.",
-              "- NEVER claim an action succeeded ('Selesai', 'terkirim', 'dibuka', 'diputar') unless a tool call in THIS turn actually returned ok: true.",
-              "- For multi-message WhatsApp requests (e.g. 'Test_1 sampai Test_5'), pass messages: ['Test_1', ...] in ONE single control_app(action='whatsapp_send') call.",
-              "- Only call ask_user for WhatsApp contact disambiguation when whatsapp_send actually returns ambiguousContacts with 2+ distinct contacts.",
-              "- To scrape or read data, prices, tables, emails, articles, search results, or forms from ANY open browser tab, call control_app(action='extract_page', tab_match=..., extract_mode='auto') in 1 single call.",
-              "</desktop_intelligence_rules>",
-            ]
-          : []),
-      ].join("\n")
-    : "";
-  const workspaceStackInfo =
-    canUseLocalFs && !isDesktopControlTurn && !isLeanNonCodingTurn
-      ? inspectWorkspaceStack(localCwd)
-      : null;
+  const desktopIntelligenceBlock =
+    isExplicitDesktopFastTurn || isExplicitControlSession
+      ? [
+          "",
+          "<bitter_computer_use>",
+          "FULL AUTO-INITIATIVE COMPUTER USE ACTIVE — follow Bitter Device Observe -> Act -> Verify loop:",
+          "0. SPEED & INITIATIVE FIRST: Minimize total turns! Pick the fastest, cleanest path automatically — for opening/closing apps (Discord, Chrome, Spotify, Notepad, etc.), you may use `control_app` OR Windows CLI (`run_command` with `Stop-Process`/`taskkill`/`Start-Process` — especially for tray apps like Discord that minimize instead of exiting on WM_CLOSE). If an app may already be open, call control_app(action='launch', target='<app>') once. For Chromium browser tabs via CDP (`batch`, `navigate_url`, `search_youtube`, `click_element`, `type_text`, `extract_page`, `eval_js`), act DIRECTLY without taking unnecessary screenshots unless you genuinely need visual `(x_pct, y_pct)` coordinates. For creative/productivity apps supported by Bitter CLI (GIMP, Blender, OBS Studio, LibreOffice, Inkscape, Audacity, Draw.io, Shotcut, Kdenlive, Obsidian, Calibre), prefer Layer-1 `cli-anything-<app> --json` via `run_command` before GUI pixel clicking.",
+          "1. OBSERVE WHEN VISUAL: Only when interacting with visual/canvas/Direct3D/unknown UI, call `capture_screenshot(app=...)` (with 0-100% percentage grid) and/or `control_app(action='mouse_position')` / `inspect_app_ui`. For all visual mouse clicks/moves/drags, ALWAYS use `x_pct` and `y_pct` (0-100%) read from the screenshot grid — NEVER pass raw pixels from downscaled screenshots.",
+          "2. STAY IN TARGET APP (NO BROWSER DETOUR): If the target desktop/Direct3D/game app (e.g., RobloxPlayerBeta, Notepad, VLC, Discord) is already open, interact DIRECTLY inside that app via `capture_screenshot(app=...)` + `mouse_click(app=..., x_pct=..., y_pct=...)` — NEVER detour into Brave or call `extract_page` unless the user asked for the browser.",
+          "3. ACT ATOMICALLY: Prefer `mouse_sequence` when chaining click -> wait -> type -> press_key (e.g. clicking a search box, waiting 150ms, typing a game title with `press_enter=true` in ONE single call!). Use CDP (`batch`, `click_element`, `type_text`, `eval_js`) only for Chromium tabs.",
+          "4. EXECUTION-UNTIL-DONE: NEVER stop early to write a manual step-by-step tutorial or list of coordinates for the user when target `(x_pct, y_pct)` is visible. Immediately execute the clicks, typing, scrolling, and Play/Join action until the task is genuinely complete. Skip final `capture_screenshot` if tool results already confirmed success and the user did not request a screenshot.",
+          "5. VERIFY STATE: Every mouse action returns `cursor`, `activeWindow`, and `elapsedMs`. If one target doesn't launch gameplay, click a clear game thumbnail card or center Play CTA rather than repeating identical clicks.",
+          "6. SAFETY & LANGUAGE LOCK: UAC/OS security dialogs (`consent`, `Windows Security`, `regedit`, `diskpart`) are hard-blocked. If `abortedByKillSwitch` returns true, STOP immediately. ALWAYS reply and write any `ask_user` question in the exact language of the user's message (Indonesian if the user wrote Indonesian).",
+          "</bitter_computer_use>",
+          ...(isExplicitDesktopFastTurn
+            ? [
+                "<desktop_intelligence_rules>",
+                "- Live browser/screen state ALWAYS overrides stale chat history. Never refuse or re-ask based on an old 'not found' reply from earlier in the conversation — execute or inspect live now.",
+                "- NEVER claim an action succeeded ('Selesai', 'terkirim', 'dibuka', 'diputar') unless a tool call in THIS turn actually returned ok: true.",
+                "- For multi-message WhatsApp requests (e.g. 'Test_1 sampai Test_5'), pass messages: ['Test_1', ...] in ONE single control_app(action='whatsapp_send') call.",
+                "- Only call ask_user for WhatsApp contact disambiguation when whatsapp_send actually returns ambiguousContacts with 2+ distinct contacts.",
+                "- To scrape or read data, prices, tables, emails, articles, search results, or forms from ANY open browser tab, call control_app(action='extract_page', tab_match=..., extract_mode='auto') in 1 single call.",
+                "</desktop_intelligence_rules>",
+              ]
+            : []),
+        ].join("\n")
+      : "";
+  const workspaceStackInfo = canUseLocalFs ? inspectWorkspaceStack(localCwd) : null;
   const workspaceStackBlock = workspaceStackInfo?.promptBlock ?? "";
   const stackHintSummary = workspaceStackInfo
     ? [...workspaceStackInfo.frameworks, ...workspaceStackInfo.languages].slice(0, 5).join(", ")
@@ -946,7 +918,7 @@ export async function POST(request: Request) {
     recentContext: recentContextText,
     workspaceCwd: canUseLocalFs ? localCwd : undefined,
     stackHint: stackHintSummary || undefined,
-    isDesktopControlTurn,
+    isDesktopControlTurn: isExplicitDesktopFastTurn,
     isPlanMode,
   });
   const promptMasterBlock = promptMasterBrief?.promptBlock ?? "";
@@ -990,29 +962,17 @@ export async function POST(request: Request) {
         ].join("\n")
       : "";
 
+  // Unified Single-Brain System Prompt (v0.7.0):
+  // Always use Bitter AI's unified core brain in local mode — never swap it out for a blind
+  // desktop-only prompt that hides coding, UI references, skills, or memory.
   const systemPrompt = (
     isLocalMode
-      ? isDesktopControlTurn
-        ? [
-            "You are Bitter AI running in Windows Desktop & Computer Use mode (Full Auto-Initiative active).",
-            "Active desktop & CLI tools (execute IMMEDIATELY, zero permission needed):",
-            "- control_app(app?, action, ...): launch/focus/close apps, mouse_position, smooth mouse_move/mouse_click/mouse_drag, atomic mouse_sequence (move, click, drag, scroll, wait, type, press_key), type_text, press_key, scroll (up/down/left/right), media, and CDP browser automation.",
-            "- run_command(command): full Windows PowerShell 5.1 CLI — proactively use CLI (e.g. `Stop-Process -Name Discord -Force`, `taskkill /IM Discord.exe /F`, `Start-Process`) whenever closing/managing background or tray apps (like Discord, Spotify, Steam) where CLI is faster and guarantees full exit!",
-            "- capture_screenshot(app?, question?): captures live window/desktop with a 0-100% red/cyan grid and returns target (x_pct, y_pct) coordinates.",
-            "- inspect_app_ui(app, search?) & get_screen_activity(): inspects Windows UI trees and active windows.",
-            "- web_search(query), scrape_url(url), ask_user(questions).",
-            "RULES:",
-            "1. Call declared tools via native JSON only — no preamble, self-talk, or raw `<tool_call>`/`<think>` text.",
-            "2. NEVER stop with manual click/type instructions when target coordinates or CLI commands are available — execute until the goal is achieved.",
-            "3. ADAPTIVE INITIATIVE: Pick the fastest reliable method (CLI `run_command` or `control_app`). If a GUI close leaves a tray app like Discord running, immediately fall back to `run_command` (`Stop-Process` / `taskkill`) and verify it exited. If one click/selector doesn't respond, proactively try an alternative control, shortcut, or fresh screenshot.",
-            "4. LANGUAGE LOCK: ALWAYS reply and ask questions in the exact language of the user's latest prompt (Indonesian -> Indonesian, English -> English).",
-          ].join("\n")
-        : buildHighIqLocalSystemPrompt({
-            localCwd,
-            controlDeviceAuthorized,
-            hasEnabledSkills: enabledSkills.length > 0,
-            autoSubagentsEnabled: agentPrefs.autoSubagentsEnabled,
-          })
+      ? buildHighIqLocalSystemPrompt({
+          localCwd,
+          controlDeviceAuthorized,
+          hasEnabledSkills: enabledSkills.length > 0,
+          autoSubagentsEnabled: agentPrefs.autoSubagentsEnabled,
+        })
       : [
           "You are Bitter AI, a focused, pragmatic coding & web-research agent with VISION, LIVE INTERNET, SKILLS, and MCP access.",
           "Keep answers concise and actionable. Respond in the user's language.",
@@ -2011,8 +1971,7 @@ export async function POST(request: Request) {
         }
 
         const PLAN_MODE_MAX_STEPS = 10;
-        const isHeavyCodingProfile = toolProfile === "coding" || toolProfile === "full";
-        const isUnlimitedCodingTurn = isHeavyCodingProfile && !isPlanMode;
+        const isUnlimitedCodingTurn = isLocalMode && !isPlanMode;
         const MAX_AGENT_STEPS = isUnlimitedCodingTurn ? Number.POSITIVE_INFINITY : 24;
         const MAX_TURN_WALL_CLOCK_MS = isUnlimitedCodingTurn
           ? Number.POSITIVE_INFINITY
@@ -2057,7 +2016,7 @@ export async function POST(request: Request) {
           // Keep 100+ step ACP sessions fast & crisp (~35k tokens) and reset server-side ACP session on Tier-2 compact
           return isHighContextAcpModel
             ? 140_000
-            : isHeavyCodingProfile
+            : isLocalMode
               ? 68_000
               : 44_000;
         };
@@ -3384,7 +3343,7 @@ export async function POST(request: Request) {
             hadActionToolCall,
             alreadyTriggered: noToolGuardTriggered,
             isPlanMode,
-            isDesktopControlTurn,
+            isDesktopControlTurn: isExplicitDesktopFastTurn,
             userMessage: message,
             stepText,
           });
@@ -4006,11 +3965,12 @@ export async function POST(request: Request) {
             } else if (call.name === "present_ui_references") {
               let rawOpts: unknown = args.options;
               if (typeof rawOpts === "string") {
-                try {
-                  rawOpts = JSON.parse(rawOpts);
-                } catch {
-                  rawOpts = [];
-                }
+                const cleanedOpts = rawOpts
+                  .trim()
+                  .replace(/^```(?:json)?\s*/i, "")
+                  .replace(/\s*```\s*$/i, "");
+                const parsed = parseLenientJson(cleanedOpts);
+                rawOpts = parsed.ok ? parsed.value : [];
               }
               const optArr = Array.isArray(rawOpts) ? rawOpts : [];
               const normalizedOptions: UiReferenceOption[] = optArr

@@ -2799,7 +2799,7 @@ foreach ($t in $tabEls) {
 }
 
 const CODING_OR_ANALYSIS_INTENT_RE =
-  /\b(code|kode|coding|debug|refactor|bug|error|typescript|javascript|python|rust|react|next\.?js|tailwind|css|html|sql|postgres|supabase|git|commit|branch|pr|pull request|compile|build|lint|unit test|run test|npm test|vitest|jest|pytest|cargo test|analisa|analisis|analyze|explain|jelaskan|review|audit|architect|arsitektur|algoritma|algorithm|pdf|docx|excel|csv|kuesioner|kuisioner|buatkan website|landing page|scrape|search web|riset|research|file|folder|src\/|app\/|lib\/|component|mcp|rspy|remote[-_ ]?spy|inbound[-_ ]?spy|spy[-_ ]?namecall|spy[-_ ]?closure|fire[-_ ]?remote|luau|lua|script|decompile|inject|hook|anticheat|anti[-_ ]?cheat|execute_file|live_reload|write_file|edit_file)\b|mcp__[a-z0-9_]+|```|\.(?:ts|tsx|js|jsx|py|rs|go|lua|luau|html|css|scss|json|sql|md|ps1|sh)\b/i;
+  /\b(code|kode|coding|debug|refactor|bug|error|typescript|javascript|python|rust|java|gradle|fabric|forge|neoforge|mixin|react|next\.?js|tailwind|css|html|sql|postgres|supabase|git|commit|branch|pr|pull request|compile|build|lint|unit test|run test|npm test|vitest|jest|pytest|cargo test|analisa|analisis|analyze|explain|jelaskan|review|audit|architect|arsitektur|algoritma|algorithm|pdf|docx|excel|csv|kuesioner|kuisioner|buatkan website|landing page|scrape|search web|riset|research|file|folder|src\/|app\/|lib\/|component|komponen|ui|ux|gui|hud|mockup|wireframe|desain|design|layout|referensi|tampilan|tema|theme|animasi|loading\s+screen|dashboard|sidebar|modal|navbar|plugin|extension|mod|mods|minecraft|keybind|config|auto\s*farm|mcp|rspy|remote[-_ ]?spy|inbound[-_ ]?spy|spy[-_ ]?namecall|spy[-_ ]?closure|fire[-_ ]?remote|luau|lua|script|decompile|inject|hook|anticheat|anti[-_ ]?cheat|execute_file|live_reload|write_file|edit_file)\b|mcp__[a-z0-9_]+|```|\.(?:ts|tsx|js|jsx|py|rs|go|java|lua|luau|html|css|scss|json|sql|md|ps1|sh)\b/i;
 
 /**
  * Informational / people-lookup / Q&A intents that must NEVER be hijacked into
@@ -2813,7 +2813,7 @@ export const NON_DESKTOP_RESEARCH_OR_INFO_RE =
  * Unambiguous UI / OS / browser / media control actions that stand on their own.
  */
 const EXPLICIT_DESKTOP_ACTION_RE =
-  /\b(?:(?:buka|membuka|open|jalankan|launch|tutup|menutup|close|matikan|kill|quit|exit|fokus|focus|minimize|maximize|pindah(?:\s+ke)?|switch(?:\s+to)?)\s+(?:discord|chrome|brave|edge|spotify|whatsapp|wa(?:\s+web)?|telegram|notepad|vlc|steam|obs|zoom|slack|teams|calculator|calc|explorer|youtube|google\s+forms?|tab|aplikasi|app|window|jendela)|klik|click|double\s*click|right\s*click|hover|drag|seret|geser|scroll|gulir|tekan\s+tombol|press\s+key|ketik(?:kan)?\s+\S|type\s+\S|kirim\s+(?:chat|pesan|wa|whatsapp)|cari\s+kontak|cari\s+kotan|isi\s+(?:google\s+)?form|aktifkan\s+cdp|buka\s+tab|tab\s+baru|tutup\s+tab|buka\s+app|buka\s+aplikasi|tutup\s+app|tutup\s+aplikasi|matikan\s+aplikasi|gerakkan\s+mouse|gerakan\s+mouse|pindahkan\s+kursor|layar\s+penuh|pause|jeda|unmute|mute\s+(?:audio|volume|mic|tab|video|lagu|suara)|(?:naikkan|turunkan|kecilkan|besarkan|atur|set)\s+volume|(?:putar|mainkan|play)\s+(?:lagu|musik|video|youtube|spotify|playlist|track)|\bdi\s*(?:play|pause|klik|tutup|buka|kirim)\b)\b/i;
+  /\b(?:(?:buka|membuka|open|jalankan|launch|tutup|menutup|close|matikan|kill|quit|exit|fokus|focus|minimize|maximize|pindah(?:\s+ke)?|switch(?:\s+to)?)\s+(?:discord|chrome|brave|edge|spotify|whatsapp|wa(?:\s+web)?|telegram|notepad|vlc|steam|obs|zoom|slack|teams|calculator|calc|explorer|youtube|google\s+forms?|tab|aplikasi|app|window|jendela)|klik|click|double\s*click|right\s*click|hover|drag|seret|geser|scroll|gulir|tekan\s+tombol|press\s+key|ketik(?:kan)?\s+\S|type\s+\S|kirim\s+(?:chat|pesan|wa|whatsapp)|cari\s+kontak|cari\s+kotan|isi\s+(?:google\s+)?form|aktifkan\s+cdp|buka\s+tab|tab\s+baru|tutup\s+tab|buka\s+app|buka\s+aplikasi|tutup\s+app|tutup\s+aplikasi|matikan\s+aplikasi|gerakkan\s+mouse|gerakan\s+mouse|pindahkan\s+kursor|layar\s+penuh|unmute|mute\s+(?:audio|volume|mic|tab|video|lagu|suara)|(?:pause|jeda)\s+(?:lagu|musik|video|youtube|spotify|playlist|track|audio|film|media)|(?:naikkan|turunkan|kecilkan|besarkan|atur|set)\s+volume|(?:putar|mainkan|play)\s+(?:lagu|musik|video|youtube|spotify|playlist|track)|\bdi\s*(?:play|pause|klik|tutup|buka|kirim)\b)\b|^\s*(?:pause|jeda)\s*$/i;
 
 const DESKTOP_APP_TARGET_RE =
   /\b(?:brave|chrome|edge|youtube|spotify|discord|whatsapp|wa\s+web|telegram|notepad|vlc|google\s+forms?|steam|obs|zoom|slack|teams)\b/i;
@@ -2849,16 +2849,20 @@ export function isPureDesktopControlTurn(
   if (hasDirectDesktopControlIntent(trimmed)) return true;
 
   // Short follow-ups inside an active desktop control thread (e.g., "cuman 1", "belum terkirim", "sampai 5", "Genta Patra Nugraha").
-  // NEVER hijack a coding/MCP/research conversation just because an assistant reply mentioned UI/platform words.
+  // NEVER hijack a coding/UI/MCP/research conversation just because a long planning prompt or assistant reply mentioned UI verbs.
   if (trimmed.length <= 80) {
     if (options?.previousTurnUsedDesktopTools === true) {
       return true;
     }
+    const ctxTrimmed = recentContextText.trim();
+    const isLongOrStructuredPlanningCtx =
+      ctxTrimmed.length > 220 || /^\s*1\.\s+/m.test(ctxTrimmed);
     if (
-      recentContextText &&
-      hasDirectDesktopControlIntent(recentContextText) &&
-      !CODING_OR_ANALYSIS_INTENT_RE.test(recentContextText) &&
-      !NON_DESKTOP_RESEARCH_OR_INFO_RE.test(recentContextText)
+      ctxTrimmed &&
+      !isLongOrStructuredPlanningCtx &&
+      hasDirectDesktopControlIntent(ctxTrimmed) &&
+      !CODING_OR_ANALYSIS_INTENT_RE.test(ctxTrimmed) &&
+      !NON_DESKTOP_RESEARCH_OR_INFO_RE.test(ctxTrimmed)
     ) {
       return true;
     }
