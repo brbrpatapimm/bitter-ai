@@ -51,6 +51,7 @@ export interface LayoutNode extends VisualFlowNode {
   y: number;
   width: number;
   height: number;
+  lines: string[];
 }
 
 export interface LayoutEdge extends VisualFlowEdge {
@@ -61,11 +62,15 @@ export interface LayoutEdge extends VisualFlowEdge {
   endY: number;
   labelX: number;
   labelY: number;
+  isFeedback?: boolean;
 }
+
+export type FlowLayoutDirection = "auto" | "horizontal" | "vertical";
 
 export interface VisualFlowLayout {
   width: number;
   height: number;
+  direction: "horizontal" | "vertical";
   nodes: LayoutNode[];
   edges: LayoutEdge[];
 }
@@ -336,25 +341,56 @@ function assignTopologicalTiers(nodes: VisualFlowNode[], edges: VisualFlowEdge[]
     out.get(e.from)?.push(e.to);
   }
 
+  // Detect true cycle back-edges via DFS from roots so feedback loops (e.g. E/F/G -> C)
+  // never inflate tiers to the cap and crush cyclic nodes onto a single flat row.
+  const roots = nodes.filter((n) => (indeg.get(n.id) ?? 0) === 0).map((n) => n.id);
+  if (roots.length === 0 && nodes.length > 0) {
+    roots.push(nodes[0].id);
+  }
+
+  const backEdgeKeys = new Set<string>();
+  const visited = new Set<string>();
+  const visiting = new Set<string>();
+  const dfs = (u: string) => {
+    visiting.add(u);
+    visited.add(u);
+    for (const v of out.get(u) ?? []) {
+      if (visiting.has(v)) {
+        backEdgeKeys.add(`${u}->${v}`);
+      } else if (!visited.has(v)) {
+        dfs(v);
+      }
+    }
+    visiting.delete(u);
+  };
+  for (const r of roots) {
+    if (!visited.has(r)) dfs(r);
+  }
+  for (const n of nodes) {
+    if (!visited.has(n.id)) dfs(n.id);
+  }
+
+  // Compute clean longest-path tiers on the acyclic forward DAG (ignoring back-edges)
+  const dagOut = new Map<string, string[]>();
+  for (const n of nodes) dagOut.set(n.id, []);
+  for (const e of edges) {
+    if (backEdgeKeys.has(`${e.from}->${e.to}`)) continue;
+    dagOut.get(e.from)?.push(e.to);
+  }
+
   const tierMap = new Map<string, number>();
   const queue: string[] = [];
-  for (const n of nodes) {
-    if ((indeg.get(n.id) ?? 0) === 0) {
-      tierMap.set(n.id, 0);
-      queue.push(n.id);
-    }
-  }
-  if (queue.length === 0 && nodes.length > 0) {
-    tierMap.set(nodes[0].id, 0);
-    queue.push(nodes[0].id);
+  for (const r of roots) {
+    tierMap.set(r, 0);
+    queue.push(r);
   }
 
   let guard = 0;
-  while (queue.length > 0 && guard < 200) {
+  while (queue.length > 0 && guard < 240) {
     guard++;
     const cur = queue.shift()!;
     const curTier = tierMap.get(cur) ?? 0;
-    for (const nxt of out.get(cur) ?? []) {
+    for (const nxt of dagOut.get(cur) ?? []) {
       const nextTier = Math.min(18, curTier + 1);
       if ((tierMap.get(nxt) ?? -1) < nextTier) {
         tierMap.set(nxt, nextTier);
@@ -915,14 +951,52 @@ export function parseVisualFlowBlock(
 }
 
 /**
+ * Wraps a node label cleanly into 1 or 2 crisp lines on word boundaries so long
+ * descriptions (e.g. "Smooth Aim + Human Delay + Break") remain fully legible
+ * without harsh single-line truncation.
+ */
+export function wrapNodeLabel(label: string, maxCharsPerLine = 22): string[] {
+  const clean = label.replace(/\s+/g, " ").trim();
+  if (!clean) return [""];
+  if (clean.length <= maxCharsPerLine) return [clean];
+
+  const words = clean.split(" ");
+  if (words.length === 1) {
+    return [clean.slice(0, maxCharsPerLine - 1) + "…"];
+  }
+
+  let line1 = "";
+  let idx = 0;
+  while (idx < words.length) {
+    const candidate = line1 ? `${line1} ${words[idx]}` : words[idx];
+    if (candidate.length > maxCharsPerLine && line1) break;
+    line1 = candidate;
+    idx += 1;
+  }
+
+  const rest = words.slice(idx).join(" ").trim();
+  if (!rest) return [line1];
+  const line2 =
+    rest.length <= maxCharsPerLine + 2
+      ? rest
+      : `${rest.slice(0, maxCharsPerLine)}…`;
+  return [line1, line2];
+}
+
+/**
  * Computes crisp, non-overlapping Apple-proportioned SVG coordinates & smooth
  * cubic Bézier edges for any `VisualFlowGraph`.
  *
- * Automatically chooses:
- *  - Horizontal Left-to-Right when tiers <= 4 (ideal for 2-4 stage architectures)
- *  - Vertical Top-to-Bottom when tiers >= 5 (prevents 1500px+ horizontal stretching in 680px chat)
+ * Supports:
+ *  - Auto orientation (Horizontal when tiers <= 4, Vertical when tiers >= 5)
+ *  - Explicit Horizontal (`LR`) or Vertical (`TB`) direction override in Open Graph Studio
+ *  - 2-line wrapped node labels so long titles never get cramped or cut off
+ *  - Multi-lane staggered feedback loops so multiple return arrows never collide
  */
-export function computeVisualFlowLayout(graph: VisualFlowGraph): VisualFlowLayout {
+export function computeVisualFlowLayout(
+  graph: VisualFlowGraph,
+  options?: { direction?: FlowLayoutDirection }
+): VisualFlowLayout {
   const tiers = new Map<number, VisualFlowNode[]>();
   for (const node of graph.nodes) {
     const list = tiers.get(node.tier) ?? [];
@@ -931,57 +1005,76 @@ export function computeVisualFlowLayout(graph: VisualFlowGraph): VisualFlowLayou
   }
 
   const sortedTierKeys = Array.from(tiers.keys()).sort((a, b) => a - b);
-  const useVertical = sortedTierKeys.length >= 5;
+  const requestedDir = options?.direction ?? "auto";
+  const useVertical =
+    requestedDir === "vertical"
+      ? true
+      : requestedDir === "horizontal"
+        ? false
+        : sortedTierKeys.length >= 5;
 
   if (useVertical) {
-    const padX = 16;
-    const padY = 14;
-    const colGap = 14;
-    const rowGap = 38;
-    const nodeH = 40;
-    const maxRowCount = Math.max(
-      1,
-      ...sortedTierKeys.map((k) => (tiers.get(k) ?? []).length)
-    );
-    const canvasWidth = maxRowCount >= 4 ? 680 : maxRowCount === 3 ? 650 : 620;
+    const padX = 28;
+    const padY = 24;
+    const colGap = 24;
+    const rowGap = 54;
+
+    // Count upward feedback edges ahead of time to reserve clean staggered right lanes
+    const tierIndexById = new Map<string, number>();
+    sortedTierKeys.forEach((k, idx) => {
+      for (const n of tiers.get(k) ?? []) tierIndexById.set(n.id, idx);
+    });
+    const upwardFeedbackCount = graph.edges.filter(
+      (e) => (tierIndexById.get(e.from) ?? 0) > (tierIndexById.get(e.to) ?? 0)
+    ).length;
+    const rightFeedbackReserve = upwardFeedbackCount > 0 ? 34 + upwardFeedbackCount * 28 : 0;
+
+    // Measure each row naturally (readable 1:1 scale, never crushed into 190px!)
+    const rowSpecs = sortedTierKeys.map((key) => {
+      const list = tiers.get(key) ?? [];
+      const items = list.map((node) => {
+        const lines = wrapNodeLabel(node.label, list.length >= 3 ? 21 : 28);
+        const longest = Math.max(...lines.map((l) => l.length));
+        const width = Math.max(156, Math.min(256, Math.round(longest * 7.2 + 46)));
+        const height = lines.length > 1 ? 54 : 42;
+        return { node, lines, width, height };
+      });
+      const rowWidth =
+        items.reduce((s, it) => s + it.width, 0) + Math.max(0, items.length - 1) * colGap;
+      const rowHeight = Math.max(42, ...items.map((it) => it.height));
+      return { items, rowWidth, rowHeight };
+    });
+
+    const contentWidth = Math.max(560, ...rowSpecs.map((r) => r.rowWidth));
+    const canvasWidth = contentWidth + padX * 2 + rightFeedbackReserve;
 
     const layoutNodes: LayoutNode[] = [];
     const nodePosMap = new Map<string, LayoutNode>();
 
     let cursorY = padY;
-    for (const key of sortedTierKeys) {
-      const list = tiers.get(key) ?? [];
-      const count = list.length;
-      const availW = canvasWidth - padX * 2 - Math.max(0, count - 1) * colGap;
-      const maxPerNode = count === 1 ? 360 : Math.floor(availW / count);
-
-      const widths = list.map((n) => {
-        const desired = Math.max(132, Math.min(maxPerNode, n.label.length * 6.8 + 42));
-        return Math.min(maxPerNode, Math.round(desired));
-      });
-      const rowTotalW =
-        widths.reduce((sum, w) => sum + w, 0) + Math.max(0, count - 1) * colGap;
-      let cursorX = Math.round((canvasWidth - rowTotalW) / 2);
-
-      list.forEach((node, idx) => {
-        const w = widths[idx];
+    for (const row of rowSpecs) {
+      let cursorX = padX + Math.round((contentWidth - row.rowWidth) / 2);
+      for (const item of row.items) {
+        const yOffset = Math.round((row.rowHeight - item.height) / 2);
         const ln: LayoutNode = {
-          ...node,
+          ...item.node,
           x: cursorX,
-          y: cursorY,
-          width: w,
-          height: nodeH,
+          y: cursorY + yOffset,
+          width: item.width,
+          height: item.height,
+          lines: item.lines,
         };
         layoutNodes.push(ln);
         nodePosMap.set(ln.id, ln);
-        cursorX += w + colGap;
-      });
-
-      cursorY += nodeH + rowGap;
+        cursorX += item.width + colGap;
+      }
+      cursorY += row.rowHeight + rowGap;
     }
 
     const totalHeight = cursorY - rowGap + padY;
     const layoutEdges: LayoutEdge[] = [];
+    const contentRightEdge = padX + contentWidth;
+    let feedbackLaneIdx = 0;
 
     for (const edge of graph.edges) {
       const src = nodePosMap.get(edge.from);
@@ -995,6 +1088,7 @@ export function computeVisualFlowLayout(graph: VisualFlowGraph): VisualFlowLayou
       let pathD: string;
       let labelX: number;
       let labelY: number;
+      let isFeedback = false;
 
       if (dst.y >= src.y + src.height - 4) {
         // Standard top-to-bottom forward Bézier curve
@@ -1002,19 +1096,29 @@ export function computeVisualFlowLayout(graph: VisualFlowGraph): VisualFlowLayou
         startY = src.y + src.height;
         endX = dst.x + dst.width / 2;
         endY = dst.y;
-        const dy = Math.max(18, (endY - startY) * 0.52);
+        const dy = Math.max(22, (endY - startY) * 0.5);
         pathD = `M ${startX} ${startY} C ${startX} ${startY + dy}, ${endX} ${endY - dy}, ${endX} ${endY}`;
-        labelX = (startX + endX) / 2;
-        labelY = (startY + endY) / 2 - 4;
+        labelX = startX + (endX - startX) * 0.52;
+        labelY = startY + (endY - startY) * 0.48;
       } else if (src.y >= dst.y + dst.height - 4) {
-        // Upward feedback loop curving cleanly along the right margin
+        // Staggered upward feedback loop curving cleanly along dedicated right-margin lanes
+        isFeedback = true;
+        const laneX = contentRightEdge + 26 + feedbackLaneIdx * 28;
+        feedbackLaneIdx += 1;
         startX = src.x + src.width;
         startY = src.y + src.height / 2;
         endX = dst.x + dst.width;
-        endY = dst.y + dst.height / 2;
-        const arcX = Math.min(canvasWidth - 6, Math.max(startX, endX) + 28);
-        pathD = `M ${startX} ${startY} C ${arcX} ${startY}, ${arcX} ${endY}, ${endX} ${endY}`;
-        labelX = arcX - 8;
+        endY = dst.y + dst.height / 2 + Math.min(12, (feedbackLaneIdx - 1) * 5);
+        const r = 14;
+        pathD = [
+          `M ${startX} ${startY}`,
+          `L ${laneX - r} ${startY}`,
+          `Q ${laneX} ${startY} ${laneX} ${startY - r}`,
+          `L ${laneX} ${endY + r}`,
+          `Q ${laneX} ${endY} ${laneX - r} ${endY}`,
+          `L ${endX} ${endY}`,
+        ].join(" ");
+        labelX = laneX - 6;
         labelY = (startY + endY) / 2;
       } else {
         // Same-row horizontal connector
@@ -1026,7 +1130,7 @@ export function computeVisualFlowLayout(graph: VisualFlowGraph): VisualFlowLayou
         const midX = (startX + endX) / 2;
         pathD = `M ${startX} ${startY} C ${midX} ${startY}, ${midX} ${endY}, ${endX} ${endY}`;
         labelX = midX;
-        labelY = Math.min(startY, endY) - 8;
+        labelY = Math.min(startY, endY) - 10;
       }
 
       layoutEdges.push({
@@ -1038,84 +1142,85 @@ export function computeVisualFlowLayout(graph: VisualFlowGraph): VisualFlowLayou
         endY,
         labelX,
         labelY,
+        isFeedback,
       });
     }
 
     return {
       width: canvasWidth,
       height: totalHeight,
+      direction: "vertical",
       nodes: layoutNodes,
       edges: layoutEdges,
     };
   }
 
-  const colGap = sortedTierKeys.length <= 3 ? 68 : 54;
-  const rowGap = 11;
-  const padX = 12;
-  const padY = 14;
+  // Horizontal Left-to-Right layout (generous spacing + 2-line wrap + staggered bottom feedback lanes)
+  const colGap = sortedTierKeys.length <= 3 ? 92 : 82;
+  const rowGap = 20;
+  const padX = 24;
+  const padY = 26;
 
-  const getNodeDims = (node: VisualFlowNode): { width: number; height: number } => {
-    const labelLen = node.label.length;
-    const baseW =
-      node.role === "layer"
-        ? Math.min(220, Math.max(176, labelLen * 7 + 44))
-        : node.role === "hub"
-          ? Math.min(188, Math.max(152, labelLen * 7 + 40))
-          : Math.min(176, Math.max(140, labelLen * 7 + 38));
-    return { width: baseW, height: 40 };
+  const tierIndexById = new Map<string, number>();
+  sortedTierKeys.forEach((k, idx) => {
+    for (const n of tiers.get(k) ?? []) tierIndexById.set(n.id, idx);
+  });
+  const backwardFeedbackCount = graph.edges.filter(
+    (e) => (tierIndexById.get(e.from) ?? 0) > (tierIndexById.get(e.to) ?? 0)
+  ).length;
+  const bottomFeedbackReserve = backwardFeedbackCount > 0 ? 32 + backwardFeedbackCount * 28 : 0;
+
+  const getNodeSpec = (node: VisualFlowNode) => {
+    const lines = wrapNodeLabel(node.label, node.role === "layer" ? 26 : 22);
+    const longest = Math.max(...lines.map((l) => l.length));
+    const width = Math.max(154, Math.min(246, Math.round(longest * 7.2 + 44)));
+    const height = lines.length > 1 ? 54 : 42;
+    return { lines, width, height };
   };
 
-  // Determine per-column widths and total heights
-  const colWidths: number[] = [];
-  const colHeights: number[] = [];
-  for (const key of sortedTierKeys) {
+  const colSpecs = sortedTierKeys.map((key) => {
     const list = tiers.get(key) ?? [];
-    let maxW = 148;
-    let totalH = 0;
-    list.forEach((n, idx) => {
-      const dims = getNodeDims(n);
-      if (dims.width > maxW) maxW = dims.width;
-      totalH += dims.height + (idx > 0 ? rowGap : 0);
-    });
-    colWidths.push(maxW);
-    colHeights.push(totalH);
-  }
+    const items = list.map((node) => ({ node, ...getNodeSpec(node) }));
+    const colW = Math.max(154, ...items.map((it) => it.width));
+    const colH =
+      items.reduce((s, it) => s + it.height, 0) + Math.max(0, items.length - 1) * rowGap;
+    return { items, colW, colH };
+  });
 
-  const contentHeight = Math.max(150, ...colHeights);
-  const totalHeight = contentHeight + padY * 2;
+  const contentHeight = Math.max(176, ...colSpecs.map((c) => c.colH));
+  const totalHeight = contentHeight + padY * 2 + bottomFeedbackReserve;
   const totalWidth =
     padX * 2 +
-    colWidths.reduce((sum, w) => sum + w, 0) +
-    Math.max(0, sortedTierKeys.length - 1) * colGap;
+    colSpecs.reduce((sum, c) => sum + c.colW, 0) +
+    Math.max(0, colSpecs.length - 1) * colGap;
 
   const layoutNodes: LayoutNode[] = [];
   const nodePosMap = new Map<string, LayoutNode>();
 
   let cursorX = padX;
-  sortedTierKeys.forEach((key, colIdx) => {
-    const list = tiers.get(key) ?? [];
-    const colW = colWidths[colIdx];
-    const colH = colHeights[colIdx];
-    let cursorY = padY + Math.round((contentHeight - colH) / 2);
-
-    for (const node of list) {
-      const dims = getNodeDims(node);
-      const x = cursorX + Math.round((colW - dims.width) / 2);
+  for (const col of colSpecs) {
+    let cursorY = padY + Math.round((contentHeight - col.colH) / 2);
+    for (const item of col.items) {
+      const x = cursorX + Math.round((col.colW - item.width) / 2);
       const ln: LayoutNode = {
-        ...node,
+        ...item.node,
         x,
         y: cursorY,
-        width: dims.width,
-        height: dims.height,
+        width: item.width,
+        height: item.height,
+        lines: item.lines,
       };
       layoutNodes.push(ln);
       nodePosMap.set(ln.id, ln);
-      cursorY += dims.height + rowGap;
+      cursorY += item.height + rowGap;
     }
-    cursorX += colW + colGap;
-  });
+    cursorX += col.colW + colGap;
+  }
 
   const layoutEdges: LayoutEdge[] = [];
+  const contentBottomEdge = padY + contentHeight;
+  let backwardLaneIdx = 0;
+
   for (const edge of graph.edges) {
     const src = nodePosMap.get(edge.from);
     const dst = nodePosMap.get(edge.to);
@@ -1128,6 +1233,7 @@ export function computeVisualFlowLayout(graph: VisualFlowGraph): VisualFlowLayou
     let pathD: string;
     let labelX: number;
     let labelY: number;
+    let isFeedback = false;
 
     if (dst.x >= src.x + src.width - 8) {
       // Standard left-to-right forward Bézier curve
@@ -1135,20 +1241,30 @@ export function computeVisualFlowLayout(graph: VisualFlowGraph): VisualFlowLayou
       startY = src.y + src.height / 2;
       endX = dst.x;
       endY = dst.y + dst.height / 2;
-      const dx = Math.max(32, (endX - startX) * 0.52);
+      const dx = Math.max(36, (endX - startX) * 0.5);
       pathD = `M ${startX} ${startY} C ${startX + dx} ${startY}, ${endX - dx} ${endY}, ${endX} ${endY}`;
       labelX = (startX + endX) / 2;
-      labelY = (startY + endY) / 2 - 12;
+      labelY = (startY + endY) / 2 - 11;
     } else if (src.x >= dst.x + dst.width - 8) {
-      // Feedback loop right-to-left arching cleanly below
+      // Staggered right-to-left feedback loop routed cleanly along bottom lanes
+      isFeedback = true;
+      const laneY = contentBottomEdge + 24 + backwardLaneIdx * 28;
+      backwardLaneIdx += 1;
       startX = src.x + src.width / 2;
       startY = src.y + src.height;
-      endX = dst.x + dst.width / 2;
+      endX = dst.x + dst.width / 2 + Math.min(18, (backwardLaneIdx - 1) * 8);
       endY = dst.y + dst.height;
-      const arcY = Math.max(startY, endY) + 36;
-      pathD = `M ${startX} ${startY} C ${startX} ${arcY}, ${endX} ${arcY}, ${endX} ${endY}`;
+      const r = 14;
+      pathD = [
+        `M ${startX} ${startY}`,
+        `L ${startX} ${laneY - r}`,
+        `Q ${startX} ${laneY} ${startX - r} ${laneY}`,
+        `L ${endX + r} ${laneY}`,
+        `Q ${endX} ${laneY} ${endX} ${laneY - r}`,
+        `L ${endX} ${endY}`,
+      ].join(" ");
       labelX = (startX + endX) / 2;
-      labelY = arcY - 6;
+      labelY = laneY - 7;
     } else {
       // Same-column vertical connector
       const goingDown = dst.y >= src.y;
@@ -1171,12 +1287,14 @@ export function computeVisualFlowLayout(graph: VisualFlowGraph): VisualFlowLayou
       endY,
       labelX,
       labelY,
+      isFeedback,
     });
   }
 
   return {
     width: totalWidth,
     height: totalHeight,
+    direction: "horizontal",
     nodes: layoutNodes,
     edges: layoutEdges,
   };
