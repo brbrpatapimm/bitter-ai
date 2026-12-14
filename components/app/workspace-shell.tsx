@@ -319,6 +319,8 @@ export function WorkspaceShell({
   const [showSidebar, setShowSidebar] = React.useState(true);
   const [showEditor, setShowEditor] = React.useState(true);
   const [rightTab, setRightTab] = React.useState<RightTab>("overview");
+  const [activeUiReference, setActiveUiReference] =
+    React.useState<import("@/lib/types").UiReferenceShowcaseItem | null>(null);
   const [activeProposalId, setActiveProposalId] = React.useState<string | null>(null);
   const [externalDraftInsert, setExternalDraftInsert] = React.useState<{
     id: number;
@@ -941,6 +943,7 @@ export function WorkspaceShell({
     setViewMode("chat");
     setShowEditor(true);
     setRightTab("overview");
+    setActiveUiReference(null);
     setChatError(null);
     setLatestStreamedMsgId(null);
 
@@ -1690,6 +1693,14 @@ export function WorkspaceShell({
             updateConvStream(streamKey, (cur) => ({
               ...cur,
               tools: [...cur.tools, diffItem],
+            }));
+          }
+        } else if (eventName === "ui_references") {
+          const uiItem = payload as unknown as import("@/lib/types").UiReferenceShowcaseItem;
+          if (uiItem && Array.isArray(uiItem.options) && uiItem.options.length > 0) {
+            updateConvStream(streamKey, (cur) => ({
+              ...cur,
+              tools: [...cur.tools, uiItem],
             }));
           }
         } else if (eventName === "skills_used") {
@@ -2829,6 +2840,24 @@ export function WorkspaceShell({
     conversations,
   ]);
 
+  const allUiReferences = React.useMemo(() => {
+    const out: import("@/lib/types").UiReferenceShowcaseItem[] = [];
+    const seen = new Set<string>();
+    const absorb = (items: unknown) => {
+      if (!Array.isArray(items)) return;
+      for (const it of items) {
+        const rec = it as import("@/lib/types").UiReferenceShowcaseItem | null;
+        if (rec && rec.kind === "ui_references" && rec.id && !seen.has(rec.id)) {
+          seen.add(rec.id);
+          out.push(rec);
+        }
+      }
+    };
+    for (const m of messages) absorb(m.tool_calls);
+    absorb(streamingTools);
+    return out;
+  }, [messages, streamingTools]);
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
       {/* Unified Custom Draggable Titlebar */}
@@ -3187,6 +3216,16 @@ export function WorkspaceShell({
                         void handleSendMessage(answerText);
                       }}
                       onDismissQuestion={() => setActiveQuestion(null)}
+                      activeUiReferenceId={
+                        showEditor && rightTab === "preview"
+                          ? activeUiReference?.id ?? null
+                          : null
+                      }
+                      onOpenUiReference={(item) => {
+                        setActiveUiReference(item);
+                        setShowEditor(true);
+                        setRightTab("preview");
+                      }}
                     />
                   )}
               </div>
@@ -3206,9 +3245,9 @@ export function WorkspaceShell({
               <ResizablePanel
                 id="bitter-panel-editor"
                 order={3}
-                defaultSize={24}
+                defaultSize={28}
                 minSize={20}
-                maxSize={36}
+                maxSize={52}
                 className="h-full min-h-0 overflow-hidden"
               >
                 <motion.div
@@ -3255,6 +3294,24 @@ export function WorkspaceShell({
                     onInsertPrompt={(draft) => {
                       setViewMode("chat");
                       setExternalDraftInsert({ id: Date.now(), text: draft });
+                    }}
+                    activeUiReference={activeUiReference}
+                    allUiReferences={allUiReferences}
+                    onSelectUiReference={(nextItem) => setActiveUiReference(nextItem)}
+                    onPickUiReferenceOption={(opt, idx, showcaseTitle) => {
+                      const num = String(idx + 1).padStart(2, "0");
+                      setViewMode("chat");
+                      void handleSendMessage(
+                        `Saya pilih referensi ${num} · ${opt.title} (${showcaseTitle}). Langsung lanjut terapkan.`
+                      );
+                    }}
+                    onReviseUiReferenceOption={(opt, idx, showcaseTitle) => {
+                      const num = String(idx + 1).padStart(2, "0");
+                      setViewMode("chat");
+                      setExternalDraftInsert({
+                        id: Date.now(),
+                        text: `> UI Reference ${num} · ${opt.title} (${showcaseTitle})\n\n`,
+                      });
                     }}
                     onSelectOverviewFile={(filePath) => {
                       const matchedProp = proposals.find(

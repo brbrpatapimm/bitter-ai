@@ -20,7 +20,7 @@ const SHORT_FOLLOWUP_RE =
   /^(?:(?:oke|ok|ya|iya|gas|sip|tolong|coba|silakan|please|yes|sure|go\s+ahead)\s+)*(?:lanjut(?:kan|in)?|teruskan|continue|resume|proceed|jalankan|run|execute|coba(?:\s+lagi|\s+jalankan)?|try\s+again|ulang(?:i)?|selesaikan|finish|do\s+it|bikin|buat|kerjakan|eksekusi|run\s+it|fix\s+it|tes|test|cek\s+lagi|check\s+again|sama|itu|yang\s+tadi|seperti\s+tadi)?[\s.!?]*$/i;
 
 const CODING_SIGNAL_RE =
-  /\b(fix|bug|error|code|kode|script|lua|luau|execute|execute_file|live_reload|file|folder|directory|direktori|edit|refactor|build|compile|test|lint|typecheck|tsc|eslint|git|commit|push|pull|branch|merge|diff|npm|pnpm|yarn|cargo|pip|python|rust|typescript|javascript|next\.?js|react|tauri|api|route|database|db|sql|supabase|schema|component|komponen|function|fungsi|class|hook|css|tailwind|ui|ux|design|desain|layout|page|halaman|endpoint|server|deploy|vercel|docker|skill|mcp|workspace|repo|repository|project|proyek|aplikasi|package\.json|buatkan|bikin|tambah(?:kan)?|hapus|ubah|perbaiki|benerin|audit|review|diagnosa|cek kode|install|instal|upgrade|optimasi|hemat token|boros token|last conversation)\b|mcp__[a-z0-9_]+|(?:^|[\s`"'(])[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|lua|luau|json|css|scss|html|md|sql|toml|yaml|yml|env|sh|ps1)\b|[\\/](?:app|lib|src|components|scripts|packages)[\\/]/i;
+  /\b(fix|bug|error|code|kode|script|lua|luau|execute|execute_file|live_reload|file|folder|directory|direktori|edit|refactor|build|compile|test|lint|typecheck|tsc|eslint|git|commit|push|pull|branch|merge|diff|npm|pnpm|yarn|cargo|pip|python|rust|typescript|javascript|next\.?js|react|tauri|api|route|database|db|sql|supabase|schema|component|komponen|function|fungsi|class|hook|css|tailwind|ui|ux|gui|mockup|wireframe|tampilan|design|desain|layout|page|halaman|endpoint|server|deploy|vercel|docker|skill|mcp|workspace|repo|repository|project|proyek|aplikasi|package\.json|buatkan|bikin|tambah(?:kan)?|hapus|ubah|perbaiki|benerin|audit|review|diagnosa|cek kode|install|instal|upgrade|optimasi|hemat token|boros token|last conversation)\b|mcp__[a-z0-9_]+|(?:^|[\s`"'(])[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|lua|luau|json|css|scss|html|md|sql|toml|yaml|yml|env|sh|ps1)\b|[\\/](?:app|lib|src|components|scripts|packages)[\\/]/i;
 
 const DESKTOP_SIGNAL_RE =
   /\b(control[-_ ]?device|buka\s+(?:app|aplikasi|brave|chrome|edge|firefox|discord|spotify|youtube|whatsapp|wa|roblox|matlab|notepad|vlc|vscode|explorer|obs|blender|gimp|steam|telegram|slack)|tutup\s+(?:app|aplikasi|brave|chrome|discord|spotify|roblox|matlab|notepad|vlc|steam|telegram|slack)|close\s+(?:app|brave|chrome|discord|spotify|roblox|matlab|notepad|vlc|steam)|open\s+(?:brave|chrome|discord|spotify|youtube|whatsapp|roblox|matlab|notepad|vlc)|klik|click|ketik|type|scroll|drag|screenshot|layar|screen|monitor|jendela|window|antivirus|windows\s+defender|defender|firewall|powershell|cmd|terminal|komputer|laptop|desktop|kirim\s+(?:pesan|chat|wa|whatsapp)|putar\s+lagu|play\s+(?:song|music|lagu)|schedule|jadwalkan|automasi|automation)\b/i;
@@ -47,6 +47,7 @@ const CASUAL_TOOL_WHITELIST = new Set([
   "web_search",
   "scrape_url",
   "ask_user",
+  "present_ui_references",
   "session_search",
   "save_memory",
 ]);
@@ -60,6 +61,7 @@ const RESEARCH_TOOL_WHITELIST = new Set([
   "inspect_video",
   "update_plan",
   "ask_user",
+  "present_ui_references",
   "session_search",
   "save_memory",
   "manage_memory",

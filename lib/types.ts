@@ -98,6 +98,22 @@ export interface VisualDiffItem {
   capturedAt?: string;
 }
 
+export interface UiReferenceOption {
+  id: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  html: string;
+}
+
+export interface UiReferenceShowcaseItem {
+  id: string;
+  kind: "ui_references";
+  title: string;
+  summary?: string;
+  options: UiReferenceOption[];
+}
+
 export interface SkillUsedEntry {
   slug: string;
   name: string;
@@ -184,7 +200,8 @@ export type AgentToolItem =
   | SkillsUsedItem
   | UserQuestionItem
   | ResearchSourcesItem
-  | FollowUpSuggestionsItem;
+  | FollowUpSuggestionsItem
+  | UiReferenceShowcaseItem;
 
 export interface BackgroundAgentSession {
   key: string;

@@ -91,6 +91,7 @@ import { AgentPlanCard } from "@/components/app/agent-plan-card";
 import { ResearchSourcesCard } from "@/components/app/research-sources-card";
 import { SubagentGroupCard } from "@/components/app/subagent-group-card";
 import { VisualDiffCard } from "@/components/app/visual-diff-card";
+import { UiReferenceChatCard } from "@/components/app/ui-reference-preview";
 import { VisualFlowCanvas } from "@/components/app/visual-flow-canvas";
 import { parseVisualFlowBlock } from "@/lib/visual-flow-parser";
 import { QuestionDock } from "@/components/app/question-dock";
@@ -140,6 +141,7 @@ import type {
   ResearchSourcesItem,
   StreamingToolTrace,
   SubagentGroupItem,
+  UiReferenceShowcaseItem,
   UserQuestionItem,
   VisualDiffItem,
   WorkspaceData,
@@ -244,6 +246,8 @@ interface ChatPaneProps {
   activeQuestion?: UserQuestionItem | null;
   onAnswerQuestion?: (answerText: string) => void;
   onDismissQuestion?: () => void;
+  activeUiReferenceId?: string | null;
+  onOpenUiReference?: (item: UiReferenceShowcaseItem) => void;
 }
 
 interface InlineCitationItem {
@@ -1278,6 +1282,8 @@ export function ChatPane({
   activeQuestion,
   onAnswerQuestion,
   onDismissQuestion,
+  activeUiReferenceId,
+  onOpenUiReference,
 }: ChatPaneProps) {
   const [input, setInput] = React.useState("");
   const [quotedSelection, setQuotedSelection] = React.useState<string | null>(null);
@@ -1707,7 +1713,8 @@ export function ChatPane({
         item.kind === "skills_used" ||
         item.kind === "ask_user" ||
         item.kind === "research_sources" ||
-        item.kind === "follow_up_chips"
+        item.kind === "follow_up_chips" ||
+        item.kind === "ui_references"
       )
         continue;
       if (item.kind === "write_file") {
@@ -2719,6 +2726,19 @@ export function ChatPane({
 
                 {tools
                   .filter(
+                    (item): item is UiReferenceShowcaseItem => item.kind === "ui_references"
+                  )
+                  .map((item) => (
+                    <UiReferenceChatCard
+                      key={item.id}
+                      item={item}
+                      isActiveInPanel={activeUiReferenceId === item.id}
+                      onOpenPreview={(target) => onOpenUiReference?.(target)}
+                    />
+                  ))}
+
+                {tools
+                  .filter(
                     (item): item is ResearchSourcesItem => item.kind === "research_sources"
                   )
                   .map((item) => (
@@ -2964,6 +2984,20 @@ export function ChatPane({
                 .filter((item): item is VisualDiffItem => item.kind === "visual_diff")
                 .map((item) => (
                   <VisualDiffCard key={item.id} item={item} />
+                ))}
+
+              {/* Live Interactive UI/UX Reference Showcases */}
+              {streamingTools
+                .filter(
+                  (item): item is UiReferenceShowcaseItem => item.kind === "ui_references"
+                )
+                .map((item) => (
+                  <UiReferenceChatCard
+                    key={item.id}
+                    item={item}
+                    isActiveInPanel={activeUiReferenceId === item.id}
+                    onOpenPreview={(target) => onOpenUiReference?.(target)}
+                  />
                 ))}
 
               {/* Live Bitter Deep Research Sources */}

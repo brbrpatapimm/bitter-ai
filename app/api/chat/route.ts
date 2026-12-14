@@ -283,6 +283,8 @@ import type {
   SkillsUsedItem,
   SkillUsedEntry,
   SubagentGroupItem,
+  UiReferenceOption,
+  UiReferenceShowcaseItem,
   UserQuestionItem,
   UserQuestionSpec,
   VisualDiffItem,
@@ -3998,6 +4000,89 @@ export async function POST(request: Request) {
                   content: JSON.stringify({
                     ok: false,
                     error: "Provide 1-4 questions each with at least 2 options.",
+                  }),
+                });
+              }
+            } else if (call.name === "present_ui_references") {
+              let rawOpts: unknown = args.options;
+              if (typeof rawOpts === "string") {
+                try {
+                  rawOpts = JSON.parse(rawOpts);
+                } catch {
+                  rawOpts = [];
+                }
+              }
+              const optArr = Array.isArray(rawOpts) ? rawOpts : [];
+              const normalizedOptions: UiReferenceOption[] = optArr
+                .slice(0, 8)
+                .map((item, idx) => {
+                  const rec = (item && typeof item === "object" ? item : {}) as Record<
+                    string,
+                    unknown
+                  >;
+                  const optTitle = String(rec.title ?? "").trim() || `Option ${idx + 1}`;
+                  const optSub =
+                    typeof rec.subtitle === "string" && rec.subtitle.trim()
+                      ? rec.subtitle.trim().slice(0, 140)
+                      : undefined;
+                  const optBadge =
+                    typeof rec.badge === "string" && rec.badge.trim()
+                      ? rec.badge.trim().slice(0, 32)
+                      : undefined;
+                  const rawHtml = String(rec.html ?? "").trim().slice(0, 48_000);
+                  return {
+                    id: `uiref_opt_${idx + 1}`,
+                    title: optTitle.slice(0, 80),
+                    ...(optSub ? { subtitle: optSub } : {}),
+                    ...(optBadge ? { badge: optBadge } : {}),
+                    html: rawHtml,
+                  };
+                })
+                .filter((o) => o.html.length >= 16);
+
+              const showcaseTitle =
+                String(args.title ?? "").trim().slice(0, 80) || "UI References";
+              const showcaseSummary =
+                typeof args.summary === "string" && args.summary.trim()
+                  ? args.summary.trim().slice(0, 200)
+                  : undefined;
+
+              if (normalizedOptions.length > 0) {
+                const uiItem: UiReferenceShowcaseItem = {
+                  id: `uiref_${randomUUID().slice(0, 8)}`,
+                  kind: "ui_references",
+                  title: showcaseTitle,
+                  ...(showcaseSummary ? { summary: showcaseSummary } : {}),
+                  options: normalizedOptions,
+                };
+                collectedToolItems.push(uiItem);
+                toolsUsed.push("present_ui_references");
+                send("tool_call", {
+                  name: "present_ui_references",
+                  path: showcaseTitle,
+                  count: normalizedOptions.length,
+                });
+                send("ui_references", uiItem);
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    ok: true,
+                    id: uiItem.id,
+                    title: showcaseTitle,
+                    optionsCount: normalizedOptions.length,
+                    instruction:
+                      "Interactive live UI references are now displayed in Bitter AI's Preview Studio card. Reply concisely (2-4 lines max) listing the options and inviting the user to click Open Preview and pick their favorite.",
+                  }),
+                });
+              } else {
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    ok: false,
+                    error:
+                      "Provide 2-6 options each containing a title and complete self-contained HTML+CSS string in `html`.",
                   }),
                 });
               }

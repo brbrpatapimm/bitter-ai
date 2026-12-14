@@ -37,9 +37,16 @@ import {
   type OverviewSubagentItem,
   type OverviewUploadItem,
 } from "@/components/app/overview-panel";
-import type { FileProposal, SkillUsedEntry, WorkspaceFileData } from "@/lib/types";
+import { UiReferencePreviewPanel } from "@/components/app/ui-reference-preview";
+import type {
+  FileProposal,
+  SkillUsedEntry,
+  UiReferenceOption,
+  UiReferenceShowcaseItem,
+  WorkspaceFileData,
+} from "@/lib/types";
 
-export type RightTab = "overview" | "files" | "diff" | "terminal" | "scratchpad";
+export type RightTab = "overview" | "preview" | "files" | "diff" | "terminal" | "scratchpad";
 
 export interface PendingProposalItem {
   messageId: string;
@@ -82,6 +89,19 @@ interface RightPanelProps {
   onSelectOverviewFile?: (filePath: string) => void;
   onQuickPrompt?: (prompt: string) => void;
   onInsertPrompt?: (prompt: string) => void;
+  activeUiReference?: UiReferenceShowcaseItem | null;
+  allUiReferences?: UiReferenceShowcaseItem[];
+  onSelectUiReference?: (item: UiReferenceShowcaseItem) => void;
+  onPickUiReferenceOption?: (
+    option: UiReferenceOption,
+    index: number,
+    showcaseTitle: string
+  ) => void;
+  onReviseUiReferenceOption?: (
+    option: UiReferenceOption,
+    index: number,
+    showcaseTitle: string
+  ) => void;
 }
 
 export function RightPanel({
@@ -116,6 +136,11 @@ export function RightPanel({
   onSelectOverviewFile,
   onQuickPrompt,
   onInsertPrompt,
+  activeUiReference = null,
+  allUiReferences = [],
+  onSelectUiReference,
+  onPickUiReferenceOption,
+  onReviseUiReferenceOption,
 }: RightPanelProps) {
   const selectedFile = files.find((f) => f.path === selectedFilePath) ?? files[0] ?? null;
   const [draftContent, setDraftContent] = React.useState(selectedFile?.content ?? "");
@@ -169,6 +194,9 @@ export function RightPanel({
     [overviewSubagents]
   );
 
+  const showPreviewTab =
+    activeTab === "preview" || Boolean(activeUiReference) || allUiReferences.length > 0;
+
   const tabs: Array<{ id: RightTab; label: string; count?: number; live?: boolean }> = [
     {
       id: "overview",
@@ -176,6 +204,15 @@ export function RightPanel({
       count: runningSubagentsCount || overviewModifiedFiles.length || undefined,
       live: runningSubagentsCount > 0,
     },
+    ...(showPreviewTab
+      ? [
+          {
+            id: "preview" as RightTab,
+            label: "Preview",
+            count: activeUiReference?.options.length || allUiReferences[0]?.options.length || undefined,
+          },
+        ]
+      : []),
     { id: "files", label: "Files" },
     { id: "diff", label: "Diff", count: pendingCount || undefined },
     { id: "terminal", label: "Terminal" },
@@ -583,6 +620,18 @@ export function RightPanel({
               isDesktop={isDesktop}
               terminalMode={terminalMode}
               localCwd={localCwd}
+            />
+          </div>
+        )}
+
+        {activeTab === "preview" && (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <UiReferencePreviewPanel
+              item={activeUiReference ?? allUiReferences[allUiReferences.length - 1] ?? null}
+              allItems={allUiReferences}
+              onSelectItem={onSelectUiReference}
+              onPickOption={onPickUiReferenceOption}
+              onReviseOption={onReviseUiReferenceOption}
             />
           </div>
         )}

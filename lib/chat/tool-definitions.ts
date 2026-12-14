@@ -405,6 +405,47 @@ const MANAGE_DEV_SERVER_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   },
 };
 
+const PRESENT_UI_REFERENCES_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "present_ui_references",
+    description:
+      "Present 2 to 6 interactive visual UI/UX design references directly inside Bitter AI's Side-by-Side Preview Studio. ALWAYS call this tool whenever the user asks for UI/UX, GUI (including game/Minecraft mod GUIs), layout, dashboard, loading screen, button, or component design references — NEVER reply with plain text bullets alone. Each option's `html` must be a self-contained HTML+CSS (and optional tiny vanilla JS) visual mockup that renders cleanly in a dark obsidian viewport with real interactive states (hover, toggles, tabs, sliders).",
+    parameters: {
+      type: "object",
+      properties: {
+        title: {
+          type: "string",
+          description: "Short showcase title (e.g. 'Minecraft Auto Farm GUI')",
+        },
+        summary: {
+          type: "string",
+          description: "Optional 1-line summary of the design options",
+        },
+        options: {
+          type: "array",
+          description: "2 to 6 distinct visual UI reference options",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "Option name (e.g. 'Dark ClickGUI')" },
+              subtitle: { type: "string", description: "Short 1-line style description" },
+              badge: { type: "string", description: "Optional tag (e.g. 'Recommended', 'Minimal')" },
+              html: {
+                type: "string",
+                description:
+                  "Complete self-contained HTML+CSS (+ optional inline <script>) mockup rendering this UI option cleanly inside a sandboxed iframe.",
+              },
+            },
+            required: ["title", "html"],
+          },
+        },
+      },
+      required: ["title", "options"],
+    },
+  },
+};
+
 const ASK_USER_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   type: "function",
   function: {
@@ -812,6 +853,7 @@ export function buildAgentTools(
     return filterForMode([
       UPDATE_PLAN_TOOL,
       ASK_USER_TOOL,
+      PRESENT_UI_REFERENCES_TOOL,
       SPAWN_SUBAGENTS_TOOL,
       MESSAGE_SUBAGENT_TOOL,
       SOLVE_WITH_TOURNAMENT_TOOL,
@@ -1569,6 +1611,7 @@ export function buildAgentTools(
   return filterForMode([
     UPDATE_PLAN_TOOL,
     ASK_USER_TOOL,
+    PRESENT_UI_REFERENCES_TOOL,
     SPAWN_SUBAGENTS_TOOL,
     MESSAGE_SUBAGENT_TOOL,
     DEEP_RESEARCH_TOOL,
