@@ -1874,6 +1874,7 @@ export async function POST(request: Request) {
             autoDeepResearch,
             isPlanMode,
             repoFileCount,
+            hasPriorConversationTurns: priorHistoryRows.length > 0,
           });
 
           const hasFastNonCliSubagentModel = subagentModelChain.some(
@@ -1883,7 +1884,7 @@ export async function POST(request: Request) {
             autoSubPlan &&
             autoSubPlan.tasks.length > 0 &&
             subagentModelChain.length > 0 &&
-            (autoSubPlan.reason !== "giant_repo_fast_scout" || hasFastNonCliSubagentModel);
+            (autoSubPlan.reason === "explicit_parallel" || hasFastNonCliSubagentModel);
 
           if (allowThisAutoSubPlan && autoSubPlan) {
             if (autoSubPlan.reason === "giant_repo_fast_scout") {
@@ -1911,11 +1912,16 @@ export async function POST(request: Request) {
               count: autoSubPlan.tasks.length,
             });
 
-            // Hard 18s wall-clock cap on pre-flight scouts so auto-spawn accelerates rather than stalls Step 0
+            // 35s soft wall-clock cap on pre-flight scouts so scouts finish reliably without stalling Step 0.
+            // If soft cap fires with 0 completed scouts, silently dismiss the auto-group and let coordinator answer cleanly.
             const autoSubAbort = new AbortController();
+            let timedOutByCap = false;
             const onParentAbort = () => autoSubAbort.abort();
             request.signal.addEventListener("abort", onParentAbort, { once: true });
-            const autoSubTimer = setTimeout(() => autoSubAbort.abort(), 18_000);
+            const autoSubTimer = setTimeout(() => {
+              timedOutByCap = true;
+              autoSubAbort.abort();
+            }, 35_000);
 
             let autoResults: Awaited<ReturnType<typeof runParallelSubagents>> = [];
             try {
@@ -1931,7 +1937,7 @@ export async function POST(request: Request) {
                 signal: autoSubAbort.signal,
                 checkpointId: turnCheckpointId,
                 maxSteps: 3,
-                perStepTimeoutMs: 12_000,
+                perStepTimeoutMs: 18_000,
                 onGroupUpdate: (agents) => {
                   send("subagent_update", {
                     id: autoGroupId,
@@ -1950,25 +1956,40 @@ export async function POST(request: Request) {
               syncPlanToClient(true);
             }
 
-            const autoGroupItem: SubagentGroupItem = {
-              id: autoGroupId,
-              kind: "subagent_group",
-              agents: autoResults,
-              autoSpawned: true,
-            };
-            collectedToolItems.push(autoGroupItem);
-            send("subagent_update", {
-              id: autoGroupId,
-              agents: autoResults,
-              autoSpawned: true,
-            });
-
             const completedReports = autoResults
               .filter((r) => r.status === "done" && r.summary.trim().length > 0)
               .map(
                 (r) =>
                   `### ${r.role} (${r.stepsCount} steps, ${((r.durationMs ?? 0) / 1000).toFixed(1)}s)\n${r.summary.slice(0, 4500)}`
               );
+
+            const shouldDismissTimedOutAutoGroup =
+              completedReports.length === 0 &&
+              timedOutByCap &&
+              !request.signal.aborted &&
+              autoSubPlan.reason !== "explicit_parallel";
+
+            if (shouldDismissTimedOutAutoGroup) {
+              send("subagent_update", {
+                id: autoGroupId,
+                agents: [],
+                autoSpawned: true,
+                dismissed: true,
+              });
+            } else {
+              const autoGroupItem: SubagentGroupItem = {
+                id: autoGroupId,
+                kind: "subagent_group",
+                agents: autoResults,
+                autoSpawned: true,
+              };
+              collectedToolItems.push(autoGroupItem);
+              send("subagent_update", {
+                id: autoGroupId,
+                agents: autoResults,
+                autoSpawned: true,
+              });
+            }
 
             if (completedReports.length > 0) {
               toolsUsed.push("spawn_subagents");
@@ -3243,7 +3264,10 @@ export async function POST(request: Request) {
                 consecutivePostEditTestFailures = 0;
               } else {
                 consecutivePostEditTestFailures += 1;
-                // Verification failed — roll back pre-fix draft text & feed errors back into the loop
+                // Verification failed — notify user clearly before rolling back pre-fix draft
+                send("status", {
+                  message: "Auto-check found an error — fixing before final reply...",
+                });
                 if (assistantText !== assistantTextBeforeStep) {
                   assistantText = assistantTextBeforeStep;
                   send("replace_text", { text: assistantText });
@@ -3316,6 +3340,9 @@ export async function POST(request: Request) {
                 send("tool_call", {
                   name: "adversarial_critic",
                   path: `${criticRes.criticModel || "lsp"} (${criticRes.criticalIssues.length} issue(s))`,
+                });
+                send("status", {
+                  message: `Self-review found ${criticRes.criticalIssues.length} issue(s) — refining patch...`,
                 });
                 if (assistantText !== assistantTextBeforeStep) {
                   assistantText = assistantTextBeforeStep;
@@ -3480,6 +3507,9 @@ export async function POST(request: Request) {
             const verification = verifyResponseFilePaths(stepText, currentLocalCwd);
             if (verification.unverifiedPaths.length > 0) {
               groundingCheckTriggered = true;
+              send("status", {
+                message: "Verifying cited file paths before final reply...",
+              });
               assistantText = assistantTextBeforeStep;
               send("replace_text", { text: assistantText });
               chatMessages.push({

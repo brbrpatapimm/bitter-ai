@@ -41,7 +41,6 @@ const CSS = [
   "@keyframes ui-spinner-fade{0%{opacity:1}100%{opacity:.15}}",
   "@keyframes ui-spinner-in{0%{opacity:0}}",
   ".ui-spinner{--ui-spinner-t:var(--spinner-duration,1s)}",
-  "@media (prefers-reduced-motion:reduce){.ui-spinner{--ui-spinner-t:calc(var(--spinner-duration,1s)*2)}}",
   ".ui-spinner-spin{animation:ui-spinner-spin var(--ui-spinner-t) linear infinite}",
   ".ui-spinner-orbit{animation:ui-spinner-spin var(--ui-spinner-t) cubic-bezier(.45,.05,.55,.95) infinite}",
   ".ui-spinner-dot{animation:ui-spinner-dots var(--ui-spinner-t) ease-in-out infinite}",

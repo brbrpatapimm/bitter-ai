@@ -188,7 +188,7 @@ const PANEL = "rounded-2xl bg-surface text-surface-foreground shadow-raised";
 // shimmering status text. deviation (W9 1.8): it animates background-position on one line of bg-clip-text, paint
 // only. motion-safe drops the loop under reduced motion and the text stays muted-foreground
 const SHIMMER =
-  "bg-[linear-gradient(90deg,var(--muted-foreground)_0%,var(--muted-foreground)_40%,var(--foreground)_50%,var(--muted-foreground)_60%,var(--muted-foreground)_100%)] bg-[length:250%_100%] bg-clip-text text-transparent motion-safe:animate-[ui-tool-call-timeline-shimmer_2.2s_linear_infinite]";
+  "bitter-shimmer-motion bg-[linear-gradient(90deg,var(--muted-foreground)_0%,var(--muted-foreground)_40%,var(--foreground)_50%,var(--muted-foreground)_60%,var(--muted-foreground)_100%)] bg-[length:250%_100%] bg-clip-text text-transparent animate-[ui-tool-call-timeline-shimmer_2.2s_linear_infinite]";
 // keyframes ship with the component (consumers only get the tokens). the ping is transform and opacity only
 const KEYFRAMES =
   "@keyframes ui-tool-call-timeline-shimmer{from{background-position:100% 0}to{background-position:0 0}}@keyframes ui-tool-call-timeline-ping{0%{transform:scale(1);opacity:.55}80%,100%{transform:scale(1.8);opacity:0}}";
@@ -574,7 +574,7 @@ export function ToolCallStatusMarker({
       {status === "awaiting-approval" && (
         <span
           data-slot="tool-call-timeline-ping"
-          className="pointer-events-none absolute inset-0 hidden rounded-full bg-(--tone)/40 motion-safe:block motion-safe:animate-[ui-tool-call-timeline-ping_1.6s_cubic-bezier(0,0,0.2,1)_infinite]"
+          className="bitter-shimmer-motion pointer-events-none absolute inset-0 block rounded-full bg-(--tone)/40 animate-[ui-tool-call-timeline-ping_1.6s_cubic-bezier(0,0,0.2,1)_infinite]"
         />
       )}
       <AnimatePresence mode="popLayout" initial={false}>

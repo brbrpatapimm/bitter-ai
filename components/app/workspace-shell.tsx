@@ -1605,7 +1605,14 @@ export function WorkspaceShell({
         } else if (eventName === "subagent_update") {
           const grpId = String(payload.id ?? "subgrp");
           if (Array.isArray(payload.agents)) {
+            const dismissed = payload.dismissed === true || payload.agents.length === 0;
             updateConvStream(streamKey, (cur) => {
+              if (dismissed) {
+                return {
+                  ...cur,
+                  subagents: cur.subagents.filter((g) => g.id !== grpId),
+                };
+              }
               const idx = cur.subagents.findIndex((g) => g.id === grpId);
               const nextGrp: SubagentGroupItem = {
                 id: grpId,

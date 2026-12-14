@@ -92,6 +92,8 @@ export interface AutoSubagentPlanInput {
   isPlanMode?: boolean;
   /** Optional tracked Git file count enabling automatic Fast-Scout on giant repos (>=500 files). */
   repoFileCount?: number;
+  /** Whether the conversation already has prior turns (helps distinguish casual follow-up questions from fresh codebase audits). */
+  hasPriorConversationTurns?: boolean;
 }
 
 export interface AutoSubagentPlan {
@@ -282,7 +284,14 @@ export function planAutoSubagents(input: AutoSubagentPlanInput): AutoSubagentPla
     return null;
   }
 
-  const trimmed = input.message.trim();
+  // Strip Select-to-Ask Markdown blockquote lines (`> ...`) before evaluating intent
+  // so quoted filenames/snippets (e.g. `> python debug_world_audit.py`) never falsely trigger codebase scouts.
+  const hadQuotedSnippet = /^\s*>/m.test(input.message);
+  const stripped = input.message
+    .replace(/^\s*>.*$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  const trimmed = stripped;
   if (trimmed.length < 22) {
     return null;
   }
@@ -313,10 +322,24 @@ export function planAutoSubagents(input: AutoSubagentPlanInput): AutoSubagentPla
       trimmed
     );
 
-  const isAuditOrInvestigate =
-    /\b(audit|analisa\s+mendalam|analisis\s+mendalam|deep\s+(?:dive|analysis|audit)|investigate|investigasi|diagnos[ae]|root\s+cause|kenapa\s+(?:error|gagal|berat|lambat|lemot|crash|lag)|why\s+is\s+(?:it|this)\s+(?:slow|failing|crashing|heavy)|optimi[sz]e|optimasi|performa|performance|bottleneck|memory\s+leak|security\s+(?:audit|review)|review\s+(?:codebase|project|pr|diff)|cek\s+semua|arsitektur|architecture)\b/i.test(
+  // Casual conversational status/rating/opinion follow-up (e.g. "apakah sudah berjalan dan normal? gimana performa nya? dan rating dari keseluruhan")
+  // must NOT auto-spawn heavy codebase scouts unless the user explicitly asks to audit/diagnose/optimize/refactor.
+  const hasExplicitActionAuditIntent =
+    /\b(audit|analisa\s+mendalam|analisis\s+mendalam|deep\s+(?:dive|analysis|audit)|investigate|investigasi|diagnos[ae]|root\s+cause|kenapa\s+(?:error|gagal|berat|lambat|lemot|crash|lag)|why\s+is\s+(?:it|this)\s+(?:slow|failing|crashing|heavy)|optimi[sz]e|optimasi|bottleneck|memory\s+leak|security\s+(?:audit|review)|review\s+(?:codebase|project|pr|diff)|cek\s+semua|perbaiki|fix\s+(?:bug|error|issue|perf|performance|leak))\b/i.test(
       trimmed
     );
+
+  const isCasualStatusOrRatingQuestion =
+    /\b(apakah\s+sudah|sudah\s+berjalan|gimana\s+(?:performa|hasil|status|menurutmu)|bagaimana\s+(?:performa|hasil|status)|rating|skor|kesimpulan|menurutmu|apakah\s+normal|sudah\s+normal|how\s+is\s+(?:the\s+)?performance|is\s+it\s+working)\b/i.test(
+      trimmed
+    );
+
+  const isAuditOrInvestigate =
+    hasExplicitActionAuditIntent ||
+    (!isCasualStatusOrRatingQuestion &&
+      !hadQuotedSnippet &&
+      /\b(performa|performance|arsitektur|architecture)\b/i.test(trimmed) &&
+      trimmed.length >= 45);
 
   const isMultiModuleBuild =
     /\b(refactor|migra(?:si|te|tion)|redesign|rombak|full-?stack|end-to-end|seluruh\s+(?:project|proyek|aplikasi|app|codebase)|semua\s+(?:halaman|komponen|modul|file)|multi-?file|across\s+the\s+(?:codebase|project|app))\b/i.test(

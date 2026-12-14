@@ -113,7 +113,7 @@ export type ReasoningIndicatorProps = Omit<
 // shimmering status text (W9 1.6). deviation (W9 1.8): it animates background-position on one line of bg-clip-text,
 // paint only, no layout
 const SHIMMER =
-  "bg-[linear-gradient(90deg,var(--muted-foreground)_0%,var(--muted-foreground)_40%,var(--foreground)_50%,var(--muted-foreground)_60%,var(--muted-foreground)_100%)] bg-[length:250%_100%] bg-clip-text text-transparent animate-[ui-reasoning-indicator-shimmer_2.2s_linear_infinite]";
+  "bitter-shimmer-motion bg-[linear-gradient(90deg,var(--muted-foreground)_0%,var(--muted-foreground)_40%,var(--foreground)_50%,var(--muted-foreground)_60%,var(--muted-foreground)_100%)] bg-[length:250%_100%] bg-clip-text text-transparent animate-[ui-reasoning-indicator-shimmer_2.2s_linear_infinite]";
 
 const KEYFRAMES =
   "@keyframes ui-reasoning-indicator-shimmer{from{background-position:100% 0}to{background-position:0 0}}@keyframes ui-reasoning-indicator-pulse{0%,100%{opacity:1}50%{opacity:.45}}";
@@ -257,7 +257,7 @@ export function ReasoningIndicator(
         ? labels.thought(duration)
         : labels.thoughtBriefly;
   const liveDuration = streaming && showDuration && duration;
-  const animated = streaming && shimmer && !reduced;
+  const animated = streaming && shimmer;
 
   const lines = useMemo(
     () => (streaming && peek && !open && content ? peekLines(content) : []),
@@ -282,7 +282,7 @@ export function ReasoningIndicator(
         "inline-flex shrink-0 transition-colors duration-fast [&_svg]:size-4",
         streaming && "text-(--tone-soft-foreground)",
         animated &&
-          "motion-safe:animate-[ui-reasoning-indicator-pulse_1.8s_ease-in-out_infinite]",
+          "bitter-shimmer-motion animate-[ui-reasoning-indicator-pulse_1.8s_ease-in-out_infinite]",
         classNames?.icon,
       )}
     >

@@ -118,11 +118,22 @@ export function SmoothStreamingMarkdown({
   onComplete,
   components,
 }: SmoothStreamingMarkdownProps) {
-  const [revealedLen, setRevealedLen] = React.useState<number>(0);
+  // Synchronously initialize from handoff offset on first render so stream -> saved handoff
+  // NEVER paints a blank 0-char frame (eliminates "reply disappeared then reappeared" flash).
+  const initialStart = React.useMemo(() => {
+    const refVal = initialRevealedLengthRef?.current ?? 0;
+    if (!streaming && refVal >= Math.max(0, text.length - 80)) {
+      return text.length;
+    }
+    return Math.min(Math.max(0, refVal), text.length);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [revealedLen, setRevealedLen] = React.useState<number>(initialStart);
 
   const targetRef = React.useRef(text);
   const streamingRef = React.useRef(streaming);
-  const revealedRef = React.useRef(0);
+  const revealedRef = React.useRef(initialStart);
   const prevTextRef = React.useRef(text);
   const lastStepAtRef = React.useRef(0);
   const completedNotifiedRef = React.useRef(false);
@@ -130,26 +141,42 @@ export function SmoothStreamingMarkdown({
   targetRef.current = text;
   streamingRef.current = streaming;
 
-  // Synchronously pick up exact character offset before first paint on stream -> final handoff
+  // Keep handoff offset synced if ref updated right before mount paint
   React.useLayoutEffect(() => {
-    const start = Math.min(initialRevealedLengthRef?.current ?? 0, targetRef.current.length);
+    const refVal = initialRevealedLengthRef?.current ?? 0;
+    const start =
+      !streamingRef.current && refVal >= Math.max(0, targetRef.current.length - 80)
+        ? targetRef.current.length
+        : Math.min(Math.max(0, refVal), targetRef.current.length);
     if (start > revealedRef.current) {
       revealedRef.current = start;
       setRevealedLen(start);
     }
   }, [initialRevealedLengthRef]);
 
-  // Reset if a brand-new shorter message mounts or replace_text altered already-revealed prefix
+  // Handle replace_text cleanly:
+  // - If cleared to empty (""), reset to 0.
+  // - If replaced with a polished/trimmed non-empty revision (e.g. stripMetaSelfTalk, URL resolve,
+  //   or stream -> saved .trim()), keep revealed progress in place instead of wiping to 0 & re-typing!
   React.useEffect(() => {
     const prevRevealedPrefix = prevTextRef.current.slice(0, revealedRef.current);
     const wasReplaced =
       text.length < revealedRef.current ||
       (revealedRef.current > 0 && !text.startsWith(prevRevealedPrefix));
     if (wasReplaced) {
-      revealedRef.current = 0;
-      setRevealedLen(0);
-      completedNotifiedRef.current = false;
-      onRevealedLengthChange?.(0);
+      if (!text.trim()) {
+        revealedRef.current = 0;
+        setRevealedLen(0);
+        completedNotifiedRef.current = false;
+        onRevealedLengthChange?.(0);
+      } else {
+        const clamped = !streamingRef.current
+          ? text.length
+          : Math.min(revealedRef.current, text.length);
+        revealedRef.current = clamped;
+        setRevealedLen(clamped);
+        onRevealedLengthChange?.(clamped);
+      }
     }
     prevTextRef.current = text;
   }, [text, onRevealedLengthChange]);

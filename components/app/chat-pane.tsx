@@ -598,6 +598,93 @@ function renderUserMessageWithSlashHighlight(content: string): React.ReactNode {
   );
 }
 
+function parseAskQuotedUserMessage(
+  content: string
+): { quote: string; body: string } | null {
+  const normalized = content.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  if (!lines[0]?.trimStart().startsWith(">")) return null;
+
+  const quoteLines: string[] = [];
+  let idx = 0;
+  while (idx < lines.length && lines[idx].trimStart().startsWith(">")) {
+    quoteLines.push(lines[idx].replace(/^\s*>\s?/, ""));
+    idx += 1;
+  }
+  const quote = quoteLines.join("\n").trim();
+  if (!quote) return null;
+
+  while (idx < lines.length && lines[idx].trim() === "") {
+    idx += 1;
+  }
+  const body = lines.slice(idx).join("\n").trim();
+  return { quote, body };
+}
+
+function looksLikeCodeSnippet(text: string): boolean {
+  return /(?:[A-Za-z]:\\|\/[a-z0-9._-]+\/|\$[a-z_]|python\s|npm\s|npx\s|git\s|const\s|function\s|import\s|\(\)|=>|--[a-z])/i.test(
+    text
+  );
+}
+
+function UserAskQuoteCapsule({ quote }: { quote: string }) {
+  const [expanded, setExpanded] = React.useState(false);
+  const nonEmptyLines = React.useMemo(
+    () => quote.split("\n").map((l) => l.trim()).filter(Boolean),
+    [quote]
+  );
+  const firstLine = nonEmptyLines[0] || quote.replace(/\s+/g, " ").trim();
+  const lineCount = nonEmptyLines.length;
+  const isCode = React.useMemo(() => looksLikeCodeSnippet(quote), [quote]);
+  const isExpandable = lineCount > 1 || firstLine.length > 56;
+
+  return (
+    <div className="space-y-1.5">
+      <button
+        type="button"
+        onClick={() => {
+          if (isExpandable) setExpanded((prev) => !prev);
+        }}
+        title={isExpandable ? (expanded ? "Sembunyikan kutipan" : "Klik untuk lihat kutipan lengkap") : quote}
+        className={cn(
+          "inline-flex max-w-full items-center gap-1.5 rounded-full border border-foreground/[0.08] bg-foreground/[0.045] px-2.5 py-0.5 text-left text-[11.5px] leading-snug text-muted-foreground transition-colors",
+          isExpandable
+            ? "cursor-pointer hover:border-foreground/[0.16] hover:text-foreground"
+            : "cursor-default"
+        )}
+      >
+        <CornerDownRight className="size-3 shrink-0 opacity-70" />
+        <span className={cn("min-w-0 max-w-[340px] truncate", isCode && "font-mono text-[11px]")}>
+          {firstLine}
+        </span>
+        {lineCount > 1 && (
+          <span className="shrink-0 font-mono text-[10px] opacity-60">
+            · {lineCount} lines
+          </span>
+        )}
+        {isExpandable && (
+          <ChevronDown
+            className={cn(
+              "size-3 shrink-0 opacity-55 transition-transform duration-150",
+              expanded && "rotate-180"
+            )}
+          />
+        )}
+      </button>
+      {expanded && isExpandable && (
+        <div
+          className={cn(
+            "rounded-lg border border-foreground/[0.07] bg-background/55 px-2.5 py-2 text-[11.5px] leading-relaxed text-muted-foreground whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
+            isCode && "font-mono text-[11px]"
+          )}
+        >
+          {quote}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CodeBlock({
   className,
   children,
@@ -1593,12 +1680,14 @@ export function ChatPane({
 
   React.useEffect(() => {
     if (isStreaming) {
-      streamRevealedLenRef.current = 0;
+      if (!streamingText) {
+        streamRevealedLenRef.current = 0;
+      }
       setStreamStartedAt((prev) => prev ?? Date.now());
     } else {
       setStreamStartedAt(null);
     }
-  }, [isStreaming]);
+  }, [isStreaming, streamingText]);
 
   const liveWingoToolCalls = React.useMemo<WingoToolCall[]>(() => {
     const out: WingoToolCall[] = streamingSteps.map((st) => ({
@@ -2546,11 +2635,27 @@ export function ChatPane({
                         )}
                       </div>
                     )}
-                    {msg.content && (
-                      <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                        {renderUserMessageWithSlashHighlight(msg.content)}
-                      </p>
-                    )}
+                    {msg.content &&
+                      (() => {
+                        const parsedQuote = parseAskQuotedUserMessage(msg.content);
+                        if (!parsedQuote) {
+                          return (
+                            <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                              {renderUserMessageWithSlashHighlight(msg.content)}
+                            </p>
+                          );
+                        }
+                        return (
+                          <div className="space-y-2">
+                            <UserAskQuoteCapsule quote={parsedQuote.quote} />
+                            {parsedQuote.body && (
+                              <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                                {renderUserMessageWithSlashHighlight(parsedQuote.body)}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
                   </div>
                   {canUndoThisMessage && (
                     <div className="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
@@ -2629,7 +2734,9 @@ export function ChatPane({
 
                 {msg.content && (
                   <div data-assistant-reply="true" className="min-w-0 max-w-full">
-                    {msg.id === latestStreamedMsgId && !finishedRevealIds[msg.id] ? (
+                    {msg.id === latestStreamedMsgId &&
+                    !finishedRevealIds[msg.id] &&
+                    streamRevealedLenRef.current < Math.max(0, msg.content.length - 80) ? (
                       <SmoothStreamingMarkdown
                         text={msg.content}
                         streaming={false}
@@ -3096,38 +3203,54 @@ export function ChatPane({
             }}
           />
 
-          {/* Selected AI Snippet Quote Chip (Select-to-Ask) */}
+          {/* Selected AI Snippet Whisper Capsule Pill (Select-to-Ask) */}
           <AnimatePresence initial={false}>
-            {quotedSelection && (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={springs.smooth}
-                className="overflow-hidden"
-              >
-                <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-border/80 bg-secondary/45 px-2.5 py-1.5 text-xs">
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <span className="h-3.5 w-[2px] shrink-0 rounded-full bg-foreground/45" />
-                    <CornerDownRight className="size-3 shrink-0 text-muted-foreground" />
-                    <span
-                      title={quotedSelection}
-                      className="truncate text-[12px] text-foreground/90"
-                    >
-                      {quotedSelection.replace(/\s+/g, " ")}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label="Remove quoted selection"
-                    onClick={() => setQuotedSelection(null)}
-                    className="shrink-0 rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            {quotedSelection &&
+              (() => {
+                const quoteLines = quotedSelection
+                  .split("\n")
+                  .map((l) => l.trim())
+                  .filter(Boolean);
+                const firstLine = quoteLines[0] || quotedSelection.replace(/\s+/g, " ").trim();
+                const isCode = looksLikeCodeSnippet(quotedSelection);
+                return (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: "auto" }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={springs.smooth}
+                    className="overflow-hidden"
                   >
-                    <X className="size-3" />
-                  </button>
-                </div>
-              </motion.div>
-            )}
+                    <div className="mb-1.5 flex items-center">
+                      <div className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-foreground/[0.09] bg-foreground/[0.045] py-1 pr-1.5 pl-2.5 text-xs text-muted-foreground">
+                        <CornerDownRight className="size-3 shrink-0 opacity-70" />
+                        <span
+                          title={quotedSelection}
+                          className={cn(
+                            "min-w-0 max-w-[440px] truncate text-[11.5px] text-foreground/85",
+                            isCode && "font-mono text-[11px]"
+                          )}
+                        >
+                          {firstLine}
+                        </span>
+                        {quoteLines.length > 1 && (
+                          <span className="shrink-0 font-mono text-[10px] opacity-60">
+                            · {quoteLines.length} lines
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          aria-label="Remove quoted selection"
+                          onClick={() => setQuotedSelection(null)}
+                          className="ml-0.5 shrink-0 rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+                        >
+                          <X className="size-3" />
+                        </button>
+                      </div>
+                    </div>
+                  </motion.div>
+                );
+              })()}
           </AnimatePresence>
 
           {/* Attached Files & Images Preview Strip */}
@@ -3478,11 +3601,11 @@ export function ChatPane({
               e.stopPropagation();
             }}
             onClick={() => attachQuotedSnippet(selectionPopup.text)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-black/10 bg-white/95 px-3 text-[12px] font-medium text-zinc-900 shadow-[0_8px_24px_rgba(0,0,0,0.14),inset_0_1px_0_rgba(255,255,255,0.9)] backdrop-blur-md transition-colors hover:bg-zinc-50 dark:border-white/[0.12] dark:bg-[#18181c]/95 dark:text-zinc-100 dark:shadow-[0_12px_28px_rgba(0,0,0,0.58),inset_0_1px_0_rgba(255,255,255,0.11)] dark:hover:bg-[#222228]"
+            className="inline-flex h-7 items-center gap-1.5 rounded-full border border-black/10 bg-white/95 px-2.5 text-[12px] font-medium text-zinc-900 shadow-[0_8px_24px_rgba(0,0,0,0.14),inset_0_1px_0_rgba(255,255,255,0.9)] backdrop-blur-md transition-colors hover:bg-zinc-50 dark:border-white/[0.12] dark:bg-[#17171b]/95 dark:text-zinc-100 dark:shadow-[0_12px_28px_rgba(0,0,0,0.58),inset_0_1px_0_rgba(255,255,255,0.11)] dark:hover:bg-[#222228]"
           >
-            <CornerDownRight className="size-3.5 opacity-75" />
+            <span className="size-1.5 rounded-full bg-current opacity-75" />
             <span>Ask</span>
-            <span className="ml-0.5 font-mono text-[10px] opacity-55">Ctrl+L</span>
+            <span className="ml-0.5 font-mono text-[10px] opacity-50">Ctrl+L</span>
           </button>
         </motion.div>
       )}
