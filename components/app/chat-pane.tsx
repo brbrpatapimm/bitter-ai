@@ -40,6 +40,7 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  CornerDownRight,
   Download,
   FileCode2,
   FileText,
@@ -90,6 +91,8 @@ import { AgentPlanCard } from "@/components/app/agent-plan-card";
 import { ResearchSourcesCard } from "@/components/app/research-sources-card";
 import { SubagentGroupCard } from "@/components/app/subagent-group-card";
 import { VisualDiffCard } from "@/components/app/visual-diff-card";
+import { VisualFlowCanvas } from "@/components/app/visual-flow-canvas";
+import { parseVisualFlowBlock } from "@/lib/visual-flow-parser";
 import { QuestionDock } from "@/components/app/question-dock";
 import {
   BUILTIN_SLASH_COMMANDS,
@@ -598,12 +601,19 @@ function renderUserMessageWithSlashHighlight(content: string): React.ReactNode {
 function CodeBlock({
   className,
   children,
+  onAskAboutNode,
 }: {
   className?: string;
   children?: React.ReactNode;
+  onAskAboutNode?: (snippet: string) => void;
 }) {
   const code = String(children ?? "").replace(/\n$/, "");
   const isInline = !className && !code.includes("\n");
+  const lang = className?.replace("language-", "") || "";
+  const visualGraph = React.useMemo(
+    () => (isInline ? null : parseVisualFlowBlock(code, lang)),
+    [isInline, code, lang]
+  );
 
   if (isInline) {
     const trimmedCode = code.trim();
@@ -649,12 +659,23 @@ function CodeBlock({
     );
   }
 
-  const lang = className?.replace("language-", "") || "code";
+  if (visualGraph) {
+    return (
+      <VisualFlowCanvas
+        graph={visualGraph}
+        rawCode={code}
+        lang={lang || "diagram"}
+        onAskAboutNode={onAskAboutNode}
+      />
+    );
+  }
+
+  const displayLang = lang || "code";
 
   return (
     <div className="my-3 max-w-full overflow-hidden rounded-xl border border-border bg-card">
       <div className="flex h-8 items-center justify-between border-b border-border bg-secondary/40 px-3 text-xs text-muted-foreground">
-        <span className="truncate font-mono">{lang}</span>
+        <span className="truncate font-mono">{displayLang}</span>
         <CopyButton
           value={code}
           variant="ghost"
@@ -1172,6 +1193,12 @@ export function ChatPane({
   onDismissQuestion,
 }: ChatPaneProps) {
   const [input, setInput] = React.useState("");
+  const [quotedSelection, setQuotedSelection] = React.useState<string | null>(null);
+  const [selectionPopup, setSelectionPopup] = React.useState<{
+    text: string;
+    top: number;
+    left: number;
+  } | null>(null);
   const [undoTarget, setUndoTarget] = React.useState<{
     messageId: string;
     content: string;
@@ -1350,6 +1377,113 @@ export function ChatPane({
     });
   }, [externalDraftInsert]);
 
+  const attachQuotedSnippet = React.useCallback((rawText: string) => {
+    const normalized = rawText.replace(/\r\n/g, "\n").trim().slice(0, 1600);
+    if (!normalized) return;
+    setQuotedSelection(normalized);
+    setSelectionPopup(null);
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore
+    }
+    window.requestAnimationFrame(() => {
+      const el = composerRef.current;
+      if (el) {
+        el.focus();
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      }
+    });
+  }, []);
+
+  React.useEffect(() => {
+    if (viewMode !== "chat") {
+      setSelectionPopup(null);
+      return;
+    }
+
+    const resolveAssistantSelection = (): { text: string; top: number; left: number } | null => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+      const text = sel.toString().trim();
+      if (text.length < 2) return null;
+
+      const anchorEl =
+        sel.anchorNode instanceof Element
+          ? sel.anchorNode
+          : sel.anchorNode?.parentElement ?? null;
+      const focusEl =
+        sel.focusNode instanceof Element
+          ? sel.focusNode
+          : sel.focusNode?.parentElement ?? null;
+      if (!anchorEl || !focusEl) return null;
+
+      const anchorReply = anchorEl.closest("[data-assistant-reply='true']");
+      const focusReply = focusEl.closest("[data-assistant-reply='true']");
+      if (!anchorReply || !focusReply) return null;
+
+      if (anchorEl.closest("button, input, textarea, [data-composer='true']")) {
+        return null;
+      }
+
+      const range = sel.getRangeAt(0);
+      let rect = range.getBoundingClientRect();
+      if ((!rect || (rect.width === 0 && rect.height === 0)) && range.getClientRects().length > 0) {
+        rect = range.getClientRects()[0];
+      }
+      if (!rect || (rect.width === 0 && rect.height === 0)) return null;
+
+      const pillWidth = 108;
+      const centerX = rect.left + rect.width / 2;
+      const left = Math.max(
+        12 + pillWidth / 2,
+        Math.min(window.innerWidth - 12 - pillWidth / 2, centerX)
+      );
+      const preferAbove = rect.top > 68;
+      const top = preferAbove ? rect.top - 42 : Math.min(window.innerHeight - 48, rect.bottom + 8);
+      return { text, top, left };
+    };
+
+    const syncSelection = () => {
+      const next = resolveAssistantSelection();
+      setSelectionPopup(next);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectionPopup(null);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
+        const active = resolveAssistantSelection();
+        if (active) {
+          e.preventDefault();
+          attachQuotedSnippet(active.text);
+        }
+      }
+    };
+
+    const onMouseUp = () => {
+      window.requestAnimationFrame(syncSelection);
+    };
+
+    document.addEventListener("mouseup", onMouseUp);
+    document.addEventListener("keyup", onMouseUp);
+    document.addEventListener("selectionchange", syncSelection);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mouseup", onMouseUp);
+      document.removeEventListener("keyup", onMouseUp);
+      document.removeEventListener("selectionchange", syncSelection);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [viewMode, attachQuotedSnippet]);
+
+  React.useEffect(() => {
+    setSelectionPopup(null);
+  }, [activeConversation?.id]);
+
   const markdownComponents = React.useMemo(
     () => ({
       code: ({
@@ -1358,7 +1492,11 @@ export function ChatPane({
       }: {
         className?: string;
         children?: React.ReactNode;
-      }) => <CodeBlock className={className}>{children}</CodeBlock>,
+      }) => (
+        <CodeBlock className={className} onAskAboutNode={attachQuotedSnippet}>
+          {children}
+        </CodeBlock>
+      ),
       a: ({
         href,
         children,
@@ -1441,7 +1579,7 @@ export function ChatPane({
         <li>{groupInlineCitations(children)}</li>
       ),
     }),
-    []
+    [attachQuotedSnippet]
   );
 
   const handleStreamRevealProgress = React.useCallback(() => {
@@ -1566,6 +1704,7 @@ export function ChatPane({
   const handleChatScrollChange = React.useCallback(
     (state: SmoothScrollState) => {
       isNearBottomRef.current = state.isNearBottom;
+      setSelectionPopup((prev) => (prev ? null : prev));
       if (minimapItems.length === 0) return;
 
       const wrap = chatScrollRef.current?.getElement();
@@ -1843,11 +1982,11 @@ export function ChatPane({
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = input.trim();
-    if (!trimmed && attachments.length === 0) return;
+    if (!trimmed && attachments.length === 0 && !quotedSelection) return;
 
     // Handle immediate built-in slash commands locally (`/compact`, `/clear`, `/fork`, `/doctor`, `/memory`)
     const slashMatch = /^\/([a-zA-Z0-9_:-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
-    if (slashMatch && attachments.length === 0) {
+    if (slashMatch && attachments.length === 0 && !quotedSelection) {
       const cmd = slashMatch[1].toLowerCase();
       const rest = (slashMatch[2] || "").trim();
       if (
@@ -1866,12 +2005,23 @@ export function ChatPane({
     }
     isNearBottomRef.current = true;
     const outgoingAttachments = attachments;
+    let outgoingText = trimmed;
+    if (quotedSelection) {
+      const quotedBlock = quotedSelection
+        .split("\n")
+        .map((line) => `> ${line}`)
+        .join("\n");
+      outgoingText = trimmed
+        ? `${quotedBlock}\n\n${trimmed}`
+        : `${quotedBlock}\n\nJelaskan bagian ini lebih detail.`;
+    }
     setInput("");
+    setQuotedSelection(null);
     setAttachments([]);
     if (composerRef.current) {
       composerRef.current.style.height = "auto";
     }
-    await onSendMessage(trimmed, outgoingAttachments);
+    await onSendMessage(outgoingText, outgoingAttachments);
   };
 
   const wsNameMap = React.useMemo(
@@ -2477,21 +2627,24 @@ export function ChatPane({
                     />
                   ))}
 
-                {msg.content &&
-                  (msg.id === latestStreamedMsgId && !finishedRevealIds[msg.id] ? (
-                    <SmoothStreamingMarkdown
-                      text={msg.content}
-                      streaming={false}
-                      initialRevealedLengthRef={streamRevealedLenRef}
-                      onProgress={handleStreamRevealProgress}
-                      onComplete={() =>
-                        setFinishedRevealIds((prev) => ({ ...prev, [msg.id]: true }))
-                      }
-                      components={markdownComponents}
-                    />
-                  ) : (
-                    <MemoizedMarkdown content={msg.content} components={markdownComponents} />
-                  ))}
+                {msg.content && (
+                  <div data-assistant-reply="true" className="min-w-0 max-w-full">
+                    {msg.id === latestStreamedMsgId && !finishedRevealIds[msg.id] ? (
+                      <SmoothStreamingMarkdown
+                        text={msg.content}
+                        streaming={false}
+                        initialRevealedLengthRef={streamRevealedLenRef}
+                        onProgress={handleStreamRevealProgress}
+                        onComplete={() =>
+                          setFinishedRevealIds((prev) => ({ ...prev, [msg.id]: true }))
+                        }
+                        components={markdownComponents}
+                      />
+                    ) : (
+                      <MemoizedMarkdown content={msg.content} components={markdownComponents} />
+                    )}
+                  </div>
+                )}
 
                 {tools
                   .filter(
@@ -2720,13 +2873,15 @@ export function ChatPane({
                 ))}
 
               {streamingText && (
-                <SmoothStreamingMarkdown
-                  text={streamingText}
-                  streaming={true}
-                  onRevealedLengthChange={handleLiveRevealedLength}
-                  onProgress={handleStreamRevealProgress}
-                  components={markdownComponents}
-                />
+                <div data-assistant-reply="true" className="min-w-0 max-w-full">
+                  <SmoothStreamingMarkdown
+                    text={streamingText}
+                    streaming={true}
+                    onRevealedLengthChange={handleLiveRevealedLength}
+                    onProgress={handleStreamRevealProgress}
+                    components={markdownComponents}
+                  />
+                </div>
               )}
             </motion.div>
           )}
@@ -2940,6 +3095,40 @@ export function ChatPane({
               }
             }}
           />
+
+          {/* Selected AI Snippet Quote Chip (Select-to-Ask) */}
+          <AnimatePresence initial={false}>
+            {quotedSelection && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={springs.smooth}
+                className="overflow-hidden"
+              >
+                <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-border/80 bg-secondary/45 px-2.5 py-1.5 text-xs">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="h-3.5 w-[2px] shrink-0 rounded-full bg-foreground/45" />
+                    <CornerDownRight className="size-3 shrink-0 text-muted-foreground" />
+                    <span
+                      title={quotedSelection}
+                      className="truncate text-[12px] text-foreground/90"
+                    >
+                      {quotedSelection.replace(/\s+/g, " ")}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Remove quoted selection"
+                    onClick={() => setQuotedSelection(null)}
+                    className="shrink-0 rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* Attached Files & Images Preview Strip */}
           <AnimatePresence initial={false}>
@@ -3222,11 +3411,11 @@ export function ChatPane({
                 </Button>
               )}
 
-              {(!isStreaming || input.trim().length > 0 || attachments.length > 0) && (
+              {(!isStreaming || input.trim().length > 0 || attachments.length > 0 || Boolean(quotedSelection)) && (
                 <Button
                   type="submit"
                   size="icon-sm"
-                  disabled={!input.trim() && attachments.length === 0}
+                  disabled={!input.trim() && attachments.length === 0 && !quotedSelection}
                   aria-label={isStreaming ? "Queue message" : "Send message"}
                   title={isStreaming ? "Add to queue (Enter)" : "Send message (Enter)"}
                   className="rounded-lg"
@@ -3266,6 +3455,38 @@ export function ChatPane({
       </div>
         </div>
       )}
+    {/* Select-to-Ask Monochrome Floating Pill */}
+    <AnimatePresence>
+      {selectionPopup && viewMode === "chat" && (
+        <motion.div
+          initial={{ opacity: 0, y: 4, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 2, scale: 0.96 }}
+          transition={{ duration: 0.13, ease: [0.22, 1, 0.36, 1] }}
+          style={{
+            position: "fixed",
+            top: selectionPopup.top,
+            left: selectionPopup.left,
+            transform: "translateX(-50%)",
+          }}
+          className="z-50"
+        >
+          <button
+            type="button"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={() => attachQuotedSnippet(selectionPopup.text)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-black/10 bg-white/95 px-3 text-[12px] font-medium text-zinc-900 shadow-[0_8px_24px_rgba(0,0,0,0.14),inset_0_1px_0_rgba(255,255,255,0.9)] backdrop-blur-md transition-colors hover:bg-zinc-50 dark:border-white/[0.12] dark:bg-[#18181c]/95 dark:text-zinc-100 dark:shadow-[0_12px_28px_rgba(0,0,0,0.58),inset_0_1px_0_rgba(255,255,255,0.11)] dark:hover:bg-[#222228]"
+          >
+            <CornerDownRight className="size-3.5 opacity-75" />
+            <span>Ask</span>
+            <span className="ml-0.5 font-mono text-[10px] opacity-55">Ctrl+L</span>
+          </button>
+        </motion.div>
+      )}
+    </AnimatePresence>
     {undoTarget && (
       <div
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
