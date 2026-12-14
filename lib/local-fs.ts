@@ -5,6 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { extractOfficeTextFromFile, extractPdfTextFromBuffer } from "@/lib/doc-extract";
 import { distillShellOutput } from "@/lib/efficiency-engine";
+import {
+  getWarmPowerShellManager,
+  shouldUseWarmPowerShell,
+  shutdownWarmPowerShellWorker,
+} from "@/lib/warm-shell";
 
 export function isLocalDesktopRuntime(): boolean {
   return process.env.BITTER_LOCAL_MODE === "1";
@@ -612,6 +617,16 @@ export function killCommandProcessTree(pid: number | undefined, proc?: { kill: (
   }
 }
 
+export function prewarmLocalShellWorker(): void {
+  if (process.platform !== "win32") return;
+  getWarmPowerShellManager().prewarm({
+    buildEnv: () => buildSanitizedChildEnv(),
+    killTree: killCommandProcessTree,
+  });
+}
+
+export { shutdownWarmPowerShellWorker };
+
 export async function executeLocalShellCommand(
   command: string,
   cwd: string,
@@ -659,6 +674,38 @@ export async function executeLocalShellCommand(
     }
   }
   const effectiveCmd = isWin ? normalizeWindowsPowerShellCommand(trimmed) : trimmed;
+  const timeoutMs = resolveAdaptiveCommandTimeoutMs(trimmed, options?.timeoutMs);
+
+  // Fast-path: execute routine Windows PowerShell commands inside the persistent warm worker
+  // (eliminates 2-4s powershell.exe cold-start tax per command while keeping full scope/cwd isolation).
+  if (
+    isWin &&
+    shouldUseWarmPowerShell(effectiveCmd) &&
+    !HEAVY_COMMAND_TIMEOUT_RE.test(trimmed)
+  ) {
+    const slowGitHint = SLOW_GIT_HISTORY_RE.test(trimmed)
+      ? "\nHint: `git log -S/-G/-L` and `git blame` scan deep history and stall on large/partial clones. Use `search_code`, `find_symbol`, or bounded `git log -n 5 --oneline <file>` instead."
+      : "";
+    const warmRes = await getWarmPowerShellManager().tryRun({
+      command: effectiveCmd,
+      cwd: activeDir,
+      timeoutMs,
+      signal: options?.signal,
+      slowGitHint,
+      deps: {
+        buildEnv: () => buildSanitizedChildEnv(),
+        killTree: killCommandProcessTree,
+      },
+    });
+    if (warmRes) {
+      return {
+        output: warmRes.output,
+        exitCode: warmRes.exitCode,
+        cwd: warmRes.cwd,
+      };
+    }
+  }
+
   const utf8PrefixedCmd = isWin
     ? `$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${effectiveCmd}`
     : effectiveCmd;
@@ -666,7 +713,6 @@ export async function executeLocalShellCommand(
   const args = isWin
     ? ["-NoProfile", "-NonInteractive", "-Command", utf8PrefixedCmd]
     : ["-c", utf8PrefixedCmd];
-  const timeoutMs = resolveAdaptiveCommandTimeoutMs(trimmed, options?.timeoutMs);
   const childEnv = buildSanitizedChildEnv();
 
   const signal = options?.signal;
