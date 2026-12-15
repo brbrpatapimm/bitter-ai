@@ -414,3 +414,104 @@ export class SemanticStuckDetector {
     return this.lastTestDigest;
   }
 }
+
+export interface VerifyRetryDecision {
+  attempt: number;
+  maxAttempts: number;
+  hypothesisAttempts: number;
+  maxHypothesisAttempts: number;
+  signature: string;
+  status: "retry" | "pivot_hypothesis" | "hard_stop";
+  directive: string;
+}
+
+const VERIFY_CMD_RE =
+  /\b(?:npm\s+(?:test|run\s+(?:build|lint|typecheck|check|test|eval))|pnpm\s+(?:test|build|lint)|yarn\s+(?:test|build|lint)|tsc\b|eslint\b|vitest\b|jest\b|pytest\b|cargo\s+(?:test|check|build|clippy)|gradle(?:w)?\b|mvn\b|go\s+(?:test|build)|dotnet\s+(?:test|build)|python\s+-m\s+(?:pytest|unittest|py_compile)|node\s+--check)\b/i;
+
+export function isVerificationCommand(toolName: string, commandOrTarget = ""): boolean {
+  if (toolName === "run_verification" || toolName === "preview_web") return true;
+  if (toolName === "run_command") return VERIFY_CMD_RE.test(commandOrTarget);
+  return false;
+}
+
+export function normalizeVerifyErrorSignature(rawError: string, targetHint = ""): string {
+  const cleaned = (rawError || "")
+    .replace(/\r?\n/g, " ")
+    .replace(/\b(?:line\s+\d+|:\d+(?::\d+)?|\(\d+,\d+\)|0x[0-9a-f]+|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[^\s]*|\d+ms|\d+\.\d+s)\b/gi, "#")
+    .replace(/\s+/g, " ")
+    .trim();
+  const fileMatch = /([A-Za-z0-9_.-]+\.(?:ts|tsx|js|jsx|java|kt|py|rs|go|cs|cpp|c|h|gradle|json|toml))\b/i.exec(
+    `${cleaned} ${targetHint}`
+  );
+  const filePart = fileMatch ? fileMatch[1].toLowerCase() : "";
+  const msgPart = cleaned.slice(0, 120).toLowerCase();
+  return `${filePart ? `${filePart}:` : ""}${msgPart || "verify_failed"}`;
+}
+
+/**
+ * Deterministic runtime verification-retry tracker (code counts, not the LLM).
+ * - Counts ONLY failed verify/build/test cycles; resets cleanly to 0/6 on any passing verify.
+ * - Enforces hard per-hypothesis pivot (2x same normalized error signature) and global task cap (6/6).
+ * - Injects `attempt N/6` directly into context so the model reads the count without self-counting.
+ */
+export class VerifyRetryBudgetTracker {
+  private totalAttempts = 0;
+  private readonly countsBySignature = new Map<string, number>();
+  private readonly maxHypothesisAttempts: number;
+  private readonly maxAttempts: number;
+
+  constructor(maxHypothesisAttempts = 2, maxAttempts = 6) {
+    this.maxHypothesisAttempts = maxHypothesisAttempts;
+    this.maxAttempts = maxAttempts;
+  }
+
+  recordPass(): void {
+    this.totalAttempts = 0;
+    this.countsBySignature.clear();
+  }
+
+  recordFailure(rawError: string, targetHint = ""): VerifyRetryDecision {
+    this.totalAttempts += 1;
+    const signature = normalizeVerifyErrorSignature(rawError, targetHint);
+    const sigCount = (this.countsBySignature.get(signature) ?? 0) + 1;
+    this.countsBySignature.set(signature, sigCount);
+
+    if (this.totalAttempts >= this.maxAttempts) {
+      return {
+        attempt: this.totalAttempts,
+        maxAttempts: this.maxAttempts,
+        hypothesisAttempts: sigCount,
+        maxHypothesisAttempts: this.maxHypothesisAttempts,
+        signature,
+        status: "hard_stop",
+        directive: `<verify_retry_budget attempt="${this.totalAttempts}/${this.maxAttempts}" status="cap_reached">\nGlobal verify retry cap reached (${this.totalAttempts}/${this.maxAttempts}). STOP retrying immediately and report: (1) exact blocker/error, (2) every approach attempted, and (3) what was verified vs unverified.\n</verify_retry_budget>`,
+      };
+    }
+
+    if (sigCount >= this.maxHypothesisAttempts) {
+      return {
+        attempt: this.totalAttempts,
+        maxAttempts: this.maxAttempts,
+        hypothesisAttempts: sigCount,
+        maxHypothesisAttempts: this.maxHypothesisAttempts,
+        signature,
+        status: "pivot_hypothesis",
+        directive: `<verify_retry_budget attempt="${this.totalAttempts}/${this.maxAttempts}" hypothesis_attempts="${sigCount}/${this.maxHypothesisAttempts}" status="pivot">\nSame error signature failed ${sigCount}/${this.maxHypothesisAttempts} times (attempt ${this.totalAttempts}/${this.maxAttempts}): "${signature}". STOP repeating this hypothesis — return to INVESTIGATE and adopt a genuinely different root-cause approach.\n</verify_retry_budget>`,
+      };
+    }
+
+    return {
+      attempt: this.totalAttempts,
+      maxAttempts: this.maxAttempts,
+      hypothesisAttempts: sigCount,
+      maxHypothesisAttempts: this.maxHypothesisAttempts,
+      signature,
+      status: "retry",
+      directive: `<verify_retry_budget attempt="${this.totalAttempts}/${this.maxAttempts}" status="retry">\nVerify failed (attempt ${this.totalAttempts}/${this.maxAttempts}). Code bug -> fix in IMPLEMENT; wrong assumption/regression -> pivot to INVESTIGATE. Check baseline lazily only if the error is outside your diff & unrelated symbol.\n</verify_retry_budget>`,
+    };
+  }
+
+  getAttemptCount(): number {
+    return this.totalAttempts;
+  }
+}

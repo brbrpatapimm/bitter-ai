@@ -253,8 +253,10 @@ import {
 import { filterModelChainForLocalPrivacy } from "@/lib/local-llm-hub";
 import {
   formatTestFailureDigestBlock,
+  isVerificationCommand,
   parseTestFailureDigest,
   SemanticStuckDetector,
+  VerifyRetryBudgetTracker,
 } from "@/lib/swe-diagnostics";
 import {
   collectUncompactedToolCallIds,
@@ -2046,6 +2048,7 @@ export async function POST(request: Request) {
         const writeFileCountByPath = new Map<string, number>();
         const serialBatchTracker = new SerialToolBatchTracker();
         const fileReadDedupCache = new FileReadDedupCache();
+        const verifyRetryTracker = new VerifyRetryBudgetTracker(2, 6);
         const loadedLazyMcpTools = new Map<string, OpenAI.Chat.Completions.ChatCompletionTool>();
         let lastStepHadToolError = false;
         let lastVerificationClean = false;
@@ -7467,6 +7470,63 @@ export async function POST(request: Request) {
           ) {
             lastVerificationClean = true;
           }
+          let stepVerifyRan = false;
+          let stepVerifyFailed = false;
+          let stepVerifyErrText = "";
+          let stepVerifyTarget = "";
+          for (const c of calls) {
+            let cTarget = "";
+            try {
+              const parsedC = JSON.parse(c.arguments || "{}") as Record<string, unknown>;
+              cTarget = String(parsedC.command ?? parsedC.path ?? parsedC.url ?? "");
+            } catch {
+              cTarget = "";
+            }
+            if (!isVerificationCommand(c.name, cTarget)) continue;
+            stepVerifyRan = true;
+            stepVerifyTarget = cTarget;
+            const matchingToolMsg = [...chatMessages]
+              .reverse()
+              .find((m) => m.role === "tool" && m.tool_call_id === c.id);
+            const rawContent =
+              matchingToolMsg && typeof matchingToolMsg.content === "string"
+                ? matchingToolMsg.content
+                : "";
+            if (rawContent.startsWith("{")) {
+              try {
+                const obj = JSON.parse(rawContent) as Record<string, unknown>;
+                const ec = typeof obj.exitCode === "number" ? obj.exitCode : 0;
+                if (obj.ok === false || ec !== 0 || Boolean(obj.error)) {
+                  stepVerifyFailed = true;
+                  stepVerifyErrText = String(obj.error || obj.output || `exitCode=${ec}`).slice(-400);
+                }
+              } catch {
+                // Ignore non-JSON
+              }
+            }
+          }
+          if (stepVerifyRan && !isPlanMode && !isDesktopControlTurn) {
+            if (!stepVerifyFailed) {
+              verifyRetryTracker.recordPass();
+            } else {
+              const retryDecision = verifyRetryTracker.recordFailure(
+                stepVerifyErrText,
+                stepVerifyTarget
+              );
+              traceRecorder.recordGuard(
+                retryDecision.status === "hard_stop"
+                  ? "verify_retry:hard_cap_6"
+                  : retryDecision.status === "pivot_hypothesis"
+                    ? "verify_retry:pivot_hypothesis"
+                    : `verify_retry:attempt_${retryDecision.attempt}`
+              );
+              chatMessages.push({
+                role: "system",
+                content: retryDecision.directive,
+              });
+            }
+          }
+
           if (!isPlanMode && !isDesktopControlTurn) {
             const batchTip = serialBatchTracker.recordStep(calls.map((c) => c.name));
             if (batchTip) {

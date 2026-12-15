@@ -5543,9 +5543,49 @@ public class McpTool {
       hasEnabledSkills: true,
       autoSubagentsEnabled: true,
     });
-    assert.ok(corePrompt.includes("ANTI OVER-ENGINEERING"), "Core prompt must include investigate-first & anti-over-engineering discipline");
+    assert.ok(
+      corePrompt.includes("SCALED BOUNDED LOOP") &&
+        corePrompt.includes("find_callers") &&
+        corePrompt.includes("light scope plan") &&
+        corePrompt.includes("zero NEW build/type/lint/test failures") &&
+        corePrompt.includes("escalate to Full Loop") &&
+        corePrompt.includes("Report verified vs unverified"),
+      "Core prompt must encode the calibrated Scaled Bounded Loop with conditional find_callers, lazy baseline verify, light scope plan, fast-track escalation, and verified-vs-unverified reporting"
+    );
     assert.ok(corePrompt.length < 2900, `Core prompt exceeded IQ-01 budget: ${corePrompt.length}`);
     assert.ok(routeSrc.includes("isCandidateReasoning ? 150_000"), "Pinned reasoning models must receive 150s first-token timeout");
+
+    // 7. v0.9.3 deterministic VerifyRetryBudgetTracker: counts failed verify cycles (2/hypothesis, 6/task), resets on pass
+    const sweDiag = (await import(
+      pathToFileURL(path.resolve(root, "lib/swe-diagnostics.ts")).href
+    )) as typeof import("@/lib/swe-diagnostics");
+    const retryTracker = new sweDiag.VerifyRetryBudgetTracker(2, 6);
+    const r1 = retryTracker.recordFailure("AutoFarmScreen.java:42: error: cannot find symbol foo", "gradlew build");
+    assert.equal(r1.attempt, 1);
+    assert.equal(r1.status, "retry");
+    assert.ok(r1.directive.includes('attempt="1/6"'));
+
+    // Same normalized error signature at a different line number -> must trigger pivot_hypothesis at 2/2
+    const r2 = retryTracker.recordFailure("AutoFarmScreen.java:89: error: cannot find symbol foo", "gradlew build");
+    assert.equal(r2.attempt, 2);
+    assert.equal(r2.hypothesisAttempts, 2);
+    assert.equal(r2.status, "pivot_hypothesis");
+    assert.ok(r2.directive.includes('attempt="2/6"') && r2.directive.includes('status="pivot"'));
+
+    // Passing verify resets counter cleanly back to 0/6 (6 successful builds never hit retry cap)
+    retryTracker.recordPass();
+    assert.equal(retryTracker.getAttemptCount(), 0);
+
+    // 6 distinct failures -> must trigger hard_stop at 6/6
+    for (let i = 1; i <= 5; i++) {
+      const rx = retryTracker.recordFailure(`File${i}.ts:${i}: error unique_${i}`, "npm test");
+      assert.equal(rx.status, "retry");
+    }
+    const r6 = retryTracker.recordFailure("File6.ts:6: error unique_6", "npm test");
+    assert.equal(r6.attempt, 6);
+    assert.equal(r6.status, "hard_stop");
+    assert.ok(r6.directive.includes('attempt="6/6"') && r6.directive.includes("STOP retrying immediately"));
+    assert.ok(routeSrc.includes("new VerifyRetryBudgetTracker(2, 6)"), "chat/route.ts must enforce VerifyRetryBudgetTracker(2, 6)");
   });
 
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
