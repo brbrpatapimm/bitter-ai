@@ -5636,10 +5636,15 @@ public class McpTool {
       customInstructions: "Reference exact line numbers.",
     });
     assert.ok(compiled.includes("Response length: SHORT"));
+    assert.ok(compiled.includes("HARD RULE — NO MARKDOWN TABLES"), "no_tables must emit an unambiguous hard rule against reflexive Markdown tables");
     assert.ok(compiled.includes("Combined communication traits (direct, critical, code_first, no_tables)"));
     assert.ok(compiled.includes("Match the user's prompt language naturally."));
     assert.ok(compiled.includes("Live updates: OFF"));
     assert.ok(compiled.includes("Custom style instructions: Reference exact line numbers."));
+
+    // 5b. ACP session reuse must sync updated <response_controls> and enforce no-tables recency reminder
+    const cliCompatSrc = fs.readFileSync(path.resolve(root, "lib/cli-provider-compat.ts"), "utf8");
+    assert.ok(cliCompatSrc.includes("lastResponseControls") && cliCompatSrc.includes("[Updated User Personalization"), "ACP session reuse must propagate Personalization updates mid-conversation");
 
     // 6. Settings UI, API persistence, and chat live_update gate are cleanly wired in English
     const settingsSrc = fs.readFileSync(path.resolve(root, "components/app/settings-dialog.tsx"), "utf8");
@@ -5677,8 +5682,41 @@ public class McpTool {
     const applyRouteSrc = fs.readFileSync(path.resolve(root, "app/api/updates/apply/route.ts"), "utf8");
     assert.ok(!applyRouteSrc.includes("MethodName Create"), "apply/route.ts must NOT use non-interactive WMI Win32_Process.Create");
     assert.ok(!applyRouteSrc.includes("child.unref()"), "apply/route.ts must NOT spawn unawaited updater process that dies on window_close");
-    assert.ok(applyRouteSrc.includes("launchMode === \"tauri_ipc\""), "apply/route.ts must support tauri_ipc handoff");
-    assert.ok(applyRouteSrc.includes("explorer.exe"), "Updater script must include interactive explorer.exe relaunch retry");
+    assert.ok(applyRouteSrc.includes('launchMode === "tauri_ipc"'), "apply/route.ts must support tauri_ipc handoff");
+
+    // 3b. Validate emitted Windows PowerShell 5.1 updater script with REAL PowerShell AST Parser (0 syntax errors!)
+    const updaterMod = (await import(
+      pathToFileURL(path.resolve(root, "lib/updater-script.ts")).href
+    )) as typeof import("@/lib/updater-script");
+    const sampleScript = updaterMod.buildWindowsUpdaterScript({
+      installerPath: "C:\\Users\\Test User\\AppData\\Local\\Temp\\BitterAI-update-0.10.3.exe",
+      logFilePath: "C:\\Users\\Test User\\.bitter-ai\\logs\\updater.log",
+      updaterScriptPath: "C:\\Users\\Test User\\AppData\\Local\\Temp\\BitterAI-updater-0.10.3.ps1",
+      expectedLocalExe: "C:\\Users\\Test User\\AppData\\Local\\Bitter AI\\bitter-ai.exe",
+      expectedProgFilesExe: "C:\\Program Files\\Bitter AI\\bitter-ai.exe",
+      safeVersion: "0.10.3",
+    });
+    assert.ok(sampleScript.includes("${mySess}:"), "Updater script must brace ${mySess} before colon to avoid PS5.1 InvalidVariableReferenceWithDrive");
+    if (process.platform === "win32") {
+      const { execFileSync } = await import("child_process");
+      const tmpPs = path.join(os.tmpdir(), `bitter-ast-check-${Date.now()}.ps1`);
+      fs.writeFileSync(tmpPs, sampleScript, "utf8");
+      try {
+        const parseOut = execFileSync(
+          "powershell.exe",
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            `$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:BITTER_AST_FILE,[ref]$null,[ref]$e); if ($e -and $e.Count -gt 0) { $e | ForEach-Object { Write-Error $_.Message }; exit 1 }; Write-Output 'AST_OK'`,
+          ],
+          { encoding: "utf8", env: { ...process.env, BITTER_AST_FILE: tmpPs } }
+        ).trim();
+        assert.equal(parseOut, "AST_OK", "Updater script must parse cleanly with 0 PowerShell 5.1 AST errors");
+      } finally {
+        fs.rmSync(tmpPs, { force: true });
+      }
+    }
 
     // 4. WorkspaceShell must invoke launch_updater_and_exit and use openExternalUrl on error fallback
     const shellSrc = fs.readFileSync(path.resolve(root, "components/app/workspace-shell.tsx"), "utf8");

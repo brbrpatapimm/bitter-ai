@@ -201,6 +201,7 @@ export interface ActiveAcpTurnSession {
   userTurnCount: number;
   lastUsedAt: number;
   busy: boolean;
+  lastResponseControls?: string;
 }
 
 const MAX_WARM_ACP_SESSIONS = 8;
@@ -1626,6 +1627,10 @@ async function* streamAgyAcpAttempt(
   const sysIsPlanMode =
     typeof firstSysMsg?.content === "string" &&
     firstSysMsg.content.includes("<plan_mode>");
+  const currentResponseControls =
+    typeof firstSysMsg?.content === "string"
+      ? (firstSysMsg.content.match(/<response_controls>[\s\S]*?<\/response_controls>/)?.[0] ?? "")
+      : "";
   const currentConversationKey = options?.conversationId?.trim()
     ? `conv:${options.conversationId.trim()}`
     : `anchor:${computeConversationAnchor(messages)}`;
@@ -1651,7 +1656,18 @@ async function* streamAgyAcpAttempt(
     const delta = formatDeltaMessagesForReuse(reuseDecision.deltaMessages, toolCallNameById, {
       omitToolReminder: !tools || tools.length === 0,
     });
-    promptBlocks = [{ type: "text", text: delta.text }, ...delta.images];
+    const styleChanged =
+      Boolean(currentResponseControls) && currentResponseControls !== (prev.lastResponseControls ?? "");
+    const hasNewUserDelta = reuseDecision.deltaMessages.some(
+      (m) => m && typeof m === "object" && (m as { role?: string }).role === "user"
+    );
+    const noTablesActive = currentResponseControls.includes("NO MARKDOWN TABLES");
+    const stylePrefix = styleChanged
+      ? `[Updated User Personalization — apply strictly from this turn onward]\n${currentResponseControls}\n\n`
+      : hasNewUserDelta && noTablesActive && prev.userTurnCount >= 2
+        ? `[Style reminder: NO Markdown tables unless the user explicitly asks for one. Use short prose or bullets.]\n\n`
+        : "";
+    promptBlocks = [{ type: "text", text: `${stylePrefix}${delta.text}` }, ...delta.images];
   } else {
     // Close any idle prior session for THIS conversation cleanly before opening a fresh one
     if (prev && !prev.busy) {
@@ -2068,6 +2084,7 @@ async function* streamAgyAcpAttempt(
         userTurnCount: currentUserCount,
         lastUsedAt: Date.now(),
         busy: false,
+        lastResponseControls: currentResponseControls,
       });
     } else {
       if (currentEntry?.sessionId === sessionId) {

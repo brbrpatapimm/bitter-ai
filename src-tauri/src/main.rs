@@ -287,6 +287,12 @@ fn launch_updater_and_exit(app: tauri::AppHandle, script_path: String) -> Result
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+        // Strip Windows \\?\ extended-length prefix from canonical path for clean PowerShell -File handling
+        let clean_script_path = {
+            let raw = canonical.to_string_lossy().to_string();
+            PathBuf::from(raw.strip_prefix(r"\\?\").unwrap_or(&raw))
+        };
+
         let build_cmd = |flags: u32| {
             let mut c = Command::new("powershell.exe");
             c.args([
@@ -298,7 +304,7 @@ fn launch_updater_and_exit(app: tauri::AppHandle, script_path: String) -> Result
                 "Bypass",
                 "-File",
             ])
-            .arg(&canonical)
+            .arg(&clean_script_path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

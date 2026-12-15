@@ -7,6 +7,7 @@ import { resolveAuth } from "@/lib/auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
 import { readAgentPreferences } from "@/lib/agent-context";
 import { BITTER_APP_VERSION } from "@/lib/app-version";
+import { buildWindowsUpdaterScript } from "@/lib/updater-script";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -232,66 +233,14 @@ export async function POST(request: Request) {
     "Bitter AI",
     "bitter-ai.exe"
   );
-  const escPs = (p: string) => p.replace(/'/g, "''");
-  const scriptContent = [
-    "$ErrorActionPreference = 'Continue'",
-    `$installer = '${escPs(installerPath)}'`,
-    `$logFile = '${escPs(logFilePath)}'`,
-    `$selfScript = '${escPs(updaterScriptPath)}'`,
-    `$candidateExes = @('${escPs(expectedLocalExe)}', '${escPs(expectedProgFilesExe)}')`,
-    "function Log($m) { Add-Content -Path $logFile -Value \"$(Get-Date -Format 'o') $m\" -ErrorAction SilentlyContinue }",
-    "$mySess = (Get-Process -Id $PID -ErrorAction SilentlyContinue).SessionId",
-    "Log \"Updater started PID=$PID SessionId=$mySess target=${safeVer}\"",
-    "# Wait briefly for Bitter AI to exit gracefully after app.exit(0)",
-    "for ($w = 0; $w -lt 16; $w++) {",
-    "  if (-not (Get-Process -Name 'bitter-ai' -ErrorAction SilentlyContinue)) { break }",
-    "  Start-Sleep -Milliseconds 350",
-    "}",
-    "# Ensure no lingering bitter-ai or bundled node.exe processes lock files during NSIS /S",
-    "Get-Process -Name 'bitter-ai' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue",
-    "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'Bitter AI\\\\resources\\\\(server|freellmapi)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
-    "for ($w = 0; $w -lt 15; $w++) {",
-    "  if (-not (Get-Process -Name 'bitter-ai' -ErrorAction SilentlyContinue)) { break }",
-    "  Start-Sleep -Milliseconds 250",
-    "}",
-    "Start-Sleep -Milliseconds 400",
-    "$installExit = -1",
-    "if (Test-Path $installer) {",
-    "  Log \"Running silent installer: $installer\"",
-    "  $p = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru",
-    "  $installExit = $p.ExitCode",
-    "  Log \"Installer exited with code $installExit\"",
-    "} else {",
-    "  Log 'ERROR: installer file missing'",
-    "}",
-    "Start-Sleep -Milliseconds 600",
-    "$exe = $candidateExes | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1",
-    "if ($exe) {",
-    "  $exeDir = Split-Path -Parent $exe",
-    "  Log \"Relaunching visibly in Session $mySess: $exe\"",
-    "  Start-Process -FilePath $exe -WorkingDirectory $exeDir",
-    "  $alive = $false",
-    "  for ($r = 0; $r -lt 20; $r++) {",
-    "    Start-Sleep -Milliseconds 500",
-    "    $bp = Get-Process -Name 'bitter-ai' -ErrorAction SilentlyContinue | Select-Object -First 1",
-    "    if ($bp) {",
-    "      $alive = $true",
-    "      if ($bp.MainWindowHandle -ne 0 -or $r -ge 8) {",
-    "        Log \"Relaunch confirmed: PID=$($bp.Id) SessionId=$($bp.SessionId) MainWindowHandle=$($bp.MainWindowHandle)\"",
-    "        break",
-    "      }",
-    "    } elseif ($r -eq 7) {",
-    "      Log 'First launch not detected yet; retrying via explorer.exe'",
-    "      Start-Process -FilePath 'explorer.exe' -ArgumentList \"`\"$exe`\"\"",
-    "    }",
-    "  }",
-    "  if (-not $alive) { Log 'WARNING: bitter-ai process not detected after relaunch attempts' }",
-    "} else {",
-    "  Log \"ERROR: bitter-ai.exe not found in candidates: $($candidateExes -join ', ')\"",
-    "}",
-    "Remove-Item -Path $installer -Force -ErrorAction SilentlyContinue",
-    "Remove-Item -Path $selfScript -Force -ErrorAction SilentlyContinue",
-  ].join("\r\n");
+  const scriptContent = buildWindowsUpdaterScript({
+    installerPath,
+    logFilePath,
+    updaterScriptPath,
+    expectedLocalExe,
+    expectedProgFilesExe,
+    safeVersion: safeVer,
+  });
 
   fs.writeFileSync(updaterScriptPath, scriptContent, "utf8");
 
@@ -305,11 +254,10 @@ export async function POST(request: Request) {
   }
 
   // Fallback for non-IPC callers: spawn synchronously using Win32 CreateProcessW with
-  // CREATE_BREAKAWAY_FROM_JOB (0x01000000) | CREATE_NO_WINDOW (0x08000000) so the updater
-  // stays in the interactive Session 1 desktop, escapes Tauri's Job Object, AND is 100%
-  // alive in the OS process table BEFORE HTTP 200 is returned!
+  // CREATE_BREAKAWAY_FROM_JOB (0x01000000) | CREATE_NO_WINDOW (0x08000000) | CREATE_NEW_PROCESS_GROUP (0x00000200),
+  // falling back automatically to 0x08000200 if a parent Job Object restricts breakaway (ERROR_ACCESS_DENIED = 5).
   const breakawayLauncher = [
-    "$sig = 'using System; using System.Runtime.InteropServices; public static class BitterBreakaway { [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public struct STARTUPINFO { public int cb; public string lpReserved; public string lpDesktop; public string lpTitle; public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags; public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError; } [StructLayout(LayoutKind.Sequential)] public struct PROCESS_INFORMATION { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; } [DllImport(\"kernel32.dll\", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool CreateProcessW(string app, string cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string cwd, ref STARTUPINFO si, out PROCESS_INFORMATION pi); [DllImport(\"kernel32.dll\")] public static extern bool CloseHandle(IntPtr h); public static int Spawn(string cmd) { var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(typeof(STARTUPINFO)); PROCESS_INFORMATION pi; if (!CreateProcessW(null, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x09000200u, IntPtr.Zero, null, ref si, out pi)) return -Marshal.GetLastWin32Error(); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return pi.dwProcessId; } }'",
+    "$sig = 'using System; using System.Runtime.InteropServices; public static class BitterBreakaway { [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public struct STARTUPINFO { public int cb; public string lpReserved; public string lpDesktop; public string lpTitle; public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags; public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError; } [StructLayout(LayoutKind.Sequential)] public struct PROCESS_INFORMATION { public IntPtr hProcess, hThread; public int dwProcessId, dwThreadId; } [DllImport(\"kernel32.dll\", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool CreateProcessW(string app, string cmd, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string cwd, ref STARTUPINFO si, out PROCESS_INFORMATION pi); [DllImport(\"kernel32.dll\")] public static extern bool CloseHandle(IntPtr h); public static int Spawn(string cmd) { var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(typeof(STARTUPINFO)); PROCESS_INFORMATION pi; if (!CreateProcessW(null, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x09000200u, IntPtr.Zero, null, ref si, out pi)) { if (!CreateProcessW(null, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x08000200u, IntPtr.Zero, null, ref si, out pi)) return -Marshal.GetLastWin32Error(); } CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return pi.dwProcessId; } }'",
     "Add-Type -TypeDefinition $sig -ErrorAction Stop",
     "$cmd = 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"' + $env:BITTER_UPDATER_SCRIPT + '\"'",
     "$pidOut = [BitterBreakaway]::Spawn($cmd)",

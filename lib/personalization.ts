@@ -68,7 +68,8 @@ export const PERSONALIZATION_TRAITS: readonly PersonalizationTraitDef[] = [
     label: "Avoid reflexive tables",
     description: "Prefer clean prose and bullets over default tables.",
     wireWidths: [78, 64],
-    directive: "Prefer tight prose or bullet points over Markdown tables unless genuinely comparing multi-attribute data.",
+    directive:
+      "HARD RULE — NO MARKDOWN TABLES: Do NOT use Markdown tables (| col | ... |) for summaries, status recaps, evaluations, or checklists. Use short prose or crisp bullet points instead. Only output a table if the user explicitly asks for one.",
   },
   {
     id: "no_filler",
@@ -308,7 +309,7 @@ export function compilePersonalizationPrompt(config: PersonalizationConfig): str
 
   const lengthRule =
     config.responseLength === "short"
-      ? "Response length: SHORT — ultra-tight replies (<=100 words prose outside code), zero essays."
+      ? "Response length: SHORT — keep final prose strictly concise (<=120 words outside code blocks). Give the direct answer, tight bullets, and verified status; skip essays and multi-section recaps."
       : config.responseLength === "detailed"
         ? "Response length: DETAILED — provide thorough technical breakdowns, clear structure, and relevant context."
         : "Response length: BALANCED — concise and scannable (<=160 words for summaries, <=220 words for plans) while keeping every critical technical fact.";
