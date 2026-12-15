@@ -795,20 +795,22 @@ export function WorkspaceShell({
       `Downloading Bitter AI v${availableUpdate.latestVersion}...`
     );
     try {
-      const res = await fetch("/api/updates/apply", { method: "POST" });
+      const desktopMode = isTauriDesktop();
+      const res = await fetch("/api/updates/apply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ launchMode: desktopMode ? "tauri_ipc" : "server" }),
+      });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         error?: string;
         releaseUrl?: string | null;
+        updaterScriptPath?: string;
       };
       if (!res.ok || !data.ok) {
         toast.error(data.error || "Update failed", { id: toastId });
         if (data.releaseUrl || availableUpdate.releaseUrl) {
-          window.open(
-            data.releaseUrl || availableUpdate.releaseUrl!,
-            "_blank",
-            "noopener,noreferrer"
-          );
+          void openExternalUrl(data.releaseUrl || availableUpdate.releaseUrl!);
         }
         setApplyingUpdate(false);
         return;
@@ -817,11 +819,32 @@ export function WorkspaceShell({
         `Installing v${availableUpdate.latestVersion} · Restarting Bitter AI...`,
         { id: toastId }
       );
-      window.setTimeout(() => {
-        if (isTauriDesktop()) {
-          void invokeTauri("window_close").catch(() => {});
+      if (desktopMode && data.updaterScriptPath) {
+        try {
+          await invokeTauri("launch_updater_and_exit", {
+            scriptPath: data.updaterScriptPath,
+          });
+          return;
+        } catch {
+          // Fallback if an older native Tauri host binary does not yet expose launch_updater_and_exit:
+          // ask the server to launch the breakaway updater synchronously, then close cleanly.
+          const fallbackRes = await fetch("/api/updates/apply", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ launchMode: "server" }),
+          });
+          if (fallbackRes.ok) {
+            void invokeTauri("window_close").catch(() => {});
+            return;
+          }
+          toast.error("Failed to launch updater", { id: toastId });
+          setApplyingUpdate(false);
+          return;
         }
-      }, 600);
+      }
+      if (desktopMode) {
+        void invokeTauri("window_close").catch(() => {});
+      }
     } catch {
       toast.error("Failed to trigger update", { id: toastId });
       setApplyingUpdate(false);

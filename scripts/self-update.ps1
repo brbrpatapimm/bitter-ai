@@ -39,11 +39,15 @@ if (-not (Test-Path $InstallerPath)) {
 }
 
 Write-Host "[self-update] Stopping running Bitter AI processes..."
-Get-Process -Name "bitter-ai" -ErrorAction SilentlyContinue | Stop-Process -Force
-Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
+Get-Process -Name "bitter-ai" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
   Where-Object { $_.CommandLine -match 'Bitter AI\\resources\\(server|freellmapi)' } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Start-Sleep -Seconds 2
+for ($w = 0; $w -lt 20; $w++) {
+  if (-not (Get-Process -Name "bitter-ai" -ErrorAction SilentlyContinue)) { break }
+  Start-Sleep -Milliseconds 250
+}
+Start-Sleep -Milliseconds 500
 
 Write-Host "[self-update] Installing $InstallerPath silently..."
 $proc = Start-Process -FilePath $InstallerPath -ArgumentList "/S" -Wait -PassThru
@@ -59,18 +63,26 @@ if (-not (Test-Path $exe)) {
   throw "Installed bitter-ai.exe not found after setup."
 }
 
-Write-Host "[self-update] Relaunching $exe detached..."
-Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$exe`"" } | Out-Null
+$exeDir = Split-Path -Parent $exe
+Write-Host "[self-update] Relaunching $exe visibly in interactive desktop session..."
+Start-Process -FilePath $exe -WorkingDirectory $exeDir
 
+$retriedExplorer = $false
 for ($i = 0; $i -lt 30; $i++) {
   Start-Sleep -Seconds 1
+  $bp = Get-Process -Name "bitter-ai" -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $bp -and $i -eq 4 -and -not $retriedExplorer) {
+    $retriedExplorer = $true
+    Write-Host "[self-update] Process not detected yet; retrying launch via explorer.exe..."
+    Start-Process -FilePath "explorer.exe" -ArgumentList "`"$exe`""
+  }
   try {
     $res = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:3000/api/health" -TimeoutSec 2
-    if ($res.StatusCode -eq 200) {
-      Write-Host "[self-update] Bitter AI healthy (${i}s): $($res.Content)"
+    if ($res.StatusCode -eq 200 -and $bp) {
+      Write-Host "[self-update] Bitter AI healthy (${i}s) PID=$($bp.Id) Session=$($bp.SessionId) Window=$($bp.MainWindowHandle): $($res.Content)"
       exit 0
     }
   } catch {}
 }
 
-throw "Bitter AI did not respond on http://127.0.0.1:3000/api/health within 30s."
+throw "Bitter AI did not reopen and respond on http://127.0.0.1:3000/api/health within 30s."

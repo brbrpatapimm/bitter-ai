@@ -5651,6 +5651,45 @@ public class McpTool {
     assert.ok(routeSrc.includes('agentPrefs.personalization.liveUpdate === "off"'), "chat/route.ts must respect liveUpdate === 'off'");
   });
 
+  await check("56. v0.10.1 Updater Relaunch, Breakaway IPC, Single-Source Version Sync & Zero-WMI Guard", async () => {
+    const appVerMod = (await import(
+      pathToFileURL(path.resolve(root, "lib/app-version.ts")).href
+    )) as typeof import("@/lib/app-version");
+    const pkgJson = JSON.parse(fs.readFileSync(path.resolve(root, "package.json"), "utf8")) as { version: string };
+    const tauriConf = JSON.parse(fs.readFileSync(path.resolve(root, "src-tauri/tauri.conf.json"), "utf8")) as { version: string };
+    const cargoToml = fs.readFileSync(path.resolve(root, "src-tauri/Cargo.toml"), "utf8");
+    const cargoVerMatch = cargoToml.match(/^version\s*=\s*"([^"]+)"/m);
+    assert.ok(cargoVerMatch, "Cargo.toml must declare package version");
+
+    // 1. Single source of truth: BITTER_APP_VERSION must ALWAYS match package.json, tauri.conf.json, and Cargo.toml
+    assert.equal(appVerMod.BITTER_APP_VERSION, pkgJson.version, "BITTER_APP_VERSION must match package.json");
+    assert.equal(tauriConf.version, pkgJson.version, "tauri.conf.json version must match package.json");
+    assert.equal(cargoVerMatch[1], pkgJson.version, "Cargo.toml version must match package.json");
+
+    // 2. Native Tauri breakaway updater command must exist, enforce %TEMP% confinement, and register in invoke_handler
+    const mainRs = fs.readFileSync(path.resolve(root, "src-tauri/src/main.rs"), "utf8");
+    assert.ok(mainRs.includes("fn launch_updater_and_exit("), "main.rs must expose launch_updater_and_exit");
+    assert.ok(mainRs.includes("CREATE_BREAKAWAY_FROM_JOB"), "launch_updater_and_exit must set CREATE_BREAKAWAY_FROM_JOB");
+    assert.ok(mainRs.includes("BitterAI-updater-"), "launch_updater_and_exit must confine script filename to BitterAI-updater-*.ps1");
+    assert.ok(mainRs.includes("launch_updater_and_exit,"), "launch_updater_and_exit must be registered in tauri::generate_handler!");
+
+    // 3. In-app updater route must NEVER use WMI Win32_Process.Create or unawaited async spawn()
+    const applyRouteSrc = fs.readFileSync(path.resolve(root, "app/api/updates/apply/route.ts"), "utf8");
+    assert.ok(!applyRouteSrc.includes("MethodName Create"), "apply/route.ts must NOT use non-interactive WMI Win32_Process.Create");
+    assert.ok(!applyRouteSrc.includes("child.unref()"), "apply/route.ts must NOT spawn unawaited updater process that dies on window_close");
+    assert.ok(applyRouteSrc.includes("launchMode === \"tauri_ipc\""), "apply/route.ts must support tauri_ipc handoff");
+    assert.ok(applyRouteSrc.includes("explorer.exe"), "Updater script must include interactive explorer.exe relaunch retry");
+
+    // 4. WorkspaceShell must invoke launch_updater_and_exit and use openExternalUrl on error fallback
+    const shellSrc = fs.readFileSync(path.resolve(root, "components/app/workspace-shell.tsx"), "utf8");
+    assert.ok(shellSrc.includes('invokeTauri("launch_updater_and_exit"'), "WorkspaceShell must launch updater via native Tauri IPC");
+
+    // 5. scripts/self-update.ps1 must relaunch visibly via Start-Process, never non-interactive WMI Win32_Process.Create
+    const selfUpdateSrc = fs.readFileSync(path.resolve(root, "scripts/self-update.ps1"), "utf8");
+    assert.ok(!selfUpdateSrc.includes("Invoke-CimMethod -ClassName Win32_Process -MethodName Create"), "self-update.ps1 must NOT relaunch GUI app via WMI Win32_Process.Create");
+    assert.ok(selfUpdateSrc.includes("Start-Process -FilePath $exe -WorkingDirectory $exeDir"), "self-update.ps1 must relaunch visibly in interactive desktop session");
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
   localFs.shutdownWarmPowerShellWorker();
 }

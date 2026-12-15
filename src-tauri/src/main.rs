@@ -255,6 +255,73 @@ async fn window_start_dragging(window: tauri::WebviewWindow) -> Result<(), Strin
     window.start_dragging().map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn launch_updater_and_exit(app: tauri::AppHandle, script_path: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let requested = PathBuf::from(script_path.trim());
+        let canonical = fs::canonicalize(&requested)
+            .map_err(|e| format!("Invalid updater script path: {}", e))?;
+        let temp_root = fs::canonicalize(std::env::temp_dir())
+            .unwrap_or_else(|_| std::env::temp_dir());
+
+        let canonical_lc = canonical.to_string_lossy().to_lowercase();
+        let temp_lc = temp_root.to_string_lossy().to_lowercase();
+        let file_name = canonical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+
+        if !canonical.is_file()
+            || !canonical_lc.starts_with(&temp_lc)
+            || !file_name.starts_with("BitterAI-updater-")
+            || !file_name.to_lowercase().ends_with(".ps1")
+        {
+            return Err("Updater script failed confinement validation".into());
+        }
+
+        // Spawn directly from bitter-ai.exe in the user's interactive Session 1 desktop,
+        // explicitly broken away from any Windows Job Object and outside ServerChild's
+        // process tree so exiting Bitter AI never kills the updater or hides the relaunched UI.
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&canonical)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(
+            CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+        );
+
+        cmd.spawn()
+            .map_err(|e| format!("Failed to spawn updater script: {}", e))?;
+
+        let handle = app.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(180));
+            handle.exit(0);
+        });
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, script_path);
+        Err("Auto-update launcher is only supported on Windows".into())
+    }
+}
+
 fn apply_window_mode(window: &tauri::Window, mode: &str) {
     let (mon_w, mon_h) = match window.current_monitor().ok().flatten() {
         Some(m) => {
@@ -866,6 +933,7 @@ fn main() {
             window_is_maximized,
             window_close,
             window_start_dragging,
+            launch_updater_and_exit,
             window_set_mode,
             get_default_local_dir,
             run_local_command,

@@ -1,1 +1,3 @@
-export const BITTER_APP_VERSION = "0.9.3";
+import pkg from "../package.json";
+
+export const BITTER_APP_VERSION: string = pkg.version;
