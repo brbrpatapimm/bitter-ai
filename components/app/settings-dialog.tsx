@@ -5,17 +5,22 @@ import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  Activity,
+  AlignLeft,
   Camera,
   Check,
   ChevronLeft,
   Cpu,
   ExternalLink,
   Eye,
+  FileText,
+  Globe,
   Grid2X2,
   Keyboard,
   KeyRound,
   Loader2,
   LogOut,
+  MessageSquare,
   Palette,
   Plug,
   Plus,
@@ -81,12 +86,27 @@ import {
 import type {
   CliTokenData,
   EffortLevel,
+  LiveUpdateVerbosity,
   OutputStyle,
+  PersonalizationConfig,
+  PersonalizationTraitId,
   ProfileData,
+  ResponseLanguage,
+  ResponseLength,
 } from "@/lib/types";
+import {
+  DEFAULT_PERSONALIZATION,
+  PERSONALIZATION_PRESETS,
+  PERSONALIZATION_TRAITS,
+  applyPersonalizationPreset,
+  detectMatchingPresetId,
+  normalizePersonalizationConfig,
+  togglePersonalizationTrait,
+} from "@/lib/personalization";
 
 export type SettingsTab =
   | "appearance"
+  | "personalization"
   | "agent"
   | "providers"
   | "model"
@@ -152,10 +172,17 @@ const SETTINGS_NAV: Array<{
     keywords: "theme dark light color swatch custom font grid ui style",
   },
   {
+    id: "personalization",
+    label: "Personalization",
+    icon: MessageSquare,
+    keywords:
+      "personalization style tone voice combine traits direct critical mentor casual formal code first tables filler emoji language live updates custom instructions",
+  },
+  {
     id: "agent",
     label: "Agent",
     icon: SlidersHorizontal,
-    keywords: "output style concise detailed memory notes behavior",
+    keywords: "output style concise detailed memory notes behavior subagents",
   },
   {
     id: "providers",
@@ -309,10 +336,13 @@ export function SettingsDialog({
   const [capturingNow, setCapturingNow] = React.useState(false);
   const [savingMonitor, setSavingMonitor] = React.useState(false);
 
-  // Agent Effort, Output Style & Auto-Memory state
+  // Agent Effort, Personalization & Auto-Memory state
   const [defaultEffort, setDefaultEffort] = React.useState<EffortLevel>("high");
-  const [outputStyle, setOutputStyle] = React.useState<OutputStyle>("concise");
-  const [customStylePrompt, setCustomStylePrompt] = React.useState("");
+  const [personalization, setPersonalization] = React.useState<PersonalizationConfig>(() => ({
+    ...DEFAULT_PERSONALIZATION,
+    traits: [...DEFAULT_PERSONALIZATION.traits],
+  }));
+  const [savingPersonalization, setSavingPersonalization] = React.useState(false);
   const [autoMemoryEnabled, setAutoMemoryEnabled] = React.useState(true);
   const [autoSubagentsEnabled, setAutoSubagentsEnabled] = React.useState(true);
   const [globalMemoryDraft, setGlobalMemoryDraft] = React.useState("");
@@ -593,8 +623,12 @@ export function SettingsDialog({
         if (!d) return;
         if (d.preferences) {
           setDefaultEffort(d.preferences.defaultEffort || "high");
-          setOutputStyle(d.preferences.outputStyle || "concise");
-          setCustomStylePrompt(d.preferences.customStylePrompt || "");
+          setPersonalization(
+            normalizePersonalizationConfig(d.preferences.personalization, {
+              outputStyle: d.preferences.outputStyle,
+              customStylePrompt: d.preferences.customStylePrompt,
+            })
+          );
           setAutoMemoryEnabled(Boolean(d.preferences.autoMemoryEnabled));
           setAutoSubagentsEnabled(
             typeof d.preferences.autoSubagentsEnabled === "boolean"
@@ -655,20 +689,57 @@ export function SettingsDialog({
     }
   };
 
-  const updateAgentPrefs = async (patch: {
-    autoMemoryEnabled?: boolean;
-    autoSubagentsEnabled?: boolean;
-    defaultEffort?: EffortLevel;
-    outputStyle?: OutputStyle;
-    customStylePrompt?: string;
-  }) => {
+  const updateAgentPrefs = async (
+    patch: {
+      autoMemoryEnabled?: boolean;
+      autoSubagentsEnabled?: boolean;
+      defaultEffort?: EffortLevel;
+      outputStyle?: OutputStyle;
+      customStylePrompt?: string;
+      personalization?: PersonalizationConfig;
+    },
+    opts?: { silent?: boolean }
+  ) => {
     const res = await fetch("/api/memory", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "update_preferences", ...patch }),
     });
-    if (res.ok) {
+    if (res.ok && !opts?.silent) {
       toast.success("Saved");
+    }
+  };
+
+  const commitPersonalization = (
+    next: PersonalizationConfig,
+    opts?: { silent?: boolean }
+  ) => {
+    setPersonalization(next);
+    void updateAgentPrefs({ personalization: next }, opts);
+  };
+
+  const handleTogglePersonalizationTrait = (traitId: PersonalizationTraitId) => {
+    const next: PersonalizationConfig = {
+      ...personalization,
+      traits: togglePersonalizationTrait(personalization.traits, traitId),
+    };
+    commitPersonalization(next, { silent: true });
+  };
+
+  const handleResetPersonalization = () => {
+    const reset: PersonalizationConfig = {
+      ...DEFAULT_PERSONALIZATION,
+      traits: [...DEFAULT_PERSONALIZATION.traits],
+    };
+    commitPersonalization(reset);
+  };
+
+  const handleSaveCustomInstructions = async () => {
+    setSavingPersonalization(true);
+    try {
+      await updateAgentPrefs({ personalization });
+    } finally {
+      setSavingPersonalization(false);
     }
   };
 
@@ -1055,6 +1126,17 @@ export function SettingsDialog({
             <h2 className="text-xl font-semibold tracking-[-0.015em] text-foreground">
               {activeNavMeta.label}
             </h2>
+            {activeTab === "personalization" && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleResetPersonalization}
+                className="gap-1.5 text-xs"
+              >
+                <RotateCcw className="size-3.5" />
+                <span>Reset ({personalization.traits.length} active)</span>
+              </Button>
+            )}
             {activeTab === "keybinds" && customizedKeybindCount > 0 && (
               <Button
                 type="button"
@@ -1317,6 +1399,274 @@ export function SettingsDialog({
               </motion.div>
             )}
 
+            {/* PERSONALIZATION TAB */}
+            {activeTab === "personalization" && (
+              <motion.div
+                key="personalization"
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={springs.smooth}
+                className="space-y-6"
+              >
+                {/* Communication Swatch Cards (mirrors Appearance Color scheme) */}
+                <div className="space-y-3">
+                  <CardSectionHeading>Communication</CardSectionHeading>
+
+                  <Card>
+                    <div className="space-y-4 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                          <MessageSquare className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                          <div className="space-y-0.5">
+                            <CardTitle>Communication style</CardTitle>
+                            <CardDescription>
+                              Select two or more traits to combine Bitter AI&apos;s voice and formatting.
+                            </CardDescription>
+                          </div>
+                        </div>
+
+                        <div className="inline-flex rounded-lg border border-input bg-background p-1">
+                          {PERSONALIZATION_PRESETS.map((preset) => {
+                            const isActivePreset =
+                              detectMatchingPresetId(personalization) === preset.id;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() =>
+                                  commitPersonalization(
+                                    applyPersonalizationPreset(personalization, preset.id),
+                                    { silent: true }
+                                  )
+                                }
+                                className={cn(
+                                  "min-h-8 rounded-md px-2.5 text-xs font-medium transition-colors duration-150",
+                                  isActivePreset
+                                    ? "bg-secondary text-foreground"
+                                    : "text-muted-foreground hover:text-foreground"
+                                )}
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* 3-Column Style Swatch Grid */}
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                        {PERSONALIZATION_TRAITS.map((trait) => {
+                          const isSelected = personalization.traits.includes(trait.id);
+                          return (
+                            <button
+                              key={trait.id}
+                              type="button"
+                              aria-pressed={isSelected}
+                              onClick={() => handleTogglePersonalizationTrait(trait.id)}
+                              className={cn(
+                                "flex flex-col justify-between gap-2 rounded-xl border p-2.5 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                isSelected
+                                  ? "border-foreground bg-secondary/50 ring-1 ring-foreground/25"
+                                  : "border-border bg-background hover:border-control-border-hover hover:bg-secondary/35"
+                              )}
+                            >
+                              <div className="flex h-7 w-full flex-col justify-center gap-1 rounded-md border border-border bg-card px-2">
+                                {trait.wireWidths.map((w, idx) => (
+                                  <span
+                                    key={`${trait.id}-wire-${idx}`}
+                                    style={{ width: `${w}%` }}
+                                    className={cn(
+                                      "block h-[3px] rounded-full",
+                                      idx === 0 ? "bg-foreground/35" : "bg-foreground/15"
+                                    )}
+                                  />
+                                ))}
+                              </div>
+                              <div className="space-y-0.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate text-xs font-medium text-foreground">
+                                    {trait.label}
+                                  </span>
+                                  {isSelected && (
+                                    <Check className="size-3.5 shrink-0 text-foreground" />
+                                  )}
+                                </div>
+                                <p className="text-[11.5px] leading-snug text-muted-foreground">
+                                  {trait.description}
+                                </p>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </Card>
+                </div>
+
+                {/* Output & Delivery */}
+                <div className="space-y-3">
+                  <CardSectionHeading>Output &amp; Delivery</CardSectionHeading>
+
+                  <Card className="divide-y divide-border">
+                    {/* Response Length */}
+                    <CardRow className="flex-wrap">
+                      <div className="flex items-start gap-3">
+                        <AlignLeft className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                        <div className="space-y-0.5">
+                          <CardTitle>Response length</CardTitle>
+                          <CardDescription>
+                            Control how concise or thorough explanations are outside code blocks.
+                          </CardDescription>
+                        </div>
+                      </div>
+                      <div className="inline-flex rounded-lg border border-input bg-background p-1">
+                        {(
+                          [
+                            { id: "short", label: "Short" },
+                            { id: "balanced", label: "Balanced" },
+                            { id: "detailed", label: "Detailed" },
+                          ] as const satisfies ReadonlyArray<{ id: ResponseLength; label: string }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              commitPersonalization(
+                                { ...personalization, responseLength: opt.id },
+                                { silent: true }
+                              )
+                            }
+                            className={cn(
+                              "min-h-8 rounded-md px-3 text-xs font-medium transition-colors duration-150",
+                              personalization.responseLength === opt.id
+                                ? "bg-secondary text-foreground"
+                                : "text-muted-foreground hover:text-foreground"
+                            )}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </CardRow>
+
+                    {/* Default Language */}
+                    <CardRow className="flex-wrap">
+                      <div className="flex items-start gap-3">
+                        <Globe className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                        <div className="space-y-0.5">
+                          <CardTitle>Language</CardTitle>
+                          <CardDescription>
+                            Default reply language when you do not request a specific one.
+                          </CardDescription>
+                        </div>
+                      </div>
+                      <Select
+                        value={personalization.language}
+                        onValueChange={(val) =>
+                          commitPersonalization(
+                            { ...personalization, language: val as ResponseLanguage },
+                            { silent: true }
+                          )
+                        }
+                      >
+                        <SelectTrigger className="w-[168px]">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent align="end">
+                          <SelectItem value="auto">Match prompt</SelectItem>
+                          <SelectItem value="indotech">Indo-Tech</SelectItem>
+                          <SelectItem value="id">Indonesian</SelectItem>
+                          <SelectItem value="en">English</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </CardRow>
+
+                    {/* Live Updates */}
+                    <CardRow className="flex-wrap">
+                      <div className="flex items-start gap-3">
+                        <Activity className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                        <div className="space-y-0.5">
+                          <CardTitle>Live updates</CardTitle>
+                          <CardDescription>
+                            Short progress notes shown above agent steps during multi-step work.
+                          </CardDescription>
+                        </div>
+                      </div>
+                      <div className="inline-flex rounded-lg border border-input bg-background p-1">
+                        {(
+                          [
+                            { id: "off", label: "Off" },
+                            { id: "brief", label: "Brief" },
+                            { id: "detailed", label: "Detailed" },
+                          ] as const satisfies ReadonlyArray<{
+                            id: LiveUpdateVerbosity;
+                            label: string;
+                          }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              commitPersonalization(
+                                { ...personalization, liveUpdate: opt.id },
+                                { silent: true }
+                              )
+                            }
+                            className={cn(
+                              "min-h-8 rounded-md px-3 text-xs font-medium transition-colors duration-150",
+                              personalization.liveUpdate === opt.id
+                                ? "bg-secondary text-foreground"
+                                : "text-muted-foreground hover:text-foreground"
+                            )}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </CardRow>
+
+                    {/* Custom Style Instruction */}
+                    <div className="space-y-3 p-4">
+                      <div className="flex items-start gap-3">
+                        <FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                        <div className="space-y-0.5">
+                          <CardTitle>Custom style instruction</CardTitle>
+                          <CardDescription>
+                            Optional guidance always combined with your selected traits.
+                          </CardDescription>
+                        </div>
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={personalization.customInstructions}
+                        onChange={(e) =>
+                          setPersonalization((prev) => ({
+                            ...prev,
+                            customInstructions: e.target.value,
+                          }))
+                        }
+                        placeholder="Add custom communication rules (optional)..."
+                        className="w-full rounded-lg border border-input bg-background px-3 py-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-control-border-hover focus-visible:border-control-border-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
+                      />
+                      <div className="flex justify-end">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={savingPersonalization}
+                          onClick={handleSaveCustomInstructions}
+                          className="text-xs"
+                        >
+                          {savingPersonalization && <Loader2 className="size-3.5 animate-spin" />}
+                          <span>Save</span>
+                        </Button>
+                      </div>
+                    </div>
+                  </Card>
+                </div>
+              </motion.div>
+            )}
+
             {/* AGENT TAB */}
             {activeTab === "agent" && (
               <motion.div
@@ -1330,65 +1680,23 @@ export function SettingsDialog({
                 <CardSectionHeading>Behavior</CardSectionHeading>
 
                 <Card className="divide-y divide-border">
-                  {/* Output Style */}
-                  <div className="space-y-3 p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <CardTitle>Output style</CardTitle>
-                        <CardDescription>Control how concise or detailed replies are.</CardDescription>
-                      </div>
-                      <div className="inline-flex rounded-lg border border-input bg-background p-1">
-                        {(
-                          [
-                            { id: "concise", label: "Concise" },
-                            { id: "detailed", label: "Detailed" },
-                            { id: "custom", label: "Custom" },
-                          ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => {
-                              setOutputStyle(opt.id);
-                              void updateAgentPrefs({ outputStyle: opt.id });
-                            }}
-                            className={cn(
-                              "min-h-9 rounded-md px-3 text-xs font-medium transition-colors duration-150",
-                              outputStyle === opt.id
-                                ? "bg-secondary text-foreground"
-                                : "text-muted-foreground hover:text-foreground"
-                            )}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
+                  {/* Personalization Shortcut */}
+                  <CardRow>
+                    <div className="space-y-0.5">
+                      <CardTitle>Communication &amp; output style</CardTitle>
+                      <CardDescription>
+                        {personalization.traits.length} combined traits active. Manage voice, formatting, and language in Personalization.
+                      </CardDescription>
                     </div>
-
-                    {outputStyle === "custom" && (
-                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                        <Input
-                          value={customStylePrompt}
-                          onChange={(e) => setCustomStylePrompt(e.target.value)}
-                          placeholder="Custom style instruction"
-                          className="flex-1 text-xs"
-                        />
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={() =>
-                            void updateAgentPrefs({
-                              outputStyle: "custom",
-                              customStylePrompt,
-                            })
-                          }
-                          className="text-xs"
-                        >
-                          Save
-                        </Button>
-                      </div>
-                    )}
-                  </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setActiveTab("personalization")}
+                      className="text-xs"
+                    >
+                      Customize
+                    </Button>
+                  </CardRow>
 
                   {/* Auto-Spawn Sub-Agents */}
                   <div className="p-4">

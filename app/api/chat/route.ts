@@ -1306,6 +1306,7 @@ export async function POST(request: Request) {
       const emittedLiveUpdateSigs = new Set<string>();
       let emittedLiveUpdateCount = 0;
       const emitLiveUpdate = (rawText: string) => {
+        if (agentPrefs.personalization.liveUpdate === "off") return;
         if (emittedLiveUpdateCount >= 6) return;
         const clean = extractCleanLiveUpdateText(rawText);
         if (!clean) return;

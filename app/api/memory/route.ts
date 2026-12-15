@@ -14,6 +14,29 @@ import { getMemoryAndSkillStats } from "@/lib/memory-index";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const personalizationPatchSchema = z.object({
+  traits: z
+    .array(
+      z.enum([
+        "direct",
+        "critical",
+        "mentor",
+        "casual",
+        "formal",
+        "code_first",
+        "no_tables",
+        "no_filler",
+        "no_emoji",
+      ])
+    )
+    .max(12)
+    .optional(),
+  responseLength: z.enum(["short", "balanced", "detailed"]).optional(),
+  language: z.enum(["auto", "indotech", "id", "en"]).optional(),
+  liveUpdate: z.enum(["off", "brief", "detailed"]).optional(),
+  customInstructions: z.string().max(4000).optional(),
+});
+
 const postSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("update_preferences"),
@@ -22,6 +45,7 @@ const postSchema = z.discriminatedUnion("action", [
     defaultEffort: z.enum(["low", "medium", "high", "max"]).optional(),
     outputStyle: z.enum(["concise", "detailed", "explanatory", "custom"]).optional(),
     customStylePrompt: z.string().max(4000).optional(),
+    personalization: personalizationPatchSchema.optional(),
   }),
   z.object({
     action: z.literal("write_memory"),
@@ -95,6 +119,14 @@ export async function POST(request: Request) {
       ...(parsed.data.outputStyle ? { outputStyle: parsed.data.outputStyle } : {}),
       ...(typeof parsed.data.customStylePrompt === "string"
         ? { customStylePrompt: parsed.data.customStylePrompt }
+        : {}),
+      ...(parsed.data.personalization
+        ? {
+            personalization: {
+              ...readAgentPreferences().personalization,
+              ...parsed.data.personalization,
+            },
+          }
         : {}),
     });
     return NextResponse.json({ preferences });

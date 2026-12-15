@@ -3,7 +3,13 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { getBitterDataDir } from "@/lib/mcp-store";
-import type { EffortLevel, OutputStyle } from "@/lib/types";
+import type { EffortLevel, OutputStyle, PersonalizationConfig } from "@/lib/types";
+import {
+  DEFAULT_PERSONALIZATION,
+  compilePersonalizationPrompt,
+  deriveLegacyOutputStyle,
+  normalizePersonalizationConfig,
+} from "@/lib/personalization";
 
 export interface AgentPreferences {
   autoMemoryEnabled: boolean;
@@ -11,6 +17,7 @@ export interface AgentPreferences {
   defaultEffort: EffortLevel;
   outputStyle: OutputStyle;
   customStylePrompt: string;
+  personalization: PersonalizationConfig;
   /** Strict Air-Gapped / Local-Only Privacy Mode: blocks all outbound cloud LLMs & web tools. */
   localOnlyPrivacyMode: boolean;
   /** Optional custom local OpenAI-compatible inference URL (e.g. http://127.0.0.1:8080/v1). */
@@ -23,6 +30,10 @@ const DEFAULT_PREFERENCES: AgentPreferences = {
   defaultEffort: "high",
   outputStyle: "concise",
   customStylePrompt: "",
+  personalization: {
+    ...DEFAULT_PERSONALIZATION,
+    traits: [...DEFAULT_PERSONALIZATION.traits],
+  },
   localOnlyPrivacyMode: false,
   customLocalLlmUrl: "",
 };
@@ -58,7 +69,15 @@ function getGlobalMemoryPath(): string {
 
 export function readAgentPreferences(): AgentPreferences {
   const filePath = getPreferencesPath();
-  if (!fs.existsSync(filePath)) return { ...DEFAULT_PREFERENCES };
+  if (!fs.existsSync(filePath)) {
+    return {
+      ...DEFAULT_PREFERENCES,
+      personalization: {
+        ...DEFAULT_PERSONALIZATION,
+        traits: [...DEFAULT_PERSONALIZATION.traits],
+      },
+    };
+  }
   try {
     const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<AgentPreferences>;
     const effort: EffortLevel =
@@ -75,6 +94,14 @@ export function readAgentPreferences(): AgentPreferences {
       raw.outputStyle === "custom"
         ? raw.outputStyle
         : DEFAULT_PREFERENCES.outputStyle;
+    const customStylePrompt =
+      typeof raw.customStylePrompt === "string"
+        ? raw.customStylePrompt.slice(0, 4000)
+        : "";
+    const personalization = normalizePersonalizationConfig(raw.personalization, {
+      outputStyle: style,
+      customStylePrompt,
+    });
     return {
       autoMemoryEnabled:
         typeof raw.autoMemoryEnabled === "boolean"
@@ -86,10 +113,8 @@ export function readAgentPreferences(): AgentPreferences {
           : DEFAULT_PREFERENCES.autoSubagentsEnabled,
       defaultEffort: effort,
       outputStyle: style,
-      customStylePrompt:
-        typeof raw.customStylePrompt === "string"
-          ? raw.customStylePrompt.slice(0, 4000)
-          : "",
+      customStylePrompt: personalization.customInstructions,
+      personalization,
       localOnlyPrivacyMode:
         typeof raw.localOnlyPrivacyMode === "boolean"
           ? raw.localOnlyPrivacyMode
@@ -100,13 +125,48 @@ export function readAgentPreferences(): AgentPreferences {
           : "",
     };
   } catch {
-    return { ...DEFAULT_PREFERENCES };
+    return {
+      ...DEFAULT_PREFERENCES,
+      personalization: {
+        ...DEFAULT_PERSONALIZATION,
+        traits: [...DEFAULT_PERSONALIZATION.traits],
+      },
+    };
   }
 }
 
 export function writeAgentPreferences(patch: Partial<AgentPreferences>): AgentPreferences {
   const current = readAgentPreferences();
-  const next: AgentPreferences = { ...current, ...patch };
+  let nextPersonalization = current.personalization;
+
+  if (patch.personalization) {
+    nextPersonalization = normalizePersonalizationConfig({
+      ...current.personalization,
+      ...patch.personalization,
+    });
+  } else if (patch.outputStyle || typeof patch.customStylePrompt === "string") {
+    nextPersonalization = normalizePersonalizationConfig(
+      {
+        ...current.personalization,
+        ...(patch.outputStyle === "detailed"
+          ? { responseLength: "detailed" }
+          : patch.outputStyle === "concise"
+            ? { responseLength: "balanced" }
+            : {}),
+        ...(typeof patch.customStylePrompt === "string"
+          ? { customInstructions: patch.customStylePrompt }
+          : {}),
+      }
+    );
+  }
+
+  const next: AgentPreferences = {
+    ...current,
+    ...patch,
+    personalization: nextPersonalization,
+    outputStyle: patch.outputStyle ?? deriveLegacyOutputStyle(nextPersonalization),
+    customStylePrompt: nextPersonalization.customInstructions,
+  };
   fs.writeFileSync(getPreferencesPath(), JSON.stringify(next, null, 2), "utf8");
   return next;
 }
@@ -319,14 +379,11 @@ export function buildEffortAndStylePromptBlock(
       ? "Effort level: MAX (Deep Thinking) — perform exhaustive root-cause analysis, verify edge cases, cross-check callers/types, and validate thoroughly before concluding."
       : "Effort level: HIGH — think carefully through architecture, edge cases, and verification.";
 
-  const styleGuide =
-    prefs.outputStyle === "detailed"
-      ? "Output style: DETAILED — provide thorough technical breakdowns, clear structure, and context."
-      : prefs.outputStyle === "explanatory"
-      ? "Output style: EXPLANATORY — teach the 'why' behind architectural choices, patterns, and fixes clearly."
-      : prefs.outputStyle === "custom" && prefs.customStylePrompt.trim()
-      ? `Output style (Custom): ${prefs.customStylePrompt.trim()}`
-      : "Output style: CONCISE (TO THE POINT) — lead directly with the action or answer, use short scannable bullets (<=150 words for summaries, <=220 words for plans), and avoid essays, rationale lectures, or over-explaining unless the user explicitly asks for detail.";
+  const personalization = normalizePersonalizationConfig(prefs.personalization, {
+    outputStyle: prefs.outputStyle,
+    customStylePrompt: prefs.customStylePrompt,
+  });
+  const styleGuide = compilePersonalizationPrompt(personalization);
 
   return `\n<response_controls>\n${effortGuide}\n${styleGuide}\n</response_controls>`;
 }

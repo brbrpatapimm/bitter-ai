@@ -20,6 +20,29 @@ export type AgentExecutionMode = "auto" | "plan";
 export type EffortLevel = "low" | "medium" | "high" | "max";
 export type OutputStyle = "concise" | "detailed" | "explanatory" | "custom";
 
+export type PersonalizationTraitId =
+  | "direct"
+  | "critical"
+  | "mentor"
+  | "casual"
+  | "formal"
+  | "code_first"
+  | "no_tables"
+  | "no_filler"
+  | "no_emoji";
+
+export type ResponseLength = "short" | "balanced" | "detailed";
+export type ResponseLanguage = "auto" | "indotech" | "id" | "en";
+export type LiveUpdateVerbosity = "off" | "brief" | "detailed";
+
+export interface PersonalizationConfig {
+  traits: PersonalizationTraitId[];
+  responseLength: ResponseLength;
+  language: ResponseLanguage;
+  liveUpdate: LiveUpdateVerbosity;
+  customInstructions: string;
+}
+
 export interface FileProposal {
   id: string;
   kind: "write_file";
