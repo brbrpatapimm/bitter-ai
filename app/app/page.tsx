@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { fetchLiveModels } from "@/lib/llm";
+import { getInitialModelsForSsr } from "@/lib/llm";
 import { persistWorkspaceFile } from "@/lib/workspace-files";
 import { WorkspaceShell } from "@/components/app/workspace-shell";
 import type {
@@ -30,7 +30,8 @@ export default async function AppPage() {
     redirect("/login");
   }
 
-  const [{ data: profileRow }, { data: workspaceRows }, { data: convRows }, catalog] =
+  const catalog = getInitialModelsForSsr();
+  const [{ data: profileRow }, { data: workspaceRows }, { data: convRows }] =
     await Promise.all([
       supabase
         .from("profiles")
@@ -47,7 +48,6 @@ export default async function AppPage() {
         .select("id, workspace_id, title, model_preset, created_at, updated_at")
         .eq("user_id", user.id)
         .order("updated_at", { ascending: false }),
-      fetchLiveModels(),
     ]);
 
   let workspaces = (workspaceRows ?? []) as WorkspaceData[];

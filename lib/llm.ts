@@ -375,6 +375,34 @@ export function getClientForModel(modelId: string): {
   };
 }
 
+/**
+ * Non-blocking SSR model seed: returns warm cached catalog immediately in 0ms,
+ * or kicks off `fetchLiveModels()` in the background while returning verified
+ * fallback models instantly so `/app` SSR never blocks 4-8s on cold boot.
+ */
+export function getInitialModelsForSsr(): {
+  models: AvailableModel[];
+  live: boolean;
+} {
+  if (llmState.modelsCache && llmState.modelsCache.models.length > 0) {
+    return {
+      models: applyRuntimeCooldowns(llmState.modelsCache.models),
+      live: llmState.modelsCache.live,
+    };
+  }
+  void fetchLiveModels().catch(() => {});
+  const cfg = resolveGatewayConfig();
+  const primaryProviderName = cfg.mode === "custom" ? "Custom Gateway" : "FreeLLMAPI";
+  return {
+    models: VERIFIED_FALLBACK_MODELS.map((m) => ({
+      ...m,
+      providerId: "freellmapi",
+      providerName: primaryProviderName,
+    })),
+    live: false,
+  };
+}
+
 export async function fetchLiveModels(forceRefresh = false): Promise<{
   models: AvailableModel[];
   live: boolean;

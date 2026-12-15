@@ -65,24 +65,42 @@ if (-not (Test-Path $exe)) {
 
 $exeDir = Split-Path -Parent $exe
 Write-Host "[self-update] Relaunching $exe visibly in interactive desktop session..."
-Start-Process -FilePath $exe -WorkingDirectory $exeDir
+$launched = $false
+try {
+  $tn = "BitterAI_SelfUpdate_Relaunch"
+  Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction SilentlyContinue
+  $act = New-ScheduledTaskAction -Execute $exe -WorkingDirectory $exeDir
+  $prin = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
+  $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+  Register-ScheduledTask -TaskName $tn -Action $act -Principal $prin -Settings $set -Force | Out-Null
+  Start-ScheduledTask -TaskName $tn
+  $launched = $true
+} catch {
+  Start-Process -FilePath $exe -WorkingDirectory $exeDir
+}
 
-$retriedExplorer = $false
+$retriedDirect = $false
 for ($i = 0; $i -lt 30; $i++) {
   Start-Sleep -Seconds 1
   $bp = Get-Process -Name "bitter-ai" -ErrorAction SilentlyContinue | Select-Object -First 1
-  if (-not $bp -and $i -eq 4 -and -not $retriedExplorer) {
-    $retriedExplorer = $true
-    Write-Host "[self-update] Process not detected yet; retrying launch via explorer.exe..."
-    Start-Process -FilePath "explorer.exe" -ArgumentList "`"$exe`""
+  if (-not $bp -and $i -eq 4 -and -not $retriedDirect) {
+    $retriedDirect = $true
+    Write-Host "[self-update] Process not detected yet; retrying direct launch..."
+    Start-Process -FilePath $exe -WorkingDirectory $exeDir
   }
   try {
     $res = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:3000/api/health" -TimeoutSec 2
     if ($res.StatusCode -eq 200 -and $bp) {
-      Write-Host "[self-update] Bitter AI healthy (${i}s) PID=$($bp.Id) Session=$($bp.SessionId) Window=$($bp.MainWindowHandle): $($res.Content)"
+      if ($launched) {
+        Unregister-ScheduledTask -TaskName "BitterAI_SelfUpdate_Relaunch" -Confirm:$false -ErrorAction SilentlyContinue
+      }
+      Write-Host "[self-update] Bitter AI healthy (${i}s) PID=$($bp.Id) Session=$($bp.SessionId): $($res.Content)"
       exit 0
     }
   } catch {}
 }
 
+if ($launched) {
+  Unregister-ScheduledTask -TaskName "BitterAI_SelfUpdate_Relaunch" -Confirm:$false -ErrorAction SilentlyContinue
+}
 throw "Bitter AI did not reopen and respond on http://127.0.0.1:3000/api/health within 30s."

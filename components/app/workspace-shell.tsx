@@ -184,24 +184,25 @@ export function WorkspaceShell({
   const [effortLevel, setEffortLevel] = React.useState<EffortLevel>("high");
   const [instructionFilesCount, setInstructionFilesCount] = React.useState(0);
 
-  const refreshLiveModels = React.useCallback(async () => {
+  const refreshLiveModels = React.useCallback(async (): Promise<boolean> => {
     try {
       const res = await fetch("/api/models", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = (await res.json()) as { models?: AvailableModel[] };
+      if (!res.ok) return false;
+      const data = (await res.json()) as { models?: AvailableModel[]; live?: boolean };
       if (Array.isArray(data.models) && data.models.length > 0) {
         setModels(data.models);
       }
+      return Boolean(data.live);
     } catch {
-      // Keep current model catalog
+      return false;
     }
   }, []);
 
-  // Compact 3-second workspace boot gate (~2180ms Hekireki crouch + ~820ms Katana slash & 37° blade-split):
-  // - On Desktop launch (?desktopReady=1), the single floating 364x168 Tauri splash ALREADY runs the 3s boot & slash,
-  //   so we mount the real workspace silently inside hidden `main` and reveal straight into the live app!
-  // - On Web / manual refresh, shows the same compact horizontal 364x168 Ronin splash while loading real workspace & models.
-  const BOOT_PRE_SLASH_MS = 2180;
+  // Fast workspace boot gate (~900ms min crouch + ~820ms Katana slash & 37° blade-split):
+  // - On Desktop launch (?desktopReady=1), reveal main immediately after 2 paint frames while
+  //   live model discovery completes asynchronously in the background (never blocking splash!).
+  // - On Web / manual refresh, shows the compact horizontal 364x168 Ronin splash without stalling.
+  const BOOT_PRE_SLASH_MS = 900;
   const [bootVisible, setBootVisible] = React.useState(true);
   const [bootLeaving, setBootLeaving] = React.useState(false);
   const [bootProgress, setBootProgress] = React.useState(14);
@@ -237,17 +238,22 @@ export function WorkspaceShell({
       });
     });
 
+    const triggerBackgroundModelRefresh = () => {
+      void refreshLiveModels().then((isLive) => {
+        if (!cancelled && !isLive) {
+          window.setTimeout(() => {
+            if (!cancelled) void refreshLiveModels();
+          }, 2500);
+        }
+      });
+    };
+
     if (desktopReady) {
       // Desktop 2-window single-splash architecture:
-      // `main` is completely HIDDEN while the single floating `splash` window is showing!
-      // Hide any in-page overlay immediately, finish loading real models & 2 paint frames,
-      // then invoke windowSetMode("workspace") which cleanly closes `splash` (after >=3s) and shows `main` ONCE!
+      // Reveal `main` immediately after 2 paint frames — NEVER block splash on network model probes!
       setBootVisible(false);
-      const modelsWithTimeout = Promise.race([
-        refreshLiveModels(),
-        new Promise<void>((resolve) => window.setTimeout(resolve, 2200)),
-      ]);
-      void Promise.all([waitTwoFrames, modelsWithTimeout]).finally(() => {
+      triggerBackgroundModelRefresh();
+      void waitTwoFrames.finally(() => {
         if (cancelled) return;
         delete win.__BITTER_BOOT_START__;
         if (isTauriDesktop()) {
@@ -255,12 +261,8 @@ export function WorkspaceShell({
         }
       });
     } else {
-      const modelsWithTimeout = Promise.race([
-        refreshLiveModels(),
-        new Promise<void>((resolve) => window.setTimeout(resolve, 2600)),
-      ]);
-
-      void Promise.all([waitTwoFrames, modelsWithTimeout]).finally(() => {
+      triggerBackgroundModelRefresh();
+      void waitTwoFrames.finally(() => {
         workspaceReady = true;
       });
 

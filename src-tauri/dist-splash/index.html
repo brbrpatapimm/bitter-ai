@@ -427,12 +427,12 @@
           // Update boot status & Razor Comet % smoothly (6% -> 96% until workspace triggers slash -> 100%)
           var pctVal = 100;
           if (slashElapsed < 0) {
-            var ratio = Math.min(1, bootElapsed / 2180);
+            var ratio = Math.min(1, bootElapsed / 1400);
             var eased = 1 - Math.pow(1 - ratio, 2.15);
             pctVal = Math.min(96, Math.max(6, Math.round(6 + eased * 90)));
-            if (bootElapsed >= 1650) setSafeStatus("Finalizing workspace");
-            else if (bootElapsed >= 1050) setSafeStatus("Preparing workspace");
-            else if (bootElapsed >= 450) setSafeStatus("Warming model gateway");
+            if (bootElapsed >= 950) setSafeStatus("Finalizing workspace");
+            else if (bootElapsed >= 550) setSafeStatus("Preparing workspace");
+            else if (bootElapsed >= 250) setSafeStatus("Starting local runtime");
           }
 
           // Render crisp 364x168 card into offscreen buffer

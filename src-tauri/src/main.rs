@@ -287,25 +287,30 @@ fn launch_updater_and_exit(app: tauri::AppHandle, script_path: String) -> Result
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-        ])
-        .arg(&canonical)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(
-            CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
-        );
+        let build_cmd = |flags: u32| {
+            let mut c = Command::new("powershell.exe");
+            c.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&canonical)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(flags);
+            c
+        };
 
-        cmd.spawn()
+        // Try CREATE_BREAKAWAY_FROM_JOB first; if a parent Job Object forbids breakaway (ERROR_ACCESS_DENIED),
+        // seamlessly fall back to CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW.
+        build_cmd(CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+            .spawn()
+            .or_else(|_| build_cmd(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW).spawn())
             .map_err(|e| format!("Failed to spawn updater script: {}", e))?;
 
         let handle = app.clone();
@@ -369,9 +374,9 @@ fn reveal_main_and_close_splash(app_handle: tauri::AppHandle, mode: &'static str
     };
 
     thread::spawn(move || {
-        // Hold the ONE single compact Ronin splash smoothly until workspace is ready AND >= 2180ms,
-        // then unleash the 820ms Hekireki Issen Katana Slash + 37° Blade-Split Finale (~3.0s total!).
-        let min_pre_slash = Duration::from_millis(2180);
+        // Hold the compact Ronin splash just long enough for a crisp presentation (>= 900ms),
+        // then immediately trigger the 820ms Katana Slash + 37° Blade-Split Finale and reveal main!
+        let min_pre_slash = Duration::from_millis(900);
         if let Some(remaining) = min_pre_slash.checked_sub(started.elapsed()) {
             thread::sleep(remaining);
         }
@@ -916,10 +921,10 @@ fn main() {
                 if path.starts_with("/login") {
                     reveal_main_and_close_splash(handle, "auth");
                 } else if path.starts_with("/app") {
-                    // WorkspaceShell invokes window_set_mode("workspace") once real DOM & models are ready.
-                    // Safety fallback: if for any reason IPC didn't fire within 4.5s, still reveal main cleanly.
+                    // WorkspaceShell invokes window_set_mode("workspace") once DOM paints.
+                    // Safety fallback: if IPC doesn't fire within 2.2s, reveal main cleanly.
                     thread::spawn(move || {
-                        thread::sleep(Duration::from_millis(4500));
+                        thread::sleep(Duration::from_millis(2200));
                         reveal_main_and_close_splash(handle, "workspace");
                     });
                 }
@@ -980,10 +985,17 @@ fn main() {
                         );
                     });
                 } else {
-                    // Purge any stale Next.js disk route-cache left over from older installs
+                    // Purge stale Next.js disk route-cache ONLY when the installed app version changed
+                    // (avoiding needless disk I/O on every ordinary app launch).
                     let next_dir = server_dir.join(".next");
-                    let _ = fs::remove_dir_all(next_dir.join("cache"));
-                    let _ = fs::remove_dir_all(next_dir.join("server").join("route-cache"));
+                    let ver_stamp = server_dir.join(".bitter-cache-version");
+                    let current_ver = env!("CARGO_PKG_VERSION");
+                    let cached_ver = fs::read_to_string(&ver_stamp).unwrap_or_default();
+                    if cached_ver.trim() != current_ver {
+                        let _ = fs::remove_dir_all(next_dir.join("cache"));
+                        let _ = fs::remove_dir_all(next_dir.join("server").join("route-cache"));
+                        let _ = fs::write(&ver_stamp, current_ver);
+                    }
 
                     let port = pick_port();
                     let bundled_node = server_dir.join("node.exe");
@@ -1080,15 +1092,10 @@ fn main() {
                             let handle = app.handle().clone();
                             thread::spawn(move || {
                                 if wait_for_http_ready(port, Duration::from_secs(20)) {
-                                    // If Bitter AI launched the embedded FreeLLMAPI gateway, give it a moment to finish booting
-                                    if let Some(gw_port) = managed_gateway_port {
-                                        let _ = wait_for_gateway_ready(gw_port, Duration::from_secs(12));
-                                    }
-
-                                    // Load /app inside the HIDDEN `main` window right away while the single
-                                    // compact `splash` window stays visible! When WorkspaceShell finishes
-                                    // mounting & loading real data, it calls window_set_mode("workspace")
-                                    // which cleanly closes `splash` (after >=3s) and reveals `main` ONCE!
+                                    // Navigate immediately once Next.js responds — NEVER block splash on
+                                    // embedded FreeLLMAPI gateway boot! FreeLLMAPI finishes warming in parallel
+                                    // while WebView2 renders /app and WorkspaceShell refreshes models in background.
+                                    let _ = managed_gateway_port;
                                     if let Some(main_win) = handle.get_webview_window("main") {
                                         let url_str = format!("http://localhost:{}/app?desktopReady=1", port);
                                         if let Ok(url) = url_str.parse() {
