@@ -5507,6 +5507,45 @@ public class McpTool {
     assert.ok(!actionsSrc.includes("messageId: z.string().uuid()"), "actions/route.ts must not reject optimistic local_* messageId with strict uuid()");
     assert.ok(!actionsSrc.includes("upToMessageId: z.string().uuid()"), "actions/route.ts must not reject optimistic local_* upToMessageId with strict uuid()");
     assert.ok(actionsSrc.includes("resolveMessageIndex("), "actions/route.ts must gracefully resolve optimistic message IDs");
+
+    // 6. v0.9.2 fixes: lazy MCP underscore/hyphen matching, no-tool guard scoped to desktop, pinned reasoning timeout & anti-over-engineering prompt
+    const hyphenBindings = [
+      {
+        functionName: "mcp__minecraft_mcp__list_mods",
+        server: { id: "minecraft-mcp", name: "Minecraft Universal MCP" },
+        tool: { name: "list_mods", description: "List loaded Fabric mods", inputSchema: { type: "object", properties: {} } },
+      },
+    ];
+    const resolvedMc = tokOpt.resolveLazyMcpToolSchemas(hyphenBindings, { server: "minecraft_mcp" });
+    assert.equal(resolvedMc.ok, true, "load_mcp_tools(server='minecraft_mcp') must match server.id 'minecraft-mcp'");
+    assert.equal(resolvedMc.tools.length, 1);
+
+    const turnStateMod = (await import(
+      pathToFileURL(path.resolve(root, "lib/chat/turn-state.ts")).href
+    )) as typeof import("@/lib/chat/turn-state");
+    const nonDesktopDiscussion = turnStateMod.evaluateNoToolHallucinationGuard({
+      callsCount: 0,
+      hadActionToolCall: false,
+      alreadyTriggered: false,
+      isPlanMode: false,
+      isDesktopControlTurn: false,
+      userMessage: "menurut mu, kok kita dari tadi banyak bug ya?",
+      stepText: "PacketGuard memblokir 17.192 paket vs hanya 931 paket terkirim ke server.",
+    });
+    assert.equal(nonDesktopDiscussion.trigger, false, "Discussion mentioning 'terkirim' outside desktop mode must NOT false-trigger hallucination guard");
+
+    const iqMod = (await import(
+      pathToFileURL(path.resolve(root, "lib/harness-iq.ts")).href
+    )) as typeof import("@/lib/harness-iq");
+    const corePrompt = iqMod.buildHighIqLocalSystemPrompt({
+      localCwd: "C:\\demo",
+      controlDeviceAuthorized: true,
+      hasEnabledSkills: true,
+      autoSubagentsEnabled: true,
+    });
+    assert.ok(corePrompt.includes("ANTI OVER-ENGINEERING"), "Core prompt must include investigate-first & anti-over-engineering discipline");
+    assert.ok(corePrompt.length < 2900, `Core prompt exceeded IQ-01 budget: ${corePrompt.length}`);
+    assert.ok(routeSrc.includes("isCandidateReasoning ? 150_000"), "Pinned reasoning models must receive 150s first-token timeout");
   });
 
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);

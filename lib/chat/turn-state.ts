@@ -96,7 +96,7 @@ export function evaluateNoToolHallucinationGuard(
   const trimmedStep = (input.stepText || "").trim();
   if (!trimmedStep) return { trigger: false };
 
-  if (FALSE_COMPLETION_CLAIM_RE.test(trimmedStep)) {
+  if (input.isDesktopControlTurn && FALSE_COMPLETION_CLAIM_RE.test(trimmedStep)) {
     return { trigger: true, reason: "false_completion_claim" };
   }
 

@@ -357,16 +357,23 @@ export function resolveLazyMcpToolSchemas(
     parameters: Record<string, unknown>;
   }>;
 } {
+  const normSrv = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, "");
   const srvFilter = (params.server || "").trim().toLowerCase();
+  const srvNorm = normSrv(srvFilter);
   const qFilter = (params.query || "").trim().toLowerCase();
   const maxResults = Math.min(40, Math.max(1, params.maxResults ?? 24));
 
   const matched = bindings.filter((b) => {
+    const idLow = b.server.id.toLowerCase();
+    const nameLow = b.server.name.toLowerCase();
     const srvMatch =
       !srvFilter ||
-      b.server.id.toLowerCase() === srvFilter ||
-      b.server.name.toLowerCase().includes(srvFilter) ||
-      b.server.id.toLowerCase().includes(srvFilter);
+      idLow === srvFilter ||
+      idLow.includes(srvFilter) ||
+      nameLow.includes(srvFilter) ||
+      normSrv(idLow) === srvNorm ||
+      normSrv(idLow).includes(srvNorm) ||
+      normSrv(nameLow).includes(srvNorm);
     if (!srvMatch) return false;
     if (!qFilter) return true;
     const hay = `${b.functionName} ${b.tool.name} ${b.tool.description}`.toLowerCase();

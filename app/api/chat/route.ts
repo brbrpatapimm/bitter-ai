@@ -2394,7 +2394,7 @@ export async function POST(request: Request) {
                 isCandidateReasoning
               );
               const primaryTimeoutMs = isPinnedPrimary
-                ? Math.max(baseTimeoutMs, isCandidateReasoning ? 90_000 : 30_000)
+                ? Math.max(baseTimeoutMs, isCandidateReasoning ? 150_000 : 35_000)
                 : baseTimeoutMs;
               const backupTimeoutMs = getFirstTokenTimeoutMs(
                 mIdx + 1,
