@@ -721,6 +721,48 @@ const MANAGE_HABITS_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   },
 };
 
+const MANAGE_ENGINEERING_TASKS_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "manage_engineering_tasks",
+    description:
+      "Manage Bitter AI's Agent Hub Engineering Control Center (SQLite Board tasks & multi-agent staged workflows: build_review_verify, plan_build_review, parallel_slices, deep_audit). Use when the user asks to break work into Board tasks, queue/run a multi-agent workflow in an isolated worktree, or inspect active Agent Hub runs.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["list", "create_task", "run_workflow", "list_runs"],
+          description: "Action to perform on Agent Hub",
+        },
+        title: {
+          type: "string",
+          description: "Concise task or workflow title (required for create_task)",
+        },
+        description: {
+          type: "string",
+          description: "Detailed task scope, acceptance criteria, or workflow prompt",
+        },
+        priority: {
+          type: "string",
+          enum: ["p0", "p1", "p2"],
+          description: "Task priority (default p1)",
+        },
+        preset: {
+          type: "string",
+          enum: ["build_review_verify", "plan_build_review", "parallel_slices", "deep_audit"],
+          description: "Multi-agent workflow preset (default build_review_verify)",
+        },
+        task_id: {
+          type: "string",
+          description: "Existing task id to launch with run_workflow",
+        },
+      },
+      required: ["action"],
+    },
+  },
+};
+
 const SAVE_MEMORY_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   type: "function",
   function: {
@@ -991,6 +1033,7 @@ export function buildAgentTools(
       SESSION_SEARCH_TOOL,
       LSP_DIAGNOSTICS_TOOL,
       READ_PROJECT_DOC_TOOL,
+      MANAGE_ENGINEERING_TASKS_TOOL,
       ...(autoMemoryEnabled
         ? [SAVE_MEMORY_TOOL, MANAGE_MEMORY_TOOL, MANAGE_HABITS_TOOL, LEARN_SKILL_TOOL]
         : []),

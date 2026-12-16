@@ -249,7 +249,7 @@ export const Sidebar = React.memo(function Sidebar({
             )}
             <span className="relative z-10 inline-flex items-center gap-2">
               <TablerSubtaskIcon className="size-4 shrink-0 text-muted-foreground" />
-              <span>Agents</span>
+              <span>Agent Hub</span>
             </span>
             {runningAgentsCount > 0 ? (
               <span className="relative z-10 inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-foreground">

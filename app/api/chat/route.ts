@@ -275,6 +275,16 @@ import {
   SerialToolBatchTracker,
 } from "@/lib/efficiency-engine";
 import {
+  createEngineeringTask,
+  getEngineeringTask,
+  listEngineeringTasks,
+  listWorkflowRuns,
+  VALID_TASK_PRIORITIES,
+  VALID_WORKFLOW_PRESETS,
+} from "@/lib/engineering-store";
+import { enqueueWorkflowRun } from "@/lib/workflow-orchestrator";
+import type { EngineeringTaskPriority, WorkflowPreset } from "@/lib/types";
+import {
   buildBitterSelfHelpBlock,
   buildSlashCommandCliHintBlock,
   classifyTurnComplexity,
@@ -7274,6 +7284,108 @@ export async function POST(request: Request) {
               send("tool_call", {
                 name: "read_project_doc",
                 path: section ? `${rawDoc}.md#${section}` : `${rawDoc}.md`,
+              });
+              chatMessages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                content: JSON.stringify(payload),
+              });
+            } else if (call.name === "manage_engineering_tasks") {
+              const actionRaw = String(args.action ?? "list").toLowerCase();
+              let payload: Record<string, unknown>;
+              try {
+                if (!isLocalMode || !isLocalDesktopRuntime()) {
+                  payload = {
+                    ok: false,
+                    error: "Agent Hub tasks & workflows require local desktop mode.",
+                  };
+                } else if (actionRaw === "list") {
+                  const tasks = listEngineeringTasks(workspaceId || "default");
+                  payload = { ok: true, count: tasks.length, tasks: tasks.slice(0, 30) };
+                } else if (actionRaw === "list_runs") {
+                  const runs = listWorkflowRuns(workspaceId || "default", undefined, 20);
+                  payload = {
+                    ok: true,
+                    count: runs.length,
+                    runs: runs.map((r) => ({
+                      id: r.id,
+                      title: r.title,
+                      preset: r.preset,
+                      status: r.status,
+                      currentStage: r.currentStage,
+                      verifyStatus: r.verifyStatus,
+                      changedFiles: r.changedFiles,
+                      findingsCount: r.reviewFindings.length,
+                    })),
+                  };
+                } else if (actionRaw === "create_task") {
+                  const title = String(args.title ?? "").trim();
+                  if (!title) {
+                    payload = { ok: false, error: "title is required for create_task." };
+                  } else {
+                    const priority = VALID_TASK_PRIORITIES.has(args.priority as EngineeringTaskPriority)
+                      ? (args.priority as EngineeringTaskPriority)
+                      : "p1";
+                    const preset = VALID_WORKFLOW_PRESETS.has(args.preset as WorkflowPreset)
+                      ? (args.preset as WorkflowPreset)
+                      : "build_review_verify";
+                    const created = createEngineeringTask({
+                      workspaceId: workspaceId || "default",
+                      title,
+                      description: String(args.description ?? "").trim(),
+                      priority,
+                      workflowPreset: preset,
+                      linkedConversationId: activeConversationId ?? null,
+                    });
+                    payload = { ok: true, task: created };
+                  }
+                } else if (actionRaw === "run_workflow") {
+                  const taskId = typeof args.task_id === "string" ? args.task_id.trim() : "";
+                  const task = taskId ? getEngineeringTask(taskId) : null;
+                  const promptText = String(
+                    args.description ??
+                      (task ? `${task.title}${task.description ? `\n\n${task.description}` : ""}` : args.title ?? "")
+                  ).trim();
+                  if (!promptText) {
+                    payload = { ok: false, error: "Provide task_id or description/title to run workflow." };
+                  } else {
+                    const preset = VALID_WORKFLOW_PRESETS.has(args.preset as WorkflowPreset)
+                      ? (args.preset as WorkflowPreset)
+                      : task?.workflowPreset ?? "build_review_verify";
+                    const run = enqueueWorkflowRun({
+                      taskId: task?.id ?? null,
+                      workspaceId: workspaceId || "default",
+                      workspaceName: workspaceName || "Workspace",
+                      workspaceCwd: canUseLocalFs ? currentLocalCwd : null,
+                      title: String(args.title ?? task?.title ?? promptText.slice(0, 90)),
+                      prompt: promptText,
+                      preset,
+                      autonomy: "semi_auto",
+                    });
+                    payload = {
+                      ok: true,
+                      run: {
+                        id: run.id,
+                        title: run.title,
+                        preset: run.preset,
+                        status: run.status,
+                        autonomy: run.autonomy,
+                      },
+                      note: "Workflow started in Agent Hub (semi-auto: stops at Approve & Merge gate).",
+                    };
+                  }
+                } else {
+                  payload = { ok: false, error: `Unsupported manage_engineering_tasks action: ${actionRaw}` };
+                }
+              } catch (hubErr) {
+                payload = {
+                  ok: false,
+                  error: hubErr instanceof Error ? hubErr.message : "Agent Hub operation failed.",
+                };
+              }
+              send("tool_call", {
+                name: "manage_engineering_tasks",
+                path: `Agent Hub (${actionRaw})`,
               });
               chatMessages.push({
                 role: "tool",

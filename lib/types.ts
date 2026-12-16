@@ -345,3 +345,155 @@ export interface CliTokenData {
   last_used_at: string | null;
   created_at: string;
 }
+
+export type WorkflowPreset =
+  | "build_review_verify"
+  | "plan_build_review"
+  | "parallel_slices"
+  | "deep_audit";
+
+export type WorkflowAutonomy = "semi_auto" | "full_auto" | "manual";
+
+export type EngineeringTaskStatus =
+  | "backlog"
+  | "in_progress"
+  | "in_review"
+  | "done"
+  | "blocked";
+
+export type EngineeringTaskPriority = "p0" | "p1" | "p2";
+
+export type WorkflowRunStatus =
+  | "queued"
+  | "running"
+  | "awaiting_approval"
+  | "merged"
+  | "discarded"
+  | "failed"
+  | "stopped";
+
+export type WorkflowStageStatus =
+  | "pending"
+  | "running"
+  | "done"
+  | "failed"
+  | "skipped"
+  | "waiting";
+
+export interface WorkflowReviewFinding {
+  severity: "critical" | "high" | "medium" | "low";
+  file: string;
+  line?: number;
+  issue: string;
+  fix: string;
+  resolved?: boolean;
+}
+
+export interface WorkflowStageHandoff {
+  scopeFiles: string[];
+  summary: string;
+  findings: WorkflowReviewFinding[];
+  verification?: {
+    command: string;
+    exitCode: number;
+    passed: boolean;
+    outputTail: string;
+  } | null;
+  diffStats?: {
+    filesChanged: number;
+    insertions: number;
+    deletions: number;
+  } | null;
+}
+
+export interface WorkflowStageRun {
+  id: string;
+  runId: string;
+  stageIndex: number;
+  stageKey: string;
+  role: string;
+  status: WorkflowStageStatus;
+  modelUsed?: string | null;
+  stepsCount: number;
+  durationMs?: number | null;
+  handoff?: WorkflowStageHandoff | null;
+  error?: string | null;
+  startedAt?: number | null;
+  finishedAt?: number | null;
+}
+
+export interface WorkflowRunData {
+  id: string;
+  taskId: string | null;
+  workspaceId: string;
+  workspaceName: string;
+  workspaceCwd: string | null;
+  title: string;
+  prompt: string;
+  preset: WorkflowPreset;
+  autonomy: WorkflowAutonomy;
+  status: WorkflowRunStatus;
+  currentStage: string | null;
+  worktreePath: string | null;
+  worktreeBranch: string | null;
+  changedFiles: string[];
+  diffPreview: string | null;
+  reviewSummary: string | null;
+  reviewFindings: WorkflowReviewFinding[];
+  autoFixRounds: number;
+  verifyStatus: "pending" | "passed" | "failed" | "skipped";
+  verifyCommand: string | null;
+  verifyOutput: string | null;
+  error: string | null;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+  stages: WorkflowStageRun[];
+}
+
+export interface EngineeringTaskData {
+  id: string;
+  workspaceId: string;
+  title: string;
+  description: string;
+  status: EngineeringTaskStatus;
+  priority: EngineeringTaskPriority;
+  workflowPreset: WorkflowPreset;
+  activeRunId: string | null;
+  linkedConversationId: string | null;
+  tags: string[];
+  position: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EngineeringHealthMetrics {
+  generatedAt: number;
+  windowDays: number;
+  repo: {
+    isGitRepo: boolean;
+    branch: string | null;
+    dirtyFileCount: number;
+    activeWorktrees: number;
+    staleWorktrees: number;
+  };
+  board: {
+    backlog: number;
+    inProgress: number;
+    inReview: number;
+    done: number;
+    blocked: number;
+    pendingApprovals: number;
+    activeRuns: number;
+    mergedRuns: number;
+    bugsCaughtByReviewer: number;
+  };
+  agent: {
+    totalTurns: number;
+    turnSuccessRate: number;
+    firstPassVerifyRate: number;
+    avgTurnMs: number;
+    loopBreakerRate: number;
+    topModifiedFiles: Array<{ path: string; touches: number }>;
+  };
+}
