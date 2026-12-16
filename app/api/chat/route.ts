@@ -3621,6 +3621,7 @@ export async function POST(request: Request) {
           const turnDirectVisionImages: Array<{ label: string; dataUrl: string }> = [];
 
           let emittedInteractiveAskUser = false;
+          let emittedInteractivePlan = false;
           let blockedCallsInStep = 0;
 
           // Parallel pre-execution for independent read-only async I/O batches (MCP reads, web_search, scrape_url)
@@ -4128,6 +4129,88 @@ export async function POST(request: Request) {
                     ok: false,
                     error:
                       "Provide 2-6 options each containing a title and complete self-contained HTML+CSS string in `html`.",
+                  }),
+                });
+              }
+            } else if (call.name === "present_plan") {
+              const planTitle = String(args.title ?? "").trim().slice(0, 110);
+              const planSummary = String(args.summary ?? "").trim().slice(0, 320);
+              const rawPlanSteps = Array.isArray(args.steps)
+                ? args.steps
+                : typeof args.steps === "string"
+                  ? args.steps.split(/\r?\n/)
+                  : [];
+              const normalizedPlanSteps = rawPlanSteps
+                .map((s) =>
+                  String(s ?? "")
+                    .replace(/^\s*(?:\d+[.)]|[-*•])\s+/, "")
+                    .trim()
+                )
+                .filter(Boolean)
+                .slice(0, 6);
+
+              if (planTitle && normalizedPlanSteps.length > 0) {
+                const detectedLang = detectPlanLanguage(
+                  message || `${planTitle} ${planSummary}`
+                );
+                currentPlanSteps = normalizedPlanSteps.map((t) => ({
+                  title: t,
+                  status: "pending" as const,
+                }));
+                hasManualPlan = true;
+                syncPlanToClient(false);
+
+                const approvalItem: PlanApprovalItem = {
+                  id: `plan_approval_${randomUUID()}`,
+                  kind: "plan_approval",
+                  status: "pending",
+                  trigger: planTrigger ?? "auto",
+                  title: planTitle,
+                  summary: planSummary || undefined,
+                  steps: normalizedPlanSteps,
+                  lang: detectedLang,
+                };
+                for (let idx = collectedToolItems.length - 1; idx >= 0; idx--) {
+                  if (collectedToolItems[idx]?.kind === "plan_approval") {
+                    collectedToolItems.splice(idx, 1);
+                  }
+                }
+                collectedToolItems.push(approvalItem);
+                toolsUsed.push("present_plan");
+                send("tool_call", {
+                  name: "present_plan",
+                  path: planTitle,
+                  count: normalizedPlanSteps.length,
+                });
+                send("plan_approval", approvalItem);
+                emittedInteractivePlan = true;
+
+                // Keep compact plain-text copy in DB history so follow-up execution turns have full context
+                assistantText = [
+                  planTitle,
+                  ...(planSummary ? [planSummary] : []),
+                  ...normalizedPlanSteps.map((s, i) => `${i + 1}. ${s}`),
+                ].join("\n");
+                send("replace_text", { text: "" });
+
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    ok: true,
+                    id: approvalItem.id,
+                    title: planTitle,
+                    stepsCount: normalizedPlanSteps.length,
+                    status: "displayed_to_user",
+                  }),
+                });
+              } else {
+                chatMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  content: JSON.stringify({
+                    ok: false,
+                    error: "Provide a concise plain-language `title`, 1-sentence `summary`, and 3-6 `steps`.",
                   }),
                 });
               }
@@ -7656,6 +7739,10 @@ export async function POST(request: Request) {
             break;
           }
 
+          if (emittedInteractivePlan) {
+            break;
+          }
+
           if (turnDirectVisionImages.length > 0) {
             chatMessages.push({
               role: "user",
@@ -7682,7 +7769,7 @@ export async function POST(request: Request) {
             if (s.status === "failed") return s;
             const cleanTitle =
               s.title === "Drafting response" ? "Summarize & respond" : s.title;
-            if (isPlanMode) {
+            if (isPlanMode || collectedToolItems.some((i) => i.kind === "plan_approval")) {
               return {
                 ...s,
                 title: cleanTitle,
@@ -7729,7 +7816,7 @@ export async function POST(request: Request) {
         if (
           isPlanMode &&
           assistantText.trim() &&
-          !collectedToolItems.some((i) => i.kind === "ask_user")
+          !collectedToolItems.some((i) => i.kind === "ask_user" || i.kind === "plan_approval")
         ) {
           const structuredPlan = buildPlanApprovalPayload({
             assistantText,

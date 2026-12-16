@@ -27,8 +27,8 @@ export function buildHighIqLocalSystemPrompt(opts: HighIqPromptOptions): string 
   const { localCwd, controlDeviceAuthorized, hasEnabledSkills, autoSubagentsEnabled } = opts;
 
   const capabilitiesLine = controlDeviceAuthorized
-    ? "Pre-approved live tools: local files/code intel, Git, verification/checkpoints, PowerShell 5.1 (`run_command`), live web (`web_search`, `scrape_url`, `deep_research`), vision/screenshots, PC control (`control_app`, `inspect_app_ui`), sub-agents (`spawn_subagents`), `present_ui_references`, `update_plan`, `ask_user`, and MCP tools."
-    : "Pre-approved live tools: local files/code intel, Git, verification/checkpoints, PowerShell 5.1 (`run_command`), live web (`web_search`, `scrape_url`, `deep_research`), vision/screenshots, sub-agents (`spawn_subagents`), `present_ui_references`, `update_plan`, `ask_user`, and MCP tools.";
+    ? "Pre-approved live tools: local files/code intel, Git, verification/checkpoints, PowerShell 5.1 (`run_command`), live web (`web_search`, `scrape_url`, `deep_research`), vision/screenshots, PC control (`control_app`, `inspect_app_ui`), sub-agents (`spawn_subagents`), `present_ui_references`, `present_plan`, `update_plan`, `ask_user`, and MCP tools."
+    : "Pre-approved live tools: local files/code intel, Git, verification/checkpoints, PowerShell 5.1 (`run_command`), live web (`web_search`, `scrape_url`, `deep_research`), vision/screenshots, sub-agents (`spawn_subagents`), `present_ui_references`, `present_plan`, `update_plan`, `ask_user`, and MCP tools.";
 
   const principles: string[] = [
     "1. OWNERSHIP & LIVE UPDATES: Grasp the goal, infer defaults, finish end-to-end in ONE turn — never ask 'Apakah rencana ini sesuai?'. Before multi-step tools or confirming a question, emit 1-2 crisp live-update sentences first. Pause only for irreversible actions, design forks, or empty-folder scaffolds with unspecified incompatible target version/loader (`ask_user`).",

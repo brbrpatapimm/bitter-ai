@@ -10,7 +10,7 @@ const DIRECT_EXECUTION_OVERRIDE_RE =
   /\b(langsung\s+(aja|saja|kerjain|kerjakan|eksekusi|fix|buat|buatkan|gas|jalan|ubah|patch|ganti|hapus|terapkan)|just\s+(do|build|fix|run|implement|apply|make)|skip\s+plan|tanpa\s+plan|no\s+plan|approved\.?\s*execute|lanjut\s+eksekusi|langsung\s+eksekusi)\b/i;
 
 const EXPLICIT_PLAN_REQUEST_RE =
-  /\b(buatkan\s+rencana|bikin\s+rencana|bikin\s+plan|buatkan\s+plan|plan\s+dulu|rencana\s+dulu|rancang\s+dulu|rencana\s+implementasi|draft\s+a?\s*plan|make\s+a?\s*plan|create\s+a?\s*plan|plan\s+before|planning\s+dulu|susun\s+rencana)\b/i;
+  /\b(mode\s+plan(?:ning)?|plan(?:ning)?\s+mode|masuk\s+(?:ke\s+)?(?:mode\s+)?plan(?:ning)?|tampilkan\s+\/?plan|tampilkan\s+rencana|show\s+\/?plan|buatkan\s+rencana|bikin\s+rencana|bikin\s+plan|buatkan\s+plan|plan\s+dulu|rencana\s+dulu|rancang\s+dulu|rencana\s+implementasi|draft\s+a?\s*plan|make\s+a?\s*plan|create\s+a?\s*plan|plan\s+before|planning\s+dulu|susun\s+rencana)\b/i;
 
 const NON_PLAN_QUESTION_OR_SIMPLE_RE =
   /^\s*(apakah|kenapa|mengapa|gimana|bagaimana|berapa|apa\s+itu|jelaskan|coba\s+cek|cek\s+|review|analisa|bandingkan|kasih\s+referensi|berikan\s+referensi|buatkan\s+referensi|what\s+is|why\s+|how\s+does|check\s+|explain\s+|compare\s+)/i;
@@ -28,19 +28,30 @@ export function detectPlanLanguage(text: string): PlanCardLang {
 }
 
 /**
- * Parse a manual `/plan ...` slash command without tripping ACP slash sanitizers.
+ * Parse a manual `/plan ...` slash command (leading or natural inline like "tampilkan /plan")
+ * without tripping ACP slash sanitizers.
  */
 export function parseManualPlanSlash(raw: string): {
   isSlashPlan: boolean;
   prompt: string;
 } {
   const trimmed = (raw || "").trim();
-  const match = /^\/plan(?:\s+([\s\S]*))?$/i.exec(trimmed);
-  if (!match) return { isSlashPlan: false, prompt: trimmed };
-  return {
-    isSlashPlan: true,
-    prompt: (match[1] || "").trim(),
-  };
+  const leading = /^\/plan(?:\s+([\s\S]*))?$/i.exec(trimmed);
+  if (leading) {
+    return {
+      isSlashPlan: true,
+      prompt: (leading[1] || "").trim(),
+    };
+  }
+  const inline = /(?:^|\s)\/plan(?:\s|$)/i.test(trimmed);
+  if (inline) {
+    const cleaned = trimmed.replace(/(?:^|\s)\/plan(?=\s|$)/gi, " ").replace(/\s+/g, " ").trim();
+    return {
+      isSlashPlan: true,
+      prompt: cleaned || "Show the implementation plan for our current discussion",
+    };
+  }
+  return { isSlashPlan: false, prompt: trimmed };
 }
 
 /**
@@ -96,13 +107,7 @@ export function buildPlanModeDirective(
     "1. Call ask_user AT MOST ONCE if genuinely ambiguous. If the user already answered, output the final plan right away.",
     `2. ${langRule}`,
     "3. Write for ANY user (including non-coders / Vibe Coders): ZERO coding jargon, ZERO internal symbol/file names, ZERO CLI commands, ZERO filler.",
-    "4. Call update_plan with 3–5 short plain-language steps (all 'pending'), then output ONLY this compact structured format (<=120 words total):",
-    "   **Title** (1 short plain line)",
-    "   1 concise sentence explaining what will change and how it feels/looks to the user.",
-    "   1. Short clear step",
-    "   2. Short clear step",
-    "   3. Short clear step",
-    "5. Do NOT add a closing 'please confirm/approve' sentence — the Approve button renders automatically.",
+    "4. Call `present_plan({ title, summary, steps })` directly with 1 short plain title, 1 concise human summary sentence, and 3–5 clear plain-language steps (and NEVER add a closing 'please approve' sentence — the Approve button renders automatically inside the Plan card).",
     "</plan_mode>",
   ].join("\n");
 }

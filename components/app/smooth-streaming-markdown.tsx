@@ -16,53 +16,72 @@ type HastNode = {
 const SKIP_TAGS = new Set(["pre", "code", "script", "style", "svg", "kbd"]);
 
 /**
- * Rehype plugin that splits text nodes outside code blocks into word-level
- * `<span class="bitter-word-fade">` elements. Because React reconciles siblings
- * by index within each element, already-rendered words stay mounted without
- * re-animating while each newly arriving word fades in crisply (Gemini style).
+ * Rehype plugin that splits ONLY brand-new tail text (after `noFadeChars`) outside code blocks
+ * into word-level `<span class="bitter-word-fade">` elements.
+ * Already-rendered text (`<= noFadeChars`) stays plain static text at opacity 1 so stream->saved
+ * handoffs and mid-stream Markdown restructures NEVER flash from opacity 0 ("hilang dan timbul").
  */
-function rehypeWordFade() {
-  return (tree: HastNode) => {
-    const visit = (node: HastNode) => {
-      if (!node.children || node.children.length === 0) return;
-      if (node.type === "element" && node.tagName && SKIP_TAGS.has(node.tagName)) {
-        return;
-      }
+function createRehypeWordFade(noFadeChars: number) {
+  return function rehypeWordFade() {
+    return (tree: HastNode) => {
+      let charCursor = 0;
 
-      const nextChildren: HastNode[] = [];
-      for (const child of node.children) {
-        if (child.type === "text" && child.value) {
-          const parts = child.value.match(/\S+\s*|\s+/g);
-          if (!parts) {
-            nextChildren.push(child);
-            continue;
-          }
-          for (const part of parts) {
-            if (/^\s+$/.test(part)) {
-              nextChildren.push({ type: "text", value: part });
-            } else {
-              nextChildren.push({
-                type: "element",
-                tagName: "span",
-                properties: { className: ["bitter-word-fade"] },
-                children: [{ type: "text", value: part }],
-              });
-            }
-          }
-        } else {
-          visit(child);
-          nextChildren.push(child);
+      const visit = (node: HastNode) => {
+        if (!node.children || node.children.length === 0) return;
+        if (node.type === "element" && node.tagName && SKIP_TAGS.has(node.tagName)) {
+          return;
         }
-      }
-      node.children = nextChildren;
-    };
 
-    visit(tree);
+        const nextChildren: HastNode[] = [];
+        for (const child of node.children) {
+          if (child.type === "text" && child.value) {
+            const val = child.value;
+            const nodeStart = charCursor;
+            charCursor += val.length;
+
+            // Entire text node was already painted earlier — keep static opacity 1 (no re-fade!)
+            if (charCursor <= noFadeChars) {
+              nextChildren.push(child);
+              continue;
+            }
+
+            const splitOffset = Math.max(0, noFadeChars - nodeStart);
+            if (splitOffset > 0) {
+              nextChildren.push({ type: "text", value: val.slice(0, splitOffset) });
+            }
+
+            const tail = val.slice(splitOffset);
+            const parts = tail.match(/\S+\s*|\s+/g);
+            if (!parts) {
+              if (tail) nextChildren.push({ type: "text", value: tail });
+              continue;
+            }
+            for (const part of parts) {
+              if (/^\s+$/.test(part)) {
+                nextChildren.push({ type: "text", value: part });
+              } else {
+                nextChildren.push({
+                  type: "element",
+                  tagName: "span",
+                  properties: { className: ["bitter-word-fade"] },
+                  children: [{ type: "text", value: part }],
+                });
+              }
+            }
+          } else {
+            visit(child);
+            nextChildren.push(child);
+          }
+        }
+        node.children = nextChildren;
+      };
+
+      visit(tree);
+    };
   };
 }
 
 const REMARK_PLUGINS = [remarkGfm];
-const REHYPE_PLUGINS = [rehypeWordFade];
 
 /**
  * Advances `cursor` forward by `wordCount` words (including trailing spaces/newlines)
@@ -229,13 +248,26 @@ export function SmoothStreamingMarkdown({
     [isStillRevealing, visibleSlice]
   );
 
+  // Never replay fade-in on already-visible prefix:
+  // - On post-stream handoff (!streaming), keep everything up to initialStart solid immediately.
+  // - During streaming, trail ~24 chars behind revealedLen so restructured paragraphs stay solid opacity 1.
+  const noFadeChars = React.useMemo(() => {
+    if (!isStillRevealing) return safeMarkdown.length;
+    return Math.max(initialStart, Math.max(0, revealedLen - 24));
+  }, [isStillRevealing, safeMarkdown.length, initialStart, revealedLen]);
+
+  const rehypePlugins = React.useMemo(
+    () => (noFadeChars >= safeMarkdown.length ? undefined : [createRehypeWordFade(noFadeChars)]),
+    [noFadeChars, safeMarkdown.length]
+  );
+
   if (!safeMarkdown) return null;
 
   return (
     <div className="bitter-prose">
       <ReactMarkdown
         remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={REHYPE_PLUGINS}
+        rehypePlugins={rehypePlugins}
         components={components}
       >
         {safeMarkdown}

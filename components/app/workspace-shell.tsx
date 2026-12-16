@@ -1995,6 +1995,9 @@ export function WorkspaceShell({
           const isStillViewingThisConv =
             Boolean(targetMsgConvId) && activeConversationIdRef.current === targetMsgConvId;
 
+          // Flush any pending 32ms delta chunk before handoff so live revealed length stays 100% synced
+          flushPendingDelta();
+
           // Clear live stream entry immediately when final message commits to prevent duplicate rendering
           setStreamsByConv((prev) => {
             const cur = prev[streamKey];

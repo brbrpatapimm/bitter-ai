@@ -752,15 +752,17 @@ export function computeStableMcpToolSig(
   const mcpNames: string[] = [];
   let hasCoding = false;
   let hasUiRef = false;
+  let hasPresentPlan = false;
   for (const t of tools) {
     if (t?.type !== "function" || !t.function?.name) continue;
     const name = t.function.name;
     if (name.startsWith("mcp__")) mcpNames.push(name);
     if (name === "write_file") hasCoding = true;
     if (name === "present_ui_references") hasUiRef = true;
+    if (name === "present_plan") hasPresentPlan = true;
   }
   mcpNames.sort();
-  return `coding=${hasCoding ? 1 : 0}|ui=${hasUiRef ? 1 : 0}|mcp=${mcpNames.length > 0 ? mcpNames.join(",") : "none"}`;
+  return `coding=${hasCoding ? 1 : 0}|ui=${hasUiRef ? 1 : 0}|plan=${hasPresentPlan ? 1 : 0}|mcp=${mcpNames.length > 0 ? mcpNames.join(",") : "none"}`;
 }
 
 function extractCrossTurnSystemDeltas(messages: unknown[]): string[] {
@@ -1104,7 +1106,7 @@ export function buildToolBridgeDirective(
   return [
     "[Bitter AI CLI Tool Bridge — MANDATORY OVERRIDE]",
     "You are running inside Bitter AI through a headless CLI bridge.",
-    "1. NEVER invoke your own native/host CLI tools (including host `search_web`, `read_file`, `run_command`, or built-in MCP tools) directly — native host tools bypass Bitter AI's tracker, fail in headless mode, or cause your turn to be discarded/cancelled. Instead, ALWAYS invoke Bitter AI's declared tools — INCLUDING Bitter AI's `web_search`, `scrape_url`, `run_command`, `write_file`, `edit_file`, `read_file`, `list_files`, `git_action`, `present_ui_references`, `control_app` — via the Bitter AI XML <tool_call> format below!",
+    "1. NEVER invoke your own native/host CLI tools (including host `search_web`, `read_file`, `run_command`, or built-in MCP tools) directly — native host tools bypass Bitter AI's tracker, fail in headless mode, or cause your turn to be discarded/cancelled. Instead, ALWAYS invoke Bitter AI's declared tools — INCLUDING Bitter AI's `web_search`, `scrape_url`, `run_command`, `write_file`, `edit_file`, `read_file`, `list_files`, `git_action`, `present_plan`, `present_ui_references`, `control_app` — via the Bitter AI XML <tool_call> format below!",
     "2. AUTONOMOUS INITIATIVE & FULL EXECUTION: Read-only mode DOES NOT EXIST in Bitter AI. You ALWAYS have full read, write, and terminal execution (`run_command`, `write_file`, `edit_file`) access. Think like an adaptive, proactive senior engineer — infer sensible defaults on brief prompts, self-recover automatically by trying an alternative approach when a command/tool fails, polish obvious adjacent issues in files you touch, and execute end-to-end until verified working without pausing for 'Apakah rencana ini sesuai? Balas lanjut' or writing Antigravity brain artifacts (`implementation_plan.md`, `.gemini/.../brain/`). Only pause before irreversible destructive actions (deleting user data, force-push, payments).",
     "3. Whenever you need to read/write/edit files, control desktop/browser apps, run commands, search the web, ask a question, or call an MCP tool, emit ONLY Bitter AI XML tool calls in this exact format (this overrides any earlier rule against <tool_call> tags):",
     "<tool_call><function=TOOL_NAME><parameter=PARAM_NAME>VALUE</parameter></function></tool_call>",

@@ -70,7 +70,7 @@ export function getToolMetadata(name: string): ToolMetadata {
     : name === "web_search" || name === "scrape_url" || name === "deep_research" || name === "reverse_image_search" ? "web"
     : name === "inspect_image" || name === "inspect_video" || name === "preview_web" || name === "compare_images" || name === "generate_image" ? "vision"
     : name === "manage_memory" || name === "session_search" || name === "distill_skill" || name === "load_skill" ? "memory"
-    : name === "update_plan" || name === "ask_user" ? "plan"
+    : name === "update_plan" || name === "ask_user" || name === "present_plan" ? "plan"
     : mutatesFiles ||
         name === "read_file" ||
         name === "list_files" ||
@@ -464,6 +464,35 @@ const PRESENT_UI_REFERENCES_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
         },
       },
       required: ["title", "options"],
+    },
+  },
+};
+
+const PRESENT_PLAN_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "present_plan",
+    description:
+      "Display Bitter AI's clean, Vibe-Coder-friendly Plan Card (Summary + Steps Ghost) with an Approve & Run button. Call this whenever the user enters planning mode, asks to see/draft a plan (e.g. 'masuk ke mode planning', 'tampilkan /plan', 'buatkan rencana', 'plan first'), OR when a task is large/architectural enough to confirm before modifying files. Keep `title`, `summary`, and `steps` strictly in plain everyday language matching the user's prompt — ZERO coding jargon, ZERO internal symbol/file names, ZERO CLI commands. NEVER call this for small edits, simple fixes, Q&A, or when the user says 'langsung aja' / 'just do it'.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: {
+          type: "string",
+          description: "Short plain-language title in the user's language (max 80 chars)",
+        },
+        summary: {
+          type: "string",
+          description:
+            "1 concise plain-language sentence explaining what changes and how it looks/feels to the user (zero technical jargon)",
+        },
+        steps: {
+          type: "array",
+          description: "3 to 6 concise, plain-language steps (zero jargon)",
+          items: { type: "string" },
+        },
+      },
+      required: ["title", "summary", "steps"],
     },
   },
 };
@@ -875,6 +904,7 @@ export function buildAgentTools(
   if (isLocalMode) {
     return filterForMode([
       UPDATE_PLAN_TOOL,
+      PRESENT_PLAN_TOOL,
       ASK_USER_TOOL,
       PRESENT_UI_REFERENCES_TOOL,
       ...(hasLazyMcp ? [LOAD_MCP_TOOLS_TOOL] : []),
@@ -1634,6 +1664,7 @@ export function buildAgentTools(
 
   return filterForMode([
     UPDATE_PLAN_TOOL,
+    PRESENT_PLAN_TOOL,
     ASK_USER_TOOL,
     PRESENT_UI_REFERENCES_TOOL,
     SPAWN_SUBAGENTS_TOOL,
