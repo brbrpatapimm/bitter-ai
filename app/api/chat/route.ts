@@ -261,6 +261,7 @@ import {
 } from "@/lib/context-compactor";
 import { filterModelChainForLocalPrivacy } from "@/lib/local-llm-hub";
 import {
+  extractVerifyErrorWindow,
   formatTestFailureDigestBlock,
   isVerificationCommand,
   parseTestFailureDigest,
@@ -7708,13 +7709,24 @@ export async function POST(request: Request) {
             let cTarget = "";
             try {
               const parsedC = JSON.parse(c.arguments || "{}") as Record<string, unknown>;
-              cTarget = String(parsedC.command ?? parsedC.path ?? parsedC.url ?? "");
+              cTarget = String(
+                parsedC.command ??
+                  parsedC.cmd ??
+                  parsedC.CommandLine ??
+                  parsedC.script ??
+                  parsedC.target ??
+                  parsedC.path ??
+                  parsedC.url ??
+                  ""
+              );
             } catch {
               cTarget = "";
             }
             if (!isVerificationCommand(c.name, cTarget)) continue;
             stepVerifyRan = true;
-            stepVerifyTarget = cTarget;
+            if (!stepVerifyFailed) {
+              stepVerifyTarget = cTarget;
+            }
             const matchingToolMsg = [...chatMessages]
               .reverse()
               .find((m) => m.role === "tool" && m.tool_call_id === c.id);
@@ -7728,7 +7740,8 @@ export async function POST(request: Request) {
                 const ec = typeof obj.exitCode === "number" ? obj.exitCode : 0;
                 if (obj.ok === false || ec !== 0 || Boolean(obj.error)) {
                   stepVerifyFailed = true;
-                  stepVerifyErrText = String(obj.error || obj.output || `exitCode=${ec}`).slice(-400);
+                  stepVerifyTarget = cTarget;
+                  stepVerifyErrText = extractVerifyErrorWindow(obj);
                 }
               } catch {
                 // Ignore non-JSON
@@ -7745,7 +7758,10 @@ export async function POST(request: Request) {
               );
               traceRecorder.recordGuard(
                 retryDecision.status === "hard_stop"
-                  ? "verify_retry:hard_cap_6"
+                  ? retryDecision.errorKind === "environment" &&
+                    retryDecision.effectiveMaxAttempts < retryDecision.maxAttempts
+                    ? `verify_retry:env_cap_${retryDecision.effectiveMaxAttempts}`
+                    : `verify_retry:hard_cap_${retryDecision.maxAttempts}`
                   : retryDecision.status === "pivot_hypothesis"
                     ? "verify_retry:pivot_hypothesis"
                     : `verify_retry:attempt_${retryDecision.attempt}`

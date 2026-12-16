@@ -6766,8 +6766,84 @@ public class McpTool {
     });
     assert.ok(fullPrompt.includes("Active workspace: C:\\Users\\Admin\\Repo Injected"), "safeCwd must strip control chars without doubling backslashes");
     assert.ok(!fullPrompt.includes("Apakah rencana ini sesuai?"), "Core prompt must stay language-neutral");
+    assert.ok(fullPrompt.includes("finish in 1 turn when scope is clear & safe") && fullPrompt.includes("skip routine plan confirmations"));
+    assert.ok(fullPrompt.includes("never narrate each tool") && fullPrompt.includes("weigh options when real trade-offs exist"));
     assert.ok(fullPrompt.includes("1-8") && fullPrompt.includes("3-5") && fullPrompt.includes("5-8") && !fullPrompt.includes("(2-3 specialists)"));
-    assert.ok(fullPrompt.includes("pivot after 2x same error, max 6 retries total"));
+    assert.ok(fullPrompt.includes("pivot after 2x same error & obey retry cap"));
+    assert.ok(
+      hiq.buildHighIqLocalSystemPrompt({
+        localCwd: realisticLongCwd,
+        controlDeviceAuthorized: true,
+        hasEnabledSkills: true,
+        autoSubagentsEnabled: true,
+      }).length <= 2750,
+      "Prompt with 113-char Windows path must keep >=50 chars headroom below 2800"
+    );
+
+    // Adaptive error-class retry budget: environment blockers hard-stop at 2 attempts, code errors keep 6
+    const sweDiag = (await import(
+      pathToFileURL(path.resolve(root, "lib/swe-diagnostics.ts")).href
+    )) as typeof import("@/lib/swe-diagnostics");
+    assert.equal(sweDiag.isVerificationCommand("run_command", "node --test tests/api.test.mjs"), true);
+    assert.equal(
+      sweDiag.classifyVerifyErrorKind("FetchError: connect ECONNREFUSED 127.0.0.1:3456"),
+      "code",
+      "Localhost dev-server ECONNREFUSED must remain a fixable 'code' error (not 2-attempt env stop)"
+    );
+    const verboseGradleErr = sweDiag.extractVerifyErrorWindow({
+      exitCode: 1,
+      output:
+        "FAILURE: Build failed with an exception.\nAccess to the path 'C:\\mods\\foo.jar' is denied.\n" +
+        "* Try:\n> Run with --stacktrace option to get the stack trace.\n".repeat(14) +
+        "BUILD FAILED in 4s",
+    });
+    assert.equal(
+      sweDiag.classifyVerifyErrorKind(verboseGradleErr),
+      "environment",
+      "Head+tail error window must preserve top-of-log env error past Gradle boilerplate footer"
+    );
+    const envTracker = new sweDiag.VerifyRetryBudgetTracker(2, 6);
+    const e1 = envTracker.recordFailure(verboseGradleErr, "gradlew build");
+    assert.equal(e1.errorKind, "environment");
+    assert.equal(e1.effectiveMaxAttempts, 2);
+    assert.equal(e1.status, "retry");
+    assert.ok(e1.directive.includes("environment/access error"));
+    const e2 = envTracker.recordFailure("running scripts is disabled on this system", "npm test");
+    assert.equal(e2.errorKind, "environment");
+    assert.equal(e2.status, "hard_stop");
+    assert.ok(e2.directive.includes('error_kind="environment"') && e2.directive.includes('attempt="2/2"'));
+    // Retrying post-hard-stop must clamp display counts (never "3/2")
+    const e3 = envTracker.recordFailure("running scripts is disabled on this system", "npm test");
+    assert.equal(e3.status, "hard_stop");
+    assert.ok(e3.directive.includes('attempt="2/2"') && !e3.directive.includes("3/2"));
+    // Interleaved env -> code -> same env must hard-stop (never emit "3/6" pivot)
+    envTracker.recordPass();
+    const inter1 = envTracker.recordFailure("EACCES: permission denied, open 'dist/out.js'", "npm run build");
+    assert.equal(inter1.status, "retry");
+    const inter2 = envTracker.recordFailure("src/app.ts:12: TS2322 Type 'string' is not assignable", "npx tsc");
+    assert.equal(inter2.status, "retry");
+    const inter3 = envTracker.recordFailure("EACCES: permission denied, open 'dist/out.js'", "npm run build");
+    assert.equal(inter3.status, "hard_stop");
+    assert.ok(inter3.directive.includes('attempt="2/2"') && !inter3.directive.includes("3/6"));
+    // Passing verify resets env counter cleanly; code errors still get full 6 attempts
+    envTracker.recordPass();
+    const c1 = envTracker.recordFailure("src/app.ts:12: TS2322 Type 'string' is not assignable", "npx tsc");
+    assert.equal(c1.errorKind, "code");
+    assert.equal(c1.effectiveMaxAttempts, 6);
+    assert.equal(c1.status, "retry");
+    const c2 = envTracker.recordFailure("src/b.ts:8: TS2304 Cannot find name 'bar'", "npx tsc");
+    const c3 = envTracker.recordFailure("src/c.ts:5: TS2345 Argument mismatch", "npx tsc");
+    assert.equal(c2.status, "retry");
+    assert.equal(c3.status, "retry");
+    // Env error after 3 code errors must report 1/2 (never nonsensical 4/2)
+    const eAfterCode = envTracker.recordFailure("EACCES: permission denied, open 'dist/out.js'", "npm run build");
+    assert.equal(eAfterCode.errorKind, "environment");
+    assert.equal(eAfterCode.status, "retry");
+    assert.ok(eAfterCode.directive.includes('attempt="1/2"') && !eAfterCode.directive.includes("4/2"));
+    assert.ok(
+      routeSrc.includes("extractVerifyErrorWindow(obj)") && routeSrc.includes("verify_retry:env_cap_"),
+      "route.ts must extract head+tail verify error window and distinguish env_cap telemetry"
+    );
 
     // 3. Table-driven positive & negative tests for buildToolRecoveryHint
     const tableCases: Array<{

@@ -415,9 +415,13 @@ export class SemanticStuckDetector {
   }
 }
 
+export type VerifyErrorKind = "code" | "environment";
+
 export interface VerifyRetryDecision {
   attempt: number;
   maxAttempts: number;
+  effectiveMaxAttempts: number;
+  errorKind: VerifyErrorKind;
   hypothesisAttempts: number;
   maxHypothesisAttempts: number;
   signature: string;
@@ -425,8 +429,54 @@ export interface VerifyRetryDecision {
   directive: string;
 }
 
+const ENV_VERIFY_ERROR_RE =
+  /\b(?:EACCES|EPERM|ENOSPC|ENOTFOUND)\b|access (?:to the path [^\r\n]{1,200}? )?is denied|permission denied|running scripts is disabled on this system|PSSecurityException|is not recognized as the name of a cmdlet|not recognized as an internal or external command|command not found|Python was not found;\s*run without arguments|no space left on device/i;
+
+export function classifyVerifyErrorKind(rawError: string): VerifyErrorKind {
+  return ENV_VERIFY_ERROR_RE.test(rawError || "") ? "environment" : "code";
+}
+
+function stringifyErrorField(raw: unknown): string {
+  if (typeof raw === "string") return raw.trim();
+  if (raw && typeof raw === "object") {
+    const rec = raw as Record<string, unknown>;
+    if (typeof rec.message === "string" && rec.message.trim()) {
+      return typeof rec.code === "string" && rec.code.trim()
+        ? `${rec.code}: ${rec.message.trim()}`
+        : rec.message.trim();
+    }
+    try {
+      const s = JSON.stringify(raw);
+      return s && s !== "{}" ? s : "";
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+/**
+ * Extracts a bounded head+tail error window from a failed verification tool result so
+ * root-cause lines at the top/middle of verbose Gradle/Maven/npm/PowerShell logs are never
+ * truncated away by trailing boilerplate footers.
+ */
+export function extractVerifyErrorWindow(obj: {
+  error?: unknown;
+  output?: unknown;
+  exitCode?: unknown;
+}): string {
+  const errText = stringifyErrorField(obj.error);
+  const outText = typeof obj.output === "string" ? obj.output.trim() : "";
+  const combined =
+    errText && outText
+      ? `${errText}\n${outText}`
+      : errText || outText || `exitCode=${typeof obj.exitCode === "number" ? obj.exitCode : 1}`;
+  if (combined.length <= 2000) return combined;
+  return `${combined.slice(0, 1000)}\n...\n${combined.slice(-1000)}`;
+}
+
 const VERIFY_CMD_RE =
-  /\b(?:npm\s+(?:test|run\s+(?:build|lint|typecheck|check|test|eval))|pnpm\s+(?:test|build|lint)|yarn\s+(?:test|build|lint)|tsc\b|eslint\b|vitest\b|jest\b|pytest\b|cargo\s+(?:test|check|build|clippy)|gradle(?:w)?\b|mvn\b|go\s+(?:test|build)|dotnet\s+(?:test|build)|python\s+-m\s+(?:pytest|unittest|py_compile)|node\s+--check)\b/i;
+  /\b(?:node\s+--test|npm\s+(?:test|run\s+(?:build|lint|typecheck|check|test|eval))|pnpm\s+(?:test|build|lint)|yarn\s+(?:test|build|lint)|tsc\b|eslint\b|vitest\b|jest\b|pytest\b|cargo\s+(?:test|check|build|clippy)|gradle(?:w)?\b|mvn\b|go\s+(?:test|build)|dotnet\s+(?:test|build)|python\s+-m\s+(?:pytest|unittest|py_compile)|node\s+--check)\b/i;
 
 export function isVerificationCommand(toolName: string, commandOrTarget = ""): boolean {
   if (toolName === "run_verification" || toolName === "preview_web") return true;
@@ -451,40 +501,79 @@ export function normalizeVerifyErrorSignature(rawError: string, targetHint = "")
 /**
  * Deterministic runtime verification-retry tracker (code counts, not the LLM).
  * - Counts ONLY failed verify/build/test cycles; resets cleanly to 0/6 on any passing verify.
- * - Enforces hard per-hypothesis pivot (2x same normalized error signature) and global task cap (6/6).
- * - Injects `attempt N/6` directly into context so the model reads the count without self-counting.
+ * - Adapts retry cap by error class: environment/permission/missing-binary blockers stop fast
+ *   after 2 consecutive failures (`maxEnvAttempts`), while fixable code/test failures get the
+ *   full global cap (`maxAttempts`, default 6) with 2x per-hypothesis pivot.
+ * - Injects `attempt N/M` directly into context so the model reads the count without self-counting.
  */
 export class VerifyRetryBudgetTracker {
   private totalAttempts = 0;
+  private consecutiveEnvAttempts = 0;
   private readonly countsBySignature = new Map<string, number>();
   private readonly maxHypothesisAttempts: number;
   private readonly maxAttempts: number;
+  private readonly maxEnvAttempts: number;
 
-  constructor(maxHypothesisAttempts = 2, maxAttempts = 6) {
+  constructor(maxHypothesisAttempts = 2, maxAttempts = 6, maxEnvAttempts = 2) {
     this.maxHypothesisAttempts = maxHypothesisAttempts;
     this.maxAttempts = maxAttempts;
+    this.maxEnvAttempts = Math.min(maxAttempts, Math.max(1, maxEnvAttempts));
   }
 
   recordPass(): void {
     this.totalAttempts = 0;
+    this.consecutiveEnvAttempts = 0;
     this.countsBySignature.clear();
   }
 
   recordFailure(rawError: string, targetHint = ""): VerifyRetryDecision {
     this.totalAttempts += 1;
+    const errorKind = classifyVerifyErrorKind(rawError);
+    if (errorKind === "environment") {
+      this.consecutiveEnvAttempts += 1;
+    } else {
+      this.consecutiveEnvAttempts = 0;
+    }
+    const effectiveMaxAttempts =
+      errorKind === "environment" ? this.maxEnvAttempts : this.maxAttempts;
     const signature = normalizeVerifyErrorSignature(rawError, targetHint);
     const sigCount = (this.countsBySignature.get(signature) ?? 0) + 1;
     this.countsBySignature.set(signature, sigCount);
 
-    if (this.totalAttempts >= this.maxAttempts) {
+    if (
+      errorKind === "environment" &&
+      (this.consecutiveEnvAttempts >= this.maxEnvAttempts ||
+        sigCount >= this.maxEnvAttempts)
+    ) {
+      const clampedEnv = Math.min(
+        Math.max(this.consecutiveEnvAttempts, sigCount),
+        this.maxEnvAttempts
+      );
       return {
         attempt: this.totalAttempts,
         maxAttempts: this.maxAttempts,
+        effectiveMaxAttempts: this.maxEnvAttempts,
+        errorKind,
         hypothesisAttempts: sigCount,
         maxHypothesisAttempts: this.maxHypothesisAttempts,
         signature,
         status: "hard_stop",
-        directive: `<verify_retry_budget attempt="${this.totalAttempts}/${this.maxAttempts}" status="cap_reached">\nGlobal verify retry cap reached (${this.totalAttempts}/${this.maxAttempts}). STOP retrying immediately and report: (1) exact blocker/error, (2) every approach attempted, and (3) what was verified vs unverified.\n</verify_retry_budget>`,
+        directive: `<verify_retry_budget attempt="${clampedEnv}/${this.maxEnvAttempts}" error_kind="environment" status="cap_reached">\nEnvironment/access blocker repeated (${clampedEnv}/${this.maxEnvAttempts}). STOP retrying immediately — resolve the environment prerequisite or report: (1) exact blocker, (2) what was attempted, and (3) what was verified vs unverified.\n</verify_retry_budget>`,
+      };
+    }
+
+    if (this.totalAttempts >= this.maxAttempts) {
+      const clampedTotal = Math.min(this.totalAttempts, this.maxAttempts);
+      return {
+        attempt: this.totalAttempts,
+        maxAttempts: this.maxAttempts,
+        effectiveMaxAttempts: this.maxAttempts,
+        errorKind,
+        hypothesisAttempts: sigCount,
+        maxHypothesisAttempts: this.maxHypothesisAttempts,
+        signature,
+        status: "hard_stop",
+        directive: `<verify_retry_budget attempt="${clampedTotal}/${this.maxAttempts}" error_kind="${errorKind}" status="cap_reached">\nGlobal verify retry cap reached (${clampedTotal}/${this.maxAttempts}). STOP retrying immediately and report: (1) exact blocker/error, (2) every approach attempted, and (3) what was verified vs unverified.\n</verify_retry_budget>`,
       };
     }
 
@@ -492,22 +581,34 @@ export class VerifyRetryBudgetTracker {
       return {
         attempt: this.totalAttempts,
         maxAttempts: this.maxAttempts,
+        effectiveMaxAttempts,
+        errorKind,
         hypothesisAttempts: sigCount,
         maxHypothesisAttempts: this.maxHypothesisAttempts,
         signature,
         status: "pivot_hypothesis",
-        directive: `<verify_retry_budget attempt="${this.totalAttempts}/${this.maxAttempts}" hypothesis_attempts="${sigCount}/${this.maxHypothesisAttempts}" status="pivot">\nSame error signature failed ${sigCount}/${this.maxHypothesisAttempts} times (attempt ${this.totalAttempts}/${this.maxAttempts}): "${signature}". STOP repeating this hypothesis — return to INVESTIGATE and adopt a genuinely different root-cause approach.\n</verify_retry_budget>`,
+        directive: `<verify_retry_budget attempt="${this.totalAttempts}/${this.maxAttempts}" hypothesis_attempts="${sigCount}/${this.maxHypothesisAttempts}" error_kind="${errorKind}" status="pivot">\nSame error signature failed ${sigCount}/${this.maxHypothesisAttempts} times (attempt ${this.totalAttempts}/${this.maxAttempts}): "${signature}". STOP repeating this hypothesis — return to INVESTIGATE and adopt a genuinely different root-cause approach.\n</verify_retry_budget>`,
       };
     }
 
+    const displayAttempt = Math.min(
+      errorKind === "environment" ? this.consecutiveEnvAttempts : this.totalAttempts,
+      effectiveMaxAttempts
+    );
+    const retryBody =
+      errorKind === "environment"
+        ? `Verify failed (environment/access error, attempt ${displayAttempt}/${effectiveMaxAttempts}). Resolve the environment prerequisite (permissions, PATH, ExecutionPolicy, or missing runtime) before re-running — do NOT blindly repeat the same failing command.`
+        : `Verify failed (code error, attempt ${displayAttempt}/${effectiveMaxAttempts}). Code bug -> fix in IMPLEMENT; wrong assumption/regression -> pivot to INVESTIGATE. Check baseline lazily only if the error is outside your diff & unrelated symbol.`;
     return {
       attempt: this.totalAttempts,
       maxAttempts: this.maxAttempts,
+      effectiveMaxAttempts,
+      errorKind,
       hypothesisAttempts: sigCount,
       maxHypothesisAttempts: this.maxHypothesisAttempts,
       signature,
       status: "retry",
-      directive: `<verify_retry_budget attempt="${this.totalAttempts}/${this.maxAttempts}" status="retry">\nVerify failed (attempt ${this.totalAttempts}/${this.maxAttempts}). Code bug -> fix in IMPLEMENT; wrong assumption/regression -> pivot to INVESTIGATE. Check baseline lazily only if the error is outside your diff & unrelated symbol.\n</verify_retry_budget>`,
+      directive: `<verify_retry_budget attempt="${displayAttempt}/${effectiveMaxAttempts}" error_kind="${errorKind}" status="retry">\n${retryBody}\n</verify_retry_budget>`,
     };
   }
 
