@@ -436,12 +436,39 @@ export function listLocalWorkspaceFiles(
 
 export function deleteLocalFileSafe(relPath: string, cwd: string): void {
   const root = path.resolve(cwd);
-  const target = path.resolve(root, relPath);
-  if (!target.startsWith(root + path.sep)) {
+  const realRoot = fs.existsSync(root) ? fs.realpathSync(root) : root;
+  const candidate = path.isAbsolute(relPath) ? path.resolve(relPath) : path.resolve(realRoot, relPath);
+
+  const isWin = process.platform === "win32";
+  const checkContained = (p: string): boolean => {
+    const a = isWin ? realRoot.toLowerCase() : realRoot;
+    const b = isWin ? p.toLowerCase() : p;
+    const rel = path.relative(a, b);
+    return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+  };
+
+  if (!checkContained(candidate)) {
     throw new Error("Path escapes workspace folder");
   }
-  if (fs.existsSync(target) && fs.statSync(target).isFile()) {
-    fs.unlinkSync(target);
+
+  // Verify parent directory realpath so symlinks/junctions inside cwd cannot unlink outside workspace
+  const parentDir = path.dirname(candidate);
+  if (fs.existsSync(parentDir)) {
+    const realParent = fs.realpathSync(parentDir);
+    const realCandidate = path.join(realParent, path.basename(candidate));
+    if (!checkContained(realCandidate)) {
+      throw new Error("Path escapes workspace folder");
+    }
+  }
+
+  if (fs.existsSync(candidate)) {
+    const lstat = fs.lstatSync(candidate);
+    if (lstat.isSymbolicLink()) {
+      throw new Error("Deleting symlinks directly is not allowed");
+    }
+    if (lstat.isFile()) {
+      fs.unlinkSync(candidate);
+    }
   }
 }
 

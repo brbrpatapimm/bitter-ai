@@ -63,7 +63,8 @@ const MAX_STORED_IMAGES = 3;
 
 interface ScreenMonitorGlobalState {
   activityHistory: ScreenActivityEntry[];
-  captureInFlight: Promise<ScreenActivityEntry> | null;
+  captureInFlightMeta: Promise<ScreenActivityEntry> | null;
+  captureInFlightVisual: Promise<ScreenActivityEntry> | null;
 }
 
 const gScreen = globalThis as unknown as {
@@ -72,7 +73,8 @@ const gScreen = globalThis as unknown as {
 if (!gScreen.__bitterScreenMonitor) {
   gScreen.__bitterScreenMonitor = {
     activityHistory: [],
-    captureInFlight: null,
+    captureInFlightMeta: null,
+    captureInFlightVisual: null,
   };
 }
 const monitorState = gScreen.__bitterScreenMonitor;
@@ -208,16 +210,13 @@ export function getMonitorSnapshotState(): {
 
 function buildCapturePowerShellScript(
   includeScreenshot: boolean,
-  targetApp?: string,
   annotateGrid = false
 ): string {
-  const dllPath = getNativeHelperDllPath().replace(/'/g, "''");
-  const safeTargetApp = (targetApp || "").trim().replace(/'/g, "''");
   return `
 $ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-$dllPath = '${dllPath}'
+$dllPath = $env:BITTER_DLL_PATH
 if (Test-Path -LiteralPath $dllPath) {
   try { Add-Type -Path $dllPath } catch {}
 }
@@ -273,7 +272,7 @@ try {
 $visibleProcs = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -and $_.MainWindowTitle.Trim().Length -gt 0 })
 $openApps = @($visibleProcs | Select-Object -First 14 | ForEach-Object { @{ app = $_.ProcessName; title = $_.MainWindowTitle } })
 
-$targetQuery = '${safeTargetApp}'.ToLower()
+$targetQuery = ([string]$env:BITTER_TARGET_APP).Trim().ToLower()
 $capturedTarget = "desktop"
 $matchedAppName = ""
 $matchedTitle = ""
@@ -456,18 +455,30 @@ export async function captureDesktopSnapshot(options?: {
   targetApp?: string;
   annotateGrid?: boolean;
 }): Promise<ScreenActivityEntry> {
-  if (!options?.targetApp && !options?.annotateGrid && monitorState.captureInFlight) {
-    return monitorState.captureInFlight;
+  const wantsVisual = options?.includeScreenshot ?? true;
+  const canDedupe = !options?.targetApp && !options?.annotateGrid;
+  if (canDedupe) {
+    // Visual requests never coalesce onto a metadata-only flight (which has screenshotDataUrl: undefined)
+    const inFlight = wantsVisual
+      ? monitorState.captureInFlightVisual
+      : (monitorState.captureInFlightMeta ?? monitorState.captureInFlightVisual);
+    if (inFlight) return inFlight;
   }
   const run = runCaptureDesktopSnapshot(options);
-  if (!options?.targetApp && !options?.annotateGrid) {
-    monitorState.captureInFlight = run;
+  if (canDedupe) {
+    if (wantsVisual) {
+      monitorState.captureInFlightVisual = run;
+    } else {
+      monitorState.captureInFlightMeta = run;
+    }
   }
   try {
     return await run;
   } finally {
-    if (monitorState.captureInFlight === run) {
-      monitorState.captureInFlight = null;
+    if (wantsVisual && monitorState.captureInFlightVisual === run) {
+      monitorState.captureInFlightVisual = null;
+    } else if (!wantsVisual && monitorState.captureInFlightMeta === run) {
+      monitorState.captureInFlightMeta = null;
     }
   }
 }
@@ -496,7 +507,6 @@ async function runCaptureDesktopSnapshot(options?: {
   try {
     const script = buildCapturePowerShellScript(
       includeScreenshot,
-      options?.targetApp,
       annotateGrid
     );
     const cacheDir = path.join(getBitterDataDir(), "cache");
@@ -527,6 +537,11 @@ async function runCaptureDesktopSnapshot(options?: {
           timeout: 14_000,
           maxBuffer: 12 * 1024 * 1024,
           windowsHide: true,
+          env: {
+            ...process.env,
+            BITTER_DLL_PATH: getNativeHelperDllPath(),
+            BITTER_TARGET_APP: (options?.targetApp || "").trim(),
+          },
         }
       );
       stdout = execRes.stdout;

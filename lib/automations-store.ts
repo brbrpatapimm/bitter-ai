@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
 import { getBitterDataDir } from "@/lib/mcp-store";
-import { fetchLiveModels, getFreeLlmClient } from "@/lib/llm";
+import { fetchLiveModels, getClientForModel } from "@/lib/llm";
 import { resolveModelChain } from "@/lib/models";
 import { runDeepResearch, isDeepResearchPrompt } from "@/lib/deep-research";
 import { runWebSearch } from "@/lib/web-tools";
@@ -16,12 +16,34 @@ function getAutomationsPath(): string {
   return path.join(dir, "automations.json");
 }
 
+const activeAutomationIds = new Set<string>();
+let bootStaleRecovered = false;
+
 export function listAutomations(): ScheduledAutomationItem[] {
   const filePath = getAutomationsPath();
   if (!fs.existsSync(filePath)) return [];
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
-    return Array.isArray(parsed) ? (parsed as ScheduledAutomationItem[]) : [];
+    const list = Array.isArray(parsed) ? (parsed as ScheduledAutomationItem[]) : [];
+    // Recover stale "running" automations left behind by an unexpected app restart/crash
+    if (!bootStaleRecovered) {
+      bootStaleRecovered = true;
+      let mutated = false;
+      for (const item of list) {
+        if (item.lastStatus === "running" && !activeAutomationIds.has(item.id)) {
+          item.lastStatus = "idle";
+          mutated = true;
+        }
+      }
+      if (mutated) {
+        try {
+          saveAutomations(list);
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+    return list;
   } catch {
     return [];
   }
@@ -87,11 +109,15 @@ export function deleteAutomation(id: string): boolean {
 export function getDueAutomations(): ScheduledAutomationItem[] {
   const now = Date.now();
   return listAutomations().filter((item) => {
-    if (!item.enabled || item.lastStatus === "running") return false;
-    if (!item.lastRunAt) return false; // Wait one interval after creation unless user clicks Run Now
-    const lastMs = Date.parse(item.lastRunAt);
-    if (Number.isNaN(lastMs)) return false;
-    return now - lastMs >= item.intervalMinutes * 60_000;
+    if (!item.enabled || item.lastStatus === "running" || activeAutomationIds.has(item.id)) {
+      return false;
+    }
+    // Wait one interval after creation (if never run) or after lastRunAt
+    const anchorIso = item.lastRunAt || item.createdAt;
+    if (!anchorIso) return false;
+    const anchorMs = Date.parse(anchorIso);
+    if (Number.isNaN(anchorMs)) return false;
+    return now - anchorMs >= item.intervalMinutes * 60_000;
   });
 }
 
@@ -115,6 +141,7 @@ export async function executeAutomationById(id: string): Promise<ScheduledAutoma
   const item = listAutomations().find((a) => a.id === id);
   if (!item) return null;
 
+  activeAutomationIds.add(id);
   recordAutomationState(id, { lastStatus: "running" });
 
   try {
@@ -148,13 +175,13 @@ export async function executeAutomationById(id: string): Promise<ScheduledAutoma
 
     const catalog = await fetchLiveModels();
     const chain = resolveModelChain("fast", catalog.models).slice(0, 3);
-    const client = getFreeLlmClient();
 
     let outputText = "";
     for (const model of chain) {
       try {
+        const { client, upstreamModel } = getClientForModel(model);
         const resp = await client.chat.completions.create({
-          model,
+          model: upstreamModel,
           max_tokens: 700,
           messages: [
             {
@@ -198,5 +225,7 @@ export async function executeAutomationById(id: string): Promise<ScheduledAutoma
       lastOutput: err instanceof Error ? err.message : "Routine execution failed",
       runCount: (item.runCount || 0) + 1,
     });
+  } finally {
+    activeAutomationIds.delete(id);
   }
 }

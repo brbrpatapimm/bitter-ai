@@ -21,6 +21,7 @@ interface ManagedDevServer {
   info: DevServerPublicInfo;
   child: ChildProcess;
   logs: string[];
+  stdoutDetectedUrl: boolean;
 }
 
 const MAX_LOG_LINES = 160;
@@ -30,13 +31,24 @@ const IDLE_TTL_MS = 20 * 60_000;
 const LOCAL_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):(\d{2,5})(?:\/[^\s"'`<>)]*)?/i;
 
 const globalRegistryKey = "__bitterManagedDevServers__";
+const globalExitHookKey = "__bitterManagedDevServersExitHooked__";
 
 function getRegistry(): Map<string, ManagedDevServer> {
-  const g = globalThis as unknown as Record<string, Map<string, ManagedDevServer> | undefined>;
+  const g = globalThis as unknown as Record<string, unknown>;
   if (!g[globalRegistryKey]) {
     g[globalRegistryKey] = new Map<string, ManagedDevServer>();
   }
-  return g[globalRegistryKey]!;
+  if (!g[globalExitHookKey]) {
+    g[globalExitHookKey] = true;
+    process.once("exit", () => {
+      try {
+        stopAllDevServers();
+      } catch {
+        // Ignore teardown errors on exit
+      }
+    });
+  }
+  return g[globalRegistryKey] as Map<string, ManagedDevServer>;
 }
 
 function killProcessTree(pid: number | null, child: ChildProcess): void {
@@ -82,10 +94,11 @@ function appendLogChunk(entry: ManagedDevServer, chunk: string): void {
     if (entry.logs.length > MAX_LOG_LINES) {
       entry.logs.splice(0, entry.logs.length - MAX_LOG_LINES);
     }
-    if (!entry.info.url) {
+    if (!entry.stdoutDetectedUrl) {
       const m = LOCAL_URL_RE.exec(line);
       if (m) {
         entry.info.url = m[0].replace(/0\.0\.0\.0|\[::1\]/, "127.0.0.1");
+        entry.stdoutDetectedUrl = true;
       }
     }
   }
@@ -93,14 +106,15 @@ function appendLogChunk(entry: ManagedDevServer, chunk: string): void {
 }
 
 async function probeHttpReady(url: string, timeoutMs = 1200): Promise<boolean> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const res = await fetch(url, { method: "GET", signal: ctrl.signal });
-    clearTimeout(timer);
     return res.status >= 100 && res.status < 600;
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -182,6 +196,9 @@ export async function startDevServer(options: {
       : undefined
   );
 
+  // Detect whether explicitUrl is already occupied by an unrelated server before spawning
+  const portAlreadyOccupied = explicitUrl ? await probeHttpReady(explicitUrl, 400) : false;
+
   const serverId = `srv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const child =
     process.platform === "win32"
@@ -204,7 +221,7 @@ export async function startDevServer(options: {
       pid: child.pid ?? null,
       command,
       cwd,
-      url: explicitUrl,
+      url: portAlreadyOccupied ? null : explicitUrl,
       running: true,
       ready: false,
       exitCode: null,
@@ -213,6 +230,7 @@ export async function startDevServer(options: {
     },
     child,
     logs: [],
+    stdoutDetectedUrl: false,
   };
   reg.set(serverId, entry);
 

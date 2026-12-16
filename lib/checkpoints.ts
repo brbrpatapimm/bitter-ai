@@ -8,6 +8,46 @@ import { getBitterDataDir } from "@/lib/mcp-store";
 const MAX_SNAPSHOT_BYTES = 512 * 1024;
 const MAX_CHECKPOINTS_PER_WORKSPACE = 15;
 
+// Per-checkpoint async mutex prevents concurrent parallel tool edits from
+// racing on read-modify-write and losing rollback entries.
+const checkpointWriteLocks = new Map<string, Promise<unknown>>();
+
+async function withCheckpointLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+  const prev = checkpointWriteLocks.get(lockKey) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => gate, () => gate);
+  checkpointWriteLocks.set(lockKey, tail);
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (checkpointWriteLocks.get(lockKey) === tail) {
+      checkpointWriteLocks.delete(lockKey);
+    }
+  }
+}
+
+async function writeFileAtomic(filePath: string, content: string): Promise<void> {
+  const tmpPath = `${filePath}.tmp-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+  await fs.writeFile(tmpPath, content, "utf8");
+  try {
+    await fs.rename(tmpPath, filePath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "EPERM" || code === "EBUSY" || code === "EXDEV") {
+      await fs.writeFile(filePath, content, "utf8");
+      await fs.unlink(tmpPath).catch(() => {});
+      return;
+    }
+    await fs.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
 export interface CheckpointFileEntry {
   targetPath: string;
   existedBefore: boolean;
@@ -101,57 +141,59 @@ export async function recordFileCheckpointSnapshot(options: {
   await fs.mkdir(dir, { recursive: true });
   const cpFile = path.join(dir, `${checkpointId}.json`);
 
-  let existingCheckpoint: WorkspaceCheckpoint | null = null;
-  try {
-    const raw = await fs.readFile(cpFile, "utf8");
-    existingCheckpoint = JSON.parse(raw) as WorkspaceCheckpoint;
-  } catch {
-    existingCheckpoint = null;
-  }
-
-  if (
-    existingCheckpoint?.files.some(
-      (f) => path.resolve(f.targetPath).toLowerCase() === resolvedTarget.toLowerCase()
-    )
-  ) {
-    return { recorded: false, reason: "already_snapshotted" };
-  }
-
-  let existedBefore = false;
-  let previousContent: string | null = null;
-
-  try {
-    const st = await fs.stat(resolvedTarget);
-    if (!st.isFile()) {
-      return { recorded: false, reason: "not_a_regular_file" };
+  return withCheckpointLock(cpFile.toLowerCase(), async () => {
+    let existingCheckpoint: WorkspaceCheckpoint | null = null;
+    try {
+      const raw = await fs.readFile(cpFile, "utf8");
+      existingCheckpoint = JSON.parse(raw) as WorkspaceCheckpoint;
+    } catch {
+      existingCheckpoint = null;
     }
-    if (st.size > MAX_SNAPSHOT_BYTES) {
-      return { recorded: false, reason: "file_too_large" };
+
+    if (
+      existingCheckpoint?.files.some(
+        (f) => path.resolve(f.targetPath).toLowerCase() === resolvedTarget.toLowerCase()
+      )
+    ) {
+      return { recorded: false, reason: "already_snapshotted" };
     }
-    previousContent = await fs.readFile(resolvedTarget, "utf8");
-    existedBefore = true;
-  } catch {
-    existedBefore = false;
-    previousContent = null;
-  }
 
-  const updated: WorkspaceCheckpoint = existingCheckpoint ?? {
-    id: checkpointId,
-    cwd: path.resolve(cwd),
-    createdAt: new Date().toISOString(),
-    label: label?.trim() || "Auto snapshot before file modification",
-    files: [],
-  };
+    let existedBefore = false;
+    let previousContent: string | null = null;
 
-  updated.files.push({
-    targetPath: resolvedTarget,
-    existedBefore,
-    previousContent,
+    try {
+      const st = await fs.stat(resolvedTarget);
+      if (!st.isFile()) {
+        return { recorded: false, reason: "not_a_regular_file" };
+      }
+      if (st.size > MAX_SNAPSHOT_BYTES) {
+        return { recorded: false, reason: "file_too_large" };
+      }
+      previousContent = await fs.readFile(resolvedTarget, "utf8");
+      existedBefore = true;
+    } catch {
+      existedBefore = false;
+      previousContent = null;
+    }
+
+    const updated: WorkspaceCheckpoint = existingCheckpoint ?? {
+      id: checkpointId,
+      cwd: path.resolve(cwd),
+      createdAt: new Date().toISOString(),
+      label: label?.trim() || "Auto snapshot before file modification",
+      files: [],
+    };
+
+    updated.files.push({
+      targetPath: resolvedTarget,
+      existedBefore,
+      previousContent,
+    });
+
+    await writeFileAtomic(cpFile, JSON.stringify(updated, null, 2));
+    await pruneOldCheckpoints(dir);
+    return { recorded: true };
   });
-
-  await fs.writeFile(cpFile, JSON.stringify(updated, null, 2), "utf8");
-  await pruneOldCheckpoints(dir);
-  return { recorded: true };
 }
 
 /**

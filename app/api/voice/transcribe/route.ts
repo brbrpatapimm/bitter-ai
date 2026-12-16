@@ -102,11 +102,20 @@ async function tryGeminiTranscription(
   const langHint = lang
     ? `The speaker language hint is "${lang}", though handle mixed/code-switched speech accurately.`
     : "Auto-detect the spoken language (Indonesian, English, Japanese, Chinese, Korean, Arabic, or any other language).";
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const cleanKey = apiKey.trim();
+  const isApiKey = /^AIza/i.test(cleanKey);
+  const endpoint = isApiKey
+    ? `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cleanKey)}`
+    : "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (!isApiKey) {
+    headers.Authorization = `Bearer ${cleanKey}`;
+  }
 
   const res = await fetch(endpoint, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({
       contents: [
         {

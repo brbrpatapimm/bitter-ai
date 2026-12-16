@@ -996,16 +996,26 @@ export function editLocalFileBatch(
     }
   }
 
-  // Detect overlapping replace ranges among hashOps
+  // Detect overlapping replace ranges AND insert_after anchors falling inside a replace range
   if (hashOps.length > 1 && failures.length === 0) {
-    const sortedAsc = [...hashOps].sort((a, b) => a.startIdx - b.startIdx);
-    for (let k = 1; k < sortedAsc.length; k++) {
-      const prev = sortedAsc[k - 1];
-      const cur = sortedAsc[k];
-      if (prev.mode === "replace" && cur.mode === "replace" && cur.startIdx <= prev.endIdx) {
+    const replaceOps = hashOps.filter((op) => op.mode === "replace").sort((a, b) => a.startIdx - b.startIdx);
+    for (let k = 1; k < replaceOps.length; k++) {
+      const prev = replaceOps[k - 1];
+      const cur = replaceOps[k];
+      if (cur.startIdx <= prev.endIdx) {
         failures.push(
           `Edit #${prev.opIndex + 1} (L${prev.startIdx + 1}-L${prev.endIdx + 1}) overlaps with Edit #${cur.opIndex + 1} (L${cur.startIdx + 1}-L${cur.endIdx + 1}).`
         );
+      }
+    }
+    const insertOps = hashOps.filter((op) => op.mode === "insert_after");
+    for (const ins of insertOps) {
+      for (const rep of replaceOps) {
+        if (rep.startIdx <= ins.startIdx && ins.startIdx < rep.endIdx) {
+          failures.push(
+            `Edit #${ins.opIndex + 1} (insert_after L${ins.startIdx + 1}) falls inside replace Edit #${rep.opIndex + 1} (L${rep.startIdx + 1}-L${rep.endIdx + 1}).`
+          );
+        }
       }
     }
   }

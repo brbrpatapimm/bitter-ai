@@ -13,7 +13,6 @@ const ALLOWLIST = new Set([
   "find",
   "echo",
   "pwd",
-  "node",
   "help",
 ]);
 

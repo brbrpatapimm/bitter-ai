@@ -769,7 +769,11 @@ fn run_local_command(command: String, cwd: String) -> Result<LocalCmdResult, Str
                 combined.push_str("(completed with no output)");
             }
             if combined.len() > 24000 {
-                combined.truncate(24000);
+                let mut end = 24000;
+                while end > 0 && !combined.is_char_boundary(end) {
+                    end -= 1;
+                }
+                combined.truncate(end);
                 combined.push_str("\n... (output truncated)");
             }
             Ok(LocalCmdResult {
@@ -787,7 +791,15 @@ fn run_local_command(command: String, cwd: String) -> Result<LocalCmdResult, Str
 }
 
 fn port_free_all(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok() && TcpListener::bind(("::1", port)).is_ok()
+    if TcpListener::bind(("127.0.0.1", port)).is_err() {
+        return false;
+    }
+    match TcpListener::bind(("::1", port)) {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => false,
+        // Ignore AddrNotAvailable / unsupported address family when IPv6 loopback is disabled on Windows
+        Err(_) => true,
+    }
 }
 
 fn pick_port() -> u16 {
@@ -803,6 +815,14 @@ fn pick_port() -> u16 {
                     return p;
                 }
             }
+        }
+    }
+    if port_free_all(3456) {
+        return 3456;
+    }
+    if let Ok(l) = TcpListener::bind(("127.0.0.1", 0)) {
+        if let Ok(addr) = l.local_addr() {
+            return addr.port();
         }
     }
     3456

@@ -104,6 +104,9 @@ interface RightPanelProps {
   ) => void;
 }
 
+const MAX_UNSAVED_DRAFTS = 40;
+const unsavedFileDrafts = new Map<string, string>();
+
 export function RightPanel({
   activeTab,
   onTabChange,
@@ -143,7 +146,14 @@ export function RightPanel({
   onReviseUiReferenceOption,
 }: RightPanelProps) {
   const selectedFile = files.find((f) => f.path === selectedFilePath) ?? files[0] ?? null;
-  const [draftContent, setDraftContent] = React.useState(selectedFile?.content ?? "");
+  const draftKey = selectedFile ? `${workspaceId || "default"}::${selectedFile.path}` : null;
+  const [draftContent, setDraftContent] = React.useState(() =>
+    draftKey && unsavedFileDrafts.has(draftKey)
+      ? (unsavedFileDrafts.get(draftKey) ?? selectedFile?.content ?? "")
+      : (selectedFile?.content ?? "")
+  );
+  const draftContentRef = React.useRef(draftContent);
+  draftContentRef.current = draftContent;
   const [newFilePath, setNewFilePath] = React.useState("");
   const [fileQuery, setFileQuery] = React.useState("");
   const [addingFile, setAddingFile] = React.useState(false);
@@ -152,10 +162,39 @@ export function RightPanel({
   const [aiAutocompleteEnabled, setAiAutocompleteEnabled] = React.useState(true);
   const [editorSelection, setEditorSelection] = React.useState<EditorSelectionContext | null>(null);
 
+  const handleDraftChange = React.useCallback(
+    (nextVal: string) => {
+      setDraftContent(nextVal);
+      if (!draftKey || !selectedFile) return;
+      if (nextVal === selectedFile.content) {
+        unsavedFileDrafts.delete(draftKey);
+      } else {
+        if (!unsavedFileDrafts.has(draftKey) && unsavedFileDrafts.size >= MAX_UNSAVED_DRAFTS) {
+          const oldestKey = unsavedFileDrafts.keys().next().value;
+          if (oldestKey) unsavedFileDrafts.delete(oldestKey);
+        }
+        unsavedFileDrafts.set(draftKey, nextVal);
+      }
+    },
+    [draftKey, selectedFile]
+  );
+
+  const selectedFileContent = selectedFile?.content ?? "";
+  // Sync editor content on file switch, or on background content refresh ONLY when there is no unsaved dirty draft
   React.useEffect(() => {
-    setDraftContent(selectedFile?.content ?? "");
+    if (!draftKey) {
+      setDraftContent("");
+      setEditorSelection(null);
+      return;
+    }
+    const savedDraft = unsavedFileDrafts.get(draftKey);
+    if (savedDraft !== undefined) {
+      setDraftContent(savedDraft);
+    } else {
+      setDraftContent(selectedFileContent);
+    }
     setEditorSelection(null);
-  }, [selectedFile?.path, selectedFile?.content]);
+  }, [draftKey, selectedFileContent]);
 
   const isDirty = selectedFile ? draftContent !== selectedFile.content : false;
 
@@ -182,8 +221,14 @@ export function RightPanel({
   const handleSave = async () => {
     if (!selectedFile || !isDirty || saving) return;
     setSaving(true);
+    const contentAtSave = draftContentRef.current;
+    const keyAtSave = draftKey;
     try {
-      await onSaveFile(selectedFile.path, draftContent);
+      await onSaveFile(selectedFile.path, contentAtSave);
+      // Only clear dirty draft if the user did not keep typing while the save was in flight
+      if (keyAtSave && draftContentRef.current === contentAtSave) {
+        unsavedFileDrafts.delete(keyAtSave);
+      }
     } finally {
       setSaving(false);
     }
@@ -486,7 +531,7 @@ export function RightPanel({
                 <CodeEditorPane
                   path={selectedFile.path}
                   value={draftContent}
-                  onChange={setDraftContent}
+                  onChange={handleDraftChange}
                   onSave={handleSave}
                   aiAutocompleteEnabled={aiAutocompleteEnabled}
                   onSelectionContextChange={setEditorSelection}

@@ -65,7 +65,8 @@ export function resolveLocalEngineEndpoint(
   const upstreamModel = m[2].trim();
   if (!upstreamModel) return null;
   if (kind === "custom") {
-    const base = (customBaseUrl || process.env.BITTER_LOCAL_LLM_URL || "http://127.0.0.1:11434/v1").replace(/\/+$/, "");
+    const rawBase = (customBaseUrl || process.env.BITTER_LOCAL_LLM_URL || "http://127.0.0.1:11434/v1").replace(/\/+$/, "");
+    const base = rawBase.endsWith("/v1") ? rawBase : `${rawBase}/v1`;
     return { kind: "custom", name: "Custom Local LLM", baseUrl: base, upstreamModel };
   }
   const found = LOCAL_ENGINE_ENDPOINTS.find((e) => e.kind === kind);

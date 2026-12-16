@@ -176,56 +176,88 @@ export async function resolveAuth(request?: Request): Promise<AuthContext | null
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
     if (matched && url && anonKey) {
-      const cliClient = createSupabaseClient(url, anonKey, {
-        auth: { persistSession: false, autoRefreshToken: false },
-      });
-      const { data: sessData, error: sessErr } = await cliClient.auth.setSession({
-        access_token: matched.session.access_token,
-        refresh_token: matched.session.refresh_token,
-      });
-
-      const resolvedUser = sessData?.user;
-      if (!sessErr && resolvedUser?.id === matched.binding.userId) {
-        const { data: ownedTokenRow } = await cliClient
-          .from("cli_tokens")
-          .select("id")
-          .eq("id", matched.binding.id)
-          .eq("user_id", resolvedUser.id)
-          .maybeSingle();
-
-        if (!ownedTokenRow) {
-          removeLocalCliTokenBinding(matched.binding.id);
-          return null;
-        }
-
-        if (sessData.session?.access_token && sessData.session?.refresh_token) {
-          saveLocalCliTokenBinding({
-            id: matched.binding.id,
-            tokenHash: matched.binding.tokenHash,
-            tokenPrefix: matched.binding.tokenPrefix,
-            userId: resolvedUser.id,
-            email: resolvedUser.email ?? matched.binding.email,
-            session: {
-              access_token: sessData.session.access_token,
-              refresh_token: sessData.session.refresh_token,
-            },
-          });
-        }
-
-        await cliClient
-          .from("cli_tokens")
-          .update({ last_used_at: new Date().toISOString() })
-          .eq("id", matched.binding.id);
-
-        return {
-          userId: resolvedUser.id,
-          email: resolvedUser.email ?? matched.binding.email ?? null,
-          db: cliClient,
-          via: "cli",
-        };
-      }
+      return await resolveLocalDesktopCliAuthSingleFlight(matched.binding.tokenHash, rawToken, url, anonKey);
     }
   }
 
   return null;
+}
+
+const localCliAuthInFlight = new Map<string, Promise<AuthContext | null>>();
+
+function resolveLocalDesktopCliAuthSingleFlight(
+  tokenHash: string,
+  rawToken: string,
+  url: string,
+  anonKey: string
+): Promise<AuthContext | null> {
+  const existing = localCliAuthInFlight.get(tokenHash);
+  if (existing) return existing;
+
+  const task = (async (): Promise<AuthContext | null> => {
+    const matched = findLocalCliTokenBinding(rawToken);
+    if (!matched) return null;
+
+    const cliClient = createSupabaseClient(url, anonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data: sessData, error: sessErr } = await cliClient.auth.setSession({
+      access_token: matched.session.access_token,
+      refresh_token: matched.session.refresh_token,
+    });
+
+    const resolvedUser = sessData?.user;
+    if (sessErr || resolvedUser?.id !== matched.binding.userId) {
+      return null;
+    }
+
+    const { data: ownedTokenRow, error: ownedTokenErr } = await cliClient
+      .from("cli_tokens")
+      .select("id")
+      .eq("id", matched.binding.id)
+      .eq("user_id", resolvedUser.id)
+      .maybeSingle();
+
+    // Only delete local binding when DB confirms the token row was revoked (never on transient DB/network errors)
+    if (ownedTokenErr) {
+      return null;
+    }
+    if (!ownedTokenRow) {
+      removeLocalCliTokenBinding(matched.binding.id);
+      return null;
+    }
+
+    if (sessData.session?.access_token && sessData.session?.refresh_token) {
+      saveLocalCliTokenBinding({
+        id: matched.binding.id,
+        tokenHash: matched.binding.tokenHash,
+        tokenPrefix: matched.binding.tokenPrefix,
+        userId: resolvedUser.id,
+        email: resolvedUser.email ?? matched.binding.email,
+        session: {
+          access_token: sessData.session.access_token,
+          refresh_token: sessData.session.refresh_token,
+        },
+      });
+    }
+
+    await cliClient
+      .from("cli_tokens")
+      .update({ last_used_at: new Date().toISOString() })
+      .eq("id", matched.binding.id);
+
+    return {
+      userId: resolvedUser.id,
+      email: resolvedUser.email ?? matched.binding.email ?? null,
+      db: cliClient,
+      via: "cli",
+    };
+  })().finally(() => {
+    if (localCliAuthInFlight.get(tokenHash) === task) {
+      localCliAuthInFlight.delete(tokenHash);
+    }
+  });
+
+  localCliAuthInFlight.set(tokenHash, task);
+  return task;
 }

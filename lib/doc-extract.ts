@@ -106,11 +106,11 @@ export function extractOfficeTextFromFile(filePath: string): string {
 
   if (process.platform !== "win32") return "";
 
-  const escaped = filePath.replace(/'/g, "''");
+  // Pass dynamic filePath via environment variable to avoid PowerShell 5.1 quote/curly-apostrophe breakout
   const psScript = `
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [System.IO.Compression.ZipFile]::OpenRead('${escaped}')
+$zip = [System.IO.Compression.ZipFile]::OpenRead($env:BITTER_OFFICE_PATH)
 try {
   $entries = $zip.Entries | Where-Object {
     $_.FullName -match '^word/document\\.xml$|^xl/sharedStrings\\.xml$|^xl/worksheets/sheet\\d+\\.xml$|^ppt/slides/slide\\d+\\.xml$'
@@ -129,7 +129,13 @@ try {
   const proc = spawnSync(
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript],
-    { encoding: "utf8", windowsHide: true, timeout: 10_000, maxBuffer: 4 * 1024 * 1024 }
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 10_000,
+      maxBuffer: 4 * 1024 * 1024,
+      env: { ...process.env, BITTER_OFFICE_PATH: filePath },
+    }
   );
 
   const xml = proc.stdout || "";
@@ -156,7 +162,7 @@ export function runWindowsBatchOcrOnDir(pngDir: string, timeoutMs = 45_000): Map
   const results = new Map<number, string>();
   if (process.platform !== "win32" || !fs.existsSync(pngDir)) return results;
 
-  const escapedDir = pngDir.replace(/'/g, "''");
+  // Pass pngDir via environment variable so curly apostrophes or special chars in temp paths never break PS 5.1
   const psScript = `
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -172,7 +178,7 @@ function Await($op, $type) {
 }
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 if ($null -eq $engine) { exit 0 }
-$files = Get-ChildItem -LiteralPath '${escapedDir}' -Filter 'page_*.png' | Sort-Object Name
+$files = Get-ChildItem -LiteralPath $env:BITTER_OCR_DIR -Filter 'page_*.png' | Sort-Object Name
 foreach ($f in $files) {
   $sf = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($f.FullName)) ([Windows.Storage.StorageFile])
   $stream = Await ($sf.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
@@ -194,7 +200,13 @@ foreach ($f in $files) {
   const proc = spawnSync(
     "powershell.exe",
     ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encodedCmd],
-    { encoding: "utf8", windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: timeoutMs,
+      maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, BITTER_OCR_DIR: pngDir },
+    }
   );
   const stdout = proc.stdout || "";
   if (!stdout.trim()) return results;

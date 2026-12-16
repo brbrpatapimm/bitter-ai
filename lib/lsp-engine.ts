@@ -684,16 +684,26 @@ class StdioLspClient {
         this.alive = true;
 
         child.stdout.on("data", (chunk: Buffer) => this.onStdout(chunk));
+        child.stdin.on("error", () => {
+          this.alive = false;
+          this.initialized = false;
+          this.initPromise = null;
+          this.failAllPending("LSP stdin broken");
+        });
+        child.stderr.on("error", () => {});
         child.on("error", () => {
           this.alive = false;
           this.initialized = false;
+          this.initPromise = null;
           this.failAllPending("LSP process failed to start");
           resolve(false);
         });
         child.on("exit", () => {
           this.alive = false;
           this.initialized = false;
+          this.initPromise = null;
           this.failAllPending("LSP process exited");
+          resolve(false);
         });
 
         void this.request(
@@ -770,7 +780,10 @@ class StdioLspClient {
   }
 
   private sendFrame(payload: Record<string, unknown>): void {
-    if (!this.proc || !this.alive) return;
+    if (!this.proc || !this.alive || !this.proc.stdin || !this.proc.stdin.writable || this.proc.stdin.destroyed) {
+      this.alive = false;
+      return;
+    }
     const body = Buffer.from(JSON.stringify(payload), "utf8");
     const header = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, "ascii");
     try {
@@ -829,6 +842,7 @@ class StdioLspClient {
   dispose(): void {
     this.alive = false;
     this.initialized = false;
+    this.initPromise = null;
     this.failAllPending("LSP client disposed");
     if (this.proc) {
       try {
@@ -848,8 +862,12 @@ async function getStdioLspClient(ext: string, cwd: string): Promise<StdioLspClie
   const pool = gLsp.__bitterStdioLspPool!;
   const cacheKey = `${ext}::${rootNorm}`;
   const existing = pool.get(cacheKey);
-  if (existing && (await existing.ensureInitialized())) {
-    return existing;
+  if (existing) {
+    if (await existing.ensureInitialized()) {
+      return existing;
+    }
+    existing.dispose();
+    pool.delete(cacheKey);
   }
   for (const spec of specs) {
     const client = new StdioLspClient(spec.bin, spec.args, cwd, spec.langId);

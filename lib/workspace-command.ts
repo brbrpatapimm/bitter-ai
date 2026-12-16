@@ -1,5 +1,4 @@
 import "server-only";
-import vm from "node:vm";
 import { tokenizeCommand } from "@/lib/command-policy";
 import { normalizeWorkspacePath } from "@/lib/workspace-files";
 
@@ -16,7 +15,7 @@ export function executeWorkspaceCommand(
     case "help":
       return {
         output:
-          "Available commands: ls, cat <file>, head <file>, tail <file>, wc <file>, grep <pattern> [file], find [pattern], echo <text>, pwd, node <file.js>",
+          "Available commands: ls, cat <file>, head <file>, tail <file>, wc <file>, grep <pattern> [file], find [pattern], echo <text>, pwd",
         exitCode: 0,
       };
     case "pwd":
@@ -75,45 +74,12 @@ export function executeWorkspaceCommand(
         exitCode: hits.length ? 0 : 1,
       };
     }
-    case "node": {
-      if (!args[0]) return { output: "node: please provide a .js file path", exitCode: 1 };
-      let targetPath = "";
-      try {
-        targetPath = normalizeWorkspacePath(args[0]);
-      } catch {
-        return { output: "node: invalid path", exitCode: 1 };
-      }
-      const file = files.find((f) => f.path === targetPath);
-      if (!file) return { output: `node: ${targetPath} not found`, exitCode: 1 };
-
-      const logs: string[] = [];
-      const formatArgs = (vals: unknown[]) =>
-        vals
-          .map((v) => (typeof v === "string" ? v : JSON.stringify(v, null, 2)))
-          .join(" ");
-
-      const sandbox = vm.createContext({
-        console: {
-          log: (...vals: unknown[]) => logs.push(formatArgs(vals)),
-          warn: (...vals: unknown[]) => logs.push(`[warn] ${formatArgs(vals)}`),
-          error: (...vals: unknown[]) => logs.push(`[error] ${formatArgs(vals)}`),
-        },
-        JSON,
-        Math,
-        Date,
-      });
-
-      try {
-        vm.runInContext(file.content, sandbox, { timeout: 1500 });
-        return {
-          output: logs.length ? logs.join("\n") : "(completed with no output)",
-          exitCode: 0,
-        };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Execution error";
-        return { output: `RuntimeError: ${msg}`, exitCode: 1 };
-      }
-    }
+    case "node":
+      return {
+        output:
+          "node execution is disabled in cloud sandbox mode for security; use local desktop terminal mode instead.",
+        exitCode: 126,
+      };
     default:
       return { output: `${bin}: unsupported command`, exitCode: 127 };
   }

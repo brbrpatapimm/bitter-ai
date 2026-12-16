@@ -88,7 +88,8 @@ export function inspectWorkspaceStack(cwd: string): WorkspaceStackSummary {
       if (allDeps.express) frameworks.add("Express");
       if (allDeps["@supabase/supabase-js"]) frameworks.add("Supabase");
       if (pkg.scripts) {
-        scripts = Object.keys(pkg.scripts).slice(0, 12);
+        // Keep all script names so runProjectVerification never skips test/lint/typecheck/build in repos with >12 scripts
+        scripts = Object.keys(pkg.scripts);
       }
     } catch {
       // Ignore invalid package.json

@@ -463,11 +463,27 @@ function createPersistentStdioSession(
 
   const drainStdout = () => {
     while (session.stdoutBuf.length > 0) {
-      const textView = session.stdoutBuf.toString("utf8");
-      const clMatch = /^Content-Length:\s*(\d+)\r?\n\r?\n/i.exec(textView);
-      if (clMatch) {
+      // Detect Content-Length / Content-Type header framing (including multi-header blocks or chunked header reads)
+      const headSample = session.stdoutBuf.subarray(0, Math.min(32, session.stdoutBuf.length)).toString("ascii");
+      const looksLikeHeader =
+        /^Content-(?:Length|Type):/i.test(headSample) ||
+        (/^Content-/i.test(headSample) && session.stdoutBuf.indexOf(0x0a) === -1);
+      if (looksLikeHeader) {
+        let sepIdx = session.stdoutBuf.indexOf("\r\n\r\n");
+        let sepLen = 4;
+        if (sepIdx === -1) {
+          sepIdx = session.stdoutBuf.indexOf("\n\n");
+          sepLen = 2;
+        }
+        if (sepIdx === -1) break; // Wait for full header block
+        const headerBlock = session.stdoutBuf.subarray(0, sepIdx).toString("ascii");
+        const clMatch = /(?:^|\r?\n)Content-Length:\s*(\d+)/i.exec(headerBlock);
+        if (!clMatch) {
+          session.stdoutBuf = session.stdoutBuf.subarray(sepIdx + sepLen);
+          continue;
+        }
         const contentLen = Number.parseInt(clMatch[1], 10);
-        const headerByteLen = Buffer.byteLength(clMatch[0], "utf8");
+        const headerByteLen = sepIdx + sepLen;
         if (session.stdoutBuf.length < headerByteLen + contentLen) break;
         const body = session.stdoutBuf
           .subarray(headerByteLen, headerByteLen + contentLen)
@@ -484,6 +500,17 @@ function createPersistentStdioSession(
       if (line.trim()) handleMessage(line);
     }
   };
+
+  child.stdin?.on("error", (err) => {
+    session.closed = true;
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    if (stdioSessions.get(server.id) === session) stdioSessions.delete(server.id);
+    const msg = `MCP stdin error for "${command}": ${err.message}`;
+    appendMcpLog("WARN", server.id, msg);
+    failAll(msg);
+  });
+
+  child.stderr?.on("error", () => {});
 
   child.stdout?.on("data", (chunk: Buffer) => {
     session.stdoutBuf = Buffer.concat([session.stdoutBuf, chunk]);
@@ -532,7 +559,15 @@ function createPersistentStdioSession(
     touchIdleTimer();
     if (isNotification) {
       const msg = JSON.stringify({ jsonrpc: "2.0", method, ...(params ? { params } : {}) });
-      child.stdin.write(`${msg}\n`);
+      try {
+        child.stdin.write(`${msg}\n`, (err) => {
+          if (err) {
+            session.closed = true;
+          }
+        });
+      } catch {
+        session.closed = true;
+      }
       return Promise.resolve(null);
     }
 
@@ -553,7 +588,27 @@ function createPersistentStdioSession(
       }, timeoutMs);
 
       session.pending.set(id, { resolve, reject, timer });
-      child.stdin!.write(`${payload}\n`);
+      try {
+        child.stdin!.write(`${payload}\n`, (err) => {
+          if (err) {
+            const entry = session.pending.get(id);
+            if (entry) {
+              clearTimeout(entry.timer);
+              session.pending.delete(id);
+              entry.reject(new Error(`MCP stdin write failed: ${err.message}`));
+            }
+          }
+        });
+      } catch (err) {
+        const entry = session.pending.get(id);
+        if (entry) {
+          clearTimeout(entry.timer);
+          session.pending.delete(id);
+          entry.reject(
+            err instanceof Error ? err : new Error("MCP stdin write failed")
+          );
+        }
+      }
     });
   };
 
@@ -707,6 +762,7 @@ export async function inspectMcpServer(
       return result;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : "Failed to connect to MCP server";
+      const prevCached = toolsCache.get(server.id);
       const result: McpInspectionResult = {
         serverId: server.id,
         ok: false,
@@ -715,11 +771,19 @@ export async function inspectMcpServer(
         error: errMsg,
       };
       toolsCache.set(server.id, { result, fetchedAt: Date.now() });
-      appendMcpLog(
-        "ERROR",
-        server.id,
-        `Inspection failed in ${result.latencyMs}ms (quarantined 10m): ${errMsg}`
-      );
+      const ttlMs = getMcpCacheTtlMs(server, false);
+      const ttlLabel = ttlMs < 60_000 ? `${Math.round(ttlMs / 1000)}s` : `${Math.round(ttlMs / 60_000)}m`;
+      const isLocalLoopback = ttlMs === LOCAL_FAILED_CACHE_TTL_MS;
+      const wasAlreadyOfflineWithSameErr =
+        prevCached && !prevCached.result.ok && prevCached.result.error === errMsg;
+      // Avoid spamming ERROR logs every 20s for optional offline localhost MCP servers; log on state transitions
+      if (!isLocalLoopback || !wasAlreadyOfflineWithSameErr) {
+        appendMcpLog(
+          isLocalLoopback ? "WARN" : "ERROR",
+          server.id,
+          `Inspection failed in ${result.latencyMs}ms (retry backoff ${ttlLabel}): ${errMsg}`
+        );
+      }
       return result;
     }
   })();

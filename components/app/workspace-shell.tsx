@@ -595,10 +595,9 @@ export function WorkspaceShell({
       }
     };
   }, []);
-  const [lastPrompt, setLastPrompt] = React.useState<{
-    text: string;
-    attachments?: ChatAttachment[];
-  } | null>(null);
+  const lastPromptByConvRef = React.useRef<
+    Map<string, { text: string; attachments?: ChatAttachment[] }>
+  >(new Map());
   const [queuedByConv, setQueuedByConv] = React.useState<Record<string, QueuedChatMessage[]>>({});
   const queuedByConvRef = React.useRef<Record<string, QueuedChatMessage[]>>({});
   const immediateNextByConvRef = React.useRef<Map<string, QueuedChatMessage>>(new Map());
@@ -619,6 +618,7 @@ export function WorkspaceShell({
   const activeStream = currentStreamKey ? streamsByConv[currentStreamKey] : undefined;
   const isStreaming = Boolean(activeStream);
   const streamingConvId = activeStream ? currentStreamKey : null;
+  const streamingConvIds = React.useMemo(() => Object.keys(streamsByConv), [streamsByConv]);
   const streamingText = activeStream?.text ?? "";
   const streamingStatus = activeStream?.status ?? null;
   const streamingTools = activeStream?.tools ?? EMPTY_STREAM_TOOLS;
@@ -1012,9 +1012,7 @@ export function WorkspaceShell({
       } else if (matchesKeybindEvent(e, kb.newChat)) {
         e.preventDefault();
         setSettingsOpen(false);
-        setActiveConversationId(null);
-        setMessages([]);
-        setViewMode("chat");
+        void handleNewChatRef.current();
       } else if (matchesKeybindEvent(e, kb.focusInput)) {
         e.preventDefault();
         setSettingsOpen(false);
@@ -1056,6 +1054,9 @@ export function WorkspaceShell({
     activeDraftKeyRef.current = null;
     setActiveDraftKey(null);
     setActiveConversationId(conversationId);
+    setMessages([]);
+    setActiveModelUsed(null);
+    setFallbackFrom(null);
     setViewMode("chat");
     setShowEditor(true);
     setRightTab("overview");
@@ -1064,11 +1065,13 @@ export function WorkspaceShell({
     setLatestStreamedMsgId(null);
 
     const res = await fetch(`/api/conversations/${conversationId}`);
+    if (activeConversationIdRef.current !== conversationId) return;
     if (!res.ok) {
       toast.error("Failed to load conversation");
       return;
     }
     const data = await res.json();
+    if (activeConversationIdRef.current !== conversationId) return;
     const conv = data.conversation as ConversationData;
     const loadedMessages = (data.messages ?? []) as MessageData[];
     setMessages(loadedMessages);
@@ -1108,6 +1111,8 @@ export function WorkspaceShell({
     setFallbackFrom(null);
     setViewMode("chat");
   };
+  const handleNewChatRef = React.useRef(handleNewChat);
+  handleNewChatRef.current = handleNewChat;
 
   const handleRenameConversation = async (id: string, title: string) => {
     const cleaned = title.trim();
@@ -1126,13 +1131,37 @@ export function WorkspaceShell({
   };
 
   const handleDeleteConversation = async (id: string) => {
+    // Abort any live stream and drop queued messages for the deleted conversation
+    userStoppedByConvRef.current.set(id, true);
+    immediateNextByConvRef.current.delete(id);
+    const activeCtrl = abortByConvRef.current.get(id);
+    if (activeCtrl) {
+      activeCtrl.abort();
+      abortByConvRef.current.delete(id);
+    }
+    setStreamsByConv((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setQueuedByConv((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      queuedByConvRef.current = next;
+      return next;
+    });
+    lastPromptByConvRef.current.delete(id);
+
     const res = await fetch(`/api/conversations/${id}`, { method: "DELETE" });
     if (!res.ok) {
       toast.error("Failed to delete conversation");
       return;
     }
     setConversations((prev) => prev.filter((c) => c.id !== id));
-    if (activeConversationId === id) {
+    if (activeConversationIdRef.current === id) {
+      activeConversationIdRef.current = null;
       setActiveConversationId(null);
       setMessages([]);
       setViewMode("inbox");
@@ -1338,7 +1367,7 @@ export function WorkspaceShell({
       return activeConversationIdRef.current === null && activeDraftKeyRef.current === streamKey;
     };
 
-    setLastPrompt({ text: cleanText, attachments });
+    lastPromptByConvRef.current.set(streamKey, { text: cleanText, attachments });
     setChatError(null);
     setFallbackFrom(null);
     setActiveQuestion(null);
@@ -2089,7 +2118,12 @@ export function WorkspaceShell({
     } finally {
       flushPendingDelta();
       bgControllersRef.current.delete(fgSessionKey);
-      abortByConvRef.current.delete(streamKey);
+      const currentCtrl = abortByConvRef.current.get(streamKey);
+      const isOwnedByThisRun = currentCtrl === controller;
+      const supersededByNewRun = Boolean(currentCtrl && currentCtrl !== controller);
+      if (isOwnedByThisRun) {
+        abortByConvRef.current.delete(streamKey);
+      }
       setBgSessions((prev) =>
         prev.map((s) =>
           s.key === fgSessionKey && s.status === "running"
@@ -2119,34 +2153,36 @@ export function WorkspaceShell({
       }
       void refreshLiveModels();
 
-      const immediate = immediateNextByConvRef.current.get(streamKey);
-      if (immediate) {
-        immediateNextByConvRef.current.delete(streamKey);
-        const dispatchConvId = resolvedConvId;
-        window.setTimeout(() => {
-          void handleSendMessage(immediate.text, immediate.attachments ?? [], {
-            conversationIdOverride: dispatchConvId,
-            workspaceIdOverride: targetWorkspaceId,
-          });
-        }, 0);
-      } else {
-        const stopped = userStoppedByConvRef.current.get(streamKey);
-        userStoppedByConvRef.current.delete(streamKey);
-        const convQueue = queuedByConvRef.current[streamKey] ?? [];
-        if (!stopped && !streamErrored && convQueue.length > 0) {
-          const [nextItem, ...rest] = convQueue;
-          setQueuedByConv((prev) => {
-            const nextMap = { ...prev, [streamKey]: rest };
-            queuedByConvRef.current = nextMap;
-            return nextMap;
-          });
+      if (!supersededByNewRun) {
+        const immediate = immediateNextByConvRef.current.get(streamKey);
+        if (immediate) {
+          immediateNextByConvRef.current.delete(streamKey);
           const dispatchConvId = resolvedConvId;
           window.setTimeout(() => {
-            void handleSendMessage(nextItem.text, nextItem.attachments ?? [], {
+            void handleSendMessage(immediate.text, immediate.attachments ?? [], {
               conversationIdOverride: dispatchConvId,
               workspaceIdOverride: targetWorkspaceId,
             });
-          }, 60);
+          }, 0);
+        } else {
+          const stopped = userStoppedByConvRef.current.get(streamKey);
+          userStoppedByConvRef.current.delete(streamKey);
+          const convQueue = queuedByConvRef.current[streamKey] ?? [];
+          if (!stopped && !streamErrored && convQueue.length > 0) {
+            const [nextItem, ...rest] = convQueue;
+            setQueuedByConv((prev) => {
+              const nextMap = { ...prev, [streamKey]: rest };
+              queuedByConvRef.current = nextMap;
+              return nextMap;
+            });
+            const dispatchConvId = resolvedConvId;
+            window.setTimeout(() => {
+              void handleSendMessage(nextItem.text, nextItem.attachments ?? [], {
+                conversationIdOverride: dispatchConvId,
+                workspaceIdOverride: targetWorkspaceId,
+              });
+            }, 60);
+          }
         }
       }
     }
@@ -3194,6 +3230,7 @@ export function WorkspaceShell({
                         }
                         activeAutomationsCount={activeAutomationsCount}
                         streamingConvId={streamingConvId}
+                        streamingConvIds={streamingConvIds}
                         profile={profile}
                         email={userEmail}
                         defaultLocalDir={defaultLocalDir}
@@ -3289,6 +3326,7 @@ export function WorkspaceShell({
                       latestStreamedMsgId={latestStreamedMsgId}
                       queuedMessages={queuedMessages}
                       streamingConvId={streamingConvId}
+                      streamingConvIds={streamingConvIds}
                       isStreaming={isStreaming}
                       runningCommand={runningCommand}
                       activeModelUsed={activeModelUsed}
@@ -3347,8 +3385,18 @@ export function WorkspaceShell({
                       onRemoveQueued={handleRemoveQueuedMessage}
                       onStopStreaming={handleStopStreaming}
                       onRetryLast={() => {
-                        if (lastPrompt) {
-                          handleSendMessage(lastPrompt.text, lastPrompt.attachments);
+                        const convKey = activeConversationId ?? activeDraftKey;
+                        const saved = convKey ? lastPromptByConvRef.current.get(convKey) : undefined;
+                        if (saved) {
+                          void handleSendMessage(saved.text, saved.attachments);
+                          return;
+                        }
+                        for (let i = messages.length - 1; i >= 0; i--) {
+                          const m = messages[i];
+                          if (m.role === "user" && m.content?.trim()) {
+                            void handleSendMessage(m.content);
+                            return;
+                          }
                         }
                       }}
                       onSwitchModelAndContinue={() => {
@@ -3364,10 +3412,24 @@ export function WorkspaceShell({
                             [],
                             { modelPresetOverride: "smartest" }
                           );
-                        } else if (lastPrompt) {
-                          void handleSendMessage(lastPrompt.text, lastPrompt.attachments, {
-                            modelPresetOverride: "smartest",
-                          });
+                        } else {
+                          const convKey = activeConversationId ?? activeDraftKey;
+                          const saved = convKey ? lastPromptByConvRef.current.get(convKey) : undefined;
+                          if (saved) {
+                            void handleSendMessage(saved.text, saved.attachments, {
+                              modelPresetOverride: "smartest",
+                            });
+                          } else {
+                            for (let i = messages.length - 1; i >= 0; i--) {
+                              const m = messages[i];
+                              if (m.role === "user" && m.content?.trim()) {
+                                void handleSendMessage(m.content, [], {
+                                  modelPresetOverride: "smartest",
+                                });
+                                break;
+                              }
+                            }
+                          }
                         }
                       }}
                       onProposalAction={handleProposalAction}

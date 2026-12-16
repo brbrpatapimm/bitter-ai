@@ -335,7 +335,12 @@ export function collectUncompactedToolCallIds(
       continue;
     }
     const text = typeof msg.content === "string" ? msg.content : "";
-    if (text.length >= 40 && !text.startsWith("[micro-compacted ") && !text.startsWith("[read_file cache hit]")) {
+    const prefixLower = text.slice(0, 32).toLowerCase();
+    if (
+      text.length >= 40 &&
+      !prefixLower.startsWith("[micro-compacted ") &&
+      !prefixLower.startsWith("[read_file cache hit]")
+    ) {
       ids.add(msg.tool_call_id);
     }
   }

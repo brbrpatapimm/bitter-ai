@@ -365,11 +365,30 @@ export async function POST(request: Request) {
 
   if (parsed.data.action === "save_cloud_provider") {
     try {
+      const cloudData = parsed.data;
+      if (cloudData.baseUrl && cloudData.baseUrl.trim()) {
+        const urlCheck = validateOutboundHttpUrl(cloudData.baseUrl, { allowLoopbackInDesktop: true });
+        if (!urlCheck.ok) {
+          return NextResponse.json({ error: urlCheck.error || "Invalid provider URL" }, { status: 400 });
+        }
+      }
+      const existingCloud = listCloudProviderPublicStatus().find((p) => p.id === cloudData.id);
+      const baseUrlChanged =
+        typeof cloudData.baseUrl === "string" &&
+        cloudData.baseUrl.trim().length > 0 &&
+        existingCloud?.baseUrl &&
+        existingCloud.baseUrl.trim().replace(/\/+$/, "") !== cloudData.baseUrl.trim().replace(/\/+$/, "");
+      if (baseUrlChanged && !cloudData.apiKey?.trim()) {
+        return NextResponse.json(
+          { error: "Changing provider baseUrl requires re-entering the API key." },
+          { status: 400 }
+        );
+      }
       saveCloudProviderConfig({
-        id: parsed.data.id,
-        apiKey: parsed.data.apiKey,
-        enabled: parsed.data.enabled,
-        baseUrl: parsed.data.baseUrl,
+        id: cloudData.id,
+        apiKey: cloudData.apiKey,
+        enabled: cloudData.enabled,
+        baseUrl: cloudData.baseUrl,
       });
       resetModelsCache();
       return NextResponse.json(await buildGatewayPayload(true));
@@ -392,20 +411,35 @@ export async function POST(request: Request) {
 
   if (parsed.data.action === "save_custom_provider") {
     try {
+      const customData = parsed.data;
+      if (customData.baseUrl && customData.baseUrl.trim()) {
+        const urlCheck = validateOutboundHttpUrl(customData.baseUrl, { allowLoopbackInDesktop: true });
+        if (!urlCheck.ok) {
+          return NextResponse.json({ error: urlCheck.error || "Invalid custom provider URL" }, { status: 400 });
+        }
+      }
+      const existingCustom = customData.id
+        ? listCloudProviderPublicStatus().find((p) => p.id === customData.id)
+        : undefined;
+      const baseUrlChanged =
+        typeof customData.baseUrl === "string" &&
+        customData.baseUrl.trim().length > 0 &&
+        existingCustom?.baseUrl &&
+        existingCustom.baseUrl.trim().replace(/\/+$/, "") !== customData.baseUrl.trim().replace(/\/+$/, "");
       const saved = saveCustomCloudProviderConfig({
-        id: parsed.data.id,
-        name: parsed.data.name,
-        protocol: parsed.data.protocol,
-        baseUrl: parsed.data.baseUrl,
-        apiKey: parsed.data.apiKey,
-        clearApiKey: parsed.data.clearApiKey,
-        enabled: parsed.data.enabled,
-        manualModels: parsed.data.manualModels,
-        selectedModels: parsed.data.selectedModels,
-        lastFetchedModels: parsed.data.lastFetchedModels,
-        includeInAutoPool: parsed.data.includeInAutoPool,
-        maxConcurrency: parsed.data.maxConcurrency,
-        customHeaders: parsed.data.customHeaders,
+        id: customData.id,
+        name: customData.name,
+        protocol: customData.protocol,
+        baseUrl: customData.baseUrl,
+        apiKey: customData.apiKey,
+        clearApiKey: customData.clearApiKey || (Boolean(baseUrlChanged) && !customData.apiKey?.trim()),
+        enabled: customData.enabled,
+        manualModels: customData.manualModels,
+        selectedModels: customData.selectedModels,
+        lastFetchedModels: customData.lastFetchedModels,
+        includeInAutoPool: customData.includeInAutoPool,
+        maxConcurrency: customData.maxConcurrency,
+        customHeaders: customData.customHeaders,
       });
       resetModelsCache();
       return NextResponse.json({
@@ -424,6 +458,10 @@ export async function POST(request: Request) {
   }
 
   if (parsed.data.action === "test_custom_provider") {
+    const urlCheck = validateOutboundHttpUrl(parsed.data.baseUrl, { allowLoopbackInDesktop: true });
+    if (!urlCheck.ok) {
+      return NextResponse.json({ ok: false, error: urlCheck.error || "Invalid custom provider URL" }, { status: 400 });
+    }
     const result = await testCustomProviderConnection({
       protocol: parsed.data.protocol,
       baseUrl: parsed.data.baseUrl,

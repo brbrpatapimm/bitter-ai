@@ -1892,9 +1892,15 @@ export async function connectHubProviderWithApiKey(
   }
 
   const hubStoreAfterKey = readHubStore(baseDataDir);
-  if (hubStoreAfterKey.disconnectedLocalSessions[entry.id] || hubStoreAfterKey.disabledProviders[entry.id]) {
+  if (
+    hubStoreAfterKey.disconnectedLocalSessions[entry.id] ||
+    hubStoreAfterKey.disabledProviders[entry.id] ||
+    hubStoreAfterKey.oauthTokens[entry.id]
+  ) {
     delete hubStoreAfterKey.disconnectedLocalSessions[entry.id];
     delete hubStoreAfterKey.disabledProviders[entry.id];
+    // Clear any stale OAuth token for this provider so background OAuth refresh cannot overwrite the explicit API key
+    delete hubStoreAfterKey.oauthTokens[entry.id];
     writeHubStore(hubStoreAfterKey, baseDataDir);
   }
 
@@ -2275,6 +2281,7 @@ export async function importLocalProviderCredentials(
           access_token?: string;
           refresh_token?: string;
           id_token?: string;
+          expiry_date?: number;
         };
         const secret = (parsed.access_token || parsed.refresh_token || "").trim();
         if (secret) {
@@ -2293,9 +2300,14 @@ export async function importLocalProviderCredentials(
             // Keep default label
           }
           const store = readHubStore(baseDataDir);
+          // Do not attach Gemini CLI's refresh_token to Bitter's Google OAuth app client ID
+          // (different OAuth clients cannot refresh each other's tokens and would fail on every catalog poll).
           store.oauthTokens.gemini = {
             accessToken: secret,
-            refreshToken: parsed.refresh_token?.trim() || undefined,
+            expiresAt:
+              typeof parsed.expiry_date === "number" && Number.isFinite(parsed.expiry_date)
+                ? parsed.expiry_date
+                : Date.now() + 3600_000,
             accountLabel,
             updatedAt: new Date().toISOString(),
           };

@@ -543,13 +543,11 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
 
   for (const call of calls) {
     let parsedArgs: Record<string, unknown> = {};
-    try {
-      const obj = call.arguments ? JSON.parse(call.arguments) : {};
-      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-        parsedArgs = obj as Record<string, unknown>;
+    if (call.arguments) {
+      const lenient = parseLenientJson(call.arguments);
+      if (lenient.ok && lenient.value && typeof lenient.value === "object" && !Array.isArray(lenient.value)) {
+        parsedArgs = lenient.value as Record<string, unknown>;
       }
-    } catch {
-      parsedArgs = {};
     }
 
     const lowerName = call.name.trim().toLowerCase();
@@ -755,6 +753,7 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
       const normArgs = {
         path: String(
           parsedArgs.path ??
+            parsedArgs.Path ??
             parsedArgs.filePath ??
             parsedArgs.file_path ??
             parsedArgs.filename ??
@@ -763,6 +762,7 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
         ),
         content: String(
           parsedArgs.content ??
+            parsedArgs.Content ??
             parsedArgs.code ??
             parsedArgs.text ??
             parsedArgs.file_content ??
@@ -813,7 +813,12 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
         name: "read_file",
         arguments: JSON.stringify({
           path: String(
-            parsedArgs.path ?? parsedArgs.filePath ?? parsedArgs.file_path ?? parsedArgs.AbsolutePath ?? ""
+            parsedArgs.path ??
+              parsedArgs.Path ??
+              parsedArgs.filePath ??
+              parsedArgs.file_path ??
+              parsedArgs.AbsolutePath ??
+              ""
           ),
           ...(startLine !== undefined ? { start_line: startLine } : {}),
           ...(endLine !== undefined ? { end_line: endLine } : {}),

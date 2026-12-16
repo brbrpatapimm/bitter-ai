@@ -63,9 +63,29 @@ function readStore(baseDataDir?: string): LocalCliAuthStoreFile {
 
 function writeStore(store: LocalCliAuthStoreFile, baseDataDir?: string): void {
   const fp = getLocalCliAuthFilePath(baseDataDir);
-  const tmp = `${fp}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(store, null, 2), { encoding: "utf8", mode: 0o600 });
-  fs.renameSync(tmp, fp);
+  const json = JSON.stringify(store, null, 2);
+  const tmp = `${fp}.tmp-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
+  fs.writeFileSync(tmp, json, { encoding: "utf8", mode: 0o600 });
+  try {
+    fs.renameSync(tmp, fp);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "EPERM" || code === "EBUSY" || code === "EXDEV") {
+      fs.writeFileSync(fp, json, { encoding: "utf8", mode: 0o600 });
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        // Ignore cleanup failure
+      }
+      return;
+    }
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // Ignore cleanup failure
+    }
+    throw err;
+  }
 }
 
 /**

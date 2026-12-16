@@ -551,6 +551,7 @@ export async function POST(request: Request) {
   let isRegenerateRetry = false;
   const lastMsgRow = priorHistoryRows[0];
 
+  let pendingUserInsert: Promise<unknown> | null = null;
   if (!conversationId) {
     const nowTs = Date.now();
     for (const [k, v] of recentNewConvMap.entries()) {
@@ -586,15 +587,17 @@ export async function POST(request: Request) {
       conversationId = createdConv.id;
       recentNewConvMap.set(dedupKey, { conversationId: createdConv.id, ts: nowTs });
     }
-    // Fire user-message DB insert in background so the LLM stream starts without waiting an extra HTTPS trip
-    void auth.db
-      .from("messages")
-      .insert({
-        conversation_id: conversationId,
-        role: "user",
-        content: storedUserContent,
-      })
-      .then(() => {}, () => {});
+    // Fire user-message DB insert in background so the LLM stream starts without waiting an extra HTTPS trip;
+    // retain the promise so assistant inserts await it first and never invert created_at ordering.
+    pendingUserInsert = Promise.resolve(
+      auth.db
+        .from("messages")
+        .insert({
+          conversation_id: conversationId,
+          role: "user",
+          content: storedUserContent,
+        })
+    ).catch(() => {});
   } else {
     if (modelPreset) {
       void auth.db
@@ -613,14 +616,15 @@ export async function POST(request: Request) {
     ) {
       isRegenerateRetry = true;
     } else {
-      void auth.db
-        .from("messages")
-        .insert({
-          conversation_id: conversationId,
-          role: "user",
-          content: storedUserContent,
-        })
-        .then(() => {}, () => {});
+      pendingUserInsert = Promise.resolve(
+        auth.db
+          .from("messages")
+          .insert({
+            conversation_id: conversationId,
+            role: "user",
+            content: storedUserContent,
+          })
+      ).catch(() => {});
     }
   }
 
@@ -1485,6 +1489,11 @@ export async function POST(request: Request) {
                 ]
               : [null];
 
+          if (pendingUserInsert) {
+            await pendingUserInsert;
+            pendingUserInsert = null;
+          }
+
           for (const candidateTools of attempts) {
             const { data, error } = await auth.db
               .from("messages")
@@ -1719,6 +1728,11 @@ export async function POST(request: Request) {
 
             assistantText = fastRes.reply;
             send("delta", { text: assistantText });
+
+            if (pendingUserInsert) {
+              await pendingUserInsert;
+              pendingUserInsert = null;
+            }
 
             const { data: savedFastMsg } = await auth.db
               .from("messages")
@@ -2582,6 +2596,7 @@ export async function POST(request: Request) {
                   const win = (started: StartedStream) => {
                     if (settled) {
                       started.abortController.abort();
+                      void started.iterator.return?.(undefined).catch(() => {});
                       started.releaseSlot();
                       return;
                     }
@@ -2656,9 +2671,14 @@ export async function POST(request: Request) {
                 });
 
               let activeWinner: StartedStream | null = null;
+              let winnerRole: "primary" | "backup" = "primary";
               try {
                 const winner = await raceFirstToken();
                 activeWinner = winner;
+                winnerRole = winner.role;
+                if (winner.role === "backup") {
+                  timedOutBeforeFirstToken = false;
+                }
                 winningModel = winner.model;
                 modelUsed = winningModel;
                 let reportedResolvedModel = false;
@@ -2867,6 +2887,7 @@ export async function POST(request: Request) {
                     }
                   }
                 } finally {
+                  void winner.iterator.return?.(undefined).catch(() => {});
                   winner.releaseSlot();
                   activeWinner = null;
                 }
@@ -2980,7 +3001,9 @@ export async function POST(request: Request) {
                 }
                 return;
               } catch (err) {
-                lastErr = timedOutBeforeFirstToken
+                const isPrimaryFirstTokenTimeout =
+                  timedOutBeforeFirstToken && winnerRole === "primary";
+                lastErr = isPrimaryFirstTokenTimeout
                   ? new Error(`Model ${winningModel} timed out waiting for first token`)
                   : err;
                 if (request.signal.aborted) return;
@@ -2992,6 +3015,10 @@ export async function POST(request: Request) {
                   send("replace_text", { text: assistantText });
                 }
                 toolCallMap.clear();
+
+                if (winnerRole === "backup") {
+                  skippedAfterHedge.add(winningModel);
+                }
 
                 // If parallel hedged backup also failed during attempt 0, put it on cooldown and skip double-trying it
                 if (nextCandidate && (backupErr !== null || backupTimedOut)) {
@@ -3047,7 +3074,7 @@ export async function POST(request: Request) {
                     continue;
                   }
                   // Last model in chain: retry once without reasoning_effort
-                  if (!omitReasoningForRetry) {
+                  if (!omitReasoningForRetry && winnerRole === "primary") {
                     omitReasoningForRetry = true;
                     mIdx -= 1;
                     continue;
@@ -3057,6 +3084,7 @@ export async function POST(request: Request) {
 
                 // If a model rejects `reasoning_effort` with HTTP 400, retry the same model once without `reasoning_effort`
                 if (
+                  winnerRole === "primary" &&
                   errStatus === 400 &&
                   !omitReasoningForRetry &&
                   liveCatalogById.get(winningModel)?.supportsReasoning
@@ -3068,6 +3096,7 @@ export async function POST(request: Request) {
 
                 // If a provider rejects MCP tool schemas with HTTP 400, retry once with core built-in tools only
                 if (
+                  winnerRole === "primary" &&
                   errStatus === 400 &&
                   !coreToolsOnlyRetry &&
                   mcpBindings.length > 0
@@ -3079,6 +3108,7 @@ export async function POST(request: Request) {
 
                 // If a model rejects tool definitions (vision or chat-only model), retry THAT model without tools
                 if (
+                  winnerRole === "primary" &&
                   !omitToolsForRetry &&
                   (errMsg.includes("lacks tool") ||
                     (hasImageAttachments &&
@@ -3122,9 +3152,10 @@ export async function POST(request: Request) {
                   info.retryAfterMs === null ||
                   info.retryAfterMs <= 25_000;
                 if (
+                  winnerRole === "primary" &&
                   !isHardQuotaError &&
                   canAutoWaitRateLimit &&
-                  (info.retryable || info.rateLimited || timedOutBeforeFirstToken) &&
+                  (info.transientRetryable || info.rateLimited || isPrimaryFirstTokenTimeout) &&
                   priorRetries < maxAutoRetries &&
                   !request.signal.aborted
                 ) {
@@ -3150,7 +3181,7 @@ export async function POST(request: Request) {
                     info.retryAfterMs
                   );
                 }
-                if (timedOutBeforeFirstToken || info.retryable || isHardQuotaError) {
+                if (isPrimaryFirstTokenTimeout || info.retryable || isHardQuotaError) {
                   markModelTemporarilyUnavailable(
                     winningModel,
                     isHardQuotaError ? 300_000 : info.rateLimited ? 60_000 : 90_000
@@ -3967,6 +3998,8 @@ export async function POST(request: Request) {
 
           traceRecorder.stepsCount += 1;
           traceRecorder.transition("execute_tools");
+          const stepToolStartIdx = traceRecorder.getToolCount();
+          const pendingSystemNudges: string[] = [];
           for (const call of calls) {
             if (request.signal.aborted) break;
             if (
@@ -3990,10 +4023,16 @@ export async function POST(request: Request) {
               hadActionToolCall = true;
             }
             let args: Record<string, unknown> = {};
-            try {
-              args = call.arguments ? JSON.parse(call.arguments) : {};
-            } catch {
-              args = {};
+            if (call.arguments) {
+              const parsedRes = parseLenientJson(call.arguments);
+              if (
+                parsedRes.ok &&
+                parsedRes.value &&
+                typeof parsedRes.value === "object" &&
+                !Array.isArray(parsedRes.value)
+              ) {
+                args = parsedRes.value as Record<string, unknown>;
+              }
             }
 
             const resolvedLoopPath =
@@ -5763,7 +5802,7 @@ export async function POST(request: Request) {
                   ),
                 });
                 if (editReflection) {
-                  chatMessages.push({ role: "system", content: editReflection });
+                  pendingSystemNudges.push(editReflection);
                 }
               }
             } else if (call.name === "write_file") {
@@ -6098,10 +6137,9 @@ export async function POST(request: Request) {
                   }),
                 });
                 if (stuckDirective) {
-                  chatMessages.push({
-                    role: "system",
-                    content: `<stuck_pivot_directive>\n${stuckDirective}\n</stuck_pivot_directive>`,
-                  });
+                  pendingSystemNudges.push(
+                    `<stuck_pivot_directive>\n${stuckDirective}\n</stuck_pivot_directive>`
+                  );
                 }
               }
             } else if (call.name === "capture_screenshot") {
@@ -7032,13 +7070,11 @@ export async function POST(request: Request) {
                         computerUseGuard.latchKillSwitch(
                           ctrlRes.killSwitchReason || "Kill-switch triggered"
                         );
-                        chatMessages.push({
-                          role: "system",
-                          content:
-                            "EMERGENCY KILL-SWITCH TRIGGERED: The user manually moved the mouse (>38px), moved into the top-left safety corner, or pressed Esc. IMMEDIATELY STOP calling control_app/mouse actions and inform the user clearly that device control has been safely halted.",
-                        });
+                        pendingSystemNudges.push(
+                          "EMERGENCY KILL-SWITCH TRIGGERED: The user manually moved the mouse (>38px), moved into the top-left safety corner, or pressed Esc. IMMEDIATELY STOP calling control_app/mouse actions and inform the user clearly that device control has been safely halted."
+                        );
                       } else if (ctrlReflection) {
-                        chatMessages.push({ role: "system", content: ctrlReflection });
+                        pendingSystemNudges.push(ctrlReflection);
                       }
                     }
                   }
@@ -7141,11 +7177,9 @@ export async function POST(request: Request) {
                     })),
                   }),
                 });
-                chatMessages.push({
-                  role: "system",
-                  content:
-                    "<subagent_synthesis_required>\nYou received completed reports from parallel sub-agents above (each includes a resumable `subagent_id` for `message_subagent`). Synthesize ALL their findings directly into the clearest concise format (direct prose/bullets, path:line evidence, recommendations — or a compact table only if genuinely clearer) in the user's language. Do NOT ignore their reports or reply with generic follow-up questions.\n</subagent_synthesis_required>",
-                });
+                pendingSystemNudges.push(
+                  "<subagent_synthesis_required>\nYou received completed reports from parallel sub-agents above (each includes a resumable `subagent_id` for `message_subagent`). Synthesize ALL their findings directly into the clearest concise format (direct prose/bullets, path:line evidence, recommendations — or a compact table only if genuinely clearer) in the user's language. Do NOT ignore their reports or reply with generic follow-up questions.\n</subagent_synthesis_required>"
+                );
               }
             } else if (call.name === "message_subagent") {
               const subId = String(args.subagent_id ?? args.subagentId ?? "").trim();
@@ -7589,6 +7623,12 @@ export async function POST(request: Request) {
             trackAutoToolDone();
           }
 
+          // Flush deferred system nudges AFTER all tool responses in this batch so
+          // assistant(tool_calls) -> tool[] pairing is never split by a mid-batch system message.
+          for (const nudge of pendingSystemNudges) {
+            chatMessages.push({ role: "system", content: nudge });
+          }
+
           // Soft Web Research Pacing Nudge (prevents 40-call over-research on normal Q&A turns)
           if (
             !autoDeepResearch &&
@@ -7605,7 +7645,7 @@ export async function POST(request: Request) {
           }
 
           // Track serial single-tool streaks & adaptive effort signals across steps
-          const stepHadError = traceRecorder.finalize({ outcome: "partial", assistantChars: 0 }).unrecoveredErrors > 0;
+          const stepHadError = traceRecorder.hadToolErrorSince(stepToolStartIdx);
           lastStepHadToolError = stepHadError;
           const latestDigest = stuckDetector.getLastTestDigest();
           const ranCleanVerifyThisStep =
@@ -7969,6 +8009,10 @@ export async function POST(request: Request) {
           model_used: string | null;
           created_at: string;
         } | null = null;
+        if (pendingUserInsert) {
+          await pendingUserInsert;
+          pendingUserInsert = null;
+        }
         for (const candidateTools of persistFinalAttempts) {
           const { data, error } = await auth.db
             .from("messages")

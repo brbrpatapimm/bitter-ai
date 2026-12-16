@@ -40,12 +40,13 @@ const BOOTSTRAP_SCRIPT = [
   "function global:__bitter_exec([string]$cwdB64, [string]$cmdB64, [string]$id) {",
   "  $__b_code = 0",
   "  $global:LASTEXITCODE = 0",
+  "  $Error.Clear()",
+  "  $ErrorActionPreference = 'Continue'",
   "  try {",
   "    $__cwd = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($cwdB64))",
   "    $__cmd = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($cmdB64))",
   "    Set-Location -LiteralPath $__cwd -ErrorAction Stop",
   "    $__sb = [ScriptBlock]::Create($__cmd)",
-  "    $__prevErr = $Error.Count",
   "    & $__sb *>&1 | ForEach-Object {",
   "      if ($_ -is [System.Management.Automation.ErrorRecord]) {",
   "        [Console]::Out.WriteLine($_.ToString())",
@@ -55,12 +56,14 @@ const BOOTSTRAP_SCRIPT = [
   "    }",
   "    if ($null -ne $global:LASTEXITCODE -and [int]$global:LASTEXITCODE -ne 0) {",
   "      $__b_code = [int]$global:LASTEXITCODE",
-  "    } elseif (-not $? -or $Error.Count -gt $__prevErr) {",
+  "    } elseif (-not $? -or $Error.Count -gt 0) {",
   "      $__b_code = 1",
   "    }",
   "  } catch {",
   "    [Console]::Out.WriteLine($_.Exception.Message)",
   "    $__b_code = 1",
+  "  } finally {",
+  "    try { Set-Location -LiteralPath $env:TEMP -ErrorAction SilentlyContinue } catch {}",
   "  }",
   "  [Console]::Out.WriteLine(\"__BITTER_DONE_${id}__:$__b_code\")",
   "  [Console]::Out.Flush()",
@@ -80,6 +83,8 @@ interface ActiveJob {
   sentinelPrefix: string;
   cwd: string;
   stdout: string;
+  stdoutTruncated: boolean;
+  tailBuf: string;
   stderr: string;
   timer: ReturnType<typeof setTimeout>;
   onAbort?: () => void;
@@ -221,6 +226,7 @@ class WarmPowerShellManager {
       }
     };
 
+    proc.stdin?.on("error", () => handleTermination(1));
     proc.on("error", () => handleTermination(1));
     proc.on("close", (code) => handleTermination(code));
     this.scheduleIdleReap();
@@ -230,13 +236,28 @@ class WarmPowerShellManager {
     const job = this.activeJob;
     if (!job) return;
     if (job.stdout.length < MAX_CAPTURE_BYTES) {
-      job.stdout += text;
+      const remaining = MAX_CAPTURE_BYTES - job.stdout.length;
+      if (text.length <= remaining) {
+        job.stdout += text;
+      } else {
+        job.stdout += text.slice(0, remaining);
+        job.stdoutTruncated = true;
+      }
+    } else {
+      job.stdoutTruncated = true;
     }
 
-    const sentinelIdx = job.stdout.indexOf(job.sentinelPrefix);
-    if (sentinelIdx === -1) return;
+    // Keep a bounded rolling tail buffer so the completion sentinel is always
+    // detected even after stdout exceeds MAX_CAPTURE_BYTES (2MB).
+    job.tailBuf += text;
+    if (job.tailBuf.length > 512) {
+      job.tailBuf = job.tailBuf.slice(-512);
+    }
 
-    const afterPrefix = job.stdout.slice(sentinelIdx + job.sentinelPrefix.length);
+    const tailSentinelIdx = job.tailBuf.indexOf(job.sentinelPrefix);
+    if (tailSentinelIdx === -1) return;
+
+    const afterPrefix = job.tailBuf.slice(tailSentinelIdx + job.sentinelPrefix.length);
     const nlIdx = afterPrefix.search(/\r?\n/);
     if (nlIdx === -1) return;
 
@@ -244,7 +265,13 @@ class WarmPowerShellManager {
     const exitCode = Number.parseInt(codeStr, 10);
     const resolvedExitCode = Number.isFinite(exitCode) ? exitCode : 0;
 
-    const cleanStdout = job.stdout.slice(0, sentinelIdx).replace(/\r?\n$/, "");
+    const stdoutSentinelIdx = job.stdout.indexOf(job.sentinelPrefix);
+    const cleanStdout =
+      stdoutSentinelIdx !== -1
+        ? job.stdout.slice(0, stdoutSentinelIdx).replace(/\r?\n$/, "")
+        : job.stdoutTruncated
+          ? `${job.stdout.replace(/\r?\n$/, "")}\n... (output truncated at ${Math.round(MAX_CAPTURE_BYTES / 1024)}KB)`
+          : job.stdout.replace(/\r?\n$/, "");
     this.activeJob = null;
     clearTimeout(job.timer);
     if (job.signal && job.onAbort) {
@@ -372,6 +399,8 @@ class WarmPowerShellManager {
         sentinelPrefix,
         cwd: params.cwd,
         stdout: "",
+        stdoutTruncated: false,
+        tailBuf: "",
         stderr: "",
         timer,
         onAbort,

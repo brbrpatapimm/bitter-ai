@@ -147,6 +147,31 @@ export function verifySameOriginMutation(request: Request): { ok: boolean; reaso
 /**
  * Checks whether an IP literal or hostname resolves to a private, loopback, or link-local address.
  */
+function decodeMappedIpv6Octets(h: string): [number, number, number, number] | null {
+  if (!h.startsWith("::ffff:")) return null;
+  const tail = h.slice("::ffff:".length);
+  const dotted = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(tail);
+  if (dotted) {
+    return [Number(dotted[1]), Number(dotted[2]), Number(dotted[3]), Number(dotted[4])];
+  }
+  const hexPair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+  if (hexPair) {
+    const hi = Number.parseInt(hexPair[1], 16);
+    const lo = Number.parseInt(hexPair[2], 16);
+    return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+  }
+  return null;
+}
+
+function isPrivateIpv4(a: number, b: number): boolean {
+  if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 169 && b === 254) return true; // AWS/GCP/Azure link-local & cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  return false;
+}
+
 export function isPrivateOrLinkLocalHostname(hostname: string): boolean {
   const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
   if (!h) return true;
@@ -163,27 +188,23 @@ export function isPrivateOrLinkLocalHostname(hostname: string): boolean {
 
   // IPv4 literal check
   const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (ipv4) {
-    const a = Number(ipv4[1]);
-    const b = Number(ipv4[2]);
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 169 && b === 254) return true; // AWS/GCP/Azure link-local & cloud metadata
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (ipv4 && isPrivateIpv4(Number(ipv4[1]), Number(ipv4[2]))) {
+    return true;
   }
 
-  // IPv6 ULA / link-local / mapped loopback
-  if (
-    h.startsWith("fe80:") ||
-    h.startsWith("fc") ||
-    h.startsWith("fd") ||
-    h.startsWith("::ffff:127.") ||
-    h.startsWith("::ffff:169.254.") ||
-    h.startsWith("::ffff:10.") ||
-    h.startsWith("::ffff:192.168.")
-  ) {
-    return true;
+  // IPv6 ULA (fc00::/7) / link-local (fe80::/10) / IPv4-mapped (decimal + WHATWG hex)
+  if (h.includes(":")) {
+    const mapped = decodeMappedIpv6Octets(h);
+    if (mapped && isPrivateIpv4(mapped[0], mapped[1])) {
+      return true;
+    }
+    if (
+      /^fe[89ab][0-9a-f](?::|$)/.test(h) ||
+      h.startsWith("fc") ||
+      h.startsWith("fd")
+    ) {
+      return true;
+    }
   }
 
   return false;
@@ -214,12 +235,14 @@ export function validateOutboundHttpUrl(
   }
 
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  // Always block cloud metadata & link-local (169.254.x.x / metadata.google.internal / fe80::)
+  const mappedOctets = decodeMappedIpv6Octets(host);
+  const isMappedMetadata = Boolean(mappedOctets && mappedOctets[0] === 169 && mappedOctets[1] === 254);
+  // Always block cloud metadata & link-local (169.254.x.x / metadata.google.internal / fe80::/10)
   if (
     host.startsWith("169.254.") ||
     host === "metadata.google.internal" ||
-    host.startsWith("fe80:") ||
-    host.startsWith("::ffff:169.254.")
+    /^fe[89ab][0-9a-f](?::|$)/.test(host) ||
+    isMappedMetadata
   ) {
     return { ok: false, error: "Link-local and cloud metadata hosts are blocked" };
   }
@@ -370,12 +393,38 @@ export function resolvePathConfinedToRoot(
 }
 
 /**
- * Rejects writes into sensitive host agent/system config directories (e.g. ~/.bitter-ai, ~/.claude, ~/.ssh).
+ * Resolves a path through symlinks/junctions (walking up to the nearest existing ancestor
+ * when the leaf does not exist yet) so sensitive-directory checks cannot be bypassed via symlinks.
+ */
+function resolveRealPathOrAncestor(targetPath: string): string {
+  const normalized = path.resolve(targetPath);
+  let probe = normalized;
+  const suffixParts: string[] = [];
+  while (!fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    suffixParts.unshift(path.basename(probe));
+    probe = parent;
+  }
+  try {
+    if (fs.existsSync(probe)) {
+      const realAnchor = fs.realpathSync(probe);
+      return suffixParts.length > 0 ? path.join(realAnchor, ...suffixParts) : realAnchor;
+    }
+  } catch {
+    // Fall back to normalized path
+  }
+  return normalized;
+}
+
+/**
+ * Rejects writes/reads into sensitive host agent/system config directories (e.g. ~/.bitter-ai, ~/.claude, ~/.ssh),
+ * resolving symlinks/junctions along the path so symlinked workspaces or links cannot bypass the guard.
  */
 export function isSensitiveHostConfigDir(dirPath: string): boolean {
   const home = os.homedir();
   if (!home) return false;
-  const normalized = path.resolve(dirPath);
+  const candidates = [path.resolve(dirPath), resolveRealPathOrAncestor(dirPath)];
   const blocked = [
     path.join(home, ".bitter-ai"),
     path.join(home, ".claude"),
@@ -385,9 +434,14 @@ export function isSensitiveHostConfigDir(dirPath: string): boolean {
     path.join(home, ".gemini"),
   ];
   const isWin = process.platform === "win32";
-  const targetCmp = isWin ? normalized.toLowerCase() : normalized;
-  return blocked.some((b) => {
-    const cmp = isWin ? path.resolve(b).toLowerCase() : path.resolve(b);
-    return targetCmp === cmp || targetCmp.startsWith(cmp + path.sep);
+  const blockedResolved = blocked.map((b) => {
+    const r = resolveRealPathOrAncestor(b);
+    return isWin ? r.toLowerCase() : r;
+  });
+  return candidates.some((cand) => {
+    const targetCmp = isWin ? cand.toLowerCase() : cand;
+    return blockedResolved.some(
+      (cmp) => targetCmp === cmp || targetCmp.startsWith(cmp + path.sep)
+    );
   });
 }

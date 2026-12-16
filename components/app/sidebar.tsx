@@ -64,6 +64,7 @@ interface SidebarProps {
   unreadAgentsCount: number;
   activeAutomationsCount?: number;
   streamingConvId: string | null;
+  streamingConvIds?: string[];
   profile: ProfileData;
   email: string | null;
   defaultLocalDir: string;
@@ -98,6 +99,7 @@ export function Sidebar({
   unreadAgentsCount,
   activeAutomationsCount = 0,
   streamingConvId,
+  streamingConvIds,
   profile,
   email,
   defaultLocalDir,
@@ -479,7 +481,9 @@ export function Sidebar({
                           wsChats.map((conv, chatIdx) => {
                             const isSelected =
                               viewMode === "chat" && activeConversationId === conv.id;
-                            const isRunning = streamingConvId === conv.id;
+                            const isRunning = streamingConvIds
+                              ? streamingConvIds.includes(conv.id)
+                              : streamingConvId === conv.id;
                             const isRenaming = renamingId === conv.id;
 
                             return (

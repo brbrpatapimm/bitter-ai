@@ -109,54 +109,65 @@ function openSemanticDb(rootDir: string, baseDataDir?: string): SqliteDatabaseLi
   const existing = gSem.__bitterSemanticDbs?.get(dbPath);
   if (existing) return existing;
 
-  const db = new sqlite.DatabaseSync(dbPath);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = NORMAL;
-    PRAGMA temp_store = MEMORY;
+  let db: SqliteDatabaseLike | null = null;
+  try {
+    db = new sqlite.DatabaseSync(dbPath);
+    db.exec(`
+      PRAGMA busy_timeout = 3000;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA temp_store = MEMORY;
 
-    CREATE TABLE IF NOT EXISTS sem_files (
-      path TEXT PRIMARY KEY,
-      mtime_ms REAL NOT NULL,
-      size INTEGER NOT NULL
-    );
+      CREATE TABLE IF NOT EXISTS sem_files (
+        path TEXT PRIMARY KEY,
+        mtime_ms REAL NOT NULL,
+        size INTEGER NOT NULL
+      );
 
-    CREATE TABLE IF NOT EXISTS sem_chunks (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      file_path TEXT NOT NULL,
-      symbol_name TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      start_line INTEGER NOT NULL,
-      end_line INTEGER NOT NULL,
-      doc_text TEXT NOT NULL,
-      preview TEXT NOT NULL,
-      vec BLOB NOT NULL
-    );
+      CREATE TABLE IF NOT EXISTS sem_chunks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        file_path TEXT NOT NULL,
+        symbol_name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        start_line INTEGER NOT NULL,
+        end_line INTEGER NOT NULL,
+        doc_text TEXT NOT NULL,
+        preview TEXT NOT NULL,
+        vec BLOB NOT NULL
+      );
 
-    CREATE INDEX IF NOT EXISTS idx_sem_chunks_file ON sem_chunks(file_path);
+      CREATE INDEX IF NOT EXISTS idx_sem_chunks_file ON sem_chunks(file_path);
 
-    CREATE VIRTUAL TABLE IF NOT EXISTS sem_chunks_fts USING fts5(
-      file_path,
-      symbol_name,
-      doc_text,
-      content='sem_chunks',
-      content_rowid='id',
-      tokenize='unicode61'
-    );
+      CREATE VIRTUAL TABLE IF NOT EXISTS sem_chunks_fts USING fts5(
+        file_path,
+        symbol_name,
+        doc_text,
+        content='sem_chunks',
+        content_rowid='id',
+        tokenize='unicode61'
+      );
 
-    CREATE TRIGGER IF NOT EXISTS sem_chunks_ai AFTER INSERT ON sem_chunks BEGIN
-      INSERT INTO sem_chunks_fts(rowid, file_path, symbol_name, doc_text)
-      VALUES (new.id, new.file_path, new.symbol_name, new.doc_text);
-    END;
+      CREATE TRIGGER IF NOT EXISTS sem_chunks_ai AFTER INSERT ON sem_chunks BEGIN
+        INSERT INTO sem_chunks_fts(rowid, file_path, symbol_name, doc_text)
+        VALUES (new.id, new.file_path, new.symbol_name, new.doc_text);
+      END;
 
-    CREATE TRIGGER IF NOT EXISTS sem_chunks_ad AFTER DELETE ON sem_chunks BEGIN
-      INSERT INTO sem_chunks_fts(sem_chunks_fts, rowid, file_path, symbol_name, doc_text)
-      VALUES ('delete', old.id, old.file_path, old.symbol_name, old.doc_text);
-    END;
-  `);
+      CREATE TRIGGER IF NOT EXISTS sem_chunks_ad AFTER DELETE ON sem_chunks BEGIN
+        INSERT INTO sem_chunks_fts(sem_chunks_fts, rowid, file_path, symbol_name, doc_text)
+        VALUES ('delete', old.id, old.file_path, old.symbol_name, old.doc_text);
+      END;
+    `);
 
-  gSem.__bitterSemanticDbs!.set(dbPath, db);
-  return db;
+    gSem.__bitterSemanticDbs!.set(dbPath, db);
+    return db;
+  } catch {
+    try {
+      db?.close();
+    } catch {
+      // Ignore close failure
+    }
+    return null;
+  }
 }
 
 export function closeSemanticSearchDb(rootDir?: string, baseDataDir?: string): void {
@@ -329,7 +340,7 @@ function syncSemanticIndex(
   }
 
   // Read file & symbol metadata cleanly from the existing Code Graph SQLite DB
-  const codeDb = new sqlite.DatabaseSync(codeDbPath);
+  let codeDb: SqliteDatabaseLike | null = null;
   let graphFiles: Array<{ path: string; mtime_ms: number; size: number }> = [];
   let symbolsByFile = new Map<
     string,
@@ -337,6 +348,8 @@ function syncSemanticIndex(
   >();
 
   try {
+    codeDb = new sqlite.DatabaseSync(codeDbPath);
+    codeDb.exec(`PRAGMA busy_timeout = 3000;`);
     // Prioritize non-test core source files ahead of test suites so giant repos (e.g. 6,000-file Django)
     // always index 100% of core source code first before test fixtures.
     graphFiles = codeDb
@@ -373,9 +386,12 @@ function syncSemanticIndex(
       });
       symbolsByFile.set(fp, list);
     }
+  } catch {
+    const cnt = semDb.prepare(`SELECT COUNT(*) AS cnt FROM sem_chunks`).get();
+    return { totalChunks: Number(cnt?.cnt ?? 0), indexedNow: 0 };
   } finally {
     try {
-      codeDb.close();
+      codeDb?.close();
     } catch {
       // Ignore
     }
@@ -399,68 +415,85 @@ function syncSemanticIndex(
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
   );
 
-  // Remove deleted files
-  for (const oldPath of existingMap.keys()) {
-    if (!currentSet.has(oldPath)) {
-      delChunksStmt.run(oldPath);
-      delFileStmt.run(oldPath);
-    }
-  }
-
   let indexedNow = 0;
-  for (const f of graphFiles) {
-    const prev = existingMap.get(f.path);
-    if (prev && prev.mtime_ms === f.mtime_ms && prev.size === f.size) continue;
+  let inTx = false;
+  try {
+    semDb.exec("BEGIN IMMEDIATE");
+    inTx = true;
 
-    const abs = path.resolve(rootDir, f.path);
-    let raw: string;
-    try {
-      raw = fs.readFileSync(abs, "utf8");
-    } catch {
-      continue;
-    }
-
-    delChunksStmt.run(f.path);
-    const lines = raw.split(/\r?\n/);
-    const syms = (symbolsByFile.get(f.path) ?? []).slice(0, MAX_CHUNKS_PER_FILE);
-
-    if (syms.length > 0) {
-      for (const s of syms) {
-        const sLine = Math.max(1, s.startLine);
-        const eLine = Math.min(lines.length, Math.max(sLine, s.endLine));
-        // Include up to 3 comment lines immediately above declaration for semantic doc context
-        const docStart = Math.max(1, sLine - 3);
-        const bodySlice = lines.slice(docStart - 1, Math.min(eLine, sLine + 45)).join("\n").slice(0, MAX_CHUNK_CHARS);
-        const docText = [
-          f.path,
-          s.name,
-          s.kind,
-          s.signature,
-          tokenizeCodeText(`${f.path} ${s.name} ${bodySlice}`).slice(0, 120).join(" "),
-        ].join(" ");
-        const vec = computeHybridCodeVector(`${f.path} ${s.name} ${s.signature} ${bodySlice}`, true);
-        const preview = formatFileWithHashAnchors(raw, sLine, Math.min(eLine, sLine + 14));
-        insChunkStmt.run(f.path, s.name, s.kind, sLine, eLine, docText, preview, float32ToBuffer(vec));
-      }
-    } else {
-      // File without parsed functions/classes: chunk into overlapping 50-line windows
-      const step = 45;
-      let chunkCount = 0;
-      for (let start = 1; start <= lines.length && chunkCount < 10; start += step) {
-        const end = Math.min(lines.length, start + 50);
-        const bodySlice = lines.slice(start - 1, end).join("\n").slice(0, MAX_CHUNK_CHARS);
-        if (!bodySlice.trim()) continue;
-        const symName = `${path.basename(f.path)}:${start}-${end}`;
-        const docText = `${f.path} ${tokenizeCodeText(`${f.path} ${bodySlice}`).slice(0, 120).join(" ")}`;
-        const vec = computeHybridCodeVector(`${f.path} ${bodySlice}`, true);
-        const preview = formatFileWithHashAnchors(raw, start, Math.min(end, start + 14));
-        insChunkStmt.run(f.path, symName, "module", start, end, docText, preview, float32ToBuffer(vec));
-        chunkCount++;
+    // Remove deleted files
+    for (const oldPath of existingMap.keys()) {
+      if (!currentSet.has(oldPath)) {
+        delChunksStmt.run(oldPath);
+        delFileStmt.run(oldPath);
       }
     }
 
-    upsertFileStmt.run(f.path, f.mtime_ms, f.size);
-    indexedNow++;
+    for (const f of graphFiles) {
+      const prev = existingMap.get(f.path);
+      if (prev && prev.mtime_ms === f.mtime_ms && prev.size === f.size) continue;
+
+      const abs = path.resolve(rootDir, f.path);
+      let raw: string;
+      try {
+        raw = fs.readFileSync(abs, "utf8");
+      } catch {
+        continue;
+      }
+
+      delChunksStmt.run(f.path);
+      const lines = raw.split(/\r?\n/);
+      const syms = (symbolsByFile.get(f.path) ?? []).slice(0, MAX_CHUNKS_PER_FILE);
+
+      if (syms.length > 0) {
+        for (const s of syms) {
+          const sLine = Math.max(1, s.startLine);
+          const eLine = Math.min(lines.length, Math.max(sLine, s.endLine));
+          // Include up to 3 comment lines immediately above declaration for semantic doc context
+          const docStart = Math.max(1, sLine - 3);
+          const bodySlice = lines.slice(docStart - 1, Math.min(eLine, sLine + 45)).join("\n").slice(0, MAX_CHUNK_CHARS);
+          const docText = [
+            f.path,
+            s.name,
+            s.kind,
+            s.signature,
+            tokenizeCodeText(`${f.path} ${s.name} ${bodySlice}`).slice(0, 120).join(" "),
+          ].join(" ");
+          const vec = computeHybridCodeVector(`${f.path} ${s.name} ${s.signature} ${bodySlice}`, true);
+          const preview = formatFileWithHashAnchors(raw, sLine, Math.min(eLine, sLine + 14));
+          insChunkStmt.run(f.path, s.name, s.kind, sLine, eLine, docText, preview, float32ToBuffer(vec));
+        }
+      } else {
+        // File without parsed functions/classes: chunk into overlapping 50-line windows
+        const step = 45;
+        let chunkCount = 0;
+        for (let start = 1; start <= lines.length && chunkCount < 10; start += step) {
+          const end = Math.min(lines.length, start + 50);
+          const bodySlice = lines.slice(start - 1, end).join("\n").slice(0, MAX_CHUNK_CHARS);
+          if (!bodySlice.trim()) continue;
+          const symName = `${path.basename(f.path)}:${start}-${end}`;
+          const docText = `${f.path} ${tokenizeCodeText(`${f.path} ${bodySlice}`).slice(0, 120).join(" ")}`;
+          const vec = computeHybridCodeVector(`${f.path} ${bodySlice}`, true);
+          const preview = formatFileWithHashAnchors(raw, start, Math.min(end, start + 14));
+          insChunkStmt.run(f.path, symName, "module", start, end, docText, preview, float32ToBuffer(vec));
+          chunkCount++;
+        }
+      }
+
+      upsertFileStmt.run(f.path, f.mtime_ms, f.size);
+      indexedNow++;
+    }
+
+    semDb.exec("COMMIT");
+    inTx = false;
+  } catch {
+    if (inTx) {
+      try {
+        semDb.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure
+      }
+    }
   }
 
   const cnt = semDb.prepare(`SELECT COUNT(*) AS cnt FROM sem_chunks`).get();

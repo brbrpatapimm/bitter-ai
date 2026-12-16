@@ -259,6 +259,7 @@ function StudioFlowSvg({
               {trimmedLabel && (
                 <g>
                   <rect
+                    data-flow-pill-bg="true"
                     x={edge.labelX - pillW / 2}
                     y={edge.labelY - 10}
                     width={pillW}
@@ -317,6 +318,7 @@ function StudioFlowSvg({
               className="group/gnode cursor-pointer outline-none transition-opacity duration-200"
             >
               <rect
+                data-flow-node-bg="true"
                 x={node.x}
                 y={node.y}
                 width={node.width}
@@ -530,7 +532,16 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
       const isDark = document.documentElement.classList.contains("dark");
       const fg = isDark ? "#f2f2f5" : "#141418";
       const bg = isDark ? "#0b0b0e" : "#fafafa";
+      const pillBg = isDark ? "#0b0b0e" : "#f7f7f9";
+      const nodeBg = isDark ? "#0e0e12" : "#ffffff";
       const clone = svgEl.cloneNode(true) as SVGSVGElement;
+      // Inline theme-resolved fills because standalone SVG files have no Tailwind stylesheet
+      clone.querySelectorAll<SVGRectElement>("[data-flow-pill-bg='true']").forEach((rect) => {
+        rect.setAttribute("fill", pillBg);
+      });
+      clone.querySelectorAll<SVGRectElement>("[data-flow-node-bg='true']").forEach((rect) => {
+        rect.setAttribute("fill", nodeBg);
+      });
       clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
       clone.setAttribute("width", String(layout.width));
       clone.setAttribute("height", String(layout.height));

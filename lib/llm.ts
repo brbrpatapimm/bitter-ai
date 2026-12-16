@@ -565,6 +565,7 @@ export async function fetchLiveModels(forceRefresh = false): Promise<{
 
 export function isRateLimitOrRetryableError(err: unknown): {
   retryable: boolean;
+  transientRetryable: boolean;
   rateLimited: boolean;
   retryAfterMs: number | null;
   message: string;
@@ -578,43 +579,51 @@ export function isRateLimitOrRetryableError(err: unknown): {
 
   const sanitizedMessage = redactSecrets(rawMessage, getKnownProviderSecrets());
   const lower = sanitizedMessage.toLowerCase();
+  const isBareAbort =
+    lower.includes("aborted") &&
+    !lower.includes("timeout") &&
+    !lower.includes("timed out");
   const rateLimited =
     status === 429 ||
     lower.includes("rate limit") ||
     lower.includes("rate-limited") ||
     lower.includes("exhausted") ||
     lower.includes("quota");
+  const isPermanentClientError = status === 400 || status === 404 || status === 422;
+  const transientRetryable =
+    !isBareAbort &&
+    !isPermanentClientError &&
+    (rateLimited ||
+      status === 408 ||
+      (status !== undefined && status >= 500) ||
+      lower.includes("timeout") ||
+      lower.includes("timed out") ||
+      lower.includes("session reset") ||
+      lower.includes("acp daemon is not running") ||
+      lower.includes("acp exited") ||
+      lower.includes("connection error") ||
+      lower.includes("fetch failed") ||
+      lower.includes("econnreset") ||
+      lower.includes("socket hang up") ||
+      lower.includes("overloaded") ||
+      lower.includes("empty response") ||
+      lower.includes("empty_completion"));
   const retryable =
-    rateLimited ||
-    status === 400 ||
-    status === 404 ||
-    status === 408 ||
-    status === 422 ||
-    (status !== undefined && status >= 500) ||
-    lower.includes("timeout") ||
-    lower.includes("timed out") ||
-    lower.includes("aborted") ||
-    lower.includes("session reset") ||
-    lower.includes("acp daemon is not running") ||
-    lower.includes("acp exited") ||
-    lower.includes("connection error") ||
-    lower.includes("fetch failed") ||
-    lower.includes("econnreset") ||
-    lower.includes("socket hang up") ||
-    lower.includes("overloaded") ||
-    lower.includes("empty response") ||
-    lower.includes("empty_completion") ||
-    lower.includes("no candidate model") ||
-    lower.includes("provider_bad_request") ||
-    lower.includes("rejected the request as invalid") ||
-    lower.includes("bad request") ||
-    lower.includes("context length") ||
-    lower.includes("maximum context") ||
-    lower.includes("too many tokens") ||
-    lower.includes("lacks tool");
+    !isBareAbort &&
+    (transientRetryable ||
+      isPermanentClientError ||
+      lower.includes("no candidate model") ||
+      lower.includes("provider_bad_request") ||
+      lower.includes("rejected the request as invalid") ||
+      lower.includes("bad request") ||
+      lower.includes("context length") ||
+      lower.includes("maximum context") ||
+      lower.includes("too many tokens") ||
+      lower.includes("lacks tool"));
 
   return {
     retryable,
+    transientRetryable,
     rateLimited,
     retryAfterMs: parseRetryAfterMs(err),
     message: sanitizedMessage,

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { resolveAuth } from "@/lib/auth";
 import { listWorkspaceCheckpoints, rollbackToCheckpoint } from "@/lib/checkpoints";
 import { invalidateAcpSessionForConversation } from "@/lib/cli-provider-compat";
-import { fetchLiveModels, getFreeLlmClient } from "@/lib/llm";
+import { fetchLiveModels, getClientForModel } from "@/lib/llm";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
 import { truncateLocalSessionMessages } from "@/lib/local-sessions";
 import { resolveModelChain } from "@/lib/models";
@@ -276,7 +276,14 @@ export async function POST(
         model_used: m.model_used,
         created_at: new Date(baseTime + i * 1000).toISOString(),
       }));
-      await auth.db.from("messages").insert(toInsert);
+      const { error: copyErr } = await auth.db.from("messages").insert(toInsert);
+      if (copyErr) {
+        await auth.db.from("conversations").delete().eq("id", newConv.id);
+        return NextResponse.json(
+          { error: copyErr.message || "Failed to copy messages to forked conversation" },
+          { status: 500 }
+        );
+      }
     }
 
     const { data: copiedMsgs } = await auth.db
@@ -314,7 +321,6 @@ export async function POST(
 
     const liveCatalog = await fetchLiveModels();
     const candidates = resolveModelChain("balanced", liveCatalog.models);
-    const client = getFreeLlmClient();
     let summaryText = "";
 
     const focusHint = data.instructions?.trim()
@@ -322,22 +328,28 @@ export async function POST(
       : "";
 
     for (const model of candidates.slice(0, 4)) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 25_000);
       try {
-        const resp = await client.chat.completions.create({
-          model,
-          max_tokens: 900,
-          messages: [
-            {
-              role: "system",
-              content:
-                "Summarize this coding/research session concisely so work can continue seamlessly with a clean context window. Include: 1) Goal & User Preferences, 2) Key Files & Changes Made, 3) Important Findings/Decisions, 4) Next Pending Steps. Respond in the same language used by the user.",
-            },
-            {
-              role: "user",
-              content: `${transcript}${focusHint}`,
-            },
-          ],
-        });
+        const { client, upstreamModel } = getClientForModel(model);
+        const resp = await client.chat.completions.create(
+          {
+            model: upstreamModel,
+            max_tokens: 900,
+            messages: [
+              {
+                role: "system",
+                content:
+                  "Summarize this coding/research session concisely so work can continue seamlessly with a clean context window. Include: 1) Goal & User Preferences, 2) Key Files & Changes Made, 3) Important Findings/Decisions, 4) Next Pending Steps. Respond in the same language used by the user.",
+              },
+              {
+                role: "user",
+                content: `${transcript}${focusHint}`,
+              },
+            ],
+          },
+          { signal: controller.signal }
+        );
         const out = resp.choices?.[0]?.message?.content?.trim() || "";
         if (out) {
           summaryText = out;
@@ -345,6 +357,8 @@ export async function POST(
         }
       } catch {
         // Try next candidate
+      } finally {
+        clearTimeout(timer);
       }
     }
 
@@ -358,8 +372,8 @@ export async function POST(
 
     const finalSummaryContent = `**Context Compacted** *(summarized ${msgList.length} messages)*\n\n${summaryText}`;
 
-    await auth.db.from("messages").delete().eq("conversation_id", id);
-    const { data: inserted } = await auth.db
+    // Insert compacted summary FIRST so an insert failure can never wipe the conversation history
+    const { data: inserted, error: insertErr } = await auth.db
       .from("messages")
       .insert({
         conversation_id: id,
@@ -369,6 +383,27 @@ export async function POST(
       })
       .select("id, conversation_id, role, content, tool_calls, model_used, created_at")
       .single();
+
+    if (insertErr || !inserted) {
+      return NextResponse.json(
+        { error: insertErr?.message || "Failed to save compacted summary" },
+        { status: 500 }
+      );
+    }
+
+    const { error: deleteErr } = await auth.db
+      .from("messages")
+      .delete()
+      .eq("conversation_id", id)
+      .neq("id", inserted.id);
+
+    if (deleteErr) {
+      await auth.db.from("messages").delete().eq("id", inserted.id);
+      return NextResponse.json(
+        { error: deleteErr.message || "Failed to remove prior messages during compaction" },
+        { status: 500 }
+      );
+    }
 
     await auth.db
       .from("conversations")

@@ -2150,6 +2150,8 @@ class PersistentPowerShellWorker {
       }
     };
 
+    proc.stdin.on("error", (err) => handleExit(`Desktop worker stdin error: ${err.message}`));
+    proc.stderr?.on("error", () => {});
     proc.on("error", (err) => handleExit(`Desktop worker error: ${err.message}`));
     proc.on("exit", (code) => handleExit(`Desktop worker exited (code ${code ?? "null"})`));
 

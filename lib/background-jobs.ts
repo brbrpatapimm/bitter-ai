@@ -316,6 +316,11 @@ async function runJobInternal(jobId: string): Promise<void> {
         }));
         const wt = await createIsolatedWorktree(gitRoot, jobId);
         if (wt.ok && wt.worktreePath && wt.branch) {
+          // If the job was aborted or deleted while setting up the worktree, clean it up immediately
+          if (ac.signal.aborted || !ensureInitialized().some((j) => j.key === jobId)) {
+            await removeIsolatedWorktree(gitRoot, wt.worktreePath, wt.branch);
+            return;
+          }
           worktreePath = wt.worktreePath;
           worktreeBranch = wt.branch;
           // Preserve relative subdirectory inside worktree if user's workspace is a subfolder of gitRoot
@@ -338,7 +343,20 @@ async function runJobInternal(jobId: string): Promise<void> {
       }
     }
 
+    if (ac.signal.aborted) {
+      if (worktreePath && gitRoot) {
+        await removeIsolatedWorktree(gitRoot, worktreePath, worktreeBranch);
+      }
+      return;
+    }
+
     const catalog = await fetchLiveModels();
+    if (ac.signal.aborted) {
+      if (worktreePath && gitRoot) {
+        await removeIsolatedWorktree(gitRoot, worktreePath, worktreeBranch);
+      }
+      return;
+    }
     const chain = resolveModelChain(job.modelPreset || "balanced", catalog.models);
 
     const res = await runSingleSubagent({
@@ -390,9 +408,10 @@ async function runJobInternal(jobId: string): Promise<void> {
     }
 
     const cleanSummary = (res.summary || "").trim();
+    const wasAborted = ac.signal.aborted;
     updateJobInStore(jobId, (j) => ({
       ...j,
-      status: ac.signal.aborted
+      status: wasAborted
         ? "stopped"
         : res.status === "done"
           ? "completed"
@@ -401,16 +420,21 @@ async function runJobInternal(jobId: string): Promise<void> {
       updatedAt: Date.now(),
       modelUsed: res.modelUsed || j.modelUsed,
       stepsCount: res.stepsCount,
-      latestStep:
-        res.status === "done"
+      latestStep: wasAborted
+        ? "Stopped by user"
+        : res.status === "done"
           ? changedFiles.length > 0
             ? `Ready for review (${changedFiles.length} files changed)`
             : "Completed"
           : res.error || "Failed",
       preview: cleanSummary.replace(/\s+/g, " ").slice(0, 180),
       fullOutput: cleanSummary.slice(0, 24_000),
-      error: res.status === "failed" ? res.error || "Background job failed" : null,
-      unread: true,
+      error: wasAborted
+        ? null
+        : res.status === "failed"
+          ? res.error || "Background job failed"
+          : null,
+      unread: !wasAborted,
       worktreePath,
       worktreeBranch,
       worktreeState: finalWtState,
@@ -460,7 +484,9 @@ export async function deleteBackgroundJob(jobId: string): Promise<boolean> {
   if (target.gitRoot && target.worktreeState === "active") {
     await removeIsolatedWorktree(target.gitRoot, target.worktreePath, target.worktreeBranch);
   }
-  writeJobsRaw(jobs.filter((j) => j.key !== jobId));
+  // Re-read fresh jobs snapshot after awaiting git worktree removal so concurrent jobs are not clobbered
+  const freshJobs = ensureInitialized();
+  writeJobsRaw(freshJobs.filter((j) => j.key !== jobId));
   return true;
 }
 

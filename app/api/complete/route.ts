@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveAuth } from "@/lib/auth";
-import { fetchLiveModels, getFreeLlmClient } from "@/lib/llm";
+import { fetchLiveModels, getClientForModel } from "@/lib/llm";
 import { resolveModelChain } from "@/lib/models";
 
 export const runtime = "nodejs";
@@ -34,15 +34,15 @@ export async function POST(request: Request) {
   try {
     const live = await fetchLiveModels();
     const candidates = resolveModelChain("fast", live.models).slice(0, 3);
-    const client = getFreeLlmClient();
 
     for (const model of candidates) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4500);
       try {
+        const { client, upstreamModel } = getClientForModel(model);
         const resp = await client.chat.completions.create(
           {
-            model,
+            model: upstreamModel,
             max_tokens: 96,
             temperature: 0.15,
             messages: [

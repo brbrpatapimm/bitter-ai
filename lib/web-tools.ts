@@ -36,6 +36,31 @@ function stripHtmlTags(html: string): string {
 /**
  * Blocks SSRF attempts against loopback, private LAN, link-local, or cloud metadata hosts.
  */
+function isPrivateIpv4Octets(a: number, b: number): boolean {
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // AWS/GCP/Azure metadata & link-local
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  return false;
+}
+
+function extractIpv4FromMappedIpv6(host: string): [number, number, number, number] | null {
+  if (!host.startsWith("::ffff:")) return null;
+  const tail = host.slice("::ffff:".length);
+  const dotted = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(tail);
+  if (dotted) {
+    return [Number(dotted[1]), Number(dotted[2]), Number(dotted[3]), Number(dotted[4])];
+  }
+  const hexPair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+  if (hexPair) {
+    const hi = Number.parseInt(hexPair[1], 16);
+    const lo = Number.parseInt(hexPair[2], 16);
+    return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+  }
+  return null;
+}
+
 export function isBlockedPrivateHost(rawHostname: string): boolean {
   const host = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
   if (!host) return true;
@@ -54,25 +79,20 @@ export function isBlockedPrivateHost(rawHostname: string): boolean {
 
   // IPv4 private/loopback/link-local ranges
   const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true; // AWS/GCP/Azure metadata & link-local
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (ipv4 && isPrivateIpv4Octets(Number(ipv4[1]), Number(ipv4[2]))) {
+    return true;
   }
 
-  // IPv6 unique local / link-local / IPv4-mapped loopback
+  // IPv6 unique local (fc00::/7), link-local (fe80::/10), & IPv4-mapped (both decimal & WHATWG hex)
   if (host.includes(":")) {
+    const mapped = extractIpv4FromMappedIpv6(host);
+    if (mapped && isPrivateIpv4Octets(mapped[0], mapped[1])) {
+      return true;
+    }
     if (
       host.startsWith("fc") ||
       host.startsWith("fd") ||
-      host.startsWith("fe80") ||
-      host.startsWith("::ffff:127.") ||
-      host.startsWith("::ffff:10.") ||
-      host.startsWith("::ffff:192.168.") ||
-      host.startsWith("::ffff:169.254.")
+      /^fe[89ab][0-9a-f](?::|$)/.test(host)
     ) {
       return true;
     }
@@ -168,6 +188,66 @@ async function fetchWithTimeout(
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchPublicWithSafeRedirects(
+  initialUrl: string,
+  timeoutMs = 12_000,
+  extraHeaders?: Record<string, string>,
+  maxRedirects = 6
+): Promise<{ res: Response; finalUrl: string; blockedRedirect?: string }> {
+  let currentUrl = initialUrl;
+  const deadline = Date.now() + timeoutMs;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const remainingMs = Math.max(1500, deadline - Date.now());
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), remainingMs);
+    let res: Response;
+    try {
+      res = await fetch(currentUrl, {
+        signal: controller.signal,
+        redirect: "manual",
+        headers: {
+          "User-Agent": BROWSER_UA,
+          "Accept-Language": "en-US,en;q=0.9,id;q=0.8",
+          ...extraHeaders,
+        },
+        cache: "no-store",
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      if (!loc) {
+        return { res, finalUrl: currentUrl };
+      }
+      let nextParsed: URL;
+      try {
+        nextParsed = new URL(loc, currentUrl);
+      } catch {
+        return { res, finalUrl: currentUrl, blockedRedirect: "Invalid redirect URL." };
+      }
+      if (nextParsed.protocol !== "http:" && nextParsed.protocol !== "https:") {
+        return { res, finalUrl: currentUrl, blockedRedirect: "Redirect target uses a non-HTTP(S) scheme." };
+      }
+      if (isBlockedPrivateHost(nextParsed.hostname)) {
+        return {
+          res,
+          finalUrl: currentUrl,
+          blockedRedirect: "Redirect target points to a blocked private/internal host.",
+        };
+      }
+      currentUrl = nextParsed.toString();
+      continue;
+    }
+
+    return { res, finalUrl: res.url || currentUrl };
+  }
+
+  throw new Error("Too many redirects");
 }
 
 function extractXmlTag(block: string, tag: string): string {
@@ -1981,30 +2061,26 @@ export async function scrapeWebUrl(
     }
   }
 
-  // 1. Direct HTTP fetch first (with Schema.org JSON-LD, GFM Markdown tables, & clean code extraction)
+  // 1. Direct HTTP fetch first (with pre-redirect SSRF validation, JSON-LD, GFM Markdown tables, & clean code extraction)
   try {
-    const res = await fetchWithTimeout(parsed.toString(), 12_000, {
-      Accept: "text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.8",
-    });
-
-    // Guard against open-redirect SSRF to private hosts
-    if (res.url) {
-      try {
-        const finalHost = new URL(res.url).hostname;
-        if (isBlockedPrivateHost(finalHost)) {
-          return {
-            url: rawUrl,
-            error: "Redirect target points to a blocked private/internal host.",
-          };
-        }
-      } catch {
-        // Ignore unparseable redirect URL
+    const { res, finalUrl: resolvedFinalUrl, blockedRedirect } = await fetchPublicWithSafeRedirects(
+      parsed.toString(),
+      12_000,
+      {
+        Accept: "text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.8",
       }
+    );
+
+    if (blockedRedirect) {
+      return {
+        url: rawUrl,
+        error: blockedRedirect,
+      };
     }
 
     if (res.ok) {
       const contentType = (res.headers.get("content-type") || "").toLowerCase();
-      const finalUrl = res.url || parsed.toString();
+      const finalUrl = resolvedFinalUrl || parsed.toString();
       const looksLikePdf =
         contentType.includes("application/pdf") || /\.pdf(?:$|\?|#)/i.test(finalUrl);
 

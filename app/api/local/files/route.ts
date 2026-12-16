@@ -36,10 +36,15 @@ export async function GET(request: Request) {
   const effectiveCwd = rawCwd && fs.existsSync(rawCwd) ? rawCwd : getDefaultLocalCwd();
 
   if (singleFile) {
-    const resolvedTarget = path.isAbsolute(singleFile)
-      ? path.resolve(singleFile)
-      : path.resolve(effectiveCwd, singleFile);
-    if (isSensitiveHostConfigDir(path.dirname(resolvedTarget))) {
+    const confined = resolvePathConfinedToRoot(singleFile, effectiveCwd);
+    if (!confined.ok || !confined.resolved) {
+      return NextResponse.json(
+        { error: confined.error || "File path escapes workspace root" },
+        { status: 403 }
+      );
+    }
+    const resolvedTarget = confined.resolved;
+    if (isSensitiveHostConfigDir(resolvedTarget) || isSensitiveHostConfigDir(path.dirname(resolvedTarget))) {
       return NextResponse.json(
         { error: "Reading sensitive host config directories is blocked" },
         { status: 403 }
@@ -59,9 +64,8 @@ export async function GET(request: Request) {
     if (readRes.error || typeof readRes.content !== "string") {
       return NextResponse.json({ kind: "binary_or_large", path: resolvedTarget });
     }
-    const relOrAbs = resolvedTarget.toLowerCase().startsWith(path.resolve(effectiveCwd).toLowerCase())
-      ? path.relative(path.resolve(effectiveCwd), resolvedTarget).replace(/\\/g, "/")
-      : resolvedTarget.replace(/\\/g, "/");
+    const realRoot = fs.existsSync(effectiveCwd) ? fs.realpathSync(effectiveCwd) : path.resolve(effectiveCwd);
+    const relOrAbs = path.relative(realRoot, resolvedTarget).replace(/\\/g, "/");
     return NextResponse.json({
       kind: "file",
       file: {
@@ -105,6 +109,9 @@ export async function POST(request: Request) {
         { status: 403 }
       );
     }
+    if (isSensitiveHostConfigDir(confined.resolved)) {
+      return NextResponse.json({ error: "Writing to sensitive host config directories is blocked" }, { status: 403 });
+    }
     const abs = writeLocalFile(confined.resolved, parsed.data.content, parsed.data.cwd);
     const rel = path.relative(path.resolve(parsed.data.cwd), abs).replace(/\\/g, "/");
     return NextResponse.json({
@@ -142,7 +149,20 @@ export async function DELETE(request: Request) {
   }
 
   try {
-    deleteLocalFileSafe(relPath, cwd);
+    if (isSensitiveHostConfigDir(cwd)) {
+      return NextResponse.json({ error: "Deleting inside sensitive host config directories is blocked" }, { status: 403 });
+    }
+    const confined = resolvePathConfinedToRoot(relPath, cwd);
+    if (!confined.ok || !confined.resolved) {
+      return NextResponse.json(
+        { error: confined.error || "File path escapes workspace root" },
+        { status: 403 }
+      );
+    }
+    if (isSensitiveHostConfigDir(confined.resolved)) {
+      return NextResponse.json({ error: "Deleting inside sensitive host config directories is blocked" }, { status: 403 });
+    }
+    deleteLocalFileSafe(confined.resolved, cwd);
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json(

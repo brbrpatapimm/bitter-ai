@@ -137,13 +137,24 @@ function buildAnthropicPayload(
 ): Record<string, unknown> {
   const systemParts: string[] = [];
   const anthropicMessages: AnthropicMessage[] = [];
+  let seenNonSystem = false;
 
   for (const msg of params.messages) {
     if (msg.role === "system" || msg.role === "developer") {
       const txt = extractTextFromContent(msg.content);
-      if (txt.trim()) systemParts.push(txt.trim());
+      if (txt.trim()) {
+        if (!seenNonSystem) {
+          systemParts.push(txt.trim());
+        } else {
+          // Preserve mid-conversation nudges/directives as user turns so Anthropic
+          // never receives a trailing assistant message or busts its top-level system prefix cache.
+          appendAnthropicMessage(anthropicMessages, "user", [{ type: "text", text: txt.trim() }]);
+        }
+      }
       continue;
     }
+
+    seenNonSystem = true;
 
     if (msg.role === "user") {
       const blocks = toAnthropicContentBlocks(msg.content);

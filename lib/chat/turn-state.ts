@@ -203,6 +203,17 @@ export class TurnTraceRecorder {
     });
   }
 
+  getToolCount(): number {
+    return this.tools.length;
+  }
+
+  hadToolErrorSince(startIdx: number): boolean {
+    for (let i = Math.max(0, startIdx); i < this.tools.length; i++) {
+      if (!this.tools[i].ok) return true;
+    }
+    return false;
+  }
+
   finalize(params: {
     outcome: TurnTraceRecord["outcome"];
     assistantChars: number;

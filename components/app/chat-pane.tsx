@@ -193,6 +193,7 @@ interface ChatPaneProps {
   latestStreamedMsgId: string | null;
   queuedMessages: QueuedChatMessage[];
   streamingConvId: string | null;
+  streamingConvIds?: string[];
   isStreaming: boolean;
   runningCommand: boolean;
   activeModelUsed: string | null;
@@ -1245,6 +1246,7 @@ export function ChatPane({
   latestStreamedMsgId,
   queuedMessages,
   streamingConvId,
+  streamingConvIds,
   isStreaming,
   runningCommand,
   activeModelUsed,
@@ -1780,7 +1782,15 @@ export function ChatPane({
   }, [streamingSteps, streamingTools]);
 
   const isStreamingThisConv =
-    isStreaming && (!streamingConvId || streamingConvId === activeConversation?.id);
+    isStreaming &&
+    (!streamingConvId ||
+      streamingConvId === activeConversation?.id ||
+      (!activeConversation && streamingConvId.startsWith("__draft__:")));
+
+  const streamingConvSet = React.useMemo(
+    () => new Set(streamingConvIds ?? (streamingConvId ? [streamingConvId] : [])),
+    [streamingConvIds, streamingConvId]
+  );
 
   const minimapItems = React.useMemo<MinimapItem[]>(() => {
     let turnNum = 0;
@@ -2125,9 +2135,7 @@ export function ChatPane({
         cmd === "fork" ||
         cmd === "doctor" ||
         cmd === "memory" ||
-        cmd === "rollback" ||
-        cmd === "build" ||
-        cmd === "focus"
+        cmd === "rollback"
       ) {
         await executeImmediateSlash(cmd, rest);
         return;
@@ -2189,22 +2197,22 @@ export function ChatPane({
         .includes(inboxQuery.toLowerCase());
     if (!matchesQuery) return false;
     if (inboxFilter === "active") {
-      const isLive = streamingConvId === c.id;
+      const isLive = streamingConvSet.has(c.id);
       const isRecent = nowMs - new Date(c.updated_at).getTime() < 60 * 60 * 1000;
       return isLive || isRecent;
     }
     if (inboxFilter === "running") {
-      return streamingConvId === c.id;
+      return streamingConvSet.has(c.id);
     }
     return true;
   });
 
   const todayCutoff = nowMs - 24 * 60 * 60 * 1000;
   const todayInbox = filteredInbox.filter(
-    (c) => new Date(c.updated_at).getTime() >= todayCutoff || streamingConvId === c.id
+    (c) => new Date(c.updated_at).getTime() >= todayCutoff || streamingConvSet.has(c.id)
   );
   const earlierInbox = filteredInbox.filter(
-    (c) => new Date(c.updated_at).getTime() < todayCutoff && streamingConvId !== c.id
+    (c) => new Date(c.updated_at).getTime() < todayCutoff && !streamingConvSet.has(c.id)
   );
   const flatInboxOrder = [...todayInbox, ...earlierInbox];
   const clampedIndex = Math.min(selectedIndex, Math.max(0, flatInboxOrder.length - 1));

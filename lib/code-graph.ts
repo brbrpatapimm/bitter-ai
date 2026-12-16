@@ -651,12 +651,19 @@ function extractTsJsWithAst(
     } else if (ts.isVariableStatement(node) && !parentSym) {
       const exported = hasExportMod(node);
       for (const decl of node.declarationList.declarations) {
-        if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+        if (!decl.initializer) continue;
+        if (!ts.isIdentifier(decl.name)) {
+          visit(decl.initializer, parentSym);
+          continue;
+        }
         const isFnLike =
           ts.isArrowFunction(decl.initializer) ||
           ts.isFunctionExpression(decl.initializer) ||
           ts.isClassExpression(decl.initializer);
-        if (!isFnLike && !exported) continue;
+        if (!isFnLike && !exported) {
+          visit(decl.initializer, parentSym);
+          continue;
+        }
         const name = decl.name.text;
         const startLine = lineOf(node.getStart(sf));
         const endLine = lineOf(decl.getEnd());
@@ -672,9 +679,11 @@ function extractTsJsWithAst(
         });
         if (isFnLike) {
           ts.forEachChild(decl.initializer, (child) => visit(child, name));
-          return;
+        } else {
+          visit(decl.initializer, parentSym);
         }
       }
+      return;
     } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const expr = node.expression;
       if (ts.isIdentifier(expr)) {

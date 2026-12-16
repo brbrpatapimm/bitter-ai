@@ -444,6 +444,8 @@ interface RunSubagentOptions {
   modelChain: string[];
   canUseLocalFs: boolean;
   localCwd: string;
+  /** Optional real workspace cwd to persist for resumable sessions (e.g. when running inside an ephemeral Git worktree). */
+  persistLocalCwd?: string;
   allowMutations: boolean;
   fileMap: Map<string, string>;
   signal: AbortSignal;
@@ -1400,10 +1402,10 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
       preset,
       allowWrite: canWrite,
       canUseLocalFs,
-      localCwd,
+      localCwd: opts.persistLocalCwd || localCwd,
       allowMutations,
       modelChain,
-      messages: messages.slice(-28),
+      messages: trimSubagentMessagesAtomically(messages, 28),
       lastUsedAt: Date.now(),
     });
     onProgress?.({ ...state });
@@ -1511,6 +1513,79 @@ function runGitSafe(cwd: string, args: string[], timeoutMs = 20_000): { ok: bool
  * NEVER collide on disk, extracts its clean unified diff, merges it back into `localCwd`,
  * and guarantees 0 leaked worktrees in `finally`.
  */
+const worktreeGitLocks = new Map<string, Promise<unknown>>();
+
+async function withRepoGitLock<T>(repoRoot: string, fn: () => Promise<T> | T): Promise<T> {
+  const key = path.resolve(repoRoot).toLowerCase();
+  const prev = worktreeGitLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => gate, () => gate);
+  worktreeGitLocks.set(key, tail);
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (worktreeGitLocks.get(key) === tail) {
+      worktreeGitLocks.delete(key);
+    }
+  }
+}
+
+/**
+ * Trims subagent history to at most `maxCount` messages while preserving `messages[0]`
+ * (system prompt) and never splitting an `assistant(tool_calls)` from its `tool` replies.
+ */
+function trimSubagentMessagesAtomically(
+  messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
+  maxCount = 28
+): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
+  if (messages.length <= maxCount) return messages;
+  const hasLeadingSystem = messages[0]?.role === "system";
+  const head = hasLeadingSystem ? [messages[0]] : [];
+  const rest = hasLeadingSystem ? messages.slice(1) : messages;
+
+  // Group rest into atomic units (assistant+tool_calls + subsequent tool messages)
+  const groups: OpenAI.Chat.Completions.ChatCompletionMessageParam[][] = [];
+  for (let i = 0; i < rest.length; i++) {
+    const msg = rest[i];
+    if (
+      msg.role === "assistant" &&
+      "tool_calls" in msg &&
+      Array.isArray(msg.tool_calls) &&
+      msg.tool_calls.length > 0
+    ) {
+      const grp: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [msg];
+      while (i + 1 < rest.length && rest[i + 1].role === "tool") {
+        grp.push(rest[++i]);
+      }
+      groups.push(grp);
+    } else if (msg.role === "tool") {
+      // Skip orphaned leading tool message if any
+      if (groups.length > 0) {
+        groups[groups.length - 1].push(msg);
+      }
+    } else {
+      groups.push([msg]);
+    }
+  }
+
+  const budget = Math.max(2, maxCount - head.length);
+  const kept: OpenAI.Chat.Completions.ChatCompletionMessageParam[][] = [];
+  let count = 0;
+  for (let g = groups.length - 1; g >= 0; g--) {
+    const grp = groups[g];
+    if (count + grp.length > budget && kept.length > 0) break;
+    kept.push(grp);
+    count += grp.length;
+  }
+  kept.reverse();
+  return [...head, ...kept.flat()];
+}
+
 export async function runWorktreeIsolatedSubagent(
   opts: RunSubagentOptions & {
     /** Optional deterministic runner for live-Git Arena testing without live LLM calls. */
@@ -1527,10 +1602,19 @@ export async function runWorktreeIsolatedSubagent(
   const wtId = `subwt_${randomUUID().slice(0, 8)}`;
   const wtDir = path.join(os.tmpdir(), `bitter-${wtId}`);
 
-  const addRes = runGitSafe(repoRoot, ["worktree", "add", "--detach", wtDir, "HEAD"]);
+  const addRes = await withRepoGitLock(repoRoot, () =>
+    runGitSafe(repoRoot, ["worktree", "add", "--detach", wtDir, "HEAD"])
+  );
   if (!addRes.ok) {
     return runSingleSubagent(opts);
   }
+
+  // Preserve monorepo subfolder offset inside the worktree
+  const relSub = path.relative(repoRoot, path.resolve(opts.localCwd));
+  const wtEffectiveCwd =
+    relSub && !relSub.startsWith("..") && !path.isAbsolute(relSub)
+      ? path.join(wtDir, relSub)
+      : wtDir;
 
   let subRes: SubagentRunResult;
   let patchText = "";
@@ -1549,7 +1633,8 @@ export async function runWorktreeIsolatedSubagent(
     } else {
       subRes = await runSingleSubagent({
         ...opts,
-        localCwd: wtDir,
+        localCwd: wtEffectiveCwd,
+        persistLocalCwd: opts.localCwd,
       });
     }
 
@@ -1560,8 +1645,10 @@ export async function runWorktreeIsolatedSubagent(
       patchText = diffRes.stdout;
     }
   } finally {
-    runGitSafe(repoRoot, ["worktree", "remove", "--force", wtDir]);
-    runGitSafe(repoRoot, ["worktree", "prune"]);
+    await withRepoGitLock(repoRoot, () => {
+      runGitSafe(repoRoot, ["worktree", "remove", "--force", wtDir]);
+      runGitSafe(repoRoot, ["worktree", "prune"]);
+    });
     try {
       if (fs.existsSync(wtDir)) {
         fs.rmSync(wtDir, { recursive: true, force: true });
@@ -1578,19 +1665,14 @@ export async function runWorktreeIsolatedSubagent(
   const patchFile = path.join(os.tmpdir(), `bitter-${wtId}.patch`);
   try {
     fs.writeFileSync(patchFile, patchText, "utf8");
-    const applyRes = runGitSafe(repoRoot, ["apply", "--3way", "--whitespace=nowarn", patchFile]);
-    if (applyRes.ok) {
-      return {
-        ...subRes,
-        summary: compressSubagentOutput(
-          `${subRes.summary}\n[Worktree patch merged cleanly into main repo (${patchText.length} bytes)]`
-        ),
-        mergedBack: true,
-        patchBytes: patchText.length,
-      };
-    }
-    const fallbackApply = runGitSafe(repoRoot, ["apply", "--whitespace=nowarn", patchFile]);
-    if (fallbackApply.ok) {
+    const applyOutcome = await withRepoGitLock(repoRoot, () => {
+      const applyRes = runGitSafe(repoRoot, ["apply", "--3way", "--whitespace=nowarn", patchFile]);
+      if (applyRes.ok) return { ok: true as const, stderr: "" };
+      const fallbackApply = runGitSafe(repoRoot, ["apply", "--whitespace=nowarn", patchFile]);
+      if (fallbackApply.ok) return { ok: true as const, stderr: "" };
+      return { ok: false as const, stderr: fallbackApply.stderr };
+    });
+    if (applyOutcome.ok) {
       return {
         ...subRes,
         summary: compressSubagentOutput(
@@ -1604,9 +1686,9 @@ export async function runWorktreeIsolatedSubagent(
       ...subRes,
       mergedBack: false,
       patchBytes: patchText.length,
-      mergeConflict: fallbackApply.stderr.slice(0, 300),
+      mergeConflict: applyOutcome.stderr.slice(0, 300),
       summary: compressSubagentOutput(
-        `${subRes.summary}\n[Worktree merge conflict — apply manually or re-run sequentially: ${fallbackApply.stderr.slice(0, 220)}]`
+        `${subRes.summary}\n[Worktree merge conflict — apply manually or re-run sequentially: ${applyOutcome.stderr.slice(0, 220)}]`
       ),
     };
   } finally {
