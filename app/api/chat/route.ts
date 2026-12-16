@@ -280,10 +280,16 @@ import {
   resolveInstantFastModelChain,
 } from "@/lib/complexity-router";
 import {
+  ensureTurnCheckpoint,
   listWorkspaceCheckpoints,
   recordFileCheckpointSnapshot,
   rollbackToCheckpoint,
 } from "@/lib/checkpoints";
+import {
+  evaluateTurnOutcome,
+  QUEUED_PROMPT_INTERNAL_NOTE,
+} from "@/lib/prompt-queue";
+import { setQueuedPromptStatusInDb } from "@/lib/prompt-queue-store";
 import type {
   AgentToolItem,
   CommandRequest,
@@ -325,6 +331,12 @@ const chatSchema = z
     modelPreset: z.string().trim().min(1).max(120).optional(),
     executionMode: z.enum(["auto", "plan"]).optional().default("auto"),
     skipAutoPlan: z.boolean().optional().default(false),
+    fromQueue: z.boolean().optional().default(false),
+    queueItemId: z
+      .string()
+      .trim()
+      .regex(/^[a-zA-Z0-9_-]{3,80}$/)
+      .optional(),
     effort: z.enum(["low", "medium", "high", "max"]).optional(),
     localContext: z
       .object({
@@ -385,6 +397,8 @@ export async function POST(request: Request) {
     modelPreset,
     executionMode: requestedExecutionMode,
     skipAutoPlan,
+    fromQueue,
+    queueItemId,
     effort: requestedEffort,
     localContext,
   } = parsed.data;
@@ -1303,6 +1317,14 @@ export async function POST(request: Request) {
       ...videoKeyframeDataUrls,
     ];
 
+    if (fromQueue) {
+      const insertAt = Math.max(0, chatMessages.length - 1);
+      chatMessages.splice(insertAt, 0, {
+        role: "system",
+        content: `<queued_prompt_context>\n${QUEUED_PROMPT_INTERNAL_NOTE}\n</queued_prompt_context>`,
+      });
+    }
+
     if (
       attachments.length > 0 ||
       extraContextBlocks.length > 0 ||
@@ -1698,11 +1720,24 @@ export async function POST(request: Request) {
               .update({ updated_at: new Date().toISOString() })
               .eq("id", activeConversationId);
 
+            const fastOutcome = evaluateTurnOutcome({
+              awaitingApproval: Boolean(
+                fastRes.ambiguousContacts && fastRes.ambiguousContacts.length >= 2
+              ),
+            });
+            if (fromQueue && queueItemId && activeConversationId && isLocalDesktopRuntime()) {
+              try {
+                setQueuedPromptStatusInDb(activeConversationId, queueItemId, "sent");
+              } catch {
+                // Non-fatal queue status sync
+              }
+            }
             send("done", {
               conversationId: activeConversationId,
               modelUsed,
               fallbackFrom: null,
               message: savedFastMsg,
+              turnOutcome: fastOutcome,
             });
             return;
           }
@@ -1716,6 +1751,9 @@ export async function POST(request: Request) {
         let autoVerifyTriggered = false;
         let autoCriticTriggered = false;
         let consecutivePostEditTestFailures = 0;
+        let hadLoopBreakerTrigger = false;
+        let hadStuckDetectorTrigger = false;
+        let lastVerificationFailed = false;
         let tournamentEscalationSuggested = false;
         let explorationCallsBeforeEdit = 0;
         let actionPacingStage: 0 | 1 | 2 = 0;
@@ -1732,7 +1770,27 @@ export async function POST(request: Request) {
         const stuckDetector = new SemanticStuckDetector();
         const computerUseGuard = new ComputerUseActionGuard();
         const fileTimeTracker = new FileTimeTracker();
-        const turnCheckpointId = `cp_${Date.now()}_${randomUUID().slice(0, 6)}`;
+        const turnCheckpointId = fromQueue
+          ? `cp_q_${Date.now()}_${randomUUID().slice(0, 6)}`
+          : `cp_${Date.now()}_${randomUUID().slice(0, 6)}`;
+        if (fromQueue && queueItemId && activeConversationId && isLocalDesktopRuntime()) {
+          try {
+            setQueuedPromptStatusInDb(activeConversationId, queueItemId, "sending");
+          } catch {
+            // Non-fatal queue status sync
+          }
+        }
+        if (fromQueue && canUseLocalFs) {
+          try {
+            await ensureTurnCheckpoint({
+              checkpointId: turnCheckpointId,
+              cwd: currentLocalCwd,
+              label: `Queued prompt: ${(message || "attachment").slice(0, 64)}`,
+            });
+          } catch {
+            // Non-fatal checkpoint pre-allocation
+          }
+        }
         let groundingCheckTriggered = false;
         const ACTION_GUARD_TOOLS = new Set([
           "control_app",
@@ -3208,8 +3266,10 @@ export async function POST(request: Request) {
 
               if (autoVer.exitCode === 0) {
                 hadVerification = true;
+                lastVerificationFailed = false;
                 consecutivePostEditTestFailures = 0;
               } else {
+                lastVerificationFailed = true;
                 consecutivePostEditTestFailures += 1;
                 // Verification failed — notify user clearly before rolling back pre-fix draft
                 send("status", {
@@ -3862,6 +3922,7 @@ export async function POST(request: Request) {
               resolvedLoopPath
             );
             if (!loopCheck.allowed) {
+              hadLoopBreakerTrigger = true;
               blockedCallsInStep += 1;
               send("tool_call", {
                 name: call.name,
@@ -5372,6 +5433,7 @@ export async function POST(request: Request) {
               };
               collectedToolItems.push(verReq);
               hadVerification = true;
+              lastVerificationFailed = res.exitCode !== 0;
               toolsUsed.push("run_verification");
               send("tool_call", { name: "run_verification", path: res.command || kind });
               send("command_request", { ...verReq, cwd: currentLocalCwd });
@@ -5883,6 +5945,7 @@ export async function POST(request: Request) {
                       testDigestBlock = formatTestFailureDigestBlock(parsedDigest, delta);
                     }
                     if (stuck.stuck && stuck.directive) {
+                      hadStuckDetectorTrigger = true;
                       stuckDirective = stuck.directive;
                       traceRecorder.recordGuard(`stuck_detector:${stuck.kind || "test"}`);
                       send("intelligence_event", {
@@ -5897,25 +5960,29 @@ export async function POST(request: Request) {
                   }
                   if (exitCode === 0) {
                     hadVerification = true;
+                    lastVerificationFailed = false;
                     consecutivePostEditTestFailures = 0;
-                  } else if (hadFileEdits) {
-                    consecutivePostEditTestFailures += 1;
-                    const isGitWorkspace =
-                      canUseLocalFs && fs.existsSync(path.join(currentLocalCwd, ".git"));
-                    if (
-                      shouldAutoEscalateToTournament({
-                        consecutiveVerifyFailures: consecutivePostEditTestFailures,
-                        alreadyEscalated: tournamentEscalationSuggested,
-                        isGitRepo: isGitWorkspace,
-                        isLocalMode: canUseLocalFs,
-                        isPlanMode,
-                        isDesktopControlTurn,
-                        hadFileEdits,
-                      })
-                    ) {
-                      tournamentEscalationSuggested = true;
-                      tournamentEscalationHint =
-                        `[AUTO-ESCALATION] Tests failed ${consecutivePostEditTestFailures} consecutive times after edits. Instead of repeating single-model guesses, call solve_with_tournament(problem="...", verify_command="${safeCommand.slice(0, 120)}") to race 2 diverse model families in isolated Git worktrees (with automatic Cross-Family Synthesis) and auto-apply the verified cleanest patch.`;
+                  } else {
+                    lastVerificationFailed = true;
+                    if (hadFileEdits) {
+                      consecutivePostEditTestFailures += 1;
+                      const isGitWorkspace =
+                        canUseLocalFs && fs.existsSync(path.join(currentLocalCwd, ".git"));
+                      if (
+                        shouldAutoEscalateToTournament({
+                          consecutiveVerifyFailures: consecutivePostEditTestFailures,
+                          alreadyEscalated: tournamentEscalationSuggested,
+                          isGitRepo: isGitWorkspace,
+                          isLocalMode: canUseLocalFs,
+                          isPlanMode,
+                          isDesktopControlTurn,
+                          hadFileEdits,
+                        })
+                      ) {
+                        tournamentEscalationSuggested = true;
+                        tournamentEscalationHint =
+                          `[AUTO-ESCALATION] Tests failed ${consecutivePostEditTestFailures} consecutive times after edits. Instead of repeating single-model guesses, call solve_with_tournament(problem="...", verify_command="${safeCommand.slice(0, 120)}") to race 2 diverse model families in isolated Git worktrees (with automatic Cross-Family Synthesis) and auto-apply the verified cleanest patch.`;
+                      }
                     }
                   }
                 }
@@ -7531,6 +7598,7 @@ export async function POST(request: Request) {
           if (!isPlanMode && !isDesktopControlTurn && canUseLocalFs) {
             const oscSignal = stuckDetector.checkOscillationOrReadLoop();
             if (oscSignal.stuck && oscSignal.directive) {
+              hadStuckDetectorTrigger = true;
               traceRecorder.recordGuard(`stuck_detector:${oscSignal.kind || "loop"}`);
               send("intelligence_event", {
                 kind: "critic",
@@ -7840,11 +7908,38 @@ export async function POST(request: Request) {
           created_at: new Date().toISOString(),
         };
 
+        const hasAwaitingApproval = collectedToolItems.some(
+          (i) =>
+            i.kind === "ask_user" ||
+            i.kind === "plan_approval" ||
+            (i.kind === "write_file" && i.status === "pending") ||
+            (i.kind === "run_command" && i.status === "pending")
+        );
+        const turnOutcome = {
+          ...evaluateTurnOutcome({
+            aborted: false,
+            errored: false,
+            awaitingApproval: hasAwaitingApproval,
+            stuckDetected: hadStuckDetectorTrigger,
+            loopBreakerTriggered: hadLoopBreakerTrigger,
+            verificationFailed: lastVerificationFailed,
+          }),
+          checkpointId: turnCheckpointId,
+        };
+        if (fromQueue && queueItemId && activeConversationId && isLocalDesktopRuntime()) {
+          try {
+            setQueuedPromptStatusInDb(activeConversationId, queueItemId, "sent");
+          } catch {
+            // Non-fatal queue status sync
+          }
+        }
+
         send("done", {
           conversationId: activeConversationId,
           modelUsed,
           fallbackFrom,
           message: emittedFinalMessage,
+          turnOutcome,
         });
 
         // Closed-loop background trace persistence + self-learning reflection (runs AFTER SSE `done`, 0ms user delay)

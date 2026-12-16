@@ -47,6 +47,7 @@ import {
   FolderOpen,
   GitBranch,
   Image as ImageIcon,
+  ListPlus,
   Loader2,
   Maximize2,
   Paperclip,
@@ -88,6 +89,7 @@ import {
 } from "@/components/ui/smooth-scroll-area";
 import { ChatMinimapRail, type MinimapItem } from "@/components/app/chat-minimap";
 import { AgentPlanCard } from "@/components/app/agent-plan-card";
+import { PromptQueueCrown } from "@/components/app/prompt-queue-crown";
 import { PlanApprovalCard } from "@/components/app/plan-approval-card";
 import {
   ResearchSourcesCard,
@@ -142,7 +144,6 @@ import type {
   LiveUpdateItem,
   MessageData,
   PlanStep,
-  QueuedChatMessage,
   ResearchSourcesItem,
   StreamingToolTrace,
   SubagentGroupItem,
@@ -151,6 +152,7 @@ import type {
   VisualDiffItem,
   WorkspaceData,
 } from "@/lib/types";
+import type { PromptQueueState } from "@/lib/prompt-queue";
 
 const BITTER_REASONING_LABELS = {
   thinking: "Thinking",
@@ -191,7 +193,7 @@ interface ChatPaneProps {
   streamingPlan: PlanStep[];
   streamingSubagents: SubagentGroupItem[];
   latestStreamedMsgId: string | null;
-  queuedMessages: QueuedChatMessage[];
+  promptQueue: PromptQueueState;
   streamingConvId: string | null;
   streamingConvIds?: string[];
   isStreaming: boolean;
@@ -230,10 +232,15 @@ interface ChatPaneProps {
   onBackToInbox: () => void;
   onNewChat: () => void;
   onOpenCommandPalette: () => void;
-  onSendMessage: (text: string, attachments?: ChatAttachment[]) => Promise<void>;
+  onSendMessage: (text: string, attachments?: ChatAttachment[]) => Promise<boolean | void>;
   onSendToBackground?: (text: string) => void;
+  onEnqueuePrompt?: (text: string) => void;
+  onEditQueued: (id: string, nextPrompt: string) => void;
   onSendQueuedNow: (id: string) => void;
   onRemoveQueued: (id: string) => void;
+  onReorderQueued: (fromIndex: number, toIndex: number) => void;
+  onResumeQueue: () => void;
+  onClearQueue: () => void;
   onStopStreaming: () => void;
   onRetryLast: () => void;
   onSwitchModelAndContinue?: () => void;
@@ -1244,7 +1251,7 @@ export const ChatPane = React.memo(function ChatPane({
   streamingPlan,
   streamingSubagents,
   latestStreamedMsgId,
-  queuedMessages,
+  promptQueue,
   streamingConvId,
   streamingConvIds,
   isStreaming,
@@ -1280,8 +1287,13 @@ export const ChatPane = React.memo(function ChatPane({
   onOpenCommandPalette,
   onSendMessage,
   onSendToBackground,
+  onEnqueuePrompt,
+  onEditQueued,
   onSendQueuedNow,
   onRemoveQueued,
+  onReorderQueued,
+  onResumeQueue,
+  onClearQueue,
   onStopStreaming,
   onRetryLast,
   onSwitchModelAndContinue,
@@ -2204,13 +2216,16 @@ export const ChatPane = React.memo(function ChatPane({
         ? `${quotedBlock}\n\n${trimmed}`
         : `${quotedBlock}\n\nJelaskan bagian ini lebih detail.`;
     }
+    const sent = await onSendMessage(outgoingText, outgoingAttachments);
+    if (sent === false) {
+      return;
+    }
     setInput("");
     setQuotedSelection(null);
     setAttachments([]);
     if (composerRef.current) {
       composerRef.current.style.height = "auto";
     }
-    await onSendMessage(outgoingText, outgoingAttachments);
   };
 
   const wsNameMap = React.useMemo(
@@ -2286,6 +2301,7 @@ export const ChatPane = React.memo(function ChatPane({
     onApprovePlan,
     onChangeExecutionMode,
     onSendMessage,
+    onEnqueuePrompt,
     onForkConversation,
     onRetryLast,
     onOpenUiReference,
@@ -2298,6 +2314,7 @@ export const ChatPane = React.memo(function ChatPane({
     onApprovePlan,
     onChangeExecutionMode,
     onSendMessage,
+    onEnqueuePrompt,
     onForkConversation,
     onRetryLast,
     onOpenUiReference,
@@ -2396,8 +2413,17 @@ export const ChatPane = React.memo(function ChatPane({
               <div className="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
                 <button
                   type="button"
+                  onClick={() => msgHandlersRef.current.onEnqueuePrompt?.(msg.content || "")}
+                  title="Add this prompt to Prompt Queue"
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                >
+                  <ListPlus className="size-3 stroke-[1.75]" />
+                  <span>Prompt Queue</span>
+                </button>
+                <button
+                  type="button"
                   onClick={openUndoConfirm}
-                  title="Undo percakapan ke titik ini (reset konteks AI & kembalikan pertanyaan ke input)"
+                  title="Undo conversation to this point (resets AI context & restores prompt to input)"
                   className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                 >
                   <RotateCcw className="size-3 stroke-[1.75]" />
@@ -3373,78 +3399,6 @@ export const ChatPane = React.memo(function ChatPane({
               />
             </div>
 
-        {/* Queued Follow-Up Messages Tray with "Send now" Immediate Dispatch */}
-        <AnimatePresence initial={false}>
-          {queuedMessages.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0, y: 6, height: 0 }}
-              animate={{ opacity: 1, y: 0, height: "auto" }}
-              exit={{ opacity: 0, y: 4, height: 0 }}
-              transition={springs.smooth}
-              className="mx-auto mb-2 max-w-[680px] overflow-hidden"
-            >
-              <div className="rounded-xl border border-border bg-card/85 px-3 py-2 shadow-[var(--surface-highlight)]">
-                <div className="mb-1.5 flex items-center justify-between text-[11px] text-muted-foreground">
-                  <span className="inline-flex items-center gap-1.5 font-medium text-text-secondary">
-                    <span className="size-1.5 rounded-full bg-foreground/70" />
-                    <span>Queued · {queuedMessages.length}</span>
-                  </span>
-                  <span>Runs next automatically, or click Send now</span>
-                </div>
-                <div className="space-y-1">
-                  <AnimatePresence initial={false}>
-                    {queuedMessages.map((q) => (
-                      <motion.div
-                        key={q.id}
-                        layout
-                        initial={{ opacity: 0, y: 4 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, x: -6 }}
-                        transition={springs.snappy}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background/70 px-2.5 py-1.5 text-xs"
-                      >
-                        <div className="flex min-w-0 flex-1 items-center gap-2">
-                          <span className="truncate text-foreground">
-                            {q.text || `${q.attachments?.length ?? 0} attachment(s)`}
-                          </span>
-                          {q.attachments && q.attachments.length > 0 && (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                              <Paperclip className="size-2.5" />
-                              {q.attachments.length}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="secondary"
-                            onClick={() => onSendQueuedNow(q.id)}
-                            title="Interrupt current response and send immediately"
-                            className="h-6 rounded-md px-2 text-[11px]"
-                          >
-                            <ArrowUp className="size-3" />
-                            <span>Send now</span>
-                          </Button>
-                          <button
-                            type="button"
-                            aria-label="Remove queued message"
-                            title="Remove from queue"
-                            onClick={() => onRemoveQueued(q.id)}
-                            className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-                          >
-                            <X className="size-3" />
-                          </button>
-                        </div>
-                      </motion.div>
-                    ))}
-                  </AnimatePresence>
-                </div>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
         {/* Antigravity-Style Interactive Question Dock right above the chat composer */}
         <QuestionDock
           item={activeQuestion ?? null}
@@ -3457,6 +3411,7 @@ export const ChatPane = React.memo(function ChatPane({
           onSubmit={handleSubmit}
           data-composer="true"
           onDragOver={(e) => {
+            if (!Array.from(e.dataTransfer.types).includes("Files")) return;
             e.preventDefault();
             if (!isDraggingOver) setIsDraggingOver(true);
           }}
@@ -3466,12 +3421,11 @@ export const ChatPane = React.memo(function ChatPane({
             }
           }}
           onDrop={(e) => {
+            const dropped = Array.from(e.dataTransfer.files ?? []);
+            if (dropped.length === 0) return;
             e.preventDefault();
             setIsDraggingOver(false);
-            const dropped = Array.from(e.dataTransfer.files ?? []);
-            if (dropped.length > 0) {
-              handleAddFiles(dropped).catch(() => {});
-            }
+            handleAddFiles(dropped).catch(() => {});
           }}
           className={cn(
             "mx-auto border bg-card transition-[border-color,box-shadow,background-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
@@ -3485,6 +3439,16 @@ export const ChatPane = React.memo(function ChatPane({
                 : "border-border focus-within:border-foreground/28"
           )}
         >
+          <PromptQueueCrown
+            queueState={promptQueue}
+            isEmptyStartState={isEmptyStartState}
+            onEdit={onEditQueued}
+            onRemove={onRemoveQueued}
+            onReorder={onReorderQueued}
+            onSendNow={onSendQueuedNow}
+            onResume={onResumeQueue}
+            onClear={onClearQueue}
+          />
           <input
             ref={fileInputRef}
             type="file"

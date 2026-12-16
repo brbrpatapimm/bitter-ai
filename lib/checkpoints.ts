@@ -118,6 +118,43 @@ async function pruneOldCheckpoints(dir: string): Promise<void> {
 }
 
 /**
+ * Ensures a dedicated checkpoint anchor exists before a queued prompt executes,
+ * so each queued item has an isolated checkpoint for "Undo to this point".
+ */
+export async function ensureTurnCheckpoint(options: {
+  checkpointId: string;
+  cwd: string;
+  label?: string;
+  baseDataDir?: string;
+}): Promise<{ created: boolean; checkpointId: string }> {
+  const { checkpointId, cwd, label, baseDataDir } = options;
+  if (!isValidCheckpointId(checkpointId)) {
+    return { created: false, checkpointId };
+  }
+  const dir = getWorkspaceCheckpointDir(cwd, baseDataDir);
+  await fs.mkdir(dir, { recursive: true });
+  const cpFile = path.join(dir, `${checkpointId}.json`);
+
+  return withCheckpointLock(cpFile.toLowerCase(), async () => {
+    try {
+      await fs.access(cpFile);
+      return { created: false, checkpointId };
+    } catch {
+      const initial: WorkspaceCheckpoint = {
+        id: checkpointId,
+        cwd: path.resolve(cwd),
+        createdAt: new Date().toISOString(),
+        label: label?.trim() || "Queued prompt checkpoint",
+        files: [],
+      };
+      await writeFileAtomic(cpFile, JSON.stringify(initial, null, 2));
+      await pruneOldCheckpoints(dir);
+      return { created: true, checkpointId };
+    }
+  });
+}
+
+/**
  * Records a pre-mutation snapshot for a file within a workspace checkpoint.
  * Keeps the earliest pre-turn state if the same file is touched multiple times under the same checkpointId.
  */

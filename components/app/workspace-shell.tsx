@@ -63,6 +63,22 @@ import {
 import type { TerminalEntry } from "@/components/app/terminal-panel";
 import type { AvailableModel } from "@/lib/models";
 import { parseManualPlanSlash } from "@/lib/plan-mode";
+import {
+  clearPromptQueueState,
+  createEmptyPromptQueueState,
+  editPromptQueueItem,
+  enqueuePromptItem,
+  evaluateTurnOutcome,
+  popPromptQueueItemById,
+  removePromptQueueItem,
+  reorderPromptQueueItems,
+  restorePromptQueueOnStartup,
+  resumePromptQueue,
+  transitionQueueOnTurnEnd,
+  type PromptQueueItem,
+  type PromptQueueState,
+  type TurnCompletionOutcome,
+} from "@/lib/prompt-queue";
 import type {
   AgentExecutionMode,
   AgentToolItem,
@@ -76,7 +92,6 @@ import type {
   MessageData,
   PlanStep,
   ProfileData,
-  QueuedChatMessage,
   StreamingToolTrace,
   SubagentGroupItem,
   WorkspaceData,
@@ -136,7 +151,8 @@ const EMPTY_STREAM_TOOLS: AgentToolItem[] = [];
 const EMPTY_STREAM_STEPS: StreamingToolTrace[] = [];
 const EMPTY_STREAM_PLAN: PlanStep[] = [];
 const EMPTY_STREAM_SUBAGENTS: SubagentGroupItem[] = [];
-const EMPTY_QUEUED_MESSAGES: QueuedChatMessage[] = [];
+const EMPTY_PROMPT_QUEUE: PromptQueueState = createEmptyPromptQueueState();
+const QUEUE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function WorkspaceShell({
   initialProfile,
@@ -598,17 +614,31 @@ export function WorkspaceShell({
   const lastPromptByConvRef = React.useRef<
     Map<string, { text: string; attachments?: ChatAttachment[] }>
   >(new Map());
-  const [queuedByConv, setQueuedByConv] = React.useState<Record<string, QueuedChatMessage[]>>({});
-  const queuedByConvRef = React.useRef<Record<string, QueuedChatMessage[]>>({});
-  const immediateNextByConvRef = React.useRef<Map<string, QueuedChatMessage>>(new Map());
+  const [queueByConv, setQueueByConv] = React.useState<Record<string, PromptQueueState>>({});
+  const queueByConvRef = React.useRef<Record<string, PromptQueueState>>({});
+  const recoveredQueueConvsRef = React.useRef<Set<string>>(new Set());
+  const immediateNextByConvRef = React.useRef<Map<string, PromptQueueItem>>(new Map());
   const userStoppedByConvRef = React.useRef<Map<string, boolean>>(new Map());
   const nextRunIdRef = React.useRef(0);
   const activeConversationIdRef = React.useRef<string | null>(activeConversationId);
   const abortByConvRef = React.useRef<Map<string, AbortController>>(new Map());
 
   React.useEffect(() => {
-    queuedByConvRef.current = queuedByConv;
-  }, [queuedByConv]);
+    queueByConvRef.current = queueByConv;
+  }, [queueByConv]);
+
+  const setConvQueueState = React.useCallback(
+    (key: string, updater: (cur: PromptQueueState) => PromptQueueState) => {
+      setQueueByConv((prev) => {
+        const cur = prev[key] ?? EMPTY_PROMPT_QUEUE;
+        const nextState = updater(cur);
+        const nextMap = { ...prev, [key]: nextState };
+        queueByConvRef.current = nextMap;
+        return nextMap;
+      });
+    },
+    []
+  );
 
   React.useEffect(() => {
     activeConversationIdRef.current = activeConversationId;
@@ -629,9 +659,9 @@ export function WorkspaceShell({
   const streamingSteps = activeStream?.steps ?? EMPTY_STREAM_STEPS;
   const streamingPlan = activeStream?.plan ?? EMPTY_STREAM_PLAN;
   const streamingSubagents = activeStream?.subagents ?? EMPTY_STREAM_SUBAGENTS;
-  const queuedMessages = currentStreamKey
-    ? (queuedByConv[currentStreamKey] ?? EMPTY_QUEUED_MESSAGES)
-    : EMPTY_QUEUED_MESSAGES;
+  const activePromptQueue = currentStreamKey
+    ? (queueByConv[currentStreamKey] ?? EMPTY_PROMPT_QUEUE)
+    : EMPTY_PROMPT_QUEUE;
   const hasRunningAgents = React.useMemo(
     () =>
       Object.keys(streamsByConv).length > 0 ||
@@ -643,6 +673,43 @@ export function WorkspaceShell({
   const [terminalEntries, setTerminalEntries] = React.useState<TerminalEntry[]>([]);
   const [runningCommand, setRunningCommand] = React.useState(false);
   const [isDesktop, setIsDesktop] = React.useState(false);
+
+  const syncQueueToServer = React.useCallback(
+    (payload: Record<string, unknown>) => {
+      const convId = typeof payload.conversationId === "string" ? payload.conversationId : "";
+      if (!isDesktop || !QUEUE_UUID_RE.test(convId)) return;
+      void fetch("/api/prompt-queue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    },
+    [isDesktop]
+  );
+
+  // Restore persisted SQLite prompt queue on app boot / conversation load (always starts paused)
+  React.useEffect(() => {
+    if (!isDesktop || !activeConversationId || !QUEUE_UUID_RE.test(activeConversationId)) return;
+    if (recoveredQueueConvsRef.current.has(activeConversationId)) return;
+    recoveredQueueConvsRef.current.add(activeConversationId);
+
+    const convId = activeConversationId;
+    let cancelled = false;
+    fetch(`/api/prompt-queue?conversationId=${encodeURIComponent(convId)}&recover=1`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { ok?: boolean; items?: PromptQueueItem[] } | null) => {
+        if (cancelled || !data?.ok || !Array.isArray(data.items) || data.items.length === 0) {
+          return;
+        }
+        const restored = restorePromptQueueOnStartup(data.items);
+        setConvQueueState(convId, (cur) => (cur.items.length > 0 ? cur : restored));
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeConversationId, isDesktop, setConvQueueState]);
   const terminalMode: "local" | "cloud" = isDesktop ? "local" : "cloud";
   const [defaultLocalDir, setDefaultLocalDir] = React.useState("");
   const [localCwd, setLocalCwd] = React.useState("");
@@ -1159,13 +1226,14 @@ export function WorkspaceShell({
       delete next[id];
       return next;
     });
-    setQueuedByConv((prev) => {
+    setQueueByConv((prev) => {
       if (!(id in prev)) return prev;
       const next = { ...prev };
       delete next[id];
-      queuedByConvRef.current = next;
+      queueByConvRef.current = next;
       return next;
     });
+    syncQueueToServer({ action: "clear", conversationId: id });
     lastPromptByConvRef.current.delete(id);
 
     const res = await fetch(`/api/conversations/${id}`, { method: "DELETE" });
@@ -1329,12 +1397,14 @@ export function WorkspaceShell({
       isAutoRecovery?: boolean;
       conversationIdOverride?: string | null;
       workspaceIdOverride?: string;
+      fromQueue?: boolean;
+      queueItemId?: string;
     }
-  ) => {
+  ): Promise<boolean> => {
     const rawTrimmed = text.trim();
     const slashPlan = parseManualPlanSlash(rawTrimmed);
     const cleanText = slashPlan.isSlashPlan ? slashPlan.prompt : rawTrimmed;
-    if (!cleanText && attachments.length === 0) return;
+    if (!cleanText && attachments.length === 0) return false;
 
     cancelAutoRetryCountdown();
     if (!options?.isAutoRecovery) {
@@ -1352,19 +1422,26 @@ export function WorkspaceShell({
     const existingControllerKey =
       currentConvId ?? (activeDraftKeyRef.current && abortByConvRef.current.has(activeDraftKeyRef.current) ? activeDraftKeyRef.current : null);
     if (existingControllerKey && abortByConvRef.current.has(existingControllerKey)) {
-      const nextQueued: QueuedChatMessage = {
-        id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        text: cleanText,
+      const curState = queueByConvRef.current[existingControllerKey] ?? EMPTY_PROMPT_QUEUE;
+      const nextId = `pq_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const res = enqueuePromptItem(curState, {
+        id: nextId,
+        conversationId: existingControllerKey,
+        prompt: cleanText,
         attachments: attachments.length > 0 ? attachments : undefined,
-        createdAt: Date.now(),
-      };
-      setQueuedByConv((prev) => {
-        const nextList = [...(prev[existingControllerKey] ?? []), nextQueued];
-        const nextMap = { ...prev, [existingControllerKey]: nextList };
-        queuedByConvRef.current = nextMap;
-        return nextMap;
       });
-      return;
+      if (!res.ok) {
+        toast.warning(res.error);
+        return false;
+      }
+      setConvQueueState(existingControllerKey, () => res.state);
+      syncQueueToServer({
+        action: "enqueue",
+        conversationId: existingControllerKey,
+        id: res.item.id,
+        prompt: res.item.prompt,
+      });
+      return true;
     }
 
     const runId = ++nextRunIdRef.current;
@@ -1452,6 +1529,9 @@ export function WorkspaceShell({
     abortByConvRef.current.set(streamKey, controller);
     bgControllersRef.current.set(fgSessionKey, controller);
     let streamErrored = false;
+    let streamErrorDetail: string | null = null;
+    let doneReceived = false;
+    let serverTurnOutcome: TurnCompletionOutcome | null = null;
     let streamTextAccum = "";
     let resolvedConvId = currentConvId;
     let pendingDeltaChunk = "";
@@ -1497,6 +1577,8 @@ export function WorkspaceShell({
           modelPreset: options?.modelPresetOverride ?? selectedModel,
           executionMode: effectiveExecMode,
           skipAutoPlan: skipAutoPlanForTurn,
+          fromQueue: Boolean(options?.fromQueue),
+          queueItemId: options?.queueItemId,
           effort: effortLevel,
           localContext:
             isDesktop && terminalMode === "local"
@@ -1554,15 +1636,47 @@ export function WorkspaceShell({
               return next;
             });
 
-            setQueuedByConv((prev) => {
-              const oldQueue = prev[oldKey];
-              if (!oldQueue) return prev;
-              const next = { ...prev };
-              delete next[oldKey];
-              next[metaConvId] = [...oldQueue, ...(next[metaConvId] ?? [])];
-              queuedByConvRef.current = next;
-              return next;
-            });
+            const oldQueueState = queueByConvRef.current[oldKey];
+            if (oldQueueState && oldQueueState.items.length > 0) {
+              const migratedItems = oldQueueState.items.map((item, idx) => ({
+                ...item,
+                conversationId: metaConvId,
+                position: idx,
+              }));
+              setQueueByConv((prev) => {
+                const next = { ...prev };
+                delete next[oldKey];
+                const existingTarget = next[metaConvId] ?? EMPTY_PROMPT_QUEUE;
+                const combined = [...migratedItems, ...existingTarget.items].map((it, idx) => ({
+                  ...it,
+                  conversationId: metaConvId,
+                  position: idx,
+                }));
+                next[metaConvId] = {
+                  mode:
+                    oldQueueState.mode === "paused" || existingTarget.mode === "paused"
+                      ? "paused"
+                      : combined.length > 0
+                        ? "active"
+                        : "idle",
+                  pauseReason: oldQueueState.pauseReason ?? existingTarget.pauseReason,
+                  pauseDetail: oldQueueState.pauseDetail ?? existingTarget.pauseDetail,
+                  items: combined,
+                };
+                queueByConvRef.current = next;
+                return next;
+              });
+              for (const item of migratedItems) {
+                if (item.prompt) {
+                  syncQueueToServer({
+                    action: "enqueue",
+                    conversationId: metaConvId,
+                    id: item.id,
+                    prompt: item.prompt,
+                  });
+                }
+              }
+            }
 
             if (activeConversationIdRef.current === null && activeDraftKeyRef.current === oldKey) {
               activeConversationIdRef.current = metaConvId;
@@ -2008,6 +2122,7 @@ export function WorkspaceShell({
             typeof payload.message === "string" && payload.message
               ? payload.message
               : "Error calling model";
+          streamErrorDetail = errMsg;
           if (isViewingThisStream()) {
             if (partialSaved) {
               toast.warning("Interrupted — partial progress was saved.");
@@ -2034,6 +2149,10 @@ export function WorkspaceShell({
             void invokeTauri("focus_main_window").catch(() => {});
           }
         } else if (eventName === "done") {
+          doneReceived = true;
+          if (payload.turnOutcome && typeof payload.turnOutcome === "object") {
+            serverTurnOutcome = payload.turnOutcome as TurnCompletionOutcome;
+          }
           flushPendingDelta();
           if (hadDesktopControlTool && isTauriDesktop()) {
             void invokeTauri("focus_main_window").catch(() => {});
@@ -2110,6 +2229,7 @@ export function WorkspaceShell({
       if (!(err instanceof DOMException && err.name === "AbortError")) {
         streamErrored = true;
         const msg = err instanceof Error ? err.message : "Connection lost";
+        streamErrorDetail = msg;
         if (isViewingThisStream()) {
           setChatError(msg);
         }
@@ -2172,34 +2292,68 @@ export function WorkspaceShell({
         if (immediate) {
           immediateNextByConvRef.current.delete(streamKey);
           const dispatchConvId = resolvedConvId;
+          if (dispatchConvId) {
+            syncQueueToServer({
+              action: "status",
+              conversationId: dispatchConvId,
+              id: immediate.id,
+              status: "sending",
+            });
+          }
           window.setTimeout(() => {
-            void handleSendMessage(immediate.text, immediate.attachments ?? [], {
+            void handleSendMessage(immediate.prompt, immediate.attachments ?? [], {
               conversationIdOverride: dispatchConvId,
               workspaceIdOverride: targetWorkspaceId,
+              fromQueue: true,
+              queueItemId: immediate.id,
             });
           }, 0);
         } else {
-          const stopped = userStoppedByConvRef.current.get(streamKey);
+          const stopped = Boolean(userStoppedByConvRef.current.get(streamKey));
           userStoppedByConvRef.current.delete(streamKey);
-          const convQueue = queuedByConvRef.current[streamKey] ?? [];
-          if (!stopped && !streamErrored && convQueue.length > 0) {
-            const [nextItem, ...rest] = convQueue;
-            setQueuedByConv((prev) => {
-              const nextMap = { ...prev, [streamKey]: rest };
-              queuedByConvRef.current = nextMap;
-              return nextMap;
-            });
-            const dispatchConvId = resolvedConvId;
-            window.setTimeout(() => {
-              void handleSendMessage(nextItem.text, nextItem.attachments ?? [], {
-                conversationIdOverride: dispatchConvId,
-                workspaceIdOverride: targetWorkspaceId,
-              });
-            }, 60);
+          const curQueueState = queueByConvRef.current[streamKey] ?? EMPTY_PROMPT_QUEUE;
+          if (curQueueState.items.length > 0) {
+            const outcome: TurnCompletionOutcome = stopped
+              ? evaluateTurnOutcome({ aborted: true })
+              : streamErrored
+                ? evaluateTurnOutcome({ errored: true, errorDetail: streamErrorDetail })
+                : serverTurnOutcome
+                  ? serverTurnOutcome
+                  : !doneReceived
+                    ? evaluateTurnOutcome({
+                        errored: true,
+                        errorDetail: "Previous turn ended unexpectedly.",
+                      })
+                    : evaluateTurnOutcome({});
+
+            const transition = transitionQueueOnTurnEnd(curQueueState, outcome);
+            setConvQueueState(streamKey, () => transition.state);
+
+            if (transition.dispatchItem) {
+              const nextItem = transition.dispatchItem;
+              const dispatchConvId = resolvedConvId;
+              if (dispatchConvId) {
+                syncQueueToServer({
+                  action: "status",
+                  conversationId: dispatchConvId,
+                  id: nextItem.id,
+                  status: "sending",
+                });
+              }
+              window.setTimeout(() => {
+                void handleSendMessage(nextItem.prompt, nextItem.attachments ?? [], {
+                  conversationIdOverride: dispatchConvId,
+                  workspaceIdOverride: targetWorkspaceId,
+                  fromQueue: true,
+                  queueItemId: nextItem.id,
+                });
+              }, 120);
+            }
           }
         }
       }
     }
+    return true;
   };
 
   const handleForkConversation = async (upToMessageId?: string) => {
@@ -2240,7 +2394,9 @@ export function WorkspaceShell({
   };
 
   React.useEffect(() => {
-    handleSendMessageRef.current = (msg: string) => handleSendMessage(msg);
+    handleSendMessageRef.current = async (msg: string) => {
+      await handleSendMessage(msg);
+    };
   });
 
   const handleCompactConversation = async (instructions?: string) => {
@@ -2656,30 +2812,123 @@ export function WorkspaceShell({
     }
   };
 
+  const handleEnqueueFromMessage = (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    const targetKey = activeConversationIdRef.current ?? activeDraftKeyRef.current;
+    if (!targetKey) return;
+    const curState = queueByConvRef.current[targetKey] ?? EMPTY_PROMPT_QUEUE;
+    const nextId = `pq_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const res = enqueuePromptItem(curState, {
+      id: nextId,
+      conversationId: targetKey,
+      prompt: clean,
+    });
+    if (!res.ok) {
+      toast.warning(res.error);
+      return;
+    }
+    const isBusy = abortByConvRef.current.has(targetKey);
+    const nextState: PromptQueueState = isBusy
+      ? res.state
+      : {
+          ...res.state,
+          mode: "paused",
+          pauseReason: curState.pauseReason,
+          pauseDetail: curState.pauseDetail ?? "Ready to run when you click Resume or Send now.",
+        };
+    setConvQueueState(targetKey, () => nextState);
+    syncQueueToServer({
+      action: "enqueue",
+      conversationId: targetKey,
+      id: res.item.id,
+      prompt: res.item.prompt,
+    });
+    toast.success(`Added to Prompt Queue (${nextState.items.length} queued)`);
+  };
+
+  const handleEditQueuedMessage = (id: string, nextPrompt: string) => {
+    const targetKey = activeConversationIdRef.current ?? activeDraftKeyRef.current;
+    if (!targetKey) return;
+    const curState = queueByConvRef.current[targetKey] ?? EMPTY_PROMPT_QUEUE;
+    const res = editPromptQueueItem(curState, id, nextPrompt);
+    if (!res.ok) {
+      toast.warning(res.error);
+      return;
+    }
+    setConvQueueState(targetKey, () => res.state);
+    syncQueueToServer({
+      action: "edit",
+      conversationId: targetKey,
+      id,
+      prompt: nextPrompt.trim(),
+    });
+  };
+
   const handleRemoveQueuedMessage = (id: string) => {
     const targetKey = activeConversationIdRef.current ?? activeDraftKeyRef.current;
     if (!targetKey) return;
-    setQueuedByConv((prev) => {
-      const nextList = (prev[targetKey] ?? []).filter((item) => item.id !== id);
-      const nextMap = { ...prev, [targetKey]: nextList };
-      queuedByConvRef.current = nextMap;
-      return nextMap;
+    setConvQueueState(targetKey, (cur) => removePromptQueueItem(cur, id));
+    syncQueueToServer({
+      action: "remove",
+      conversationId: targetKey,
+      id,
     });
+  };
+
+  const handleReorderQueuedMessages = (fromIndex: number, toIndex: number) => {
+    const targetKey = activeConversationIdRef.current ?? activeDraftKeyRef.current;
+    if (!targetKey) return;
+    const curState = queueByConvRef.current[targetKey] ?? EMPTY_PROMPT_QUEUE;
+    const nextState = reorderPromptQueueItems(curState, fromIndex, toIndex);
+    setConvQueueState(targetKey, () => nextState);
+    syncQueueToServer({
+      action: "reorder",
+      conversationId: targetKey,
+      orderedIds: nextState.items.map((item) => item.id),
+    });
+  };
+
+  const handleClearQueuedMessages = () => {
+    const targetKey = activeConversationIdRef.current ?? activeDraftKeyRef.current;
+    if (!targetKey) return;
+    setConvQueueState(targetKey, () => clearPromptQueueState());
+    syncQueueToServer({
+      action: "clear",
+      conversationId: targetKey,
+    });
+  };
+
+  const handleResumeQueuedMessages = () => {
+    const targetKey = activeConversationIdRef.current ?? activeDraftKeyRef.current;
+    if (!targetKey) return;
+    const curState = queueByConvRef.current[targetKey] ?? EMPTY_PROMPT_QUEUE;
+    const isBusy = abortByConvRef.current.has(targetKey);
+    const { state: nextState, dispatchItem } = resumePromptQueue(curState, isBusy);
+    setConvQueueState(targetKey, () => nextState);
+    if (dispatchItem) {
+      syncQueueToServer({
+        action: "status",
+        conversationId: targetKey,
+        id: dispatchItem.id,
+        status: "sending",
+      });
+      void handleSendMessage(dispatchItem.prompt, dispatchItem.attachments ?? [], {
+        conversationIdOverride: targetKey.startsWith("__draft__:") ? null : targetKey,
+        fromQueue: true,
+        queueItemId: dispatchItem.id,
+      });
+    }
   };
 
   const handleSendQueuedImmediately = (id: string) => {
     const targetKey = activeConversationIdRef.current ?? activeDraftKeyRef.current;
     if (!targetKey) return;
-    const list = queuedByConvRef.current[targetKey] ?? [];
-    const target = list.find((item) => item.id === id);
+    const curState = queueByConvRef.current[targetKey] ?? EMPTY_PROMPT_QUEUE;
+    const { state: nextState, item: target } = popPromptQueueItemById(curState, id);
     if (!target) return;
 
-    const rest = list.filter((item) => item.id !== id);
-    setQueuedByConv((prev) => {
-      const nextMap = { ...prev, [targetKey]: rest };
-      queuedByConvRef.current = nextMap;
-      return nextMap;
-    });
+    setConvQueueState(targetKey, () => nextState);
 
     const activeCtrl = abortByConvRef.current.get(targetKey);
     if (activeCtrl) {
@@ -2687,8 +2936,16 @@ export function WorkspaceShell({
       userStoppedByConvRef.current.set(targetKey, false);
       activeCtrl.abort();
     } else {
-      void handleSendMessage(target.text, target.attachments ?? [], {
+      syncQueueToServer({
+        action: "status",
+        conversationId: targetKey,
+        id: target.id,
+        status: "sending",
+      });
+      void handleSendMessage(target.prompt, target.attachments ?? [], {
         conversationIdOverride: targetKey.startsWith("__draft__:") ? null : targetKey,
+        fromQueue: true,
+        queueItemId: target.id,
       });
     }
   };
@@ -3361,7 +3618,7 @@ export function WorkspaceShell({
                       streamingPlan={streamingPlan}
                       streamingSubagents={streamingSubagents}
                       latestStreamedMsgId={latestStreamedMsgId}
-                      queuedMessages={queuedMessages}
+                      promptQueue={activePromptQueue}
                       streamingConvId={streamingConvId}
                       streamingConvIds={streamingConvIds}
                       isStreaming={isStreaming}
@@ -3418,8 +3675,13 @@ export function WorkspaceShell({
                       onSendToBackground={(promptText) =>
                         handleLaunchBackgroundAgent(activeWorkspaceId, promptText, true)
                       }
+                      onEnqueuePrompt={handleEnqueueFromMessage}
+                      onEditQueued={handleEditQueuedMessage}
                       onSendQueuedNow={handleSendQueuedImmediately}
                       onRemoveQueued={handleRemoveQueuedMessage}
+                      onReorderQueued={handleReorderQueuedMessages}
+                      onResumeQueue={handleResumeQueuedMessages}
+                      onClearQueue={handleClearQueuedMessages}
                       onStopStreaming={handleStopStreaming}
                       onRetryLast={() => {
                         const convKey = activeConversationId ?? activeDraftKey;
