@@ -61,6 +61,7 @@ import {
 import { presets, springs, staggerDelay } from "@/lib/motion";
 import { pickSmartestModel, type AvailableModel } from "@/lib/models";
 import {
+  APPEARANCE_EVENT,
   APP_FONT_PRESETS,
   BUILTIN_THEME_PRESETS,
   applyAppearanceToDocument,
@@ -449,14 +450,29 @@ export function SettingsDialog({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [keybinds, open, recordingId]);
 
+  const appearanceRef = React.useRef<AppearanceSettings>(appearance);
+  React.useEffect(() => {
+    appearanceRef.current = appearance;
+  }, [appearance]);
+
+  React.useEffect(() => {
+    const onAppearanceChanged = (ev: Event) => {
+      const custom = ev as CustomEvent<AppearanceSettings>;
+      const next = custom.detail ?? loadAppearanceSettings();
+      appearanceRef.current = next;
+      setAppearance(next);
+    };
+    window.addEventListener(APPEARANCE_EVENT, onAppearanceChanged);
+    return () => window.removeEventListener(APPEARANCE_EVENT, onAppearanceChanged);
+  }, []);
+
   const updateAppearance = React.useCallback(
     (patch: Partial<AppearanceSettings>) => {
-      setAppearance((prev) => {
-        const next: AppearanceSettings = { ...prev, ...patch };
-        saveAppearanceSettings(next);
-        applyAppearanceToDocument(next, setTheme);
-        return next;
-      });
+      const next: AppearanceSettings = { ...appearanceRef.current, ...patch };
+      appearanceRef.current = next;
+      setAppearance(next);
+      saveAppearanceSettings(next);
+      applyAppearanceToDocument(next, setTheme);
     },
     [setTheme]
   );

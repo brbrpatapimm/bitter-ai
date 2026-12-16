@@ -448,15 +448,39 @@ function toCssVarName(k: keyof AppearanceThemePreset["vars"]): string {
   return `--${k.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`;
 }
 
+export function resolveActiveThemePreset(
+  settings: AppearanceSettings
+): AppearanceThemePreset {
+  const allThemes = [...BUILTIN_THEME_PRESETS, ...settings.customThemes];
+  return (
+    allThemes.find((t) => t.id === settings.themeId) ?? BUILTIN_THEME_PRESETS[0]
+  );
+}
+
+export function toggleLightDarkAppearance(
+  setNextTheme?: (mode: string) => void
+): AppearanceSettings {
+  const cur = loadAppearanceSettings();
+  const active = resolveActiveThemePreset(cur);
+  const nextThemeId = active.mode === "dark" ? "light" : "dark";
+  const next: AppearanceSettings = { ...cur, themeId: nextThemeId };
+  saveAppearanceSettings(next);
+  applyAppearanceToDocument(next, setNextTheme);
+  return next;
+}
+
 export function applyAppearanceToDocument(
   settings: AppearanceSettings,
   setNextTheme?: (mode: string) => void
 ): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  const allThemes = [...BUILTIN_THEME_PRESETS, ...settings.customThemes];
-  const active =
-    allThemes.find((t) => t.id === settings.themeId) ?? BUILTIN_THEME_PRESETS[0];
+  const active = resolveActiveThemePreset(settings);
+
+  // Sync HTML class & colorScheme immediately so Light/Dark switch takes effect atomically
+  root.classList.toggle("dark", active.mode === "dark");
+  root.classList.toggle("light", active.mode === "light");
+  root.style.colorScheme = active.mode;
 
   if (setNextTheme) {
     setNextTheme(active.mode);
@@ -468,6 +492,8 @@ export function applyAppearanceToDocument(
       root.style.removeProperty(toCssVarName(k));
     }
     root.style.removeProperty("--popover");
+    root.style.removeProperty("--surface");
+    root.style.removeProperty("--canvas");
     root.style.removeProperty("--sidebar-accent");
     root.style.removeProperty("--sidebar-border");
     root.style.removeProperty("--card-foreground");
@@ -478,6 +504,8 @@ export function applyAppearanceToDocument(
       root.style.setProperty(toCssVarName(k), active.vars[k]);
     }
     root.style.setProperty("--popover", active.vars.card);
+    root.style.setProperty("--surface", active.vars.card);
+    root.style.setProperty("--canvas", active.vars.background);
     root.style.setProperty("--sidebar-accent", active.vars.secondary);
     root.style.setProperty("--sidebar-border", active.vars.border);
     root.style.setProperty("--card-foreground", active.vars.foreground);

@@ -40,6 +40,7 @@ export function DesktopWindowControls({ className }: { className?: string }) {
       <button
         type="button"
         aria-label="Minimize window"
+        title="Minimize"
         onClick={() => windowMinimize().catch(() => {})}
         className="flex h-7 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors duration-120 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-secondary hover:text-foreground"
       >
@@ -48,6 +49,7 @@ export function DesktopWindowControls({ className }: { className?: string }) {
       <button
         type="button"
         aria-label={maximized ? "Restore window" : "Maximize window"}
+        title={maximized ? "Restore" : "Maximize"}
         onClick={() => {
           windowToggleMaximize()
             .then((val) => setMaximized(Boolean(val)))
@@ -64,6 +66,7 @@ export function DesktopWindowControls({ className }: { className?: string }) {
       <button
         type="button"
         aria-label="Close window"
+        title="Close"
         onClick={() => windowClose().catch(() => {})}
         className="flex h-7 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors duration-120 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-destructive hover:text-white"
       >

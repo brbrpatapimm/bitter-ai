@@ -10,7 +10,7 @@ import { press, springs } from "@/lib/motion";
 import {
   applyAppearanceToDocument,
   loadAppearanceSettings,
-  saveAppearanceSettings,
+  toggleLightDarkAppearance,
 } from "@/lib/appearance-store";
 import {
   KEYBINDS_EVENT,
@@ -1034,8 +1034,12 @@ export function WorkspaceShell({
     loadWorkspaceFiles(activeWorkspace.id, targetDir).catch(() => {});
   }, [isDesktop, activeWorkspace?.id, activeWorkspace?.local_path, defaultLocalDir]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Restore saved Appearance theme, Interface Grid & App Font on boot
+  // Restore saved Appearance theme, Interface Grid & App Font ONCE on boot.
+  // Must NOT re-run whenever next-themes recreates `setTheme` on theme change!
+  const appearanceHydratedRef = React.useRef(false);
   React.useEffect(() => {
+    if (appearanceHydratedRef.current) return;
+    appearanceHydratedRef.current = true;
     const saved = loadAppearanceSettings();
     applyAppearanceToDocument(saved, setTheme);
   }, [setTheme]);
@@ -1103,11 +1107,7 @@ export function WorkspaceShell({
         composer?.focus();
       } else if (matchesKeybindEvent(e, kb.toggleTheme)) {
         e.preventDefault();
-        const cur = loadAppearanceSettings();
-        const nextThemeId = cur.themeId === "light" ? "dark" : "light";
-        const next = { ...cur, themeId: nextThemeId };
-        saveAppearanceSettings(next);
-        applyAppearanceToDocument(next, setTheme);
+        toggleLightDarkAppearance(setTheme);
       } else if (matchesKeybindEvent(e, kb.stopGeneration) && !isEditable) {
         if (settingsOpen) {
           e.preventDefault();
@@ -3352,21 +3352,22 @@ export function WorkspaceShell({
       {/* Unified Custom Draggable Titlebar */}
       <header
         data-tauri-drag-region="deep"
-        className="flex h-10 shrink-0 items-center justify-between border-b border-border bg-sidebar px-3 select-none"
+        className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-sidebar px-3 select-none"
       >
         <div className="flex min-w-0 items-center gap-2">
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label="Toggle sidebar (⌘B)"
-            title="Toggle sidebar (⌘B)"
+            data-tauri-drag-region="false"
+            aria-label="Toggle sidebar (Ctrl+B)"
+            title="Toggle sidebar (Ctrl+B)"
             onClick={() => setShowSidebar((v) => !v)}
           >
             <PanelLeft className="size-4" />
           </Button>
           <Logo variant="icon" size={18} />
-          <span className="text-[13px] font-medium text-foreground">Bitter AI</span>
+          <span className="shrink-0 text-[13px] font-medium text-foreground">Bitter AI</span>
           {activeWorkspace && (
             <>
               <span className="text-muted-foreground">/</span>
@@ -3377,7 +3378,7 @@ export function WorkspaceShell({
           )}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div data-tauri-drag-region="false" className="flex shrink-0 items-center gap-1">
           {availableUpdate?.hasUpdate && (
             <button
               type="button"
@@ -3400,23 +3401,28 @@ export function WorkspaceShell({
           <motion.button
             type="button"
             {...press}
+            title="Command Palette (Ctrl+K)"
             onClick={() => setCmdOpen(true)}
             className="hidden h-7 items-center gap-2 rounded-lg border border-border bg-card px-2.5 text-xs text-muted-foreground transition-colors duration-150 ease-[var(--motion-ease-out)] hover:bg-secondary hover:text-foreground sm:inline-flex"
           >
             <Search className="size-3.5 stroke-[1.5]" />
             <span>Search</span>
             <span className="inline-flex items-center gap-0.5">
-              <Kbd className="h-4 min-w-4 px-1 text-[10px]">⌘</Kbd>
+              <Kbd className="h-4 min-w-4 px-1 text-[10px]">Ctrl</Kbd>
               <Kbd className="h-4 min-w-4 px-1 text-[10px]">K</Kbd>
             </span>
           </motion.button>
 
           <Button
             type="button"
-            variant={showEditor && rightTab !== "overview" ? "secondary" : "ghost"}
+            variant={!settingsOpen && showEditor && rightTab !== "overview" ? "secondary" : "ghost"}
             size="sm"
             onClick={() => {
-              if (!showEditor) {
+              if (settingsOpen) {
+                setSettingsOpen(false);
+                setShowEditor(true);
+                setRightTab("files");
+              } else if (!showEditor) {
                 setShowEditor(true);
                 setRightTab("files");
               } else if (rightTab === "overview") {
@@ -3429,7 +3435,7 @@ export function WorkspaceShell({
           >
             <PanelRight className="size-3.5" />
             <span>
-              {showEditor && rightTab !== "overview" ? "Hide Editor" : "Open Editor"}
+              {!settingsOpen && showEditor && rightTab !== "overview" ? "Hide Editor" : "Open Editor"}
             </span>
             {pendingProposalsCount > 0 && (
               <span className="size-1.5 rounded-full bg-espresso" />

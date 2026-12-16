@@ -7641,6 +7641,38 @@ public class McpTool {
     assert.ok(chatRouteSrc.includes('call.name === "manage_engineering_tasks"') && toolDefsSrc.includes('name: "manage_engineering_tasks"'));
   });
 
+  // 71. Light Mode Sync & Top-Right Titlebar Hardening
+  await check("light-mode-and-top-right-titlebar: ThemeToggle persists appearance, WorkspaceShell boot hydrate once, no drag-region steal", async () => {
+    const appStoreSrc = fs.readFileSync(path.resolve(root, "lib/appearance-store.ts"), "utf8");
+    const themeToggleSrc = fs.readFileSync(path.resolve(root, "components/theme-toggle.tsx"), "utf8");
+    const shellSrc = fs.readFileSync(path.resolve(root, "components/app/workspace-shell.tsx"), "utf8");
+    const settingsSrc = fs.readFileSync(path.resolve(root, "components/app/settings-dialog.tsx"), "utf8");
+
+    assert.ok(
+      appStoreSrc.includes("export function toggleLightDarkAppearance(") &&
+        appStoreSrc.includes('root.classList.toggle("dark", active.mode === "dark")') &&
+        appStoreSrc.includes("root.style.colorScheme = active.mode"),
+      "appearance-store must atomically toggle dark class, colorScheme & expose toggleLightDarkAppearance"
+    );
+    assert.ok(
+      themeToggleSrc.includes("toggleLightDarkAppearance(setTheme)") &&
+        themeToggleSrc.includes("APPEARANCE_EVENT") &&
+        !themeToggleSrc.includes('onClick={() => setTheme('),
+      "ThemeToggle must use toggleLightDarkAppearance and listen to APPEARANCE_EVENT"
+    );
+    assert.ok(
+      shellSrc.includes("appearanceHydratedRef") &&
+        shellSrc.includes("toggleLightDarkAppearance(setTheme)") &&
+        shellSrc.includes('data-tauri-drag-region="false" className="flex shrink-0 items-center gap-1"'),
+      "WorkspaceShell must hydrate appearance once (no [setTheme] snap-back) and protect top-right controls from Tauri drag region"
+    );
+    assert.ok(
+      settingsSrc.includes("APPEARANCE_EVENT") &&
+        settingsSrc.includes("appearanceRef.current = next"),
+      "SettingsDialog must sync with APPEARANCE_EVENT and update appearance outside React setState updater"
+    );
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
   localFs.shutdownWarmPowerShellWorker();
 }

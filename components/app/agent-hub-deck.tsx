@@ -168,28 +168,28 @@ export function AgentHubDeck({
       case "running":
       case "queued":
         return (
-          <Badge variant="outline" className="gap-1.5 border-[#8fa9c7]/30 bg-[#8fa9c7]/10 text-[#8fa9c7]">
+          <Badge variant="outline" className="gap-1.5 border-[#3b5d85]/30 bg-[#3b5d85]/10 text-[#3b5d85] dark:border-[#8fa9c7]/30 dark:bg-[#8fa9c7]/10 dark:text-[#8fa9c7]">
             <Loader2 className="size-3 animate-spin" />
             Running · {run.currentStage || "starting"}
           </Badge>
         );
       case "awaiting_approval":
         return (
-          <Badge variant="outline" className="gap-1.5 border-[#d6b277]/35 bg-[#d6b277]/10 text-[#d6b277]">
+          <Badge variant="outline" className="gap-1.5 border-[#8f6626]/30 bg-[#8f6626]/10 text-[#8f6626] dark:border-[#d6b277]/35 dark:bg-[#d6b277]/10 dark:text-[#d6b277]">
             <ShieldCheck className="size-3" />
             {isAudit ? "Audit Ready" : "Human Approval Required"}
           </Badge>
         );
       case "merged":
         return (
-          <Badge variant="outline" className="gap-1.5 border-[#8ab89d]/35 bg-[#8ab89d]/10 text-[#8ab89d]">
+          <Badge variant="outline" className="gap-1.5 border-[#2f6f4f]/30 bg-[#2f6f4f]/10 text-[#2f6f4f] dark:border-[#8ab89d]/35 dark:bg-[#8ab89d]/10 dark:text-[#8ab89d]">
             <CheckCircle2 className="size-3" />
             {isAudit ? "Completed" : "Merged"}
           </Badge>
         );
       case "failed":
         return (
-          <Badge variant="outline" className="gap-1.5 border-[#cf8a92]/35 bg-[#cf8a92]/10 text-[#cf8a92]">
+          <Badge variant="outline" className="gap-1.5 border-[#a34855]/30 bg-[#a34855]/10 text-[#a34855] dark:border-[#cf8a92]/35 dark:bg-[#cf8a92]/10 dark:text-[#cf8a92]">
             <AlertCircle className="size-3" />
             Failed
           </Badge>
@@ -262,7 +262,7 @@ export function AgentHubDeck({
                 variant="outline"
                 disabled={isBusy}
                 onClick={() => onApproveMerge(run.id)}
-                className="h-7 gap-1.5 border-[#8ab89d]/35 bg-[#8ab89d]/10 text-xs text-[#8ab89d] hover:bg-[#8ab89d]/20 hover:text-[#a8d0b8]"
+                className="h-7 gap-1.5 border-[#2f6f4f]/30 bg-[#2f6f4f]/10 text-xs text-[#2f6f4f] hover:bg-[#2f6f4f]/15 dark:border-[#8ab89d]/35 dark:bg-[#8ab89d]/10 dark:text-[#8ab89d] dark:hover:bg-[#8ab89d]/20 dark:hover:text-[#a8d0b8]"
               >
                 {isBusy ? <Loader2 className="size-3 animate-spin" /> : <GitMerge className="size-3" />}
                 Approve &amp; Merge

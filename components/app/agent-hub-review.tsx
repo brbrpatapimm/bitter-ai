@@ -170,7 +170,7 @@ export function AgentHubReview({
 
             {/* Diff Preview */}
             {run.diffPreview && (
-              <div className="mt-3 overflow-hidden rounded-lg border border-border bg-[#0c0c0f]">
+              <div className="mt-3 overflow-hidden rounded-lg border border-border bg-muted/45 dark:bg-[#0c0c0f]">
                 <div className="flex items-center justify-between border-b border-border/60 px-3 py-1.5 text-[11px] text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5">
                     <FileDiff className="size-3.5" />
@@ -188,9 +188,9 @@ export function AgentHubReview({
                       className={cn(
                         "px-1",
                         line.startsWith("+") && !line.startsWith("+++")
-                          ? "bg-[#8ab89d]/10 text-[#b7d7c4]"
+                          ? "bg-emerald-500/10 text-emerald-800 dark:bg-[#8ab89d]/10 dark:text-[#b7d7c4]"
                           : line.startsWith("-") && !line.startsWith("---")
-                            ? "bg-[#cf8a92]/10 text-[#dfb1b6]"
+                            ? "bg-rose-500/10 text-rose-800 dark:bg-[#cf8a92]/10 dark:text-[#dfb1b6]"
                             : "text-muted-foreground"
                       )}
                     >
@@ -216,7 +216,7 @@ export function AgentHubReview({
                       variant="outline"
                       disabled={isBusy}
                       onClick={() => onApproveMerge(run.id)}
-                      className="h-7 gap-1.5 border-[#8ab89d]/35 bg-[#8ab89d]/10 text-xs text-[#8ab89d] hover:bg-[#8ab89d]/20 hover:text-[#a8d0b8]"
+                      className="h-7 gap-1.5 border-[#2f6f4f]/30 bg-[#2f6f4f]/10 text-xs text-[#2f6f4f] hover:bg-[#2f6f4f]/15 dark:border-[#8ab89d]/35 dark:bg-[#8ab89d]/10 dark:text-[#8ab89d] dark:hover:bg-[#8ab89d]/20 dark:hover:text-[#a8d0b8]"
                     >
                       {isBusy ? (
                         <Loader2 className="size-3 animate-spin" />
