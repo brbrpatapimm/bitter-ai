@@ -5114,7 +5114,11 @@ export async function POST(request: Request) {
                         includeHeader: true,
                       });
                 } else {
-                  resultText = `Error (${readRes.resolvedPath}): ${readRes.error}`;
+                  resultText = JSON.stringify({
+                    ok: false,
+                    path: readRes.resolvedPath,
+                    error: readRes.error || "Failed to read file",
+                  });
                 }
               } else {
                 try {
@@ -5138,10 +5142,18 @@ export async function POST(request: Request) {
                           includeHeader: true,
                         });
                   } else {
-                    resultText = `File not found: ${norm}`;
+                    resultText = JSON.stringify({
+                      ok: false,
+                      path: norm,
+                      error: `File not found: ${norm}`,
+                    });
                   }
                 } catch {
-                  resultText = "Invalid file path";
+                  resultText = JSON.stringify({
+                    ok: false,
+                    path: rawPath,
+                    error: "Invalid file path",
+                  });
                 }
               }
               send("tool_call", { name: "read_file", path: rawPath });
@@ -5616,12 +5628,14 @@ export async function POST(request: Request) {
                   chatMessages.push({
                     role: "tool",
                     tool_call_id: call.id,
-                    content: JSON.stringify({
-                      applied: false,
-                      stale: true,
-                      path: resolvedEditPath,
-                      error: freshness.reason,
-                    }),
+                    content: JSON.stringify(
+                      withToolRecovery("edit_file", args, {
+                        applied: false,
+                        stale: true,
+                        path: resolvedEditPath,
+                        error: freshness.reason,
+                      })
+                    ),
                   });
                   continue;
                 }
@@ -6800,6 +6814,7 @@ export async function POST(request: Request) {
                   tool_call_id: call.id,
                   content: JSON.stringify({
                     ok: false,
+                    blocked: true,
                     error:
                       "Desktop App Control is currently turned OFF in Settings -> Monitor. Tell the user they can enable 'Desktop & Computer Use Control' in Settings to allow mouse & desktop automation.",
                   }),

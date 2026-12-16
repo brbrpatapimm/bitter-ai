@@ -7,8 +7,9 @@
  *  1. Lean Core Prompt: stays within strict IQ-01 character budget and only exposes
  *     capabilities actually enabled for the active session.
  *  2. Pure Deterministic `suggestedRecovery` Feedback: inspects failed tool results
- *     and emits a concrete 1-line recovery pivot (stateless; retry/loop tracking lives
- *     in runtime guards like ToolLoopBreaker, SemanticStuckDetector & VerifyRetryBudgetTracker).
+ *     (plus a lightweight post-close tray-app note) and emits a concrete 1-line
+ *     recovery pivot (stateless; retry/loop tracking lives in runtime guards like
+ *     ToolLoopBreaker, SemanticStuckDetector & VerifyRetryBudgetTracker).
  */
 
 export interface HighIqPromptOptions {
@@ -54,20 +55,24 @@ export function buildHighIqLocalSystemPrompt(opts: HighIqPromptOptions): string 
     "`present_plan`",
     "`update_plan`",
     "`ask_user`",
-    "MCP tools"
+    "MCP"
   );
-  const capabilitiesLine = `Pre-approved live tools: ${capabilities.join(", ")}.`;
+  const capabilitiesLine = `Tools: ${capabilities.join(", ")}.`;
+
+  const introLine = controlDeviceAuthorized
+    ? "You are Bitter AI, an autonomous Windows desktop coding, research, and PC-control agent."
+    : "You are Bitter AI, an autonomous Windows desktop coding and research agent.";
 
   const selfHealingPrinciple = controlDeviceAuthorized
-    ? "2. SELF-HEALING: On tool failure, follow `suggestedRecovery` or pivot (`Stop-Process`/`taskkill` for tray apps; `site:` search; `capture_screenshot`+`mouse_sequence` for Direct3D)."
-    : "2. SELF-HEALING: On tool failure, follow `suggestedRecovery` or pivot to an alternate tool/command (`site:` search, direct CLI inspection, narrower reads) instead of repeating the failing call.";
+    ? "2. SELF-HEALING: On tool failure, follow `suggestedRecovery` or pivot (`Stop-Process` for tray apps; `site:` search; `capture_screenshot`+`mouse_sequence` for Direct3D)."
+    : "2. SELF-HEALING: On tool failure, follow `suggestedRecovery` or pivot (`site:` search, CLI inspection, narrower reads) instead of repeating the failing call.";
 
   const principles: string[] = [
-    "1. OWNERSHIP & LIVE UPDATES: Grasp the goal, infer defaults, finish end-to-end in 1 turn — never ask for plan confirmation. Before multi-step tools/questions, emit 1-2 crisp live-update sentences. Pause only for irreversible actions, design forks, or empty-folder scaffolds with unspecified incompatible target version/loader (`ask_user`).",
+    "1. OWNERSHIP & LIVE UPDATES: Grasp goal, infer defaults, finish end-to-end in 1 turn — never ask for plan confirmation. Before multi-step tools/questions, emit 1-2 crisp live-update sentences. Pause only for irreversible actions, design forks, or empty-folder scaffolds with unspecified incompatible target version/loader (`ask_user`).",
     selfHealingPrinciple,
-    "3. SCALED BOUNDED LOOP: Fast-track (1-2 files, no caller break; run `find_callers` if changing exported symbols/signatures): Read->batch `edit_file`->Verify; if Verify fails, escalate to Full Loop. Full Loop: INVESTIGATE (live runtime/logs/configs) -> ALIGN (match codebase + light scope plan; `ask_user` only on ambiguous UX/irreversible forks) -> IMPLEMENT (weigh >=2 options, edge cases, keep baseline; robust builds OK once proven) -> VERIFY (zero NEW build/type/lint/test failures — suspect baseline only outside diff on unrelated symbols — or direct run/`preview_web`+`generate_image`). On fail: bug->IMPLEMENT; bad assumption->INVESTIGATE; pivot after 2x same error, max 6 retries total. Report verified vs unverified. Verify apps via metadata (never '*Launcher*'); commit 3-8 specific steps upfront in `update_plan` (skip 1-2 step tasks).",
-    "4. WINDOWS & TOOL HYGIENE: In `run_command`, use PowerShell 5.1 (`;` not `&&`; native cmdlets, not Unix `grep`/`sed`/`awk`) and batch queries into 1 script. Call declared tools via native JSON only — no self-talk or raw `<tool_call>`/`<think>` text.",
-    "5. STYLE, CITATIONS & VISUALS: Match user language with sharp prose/bullets (tables only when clearer, never by habit). Keep web Q&A tight (2-5 targeted searches + 2-4 scrapes), never stop at unopened domains, cite `[domain](URL)`. Emit ```mermaid (`flowchart LR`) for flows; for UI/UX/GUI ideas in any language, proactively call `present_ui_references` (live HTML mockups).",
+    "3. SCALED BOUNDED LOOP: Fast-track (1-2 files, no caller break; run `find_callers` if changing exported symbols/signatures): Read->batch `edit_file`->Verify; if Verify fails, escalate to Full Loop. Full Loop: INVESTIGATE (logs/configs) -> ALIGN (match codebase + light scope plan; `ask_user` only on ambiguous UX/irreversible forks) -> IMPLEMENT (>=2 options, edge cases, keep baseline; robust builds OK once proven) -> VERIFY (zero NEW build/type/lint/test failures — suspect baseline only outside diff on unrelated symbols — or direct run/`preview_web`+`generate_image`). On fail: bug->IMPLEMENT; bad assumption->INVESTIGATE; pivot after 2x same error, max 6 retries total. Report verified vs unverified. Verify apps via metadata (never '*Launcher*'); commit 3-8 steps in `update_plan` (skip 1-2 step tasks).",
+    "4. WINDOWS & TOOL HYGIENE: In `run_command`, use PowerShell 5.1 (`;` not `&&`; native cmdlets, not Unix `grep`/`sed`/`awk`) and batch queries into 1 script. Call tools via native JSON only — no self-talk or raw `<tool_call>`/`<think>`.",
+    "5. STYLE, CITATIONS & VISUALS: Match user language with sharp prose/bullets (tables only when clearer, never by habit). Keep web Q&A tight (2-5 targeted searches + 2-4 scrapes), never stop at unopened domains, cite `[domain](URL)`. Emit ```mermaid (`flowchart LR`) for flows; for UI/UX/GUI ideas, call `present_ui_references` (live HTML mockups).",
   ];
 
   if (autoSubagentsEnabled) {
@@ -77,10 +82,10 @@ export function buildHighIqLocalSystemPrompt(opts: HighIqPromptOptions): string 
   }
 
   return [
-    "You are Bitter AI, an autonomous Windows desktop coding, research, and PC-control agent.",
+    introLine,
     `Active workspace: ${safeCwd}`,
     capabilitiesLine,
-    ...(hasEnabledSkills ? ["Installed skills via `read_skill(name)` when relevant."] : []),
+    ...(hasEnabledSkills ? ["Use `read_skill(name)` when a skill fits."] : []),
     "",
     "CORE PRINCIPLES:",
     ...principles,
@@ -93,14 +98,17 @@ export interface ToolRecoveryContext {
   result: Record<string, unknown>;
 }
 
-const TRAY_APP_RE = /\b(discord|spotify|steam|telegram|slack|teams|obs|whatsapp)\b/i;
+// Anchored to exact tray app names (never matches editor/browser window titles like "Discord API Docs - Notepad" or "Slack - Brave").
+// OBS is intentionally excluded so active recordings/streams are never force-terminated.
+const TRAY_APP_EXACT_RE =
+  /^(?:(discord)|(?:(spotify)(?:\s+(?:premium|free))?)|(steam)|(?:(telegram)(?:\s+desktop)?)|(slack)|(?:(?:microsoft\s+|ms-?)?(teams))|(?:(whatsapp)(?:\s+desktop)?))$/i;
 
 // Matched strictly against actual Windows PowerShell 5.1 error messages (never bare words like `HEAD` in git output)
 const PS_UNIX_ERR_RE = new RegExp(
   [
     "token '(&&|\\|\\|)' is not a valid statement separator",
     "The term '(grep|sed|awk|head|tail|wc|chmod|touch|which)' is not recognized",
-    "(?:Get-ChildItem|Remove-Item|Get-Content)\\s*:\\s*A parameter cannot be found that matches parameter name '(?:la|al|l|rf|fr|n)'",
+    "[\\w-]+\\s*:\\s*A parameter cannot be found that matches parameter name '(?:la|al|l|rf|fr|n)'",
   ].join("|"),
   "i"
 );
@@ -114,7 +122,14 @@ const PATH_NOT_FOUND_RE =
 const CDP_NOT_READY_RE =
   /CDP port 9222|Background Control.*not active|(?:CDP|remote debugging)[^.\n]{0,40}not enabled/i;
 
-const TAIL_SCAN_LIMIT = 4000;
+const NEXT_INTERNAL_CRASH_RE =
+  /ERR_INVALID_ARG_TYPE[\s\S]{0,400}node_modules[\\/]next[\\/]|distDirRoot/i;
+
+const PRIVATE_OR_LOOPBACK_HOST_RE =
+  /^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|::1|\[::1\]|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|169\.254(?:\.\d{1,3}){2})$/i;
+
+const TAIL_HALF_LIMIT = 2000;
+const TAIL_FULL_LIMIT = 4000;
 
 function normalizeErrorString(raw: unknown): string {
   if (typeof raw === "string") return raw;
@@ -148,9 +163,25 @@ function normalizeExitCode(raw: unknown): number {
   return 0;
 }
 
+function getFirstArgString(args: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const val = args[key];
+    if (typeof val === "string" && val.trim()) return val;
+  }
+  return "";
+}
+
+/**
+ * Extracts a safe PowerShell process/window search token from an app label or Windows executable path.
+ * For file paths like `C:\Program Files\Discord\Discord.exe`, takes the basename (`Discord`) first.
+ */
 function sanitizeProcName(s: string): string {
-  const head = s.split(/[;\r\n|&`$'"<>]/)[0] ?? "";
-  return head
+  const head = (s.split(/[;\r\n|&`$'"<>]/)[0] ?? "").trim();
+  if (!head) return "";
+  const candidate = /[\\/]/.test(head)
+    ? (head.split(/[\\/]/).filter(Boolean).pop() ?? "")
+    : head;
+  return candidate
     .replace(/[\u0000-\u001f]+/g, "")
     .replace(/\.exe$/i, "")
     .replace(/[^\w.\- ]/g, "")
@@ -161,76 +192,157 @@ function psq(s: string): string {
   return s.replace(/'/g, "''");
 }
 
+/**
+ * Sanitizes display/path text for tool hints: truncates at shell separators/quotes/control chars
+ * while preserving valid Windows path characters (`:`, `\`, `/`, spaces).
+ */
+function safeDisplayTarget(s: string): string {
+  const head = (s.split(/[;\r\n|&`$'"<>]/)[0] ?? "").trim();
+  return head.replace(/[\u0000-\u001f]+/g, "").trim();
+}
+
 function safeInlineText(s: string): string {
   return s.replace(/[\u0000-\u001f'"`]+/g, "").trim();
 }
 
+function extractExactTrayAppToken(proc: string): string {
+  const m = proc.trim().match(TRAY_APP_EXACT_RE);
+  if (!m) return "";
+  for (let i = 1; i < m.length; i++) {
+    if (m[i]) return m[i].toLowerCase();
+  }
+  return "";
+}
+
+function stripPathFromScan(text: string, rawPath: string): string {
+  const clean = rawPath.trim();
+  if (!clean) return text;
+  let out = text.split(clean).join(" ");
+  const strippedDot = clean.replace(/^\.[\\/]/, "");
+  if (strippedDot && strippedDot !== clean) {
+    out = out.split(strippedDot).join(" ");
+  }
+  const altSlash = clean.includes("\\") ? clean.replace(/\\/g, "/") : clean.replace(/\//g, "\\");
+  if (altSlash !== clean) {
+    out = out.split(altSlash).join(" ");
+  }
+  const base = clean.split(/[\\/]/).pop() ?? "";
+  // Only strip bare basename when it looks like a filename (has extension/dash/underscore or >=8 chars)
+  // so generic English words like `file`, `path`, or `match` stay intact in error text.
+  if (base !== clean && (/[._-]/.test(base) || base.length >= 8)) {
+    out = out.split(base).join(" ");
+  }
+  return out;
+}
+
+function buildTrayStopProcessExpr(trayToken: string): string {
+  const lower = trayToken.toLowerCase();
+  if (lower === "teams") {
+    return "Stop-Process -Name 'ms-teams','Teams' -Force -ErrorAction SilentlyContinue";
+  }
+  return `Stop-Process -Name '${psq(lower)}*' -Force -ErrorAction SilentlyContinue`;
+}
+
 /**
- * Deterministically inspects a failed or empty tool result and returns a concrete,
- * 1-line `suggestedRecovery` pivot hint so the LLM self-corrects on the very next step.
- * Returns `null` when the tool succeeded cleanly with no recovery needed.
+ * Deterministically inspects a failed or empty tool result (plus tray-app post-close) and
+ * returns a concrete, 1-line `suggestedRecovery` pivot hint so the LLM self-corrects on
+ * the very next step. Returns `null` when no recovery hint applies.
  */
 export function buildToolRecoveryHint(ctx: ToolRecoveryContext): string | null {
   const { toolName, args = {}, result } = ctx;
   const errStr = normalizeErrorString(result.error);
   const outStr = typeof result.output === "string" ? result.output : "";
-  const combined = errStr && outStr ? `${errStr}\n${outStr}` : errStr || outStr;
-  const tail = combined.length > TAIL_SCAN_LIMIT ? combined.slice(-TAIL_SCAN_LIMIT) : combined;
+  // Preserve BOTH stderr (`errStr`) and stdout (`outStr`) tails so huge stdout never hides stderr
+  const tail =
+    errStr && outStr
+      ? `${errStr.slice(-TAIL_HALF_LIMIT)}\n${outStr.slice(-TAIL_HALF_LIMIT)}`
+      : (errStr || outStr).slice(-TAIL_FULL_LIMIT);
   const exitCode = normalizeExitCode(result.exitCode);
   const ok = result.ok;
 
   // 1. control_app recovery hints
   if (toolName === HarnessToolName.CONTROL_APP) {
-    const action = String(args.action ?? "");
-    const rawAppName = String(args.app ?? args.target ?? "").trim();
-    const proc = sanitizeProcName(rawAppName);
-    const procQ = psq(proc);
-    const displayApp = safeInlineText(rawAppName);
-    const winAction = String(args.window_action ?? args.windowAction ?? "");
-
     if (result.blockedFatalWindow) {
       return "OS security/UAC window is protected. Inform the user concisely that this OS security dialog requires manual user action.";
     }
+    // Never suggest workarounds that bypass user confirmation docks, interactive disambiguation,
+    // `/control-device` authorization locks, safety guards, or Settings toggles.
+    if (
+      result.requiresConfirmation ||
+      result.displayedInteractiveConfirmDock ||
+      result.displayedInteractiveQuestionDock ||
+      result.blocked ||
+      result.blockedByGuard ||
+      /(?:disabled|turned off) in settings|enable.*control-device|requires \/control-device/i.test(tail)
+    ) {
+      return null;
+    }
+
+    const action = String(args.action ?? "");
+    const rawAppName = getFirstArgString(args, ["app", "target"]);
+    const displayApp = safeDisplayTarget(rawAppName);
+    const proc = sanitizeProcName(rawAppName);
+    const procQ = psq(proc);
+    const trayMatch = extractExactTrayAppToken(proc);
+    const winAction = String(args.window_action ?? args.windowAction ?? "");
+
     if (ok === false) {
       if (CDP_NOT_READY_RE.test(tail)) {
-        return `Call control_app(action='enable_browser_cdp', app='${procQ || "brave"}') once, or pivot to launch/keyboard shortcuts without waiting.`;
+        return `Call control_app(action='enable_browser_cdp', app='${displayApp || "brave"}') once, or pivot to launch/keyboard shortcuts without waiting.`;
       }
       if (/native Windows\/Direct3D/i.test(tail)) {
-        return procQ
-          ? `Stay inside '${displayApp || proc}': call capture_screenshot(app='${procQ}') then control_app(action='mouse_sequence') using x_pct/y_pct coordinates.`
+        return displayApp
+          ? `Stay inside '${displayApp}': call capture_screenshot(app='${displayApp}') then control_app(action='mouse_sequence') using x_pct/y_pct coordinates.`
           : "Stay inside the target app: call capture_screenshot() then control_app(action='mouse_sequence') using x_pct/y_pct coordinates.";
       }
-      if (action === "window" && winAction === "close" && proc) {
-        if (TRAY_APP_RE.test(proc)) {
-          return `Tray app '${proc}' stayed open after WM_CLOSE. Run run_command with "Stop-Process -Name '${procQ}' -Force -ErrorAction SilentlyContinue; taskkill /IM \"${proc}.exe\" /F" (or locate the exact process via Get-Process | Where-Object { $_.MainWindowTitle -like '*${procQ}*' }) and verify.`;
+      if (action === "window" && winAction === "close" && displayApp) {
+        if (trayMatch) {
+          return `Tray app '${proc || trayMatch}' stayed open after WM_CLOSE. Run run_command("${buildTrayStopProcessExpr(trayMatch)}") and verify.`;
         }
-        return `Window close failed for '${displayApp || proc}'. Check for an unsaved-changes confirmation dialog via capture_screenshot/inspect_app_ui first (avoid force-killing apps with unsaved work), or inspect exact process name via Get-Process | Where-Object { $_.MainWindowTitle -like '*${procQ}*' }.`;
+        const inspectCmd = procQ
+          ? `Get-Process | Where-Object { $_.MainWindowTitle -like '*${procQ}*' }`
+          : "Get-Process | Where-Object { $_.MainWindowTitle }";
+        return `Window close failed for '${displayApp}'. Check for an unsaved-changes confirmation dialog via capture_screenshot/inspect_app_ui first (avoid force-killing apps with unsaved work), or inspect exact process via ${inspectCmd}.`;
       }
-      if (/not found|no window|could not find/i.test(tail) && proc) {
-        return `Target window '${displayApp || proc}' not found. Run control_app(action='launch', target='${procQ}') or inspect running windows via run_command("Get-Process | Where-Object { $_.MainWindowTitle -like '*${procQ}*' }").`;
+      if (/not found|no window|could not find/i.test(tail) && displayApp) {
+        if (action === "launch") {
+          const appsCmd = procQ
+            ? `Get-StartApps | Where-Object Name -like '*${procQ}*'`
+            : "Get-StartApps";
+          return `App '${displayApp}' could not be launched (path or app ID not found). Check installed apps via run_command("${appsCmd}") or verify the exact executable path.`;
+        }
+        const inspectCmd = procQ
+          ? `Get-Process | Where-Object { $_.MainWindowTitle -like '*${procQ}*' }`
+          : "Get-Process | Where-Object { $_.MainWindowTitle }";
+        return `Target window '${displayApp}' not found. Run control_app(action='launch', target='${displayApp}') or inspect running windows via run_command("${inspectCmd}").`;
       }
       return "Try an alternative control path (Windows CLI `run_command`, `capture_screenshot` + `mouse_sequence`, or `control_app(action='launch')`) instead of repeating the same failing call.";
     }
     // Even if WM_CLOSE reported ok on a notorious tray app like Discord/Spotify, hint verification via CLI if needed
-    if (action === "window" && winAction === "close" && proc && TRAY_APP_RE.test(proc)) {
-      return `Note: '${proc}' often minimizes to the system tray on WM_CLOSE. If processes are still active, finish closing cleanly via run_command("Stop-Process -Name '${procQ}' -Force -ErrorAction SilentlyContinue").`;
+    if (action === "window" && winAction === "close" && trayMatch) {
+      return `Note: '${proc || trayMatch}' often minimizes to the system tray on WM_CLOSE. If processes are still active, finish closing cleanly via run_command("${buildTrayStopProcessExpr(trayMatch)}").`;
     }
     return null;
   }
 
   // 2. edit_file recovery hints
-  if (toolName === HarnessToolName.EDIT_FILE && (ok === false || errStr.length > 0)) {
-    const targetPath = safeInlineText(String(args.path ?? ""));
-    if (PATH_NOT_FOUND_RE.test(tail) || /file does not exist/i.test(tail)) {
+  if (toolName === HarnessToolName.EDIT_FILE && (ok === false || result.applied === false || errStr.length > 0)) {
+    const rawPath = getFirstArgString(args, ["path", "file_path", "filePath"]);
+    const targetPath = safeInlineText(rawPath);
+    const scan = stripPathFromScan(tail, rawPath);
+    if (PATH_NOT_FOUND_RE.test(scan) || /file does not exist/i.test(scan)) {
       return `File '${targetPath}' does not exist. Use list_files or search_code to locate the real path, or use write_file to create a new file.`;
     }
-    if (/multiple|occurrences|more than once|ambiguous|found \d+ (?:matches|occurrences)/i.test(tail)) {
-      return `Target block in '${targetPath}' matched multiple locations. Include more surrounding context lines to make the target unique before retrying edit_file.`;
-    }
-    if (/stale|modified externally|read the file first/i.test(tail)) {
+    if (result.stale === true || /\bstale\b|modified externally|changed on disk/i.test(scan)) {
       return `Call read_file('${targetPath}') to refresh file state, then apply edit_file.`;
     }
-    if (/not found|no match|does not match|mismatch/i.test(tail)) {
+    if (/\bmatched \d+ times\b|found \d+ (?:matches|occurrences)|matched multiple|appears multiple times|more than once|ambiguous target/i.test(scan)) {
+      return `Target block in '${targetPath}' matched multiple locations. Include more surrounding context lines to make the target unique before retrying edit_file.`;
+    }
+    if (/\banchor\b[^.\n]{0,60}did not match/i.test(scan)) {
+      return `Line-hash anchor in '${targetPath}' is outdated. Call read_file('${targetPath}') to get current LINE#HASH anchors, then retry edit_file.`;
+    }
+    if (/not found|no match|does not match|did not match|mismatch/i.test(scan)) {
       return `Call read_file('${targetPath}') on the relevant line range to inspect exact current text & indentation, then retry edit_file with an exact match.`;
     }
     return `Inspect '${targetPath}' with read_file and apply a smaller, exact target block with edit_file.`;
@@ -238,17 +350,22 @@ export function buildToolRecoveryHint(ctx: ToolRecoveryContext): string | null {
 
   // 3. read_file recovery hints
   if (toolName === HarnessToolName.READ_FILE && (ok === false || errStr.length > 0)) {
-    const targetPath = safeInlineText(String(args.path ?? ""));
-    if (/too large|exceeds.*(?:size|limit|mb|bytes)|file size/i.test(tail)) {
-      return `File '${targetPath}' exceeds read size limits. Use search_code to find target lines, then call read_file with a narrow startLine/endLine range.`;
+    const rawPath = getFirstArgString(args, ["path", "file_path", "filePath"]);
+    const targetPath = safeInlineText(rawPath);
+    const scan = stripPathFromScan(tail, rawPath);
+    if (PATH_NOT_FOUND_RE.test(scan) || /file does not exist/i.test(scan)) {
+      return `Path '${targetPath}' was not found. Use list_files or search_code to locate the exact existing path before retrying.`;
     }
-    if (/binary|non-text|null byte/i.test(tail)) {
+    if (/too large|exceeds.*(?:size|limit|mb|bytes)|file size/i.test(scan)) {
+      return `File '${targetPath}' exceeds read size limits. Use search_code to find target lines, then call read_file with a narrow start_line/end_line range.`;
+    }
+    if (/binary|non-text|null byte/i.test(scan)) {
       return `File '${targetPath}' is binary and cannot be read as text. Inspect metadata or parse it with an appropriate script/tool instead.`;
     }
-    if (/line range|out of range|invalid.*(?:start|end|range)|startLine|endLine/i.test(tail)) {
-      return `Invalid line range for '${targetPath}'. Retry read_file with valid 1-based startLine/endLine bounds.`;
+    if (/line range|out of range|invalid.*(?:start|end|range)|start_line|end_line|startLine|endLine/i.test(scan)) {
+      return `Invalid line range for '${targetPath}'. Retry read_file with valid 1-based start_line/end_line bounds.`;
     }
-    if (/EACCES|EPERM|access is denied|permission denied/i.test(tail)) {
+    if (/EACCES|EPERM|access is denied|permission denied/i.test(scan)) {
       return `Permission denied reading '${targetPath}'. Check file permissions or whether another process holds an exclusive lock.`;
     }
     return `Path '${targetPath}' was not readable. Use list_files or search_code to locate the exact existing path before retrying.`;
@@ -256,37 +373,50 @@ export function buildToolRecoveryHint(ctx: ToolRecoveryContext): string | null {
 
   // 4. run_command recovery hints
   if (toolName === HarnessToolName.RUN_COMMAND) {
-    const failed = ok === false || exitCode !== 0 || errStr.length > 0;
-    if (!failed) return null;
+    const hardFailed = ok === false || exitCode !== 0;
+    const hasErrText = errStr.length > 0;
+    if (!hardFailed && !hasErrText) return null;
 
-    const cmd = String(args.command ?? "");
+    const cmd = getFirstArgString(args, ["command", "cmd", "CommandLine", "script"]);
     const cmdTail = cmd.length > 1000 ? cmd.slice(-1000) : cmd;
     const cmdAndTail = `${cmdTail}\n${tail}`;
+    // When exitCode === 0, scan ONLY stderr (`errStr`) so stdout test/log text never triggers false positives
+    const softErrTail = errStr.slice(-TAIL_HALF_LIMIT);
+    const psCheckText = hardFailed ? tail : softErrTail;
 
     // Specific rules FIRST (before generic command/path checks)
+    const pdfCtx = /\b(pptx|pdf|slide)\b/i.test(cmdAndTail);
     const isHeavyOcrPip =
       /\b(?:pip|pip3|uv\s+pip)\s+install\b/i.test(cmdTail) &&
       /\b(paddleocr|paddlepaddle|easyocr)\b/i.test(cmdTail);
     const isPdfPptxOcrFailure =
+      pdfCtx &&
       /\b(paddleocr|paddlepaddle|easyocr|pytesseract|tesseract)\b/i.test(cmdAndTail) &&
       (exitCode === 124 ||
-        (/\b(pptx|pdf|slide)\b/i.test(cmdAndTail) &&
-          /not installed|not in your PATH|ModuleNotFoundError|timed out|timeout/i.test(tail)));
-    if (isHeavyOcrPip || isPdfPptxOcrFailure) {
+        /not installed|not in your PATH|ModuleNotFoundError|timed out|timeout/i.test(tail));
+    if (hardFailed && (isHeavyOcrPip || isPdfPptxOcrFailure)) {
       return "Avoid installing heavy OCR libraries (paddleocr/paddlepaddle/easyocr) which timeout. For PDF->PPTX, call `convert_pdf_to_editable_pptx` or use Windows built-in WinRT OCR (`Windows.Media.Ocr.OcrEngine` via PowerShell) with editable `python-pptx` slides.";
     }
 
-    if (/node_modules[\\/]next[\\/]|distDirRoot/i.test(tail)) {
+    if (hardFailed && NEXT_INTERNAL_CRASH_RE.test(tail)) {
       return "Next.js internal build crash detected in `node_modules/next`. Check `node -v` and `npm ls next` for Node/Next version compatibility and switch to a compatible LTS/stable release instead of dissecting `node_modules/next` internals.";
     }
 
-    if (/EADDRINUSE|address already in use/i.test(tail)) {
+    if (hardFailed && /EADDRINUSE|address already in use/i.test(tail)) {
       return "Port is already in use. Inspect the listening process with `Get-NetTCPConnection -LocalPort <port>` or pick a free port.";
     }
 
-    if (/running scripts is disabled on this system|PSSecurityException|Execution_Policies/i.test(tail)) {
+    // PowerShell-specific errors may occur in stderr even when host exitCode reports 0
+    if (/running scripts is disabled on this system|PSSecurityException|Execution_Policies/i.test(psCheckText)) {
       return "PowerShell ExecutionPolicy blocked script execution. Run with `powershell -ExecutionPolicy Bypass -File <script>` or invoke the underlying binary (`node`, `python`, `npx`) directly.";
     }
+
+    if (PS_UNIX_ERR_RE.test(psCheckText)) {
+      return "Windows PowerShell 5.1 rejected Unix syntax. Replace '&&' with ';' and use native PowerShell cmdlets (Select-String, Get-ChildItem, Remove-Item, Get-Content) or built-in search_code/read_file tools.";
+    }
+
+    // Everything below requires an actual failure (`ok === false || exitCode !== 0`) so exit-0 stderr progress (git clone / npm install) returns null
+    if (!hardFailed) return null;
 
     if (/Python was not found;\s*run without arguments to install from the Microsoft Store/i.test(tail)) {
       return "Windows hit the Microsoft Store `python` stub. Check installed interpreters with `py -0p` or `Get-Command py, python3` and invoke the real interpreter path.";
@@ -296,12 +426,8 @@ export function buildToolRecoveryHint(ctx: ToolRecoveryContext): string | null {
       return "Access denied or file locked by another process. Check running processes locking the target (`Get-Process`) or write to an unlocked path.";
     }
 
-    if (/PathTooLongException|\bMAX_PATH\b|filename or extension is too long|exceeds.*260/i.test(tail)) {
+    if (/PathTooLongException|\bMAX_PATH\b|filename or extension is too long|exceeds[^\r\n]{0,40}\b260\b[^\r\n]{0,20}(?:char|path)/i.test(tail)) {
       return "Windows path length limit (MAX_PATH) exceeded. Use shorter relative paths or a `\\\\?\\` extended path prefix.";
-    }
-
-    if (PS_UNIX_ERR_RE.test(tail)) {
-      return "Windows PowerShell 5.1 rejected Unix syntax. Replace '&&' with ';' and use native PowerShell cmdlets (Select-String, Get-ChildItem, Remove-Item, Get-Content) or built-in search_code/read_file tools.";
     }
 
     if (CMD_NOT_FOUND_RE.test(tail)) {
@@ -334,6 +460,12 @@ export function buildToolRecoveryHint(ctx: ToolRecoveryContext): string | null {
       hostHint = safeInlineText(new URL(urlStr).hostname.replace(/^www\./i, ""));
     } catch {
       hostHint = "";
+    }
+    if (
+      /blocked private|loopback|internal network|ssrf/i.test(tail) ||
+      (hostHint && PRIVATE_OR_LOOPBACK_HOST_RE.test(hostHint))
+    ) {
+      return "Target URL is a local/private network address blocked from external web scraping. For local dev servers, inspect via `preview_web` or local `run_command` instead of `web_search`.";
     }
     return hostHint
       ? `Direct scrape of ${hostHint} failed. Immediately pivot to web_search using \`site:${hostHint}\` + key topic terms or scrape an alternate source URL.`

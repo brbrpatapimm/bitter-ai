@@ -6715,27 +6715,59 @@ public class McpTool {
     assert.ok(subSrc.includes("signal.reason instanceof Error") && subSrc.includes("SUBAGENT_CONCURRENCY_LIMIT"));
     assert.ok(toolDefsSrc.includes("Delegate 1 to 8 independent subtasks"));
 
-    // 2. Prompt flag consistency, safeCwd sanitization, and dynamic sub-agent guidance
+    // 2. Prompt flag consistency (all 8 combinations with realistic 112-char OneDrive/monorepo Windows path), safeCwd sanitization, and dynamic sub-agent guidance
+    const realisticLongCwd =
+      "C:\\Users\\Administrator\\OneDrive - Engineering Workspace\\Projects\\FreeLLM - Software - Bitter\\packages\\desktop-app";
+    for (const controlDeviceAuthorized of [false, true]) {
+      for (const hasEnabledSkills of [false, true]) {
+        for (const autoSubagentsEnabled of [false, true]) {
+          const p = hiq.buildHighIqLocalSystemPrompt({
+            localCwd: realisticLongCwd,
+            controlDeviceAuthorized,
+            hasEnabledSkills,
+            autoSubagentsEnabled,
+          });
+          assert.ok(
+            p.length <= 2800,
+            `Prompt exceeded 2800 chars (${p.length}) for flags=${controlDeviceAuthorized}/${hasEnabledSkills}/${autoSubagentsEnabled}`
+          );
+          if (!controlDeviceAuthorized) {
+            assert.ok(
+              !p.includes("control_app") &&
+                !p.includes("inspect_app_ui") &&
+                !p.includes("Stop-Process") &&
+                !p.includes("capture_screenshot") &&
+                !p.includes("mouse_sequence") &&
+                !p.includes("PC-control agent")
+            );
+          }
+          if (!hasEnabledSkills) {
+            assert.ok(!p.includes("read_skill"));
+          } else {
+            assert.ok(p.includes("read_skill"));
+          }
+          if (!autoSubagentsEnabled) {
+            assert.ok(!p.includes("spawn_subagents") && !p.includes("6. SUB-AGENTS"));
+          }
+        }
+      }
+    }
+    assert.ok(
+      routeSrc.includes('withToolRecovery("edit_file", args, {') &&
+        routeSrc.includes("error: readRes.error || \"Failed to read file\""),
+      "route.ts must wire edit_file stale errors and read_file JSON errors into withToolRecovery"
+    );
+
     const fullPrompt = hiq.buildHighIqLocalSystemPrompt({
       localCwd: "C:\\Users\\Admin\\Repo\r\nInjected",
       controlDeviceAuthorized: true,
       hasEnabledSkills: true,
       autoSubagentsEnabled: true,
     });
-    assert.ok(fullPrompt.length < 2800, `Core prompt should stay < 2800 chars (got ${fullPrompt.length})`);
     assert.ok(fullPrompt.includes("Active workspace: C:\\Users\\Admin\\Repo Injected"), "safeCwd must strip control chars without doubling backslashes");
     assert.ok(!fullPrompt.includes("Apakah rencana ini sesuai?"), "Core prompt must stay language-neutral");
     assert.ok(fullPrompt.includes("1-8") && fullPrompt.includes("3-5") && fullPrompt.includes("5-8") && !fullPrompt.includes("(2-3 specialists)"));
     assert.ok(fullPrompt.includes("pivot after 2x same error, max 6 retries total"));
-
-    const restrictedPrompt = hiq.buildHighIqLocalSystemPrompt({
-      localCwd: "C:\\Demo",
-      controlDeviceAuthorized: false,
-      hasEnabledSkills: false,
-      autoSubagentsEnabled: false,
-    });
-    assert.ok(!restrictedPrompt.includes("control_app") && !restrictedPrompt.includes("mouse_sequence"), "Disabled PC control must not leak control_app/mouse_sequence");
-    assert.ok(!restrictedPrompt.includes("spawn_subagents") && !restrictedPrompt.includes("6. SUB-AGENTS"), "Disabled autoSubagents must not leak spawn_subagents");
 
     // 3. Table-driven positive & negative tests for buildToolRecoveryHint
     const tableCases: Array<{
@@ -6766,16 +6798,147 @@ public class McpTool {
         expectNull: true,
       },
       {
-        name: "user OCR app using tesseract must NOT trigger PDF->PPTX hint",
+        name: "successful git clone (exit 0) with progress/warning in result.error must return null",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "git clone https://github.com/org/repo.git" },
+          result: { exitCode: 0, error: "Cloning into 'repo'...\nremote: Enumerating objects: 100, done.", output: "" },
+        },
+        expectNull: true,
+      },
+      {
+        name: "user OCR app timeout with tesseract (no PDF/PPTX context) must NOT trigger PDF->PPTX hint",
         ctx: {
           toolName: "run_command",
           args: { command: "python ocr_service.py" },
-          result: { exitCode: 1, output: "tesseract failed to decode corrupted image input" },
+          result: { exitCode: 124, output: "tesseract timed out decoding batch image" },
         },
         mustNotMatch: [/python-pptx|convert_pdf_to_editable_pptx|Windows\.Media\.Ocr/i],
       },
       {
-        name: "non-tray app close failure must NOT suggest Stop-Process -Force / taskkill /F",
+        name: "normal Next.js user prerender error with node_modules/next/ stack must NOT trigger internal crash hint",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "npm run build" },
+          result: {
+            exitCode: 1,
+            output: "Error occurred prerendering page '/about': ReferenceError: window is not defined\n at C:\\app\\node_modules\\next\\dist\\export\\worker.js:123",
+          },
+        },
+        mustNotMatch: [/Next\.js internal build crash/],
+      },
+      {
+        name: "token limit 'exceeds the limit of 2600 tokens' must NOT trigger MAX_PATH",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "node check.js" },
+          result: { exitCode: 1, output: "Error: prompt exceeds the limit of 2600 tokens" },
+        },
+        mustNotMatch: [/MAX_PATH/],
+      },
+      {
+        name: "read_file ENOENT on 'src/binary-search.ts' must get path hint (NOT binary file hint)",
+        ctx: {
+          toolName: "read_file",
+          args: { path: "src/binary-search.ts" },
+          result: { ok: false, error: "ENOENT: no such file or directory, open 'src/binary-search.ts'" },
+        },
+        mustMatch: [/list_files|search_code/],
+        mustNotMatch: [/is binary/i],
+      },
+      {
+        name: "control_app confirmation dock / /control-device lock / guard / question dock must return null (NEVER bypass with Stop-Process)",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "window", window_action: "close", app: "Discord" },
+          result: { ok: false, requiresConfirmation: true, displayedInteractiveConfirmDock: true, error: "Awaiting user confirmation" },
+        },
+        expectNull: true,
+      },
+      {
+        name: "control_app blocked outside /control-device must return null",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "window", window_action: "close", app: "Discord" },
+          result: { ok: false, blocked: true, error: "Desktop control locked" },
+        },
+        expectNull: true,
+      },
+      {
+        name: "control_app blockedByGuard and interactive disambiguation dock must return null",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "click", app: "WhatsApp" },
+          result: { ok: false, blockedByGuard: true, displayedInteractiveQuestionDock: true },
+        },
+        expectNull: true,
+      },
+      {
+        name: "control_app turned OFF in Settings (exact route.ts string without blocked flag) must return null",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "window", window_action: "close", app: "Discord" },
+          result: {
+            ok: false,
+            error:
+              "Desktop App Control is currently turned OFF in Settings -> Monitor. Tell the user they can enable 'Desktop & Computer Use Control' in Settings to allow mouse & desktop automation.",
+          },
+        },
+        expectNull: true,
+      },
+      {
+        name: "control_app blockedFatalWindow returns UAC manual action hint",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "click", app: "consent" },
+          result: { ok: false, blockedFatalWindow: true },
+        },
+        mustMatch: [/OS security\/UAC window is protected/],
+      },
+      {
+        name: "exit-0 warning in stderr + 'grep not recognized' in stdout must return null (never scan stdout on exit 0)",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "npm test" },
+          result: {
+            exitCode: 0,
+            error: "(node:1) ExperimentalWarning: SQLite is an experimental feature",
+            output: "PASS: grep : The term 'grep' is not recognized",
+          },
+        },
+        expectNull: true,
+      },
+      {
+        name: "closing multi-word editor/browser title containing tray app name ('Discord API Docs - Notepad') must NOT force-kill Discord",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "window", window_action: "close", app: "Discord API Docs - Notepad" },
+          result: { ok: false, error: "Window did not close" },
+        },
+        mustMatch: [/unsaved-changes/i],
+        mustNotMatch: [/Stop-Process/i],
+      },
+      {
+        name: "closing 'Slack - Brave' with ok: true must return null (NOT emit tray Stop-Process note)",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "window", window_action: "close", app: "Slack - Brave" },
+          result: { ok: true },
+        },
+        expectNull: true,
+      },
+      {
+        name: "non-tray app (OBS Studio) close failure must NOT suggest Stop-Process -Force",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "window", window_action: "close", app: "OBS Studio" },
+          result: { ok: false, error: "Window did not close" },
+        },
+        mustMatch: [/unsaved-changes/i, /Get-Process/],
+        mustNotMatch: [/Stop-Process|taskkill/i],
+      },
+      {
+        name: "non-tray app (WINWORD) close failure must NOT suggest Stop-Process -Force",
         ctx: {
           toolName: "control_app",
           args: { action: "window", window_action: "close", app: "WINWORD" },
@@ -6793,7 +6956,20 @@ public class McpTool {
         },
         mustNotMatch: [/enable_browser_cdp/i],
       },
-      // Positive cases (real PS 5.1 outputs, quoting, branch priority, Windows errors)
+      // Positive cases (50KB stdout + stderr tail, real PS 5.1 outputs, quoting, branch priority, Windows errors)
+      {
+        name: "50KB stdout with error in stderr still detects error cleanly",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "npm run dev" },
+          result: {
+            exitCode: 1,
+            error: "Error: listen EADDRINUSE: address already in use :::3000",
+            output: "x".repeat(50_000),
+          },
+        },
+        mustMatch: [/Port is already in use/],
+      },
       {
         name: "PS 5.1 ls -la error triggers Unix syntax hint",
         ctx: {
@@ -6831,14 +7007,62 @@ public class McpTool {
         mustMatch: [/Windows PowerShell 5\.1 rejected Unix syntax/],
       },
       {
-        name: "control_app tray kill sanitizes injection and avoids .exe.exe",
+        name: "control_app tray kill sanitizes injection and matches Spotify Premium via prefix wildcard without nested quotes",
         ctx: {
           toolName: "control_app",
-          args: { action: "window", window_action: "close", app: "Discord.exe'; Remove-Item -Recurse C:\\" },
+          args: { action: "window", window_action: "close", app: "Spotify Premium'; Remove-Item -Recurse C:\\" },
           result: { ok: false, error: "Failed to close" },
         },
-        mustMatch: [/Stop-Process -Name 'Discord'/, /taskkill \/IM "Discord\.exe" \/F/],
-        mustNotMatch: [/Remove-Item/i, /\.exe\.exe/i, /';/],
+        mustMatch: [/Stop-Process -Name 'spotify\*' -Force/],
+        mustNotMatch: [/Remove-Item/i, /taskkill/i, /-Name 'Spotify Premium'/i],
+      },
+      {
+        name: "control_app tray kill handles Microsoft Teams dual process names and ok: true tray note",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "window", window_action: "close", app: "Microsoft Teams" },
+          result: { ok: true },
+        },
+        mustMatch: [/Stop-Process -Name 'ms-teams','Teams' -Force/],
+      },
+      {
+        name: "control_app tray exe path extracts basename ('C:\\...\\Discord.exe' -> 'discord*')",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "window", window_action: "close", app: "C:\\Users\\Admin\\AppData\\Local\\Discord\\Discord.exe" },
+          result: { ok: false, error: "Window stayed open" },
+        },
+        mustMatch: [/Stop-Process -Name 'discord\*' -Force/],
+        mustNotMatch: [/CUsers/i],
+      },
+      {
+        name: "control_app metachar-only input produces no '-like **' and no injected target",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "focus", target: "; Remove-Item C:\\" },
+          result: { ok: false, error: "Window not found" },
+        },
+        mustNotMatch: [/\*\*/, /Remove-Item/i],
+      },
+      {
+        name: "control_app not found preserves Windows exe path in launch target and uses clean basename in -like filter",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "focus", target: "C:\\Program Files\\MyApp\\app.exe" },
+          result: { ok: false, error: "Window not found" },
+        },
+        mustMatch: [/target='C:\\Program Files\\MyApp\\app\.exe'/, /-like '\*app\*'/],
+        mustNotMatch: [/CProgram Files/],
+      },
+      {
+        name: "control_app launch failure uses clean basename in Get-StartApps and does NOT suggest calling launch again",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "launch", target: "C:\\Program Files\\Missing\\app.exe" },
+          result: { ok: false, error: "Executable not found" },
+        },
+        mustMatch: [/Get-StartApps \| Where-Object Name -like '\*app\*'/],
+        mustNotMatch: [/control_app\(action='launch'/, /CProgram Files/],
       },
       {
         name: "control_app Direct3D with empty app omits app=''",
@@ -6851,11 +7075,14 @@ public class McpTool {
         mustNotMatch: [/app=''/],
       },
       {
-        name: "Next.js crash with ENOENT prioritizes Next.js hint over ENOENT/CMD_NOT_FOUND without hardcoded downgrade",
+        name: "Next.js ERR_INVALID_ARG_TYPE crash in node_modules/next prioritizes Next.js hint over ENOENT without hardcoded downgrade",
         ctx: {
           toolName: "run_command",
           args: { command: "npm run build" },
-          result: { exitCode: 1, output: "Error: ENOENT: no such file or directory\n at C:\\app\\node_modules\\next\\dist\\build\\index.js" },
+          result: {
+            exitCode: 1,
+            output: "TypeError [ERR_INVALID_ARG_TYPE]: The path argument must be of type string\n at C:\\app\\node_modules\\next\\dist\\build\\index.js\nENOENT: no such file or directory",
+          },
         },
         mustMatch: [/Next\.js internal build crash/, /node -v/],
         mustNotMatch: [/next@15\.5\.12/, /Executable not found in PATH/],
@@ -6898,13 +7125,41 @@ public class McpTool {
         mustMatch: [/Access denied or file locked/],
       },
       {
-        name: "edit_file non-unique occurrences gets context-lines hint",
+        name: "edit_file real code-intel.ts multi-match ('Target text matched 3 times') gets context-lines hint",
         ctx: {
           toolName: "edit_file",
           args: { path: "lib/foo.ts" },
-          result: { ok: false, error: { code: "AMBIGUOUS", message: "Found 3 occurrences of target block" } },
+          result: { ok: false, error: "Target text matched 3 times. Include more surrounding context lines." },
         },
         mustMatch: [/matched multiple locations/, /surrounding context/],
+      },
+      {
+        name: "edit_file real code-intel.ts target-not-found ('Read the file first') routes to exact-match hint (NOT stale)",
+        ctx: {
+          toolName: "edit_file",
+          args: { path: "lib/foo.ts" },
+          result: { ok: false, error: "Target text not found in file. Read the file first and copy the exact lines including indentation." },
+        },
+        mustMatch: [/exact current text & indentation/],
+        mustNotMatch: [/refresh file state/],
+      },
+      {
+        name: "edit_file real code-intel.ts hash anchor mismatch gets LINE#HASH hint",
+        ctx: {
+          toolName: "edit_file",
+          args: { path: "lib/foo.ts" },
+          result: { ok: false, error: 'Anchor "12#abc" did not match current file contents.' },
+        },
+        mustMatch: [/LINE#HASH/],
+      },
+      {
+        name: "edit_file stale flag gets refresh file state hint",
+        ctx: {
+          toolName: "edit_file",
+          args: { file_path: "lib/foo.ts" },
+          result: { applied: false, stale: true, error: "File changed since last read" },
+        },
+        mustMatch: [/refresh file state/],
       },
       {
         name: "edit_file ENOENT suggests list_files/write_file (not read_file)",
@@ -6917,13 +7172,13 @@ public class McpTool {
         mustNotMatch: [/Call read_file/],
       },
       {
-        name: "read_file too large suggests startLine/endLine range",
+        name: "read_file too large suggests snake_case start_line/end_line range",
         ctx: {
           toolName: "read_file",
           args: { path: "big.log" },
           result: { ok: false, error: "File too large (exceeds 2MB limit)" },
         },
-        mustMatch: [/startLine\/endLine/],
+        mustMatch: [/start_line\/end_line/],
       },
       {
         name: "read_file binary suggests non-text parser instead of list_files",
@@ -6934,6 +7189,34 @@ public class McpTool {
         },
         mustMatch: [/binary/i],
         mustNotMatch: [/list_files/],
+      },
+      {
+        name: "web_search empty results suggests broader 3-5 keywords",
+        ctx: {
+          toolName: "web_search",
+          args: { query: "ultra specific nonexistent phrase" },
+          result: { ok: true, results: [] },
+        },
+        mustMatch: [/Zero web results returned/],
+      },
+      {
+        name: "scrape_url SSRF/loopback block does NOT recommend web_search site:127.0.0.1",
+        ctx: {
+          toolName: "scrape_url",
+          args: { url: "http://127.0.0.1:3000/api/health" },
+          result: { ok: false, error: "Blocked private, loopback, or internal network URL for security." },
+        },
+        mustMatch: [/local\/private network/, /preview_web/],
+        mustNotMatch: [/site:127\.0\.0\.1/],
+      },
+      {
+        name: "scrape_url public host failure pivots to site: web_search",
+        ctx: {
+          toolName: "scrape_url",
+          args: { url: "https://www.example.com/docs" },
+          result: { ok: false, error: "HTTP 403 Forbidden" },
+        },
+        mustMatch: [/site:example\.com/],
       },
     ];
 
