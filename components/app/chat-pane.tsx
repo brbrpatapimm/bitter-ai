@@ -234,7 +234,7 @@ interface ChatPaneProps {
   onOpenCommandPalette: () => void;
   onSendMessage: (text: string, attachments?: ChatAttachment[]) => Promise<boolean | void>;
   onSendToBackground?: (text: string) => void;
-  onEnqueuePrompt?: (text: string) => void;
+  onAddQueuedPrompt: (text: string) => boolean;
   onEditQueued: (id: string, nextPrompt: string) => void;
   onSendQueuedNow: (id: string) => void;
   onRemoveQueued: (id: string) => void;
@@ -1287,7 +1287,7 @@ export const ChatPane = React.memo(function ChatPane({
   onOpenCommandPalette,
   onSendMessage,
   onSendToBackground,
-  onEnqueuePrompt,
+  onAddQueuedPrompt,
   onEditQueued,
   onSendQueuedNow,
   onRemoveQueued,
@@ -1309,6 +1309,7 @@ export const ChatPane = React.memo(function ChatPane({
   onOpenFileLink,
 }: ChatPaneProps) {
   const [input, setInput] = React.useState("");
+  const [queueAddSignal, setQueueAddSignal] = React.useState(0);
   const [quotedSelection, setQuotedSelection] = React.useState<string | null>(null);
   const [selectionPopup, setSelectionPopup] = React.useState<{
     text: string;
@@ -2301,7 +2302,7 @@ export const ChatPane = React.memo(function ChatPane({
     onApprovePlan,
     onChangeExecutionMode,
     onSendMessage,
-    onEnqueuePrompt,
+    openBlankQueueInput: () => setQueueAddSignal((n) => n + 1),
     onForkConversation,
     onRetryLast,
     onOpenUiReference,
@@ -2314,7 +2315,7 @@ export const ChatPane = React.memo(function ChatPane({
     onApprovePlan,
     onChangeExecutionMode,
     onSendMessage,
-    onEnqueuePrompt,
+    openBlankQueueInput: () => setQueueAddSignal((n) => n + 1),
     onForkConversation,
     onRetryLast,
     onOpenUiReference,
@@ -2413,8 +2414,8 @@ export const ChatPane = React.memo(function ChatPane({
               <div className="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
                 <button
                   type="button"
-                  onClick={() => msgHandlersRef.current.onEnqueuePrompt?.(msg.content || "")}
-                  title="Add this prompt to Prompt Queue"
+                  onClick={() => msgHandlersRef.current.openBlankQueueInput()}
+                  title="Open Prompt Queue and add a new queued prompt"
                   className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                 >
                   <ListPlus className="size-3 stroke-[1.75]" />
@@ -3442,6 +3443,9 @@ export const ChatPane = React.memo(function ChatPane({
           <PromptQueueCrown
             queueState={promptQueue}
             isEmptyStartState={isEmptyStartState}
+            isAgentBusy={isStreamingThisConv}
+            addSignal={queueAddSignal}
+            onAddItem={onAddQueuedPrompt}
             onEdit={onEditQueued}
             onRemove={onRemoveQueued}
             onReorder={onReorderQueued}

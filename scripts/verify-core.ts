@@ -6447,8 +6447,8 @@ public class McpTool {
     const chatPaneSrc = fs.readFileSync(path.resolve(root, "components/app/chat-pane.tsx"), "utf8");
     assert.ok(queueApiSrc.includes("isLocalDesktopRuntime()") && queueApiSrc.includes("verifyConversationOwnership"));
     assert.ok(chatRouteSrc.includes("QUEUED_PROMPT_INTERNAL_NOTE") && chatRouteSrc.includes("ensureTurnCheckpoint(") && chatRouteSrc.includes("turnOutcome"));
-    assert.ok(crownSrc.includes("queued") && crownSrc.includes("Clear queue") && crownSrc.includes("Send now") && crownSrc.includes("Resume") && !crownSrc.includes("GripVertical"));
-    assert.ok(chatPaneSrc.includes("<span>Prompt Queue</span>") && chatPaneSrc.includes("<PromptQueueCrown"));
+    assert.ok(crownSrc.includes("queued") && crownSrc.includes("Clear queue") && crownSrc.includes("Send now") && crownSrc.includes("Resume") && crownSrc.includes("Add prompt to queue") && crownSrc.includes("Type queued prompt...") && !crownSrc.includes("GripVertical"));
+    assert.ok(chatPaneSrc.includes("<span>Prompt Queue</span>") && chatPaneSrc.includes("<PromptQueueCrown") && chatPaneSrc.includes("openBlankQueueInput"));
   });
 
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);

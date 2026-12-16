@@ -2812,11 +2812,11 @@ export function WorkspaceShell({
     }
   };
 
-  const handleEnqueueFromMessage = (text: string) => {
+  const handleAddQueuedPrompt = (text: string): boolean => {
     const clean = text.trim();
-    if (!clean) return;
+    if (!clean) return false;
     const targetKey = activeConversationIdRef.current ?? activeDraftKeyRef.current;
-    if (!targetKey) return;
+    if (!targetKey) return false;
     const curState = queueByConvRef.current[targetKey] ?? EMPTY_PROMPT_QUEUE;
     const nextId = `pq_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const res = enqueuePromptItem(curState, {
@@ -2826,25 +2826,16 @@ export function WorkspaceShell({
     });
     if (!res.ok) {
       toast.warning(res.error);
-      return;
+      return false;
     }
-    const isBusy = abortByConvRef.current.has(targetKey);
-    const nextState: PromptQueueState = isBusy
-      ? res.state
-      : {
-          ...res.state,
-          mode: "paused",
-          pauseReason: curState.pauseReason,
-          pauseDetail: curState.pauseDetail ?? "Ready to run when you click Resume or Send now.",
-        };
-    setConvQueueState(targetKey, () => nextState);
+    setConvQueueState(targetKey, () => res.state);
     syncQueueToServer({
       action: "enqueue",
       conversationId: targetKey,
       id: res.item.id,
       prompt: res.item.prompt,
     });
-    toast.success(`Added to Prompt Queue (${nextState.items.length} queued)`);
+    return true;
   };
 
   const handleEditQueuedMessage = (id: string, nextPrompt: string) => {
@@ -3675,7 +3666,7 @@ export function WorkspaceShell({
                       onSendToBackground={(promptText) =>
                         handleLaunchBackgroundAgent(activeWorkspaceId, promptText, true)
                       }
-                      onEnqueuePrompt={handleEnqueueFromMessage}
+                      onAddQueuedPrompt={handleAddQueuedPrompt}
                       onEditQueued={handleEditQueuedMessage}
                       onSendQueuedNow={handleSendQueuedImmediately}
                       onRemoveQueued={handleRemoveQueuedMessage}

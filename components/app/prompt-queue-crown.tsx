@@ -5,11 +5,15 @@ import {
   Check,
   Paperclip,
   Pencil,
+  Play,
+  Plus,
   X,
 } from "lucide-react";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import {
   getPauseReasonLabel,
+  MAX_PROMPT_QUEUE_ITEMS,
   type PromptQueueItem,
   type PromptQueueState,
 } from "@/lib/prompt-queue";
@@ -17,6 +21,9 @@ import {
 interface PromptQueueCrownProps {
   queueState: PromptQueueState;
   isEmptyStartState?: boolean;
+  isAgentBusy?: boolean;
+  addSignal?: number;
+  onAddItem: (prompt: string) => boolean;
   onEdit: (id: string, nextPrompt: string) => void;
   onRemove: (id: string) => void;
   onReorder: (fromIndex: number, toIndex: number) => void;
@@ -28,6 +35,9 @@ interface PromptQueueCrownProps {
 export const PromptQueueCrown = React.memo(function PromptQueueCrown({
   queueState,
   isEmptyStartState = false,
+  isAgentBusy = false,
+  addSignal = 0,
+  onAddItem,
   onEdit,
   onRemove,
   onReorder,
@@ -38,9 +48,13 @@ export const PromptQueueCrown = React.memo(function PromptQueueCrown({
   const items: PromptQueueItem[] = queueState.items;
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [editDraft, setEditDraft] = React.useState("");
+  const [isAddingNew, setIsAddingNew] = React.useState(false);
+  const [newDraft, setNewDraft] = React.useState("");
   const [dragIndex, setDragIndex] = React.useState<number | null>(null);
   const [dropIndex, setDropIndex] = React.useState<number | null>(null);
   const editInputRef = React.useRef<HTMLInputElement>(null);
+  const newInputRef = React.useRef<HTMLInputElement>(null);
+  const prevAddSignalRef = React.useRef(addSignal);
 
   React.useEffect(() => {
     if (editingId) {
@@ -49,14 +63,71 @@ export const PromptQueueCrown = React.memo(function PromptQueueCrown({
     }
   }, [editingId]);
 
-  if (items.length === 0) return null;
+  React.useEffect(() => {
+    if (isAddingNew) {
+      requestAnimationFrame(() => {
+        newInputRef.current?.focus();
+      });
+    }
+  }, [isAddingNew]);
 
-  const isPaused = queueState.mode === "paused";
+  // Triggered when user clicks "Prompt Queue" next to "Undo to this point"
+  React.useEffect(() => {
+    if (addSignal <= prevAddSignalRef.current) return;
+    prevAddSignalRef.current = addSignal;
+    if (items.length >= MAX_PROMPT_QUEUE_ITEMS) {
+      toast.warning(`Queue is full (max ${MAX_PROMPT_QUEUE_ITEMS} items).`);
+      return;
+    }
+    setEditingId(null);
+    setNewDraft("");
+    setIsAddingNew(true);
+    requestAnimationFrame(() => {
+      newInputRef.current?.focus();
+    });
+  }, [addSignal, items.length]);
+
+  if (items.length === 0 && !isAddingNew) return null;
+
+  const isPaused = queueState.mode === "paused" && Boolean(queueState.pauseReason);
   const pauseText = isPaused
     ? getPauseReasonLabel(queueState.pauseReason, queueState.pauseDetail)
     : null;
 
+  const openBlankAddRow = () => {
+    if (items.length >= MAX_PROMPT_QUEUE_ITEMS) {
+      toast.warning(`Queue is full (max ${MAX_PROMPT_QUEUE_ITEMS} items).`);
+      return;
+    }
+    setEditingId(null);
+    setNewDraft("");
+    setIsAddingNew(true);
+    requestAnimationFrame(() => {
+      newInputRef.current?.focus();
+    });
+  };
+
+  const commitNewItem = () => {
+    const trimmed = newDraft.trim();
+    if (!trimmed) {
+      setIsAddingNew(false);
+      setNewDraft("");
+      return;
+    }
+    const ok = onAddItem(trimmed);
+    if (ok) {
+      setNewDraft("");
+      setIsAddingNew(false);
+    }
+  };
+
+  const cancelNewItem = () => {
+    setNewDraft("");
+    setIsAddingNew(false);
+  };
+
   const startEdit = (item: PromptQueueItem) => {
+    setIsAddingNew(false);
     setEditingId(item.id);
     setEditDraft(item.prompt);
   };
@@ -86,7 +157,7 @@ export const PromptQueueCrown = React.memo(function PromptQueueCrown({
           : "-mx-2 -mt-2 mb-2 rounded-t-[11px]"
       )}
     >
-      {/* 5B-1 Pure Numbered Whisper Header — English UI, zero status dot */}
+      {/* 5B-1 Pure Numbered Whisper Header — English UI, zero status dot, + icon beside Clear queue */}
       <div className="mb-1 flex items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground">
         <span className="inline-flex items-center gap-1.5 font-medium text-foreground/75">
           <span>{items.length} queued</span>
@@ -96,16 +167,42 @@ export const PromptQueueCrown = React.memo(function PromptQueueCrown({
             </span>
           )}
         </span>
-        <button
-          type="button"
-          onClick={onClear}
-          className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground/80 transition-colors hover:bg-secondary hover:text-foreground"
-        >
-          Clear queue
-        </button>
+        <div className="inline-flex items-center gap-1">
+          {!isAgentBusy && !isPaused && items.length > 0 && (
+            <button
+              type="button"
+              onClick={onResume}
+              title="Run queued prompts"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-foreground/80 transition-colors hover:bg-secondary hover:text-foreground"
+            >
+              <Play className="size-2.5 fill-current" />
+              <span>Run</span>
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="Add prompt to queue"
+            title="Add prompt to queue"
+            onClick={openBlankAddRow}
+            className="flex size-5 items-center justify-center rounded text-muted-foreground/85 transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            <Plus className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsAddingNew(false);
+              setNewDraft("");
+              onClear();
+            }}
+            className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground/80 transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            Clear queue
+          </button>
+        </div>
       </div>
 
-      {/* Subtle Pause Banner (only shown when paused) */}
+      {/* Subtle Pause Banner (only shown on real pause reasons: error/abort/stuck/loop/approval/verify-fail/restored) */}
       {isPaused && pauseText && (
         <div
           role="status"
@@ -124,7 +221,11 @@ export const PromptQueueCrown = React.memo(function PromptQueueCrown({
             </button>
             <button
               type="button"
-              onClick={onClear}
+              onClick={() => {
+                setIsAddingNew(false);
+                setNewDraft("");
+                onClear();
+              }}
               className="rounded-md px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary/80 hover:text-foreground"
             >
               Clear
@@ -134,7 +235,7 @@ export const PromptQueueCrown = React.memo(function PromptQueueCrown({
       )}
 
       {/* 5B-1 Pure Numbered Whisper Rows — zero grip dots, drag directly on row */}
-      <div className="max-h-[152px] space-y-0.5 overflow-y-auto">
+      <div className="max-h-[168px] space-y-0.5 overflow-y-auto">
         {items.map((item, idx) => {
           const isEditing = editingId === item.id;
           const isDropTarget = dropIndex === idx && dragIndex !== null && dragIndex !== idx;
@@ -271,6 +372,52 @@ export const PromptQueueCrown = React.memo(function PromptQueueCrown({
             </div>
           );
         })}
+
+        {/* Instant Blank Input Row — opens directly ready to type on "Prompt Queue" or "+" click */}
+        {isAddingNew && (
+          <div className="flex items-center gap-2 rounded-md px-1.5 py-1 text-[12px]">
+            <span className="w-3.5 shrink-0 text-center font-mono text-[10.5px] tabular-nums text-muted-foreground/55">
+              {items.length + 1}
+            </span>
+            <div className="flex min-w-0 flex-1 items-center gap-1">
+              <input
+                ref={newInputRef}
+                type="text"
+                value={newDraft}
+                placeholder="Type queued prompt..."
+                onChange={(e) => setNewDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitNewItem();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    cancelNewItem();
+                  }
+                }}
+                className="h-6 min-w-0 flex-1 rounded-md border border-border bg-card px-2 text-[12px] text-foreground placeholder:text-muted-foreground/60 outline-none focus:border-foreground/35"
+              />
+              <button
+                type="button"
+                aria-label="Add to queue"
+                title="Add (Enter)"
+                onClick={commitNewItem}
+                className="flex size-5 items-center justify-center rounded text-foreground/80 hover:bg-secondary"
+              >
+                <Check className="size-3" />
+              </button>
+              <button
+                type="button"
+                aria-label="Cancel"
+                title="Cancel (Esc)"
+                onClick={cancelNewItem}
+                className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+              >
+                <X className="size-3" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
