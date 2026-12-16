@@ -2365,6 +2365,12 @@ export function WorkspaceShell({
 
 
   const handleApprovePlan = (messageId: string) => {
+    const targetMessage = messages.find((m) => m.id === messageId);
+    const planItem = Array.isArray(targetMessage?.tool_calls)
+      ? targetMessage.tool_calls.find((tc) => tc.kind === "plan_approval")
+      : undefined;
+    const isIndonesianPlan = planItem?.kind === "plan_approval" && planItem.lang === "id";
+
     setMessages((prev) =>
       prev.map((m) => {
         if (m.id !== messageId || !Array.isArray(m.tool_calls)) return m;
@@ -2385,7 +2391,9 @@ export function WorkspaceShell({
     }
     setExecutionMode("auto");
     void handleSendMessage(
-      "Approved. Execute the implementation plan above step by step and verify the result.",
+      isIndonesianPlan
+        ? "Setuju. Jalankan rencana di atas langkah demi langkah dan verifikasi hasilnya."
+        : "Approved. Execute the implementation plan above step by step and verify the result.",
       [],
       { executionModeOverride: "auto", skipAutoPlan: true }
     );

@@ -3106,7 +3106,13 @@ export function ChatPane({
                   </div>
                 ))}
 
-              {streamingText && (
+              {streamingText &&
+                !streamingTools.some(
+                  (item) =>
+                    item.kind === "plan_approval" &&
+                    Boolean(item.title) &&
+                    (Boolean(item.summary) || (item.steps?.length ?? 0) > 0)
+                ) && (
                 <div data-assistant-reply="true" className="min-w-0 max-w-full">
                   <SmoothStreamingMarkdown
                     text={streamingText}
@@ -3117,6 +3123,18 @@ export function ChatPane({
                   />
                 </div>
               )}
+
+              {/* Live 03 · Summary + Steps Ghost Plan Card (zero blank gap before DB commit) */}
+              {streamingTools
+                .filter((item) => item.kind === "plan_approval")
+                .map((item) => (
+                  <PlanApprovalCard
+                    key={item.id}
+                    item={item}
+                    isStreaming={true}
+                    onApprove={() => {}}
+                  />
+                ))}
             </motion.div>
           )}
 

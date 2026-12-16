@@ -412,7 +412,7 @@ export async function POST(request: Request) {
     (preControlCmd.invoked || isPureDesktopControlTurn(preControlCmd.instruction));
   const looksLikeApprovalOrAnswer =
     /^\s*1\.\s+[\s\S]*?(?:→|->)/m.test(message) ||
-    /\b(?:approved\.?\s*execute|lanjut eksekusi|setujui & jalankan)\b/i.test(message);
+    /\b(?:approved\.?\s*execute|setuju\.?\s*jalankan|lanjut eksekusi|setujui & jalankan)\b/i.test(message);
 
   // Dual-Trigger Non-Locking Planning Mode:
   // - Manual ("plan"): user toggled Plan pill, pressed Shift+Tab, or ran /plan

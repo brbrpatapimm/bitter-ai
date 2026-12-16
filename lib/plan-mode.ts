@@ -4,10 +4,10 @@ export type PlanTriggerKind = "manual" | "auto";
 export type PlanCardLang = "id" | "en";
 
 const INDONESIAN_SIGNAL_RE =
-  /\b(saya|aku|kamu|tolong|buatkan|bikin|ubah|ganti|tambah|tambahkan|hapus|perbaiki|rencana|rancang|bangun|rombak|migrasi|pakai|dengan|untuk|yang|tidak|jangan|bisa|sudah|belum|lanjut|gimana|kenapa|apakah|coba|cek|fitur|halaman|tombol|tampilan)\b/i;
+  /\b(saya|aku|kamu|tolong|buatkan|bikin|ubah|ganti|tambah|tambahkan|hapus|perbaiki|rencana|rancang|bangun|rombak|migrasi|pakai|dengan|untuk|yang|tidak|jangan|bisa|sudah|belum|lanjut|gimana|kenapa|apakah|coba|cek|fitur|halaman|tombol|tampilan|tampilkan|lihat|kasih|beri|berikan|masuk|jalan|jalankan|mulai|siapkan|susun|setuju|setujui|kembangkan|pengembangan|aplikasi|sistem|kode|proyek)\b/i;
 
 const DIRECT_EXECUTION_OVERRIDE_RE =
-  /\b(langsung\s+(aja|saja|kerjain|kerjakan|eksekusi|fix|buat|buatkan|gas|jalan|ubah|patch|ganti|hapus|terapkan)|just\s+(do|build|fix|run|implement|apply|make)|skip\s+plan|tanpa\s+plan|no\s+plan|approved\.?\s*execute|lanjut\s+eksekusi|langsung\s+eksekusi)\b/i;
+  /\b(langsung\s+(aja|saja|kerjain|kerjakan|eksekusi|fix|buat|buatkan|gas|jalan|ubah|patch|ganti|hapus|terapkan)|just\s+(do|build|fix|run|implement|apply|make)|skip\s+plan|tanpa\s+plan|no\s+plan|approved\.?\s*execute|setuju\.?\s*jalankan|lanjut\s+eksekusi|langsung\s+eksekusi)\b/i;
 
 const EXPLICIT_PLAN_REQUEST_RE =
   /\b(mode\s+plan(?:ning)?|plan(?:ning)?\s+mode|masuk\s+(?:ke\s+)?(?:mode\s+)?plan(?:ning)?|tampilkan\s+\/?plan|tampilkan\s+rencana|show\s+\/?plan|buatkan\s+rencana|bikin\s+rencana|bikin\s+plan|buatkan\s+plan|plan\s+dulu|rencana\s+dulu|rancang\s+dulu|rencana\s+implementasi|draft\s+a?\s*plan|make\s+a?\s*plan|create\s+a?\s*plan|plan\s+before|planning\s+dulu|susun\s+rencana)\b/i;
@@ -43,12 +43,18 @@ export function parseManualPlanSlash(raw: string): {
       prompt: (leading[1] || "").trim(),
     };
   }
-  const inline = /(?:^|\s)\/plan(?:\s|$)/i.test(trimmed);
-  if (inline) {
+  const inlineInvokeRe =
+    /\b(?:tampilkan|masuk(?:\s+ke)?|pakai|gunakan|buka|buat(?:kan)?|bikin|show|use|open|enter|run|start)\s+\/plan(?:\s|$)/i;
+  if (inlineInvokeRe.test(trimmed)) {
     const cleaned = trimmed.replace(/(?:^|\s)\/plan(?=\s|$)/gi, " ").replace(/\s+/g, " ").trim();
+    const isId = detectPlanLanguage(trimmed) === "id";
     return {
       isSlashPlan: true,
-      prompt: cleaned || "Show the implementation plan for our current discussion",
+      prompt:
+        cleaned ||
+        (isId
+          ? "Tampilkan rencana implementasi dari diskusi kita saat ini"
+          : "Show the implementation plan for our current discussion"),
     };
   }
   return { isSlashPlan: false, prompt: trimmed };
