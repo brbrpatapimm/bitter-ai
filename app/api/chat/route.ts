@@ -172,6 +172,7 @@ import {
 } from "@/lib/mcp-client";
 import {
   countTrackedRepoFiles,
+  MAX_PARALLEL_SUBAGENTS,
   planAutoSubagents,
   resolveSubagentModelChain,
   resumeSubagentSession,
@@ -1996,7 +1997,7 @@ export async function POST(request: Request) {
             autoSubPlan &&
             autoSubPlan.tasks.length > 0 &&
             subagentModelChain.length > 0 &&
-            (autoSubPlan.reason === "explicit_parallel" || hasFastNonCliSubagentModel);
+            hasFastNonCliSubagentModel;
 
           if (allowThisAutoSubPlan && autoSubPlan) {
             if (autoSubPlan.reason === "giant_repo_fast_scout") {
@@ -2016,16 +2017,16 @@ export async function POST(request: Request) {
               count: autoSubPlan.tasks.length,
             });
 
-            // 35s soft wall-clock cap on pre-flight scouts so scouts finish reliably without stalling Step 0.
+            // 60s soft wall-clock cap on pre-flight scouts so fast non-CLI scouts finish reliably without stalling Step 0.
             // If soft cap fires with 0 completed scouts, silently dismiss the auto-group and let coordinator answer cleanly.
             const autoSubAbort = new AbortController();
             let timedOutByCap = false;
-            const onParentAbort = () => autoSubAbort.abort();
+            const onParentAbort = () => autoSubAbort.abort(request.signal.reason);
             request.signal.addEventListener("abort", onParentAbort, { once: true });
             const autoSubTimer = setTimeout(() => {
               timedOutByCap = true;
-              autoSubAbort.abort();
-            }, 35_000);
+              autoSubAbort.abort(new Error("Pre-flight scout timed out after 60s"));
+            }, 60_000);
 
             let autoResults: Awaited<ReturnType<typeof runParallelSubagents>> = [];
             try {
@@ -2041,7 +2042,7 @@ export async function POST(request: Request) {
                 signal: autoSubAbort.signal,
                 checkpointId: turnCheckpointId,
                 maxSteps: 3,
-                perStepTimeoutMs: 18_000,
+                perStepTimeoutMs: 25_000,
                 onGroupUpdate: (agents) => {
                   send("subagent_update", {
                     id: autoGroupId,
@@ -2065,8 +2066,7 @@ export async function POST(request: Request) {
             const shouldDismissTimedOutAutoGroup =
               completedReports.length === 0 &&
               timedOutByCap &&
-              !request.signal.aborted &&
-              autoSubPlan.reason !== "explicit_parallel";
+              !request.signal.aborted;
 
             if (shouldDismissTimedOutAutoGroup) {
               send("subagent_update", {
@@ -7054,7 +7054,7 @@ export async function POST(request: Request) {
             } else if (call.name === "spawn_subagents") {
               const rawTasks = Array.isArray(args.tasks) ? args.tasks : [];
               const specs = rawTasks
-                .slice(0, 4)
+                .slice(0, MAX_PARALLEL_SUBAGENTS)
                 .map((t, idx) => {
                   const rec = (t && typeof t === "object" ? t : {}) as Record<string, unknown>;
                   const rawPreset = typeof rec.preset === "string" ? rec.preset.trim() : undefined;

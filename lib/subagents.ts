@@ -268,10 +268,13 @@ export function resolveTieredSubagentModelChain(params: {
   return { tier: "smart", modelChain: ordered };
 }
 
+export const MAX_PARALLEL_SUBAGENTS = 8;
+export const SUBAGENT_CONCURRENCY_LIMIT = 4;
+
 /**
  * Decides whether Bitter AI should auto-spawn lightweight parallel read-only specialist sub-agents
  * before the coordinator's Step 0. Returns `null` for trivial prompts, empty folders, desktop
- * control, or deep research turns so simple requests stay instant with zero overhead.
+ * control, external URLs/repos, explicit sub-agent requests, or deep research turns.
  */
 export function planAutoSubagents(input: AutoSubagentPlanInput): AutoSubagentPlan | null {
   if (!input.enabled || !input.canUseLocalFs || !input.hasWorkspaceFiles) {
@@ -305,6 +308,16 @@ export function planAutoSubagents(input: AutoSubagentPlanInput): AutoSubagentPla
     return null;
   }
 
+  // Never auto-spawn local codebase scouts when the user asks to inspect an external URL or remote Git repo
+  // (also handles common typos like `ithub.com/owner/repo`) — let the coordinator spawn tailored web/repo sub-agents.
+  if (
+    /\b(?:https?:\/\/|www\.|(?:g?ithub|gitlab|bitbucket)\.com\/[\w.-]+\/[\w.-]+)/i.test(
+      trimmed
+    )
+  ) {
+    return null;
+  }
+
   const lower = trimmed.toLowerCase();
 
   // Never auto-spawn on trivial confirmations, slash commands, or pure greetings
@@ -317,10 +330,16 @@ export function planAutoSubagents(input: AutoSubagentPlanInput): AutoSubagentPla
 
   const clippedRequest = trimmed.slice(0, 700);
 
+  // If the user explicitly asks to spawn sub-agents or run parallel specialists, skip generic 2-scout
+  // pre-flight so the coordinator itself immediately calls `spawn_subagents` with the exact count (2-8)
+  // and custom specialist roles tailored to the prompt (no double-spawn or premature pre-flight timeout).
   const isExplicitParallel =
     /\b(sub-?agents?|paralel|parallel|spawn|bandingkan\s+modul|compare\s+(?:modules|files|implementations))\b/i.test(
       trimmed
     );
+  if (isExplicitParallel) {
+    return null;
+  }
 
   // Casual conversational status/rating/opinion follow-up (e.g. "apakah sudah berjalan dan normal? gimana performa nya? dan rating dari keseluruhan")
   // must NOT auto-spawn heavy codebase scouts unless the user explicitly asks to audit/diagnose/optimize/refactor.
@@ -345,26 +364,6 @@ export function planAutoSubagents(input: AutoSubagentPlanInput): AutoSubagentPla
     /\b(refactor|migra(?:si|te|tion)|redesign|rombak|full-?stack|end-to-end|seluruh\s+(?:project|proyek|aplikasi|app|codebase)|semua\s+(?:halaman|komponen|modul|file)|multi-?file|across\s+the\s+(?:codebase|project|app))\b/i.test(
       trimmed
     );
-
-  if (isExplicitParallel) {
-    return {
-      reason: "explicit_parallel",
-      tasks: [
-        {
-          role: "Codebase Explorer",
-          preset: "researcher",
-          allowWrite: false,
-          prompt: `Locate the exact files, symbols, and call chains relevant to this user request:\n"${clippedRequest}"\nReturn a concise path:line evidence pack (max 10 bullets) with zero speculation.`,
-        },
-        {
-          role: "Quality & Risk Auditor",
-          preset: "reviewer",
-          allowWrite: false,
-          prompt: `Inspect git status/diff and code quality, bottlenecks, or edge cases related to:\n"${clippedRequest}"\nReturn severity-ranked factual findings with exact path:line citations.`,
-        },
-      ],
-    };
-  }
 
   if (isAuditOrInvestigate) {
     return {
@@ -938,11 +937,11 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
       const { client, upstreamModel } = getClientForModel(candidate);
       const attemptAbort = new AbortController();
       let timedOut = false;
-      const onParentAbort = () => attemptAbort.abort();
+      const onParentAbort = () => attemptAbort.abort(signal.reason);
       signal.addEventListener("abort", onParentAbort, { once: true });
       const timer = setTimeout(() => {
         timedOut = true;
-        attemptAbort.abort();
+        attemptAbort.abort(new Error(`Sub-agent step timed out after ${Math.round(perStepTimeoutMs / 1000)}s`));
       }, perStepTimeoutMs);
 
       try {
@@ -961,10 +960,16 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
           return msg;
         }
       } catch (err) {
+        if (signal.aborted) {
+          throw signal.reason instanceof Error
+            ? signal.reason
+            : typeof signal.reason === "string" && signal.reason.trim()
+              ? new Error(signal.reason)
+              : new Error("Aborted");
+        }
         lastErr = timedOut
           ? new Error(`Sub-agent model ${candidate} timed out`)
           : err;
-        if (signal.aborted) throw err;
         const info = isRateLimitOrRetryableError(lastErr);
         if (timedOut || info.retryable) {
           markModelTemporarilyUnavailable(candidate);
@@ -987,7 +992,11 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
 
     for (let step = 0; step < boundedMaxSteps; step++) {
       if (signal.aborted) {
-        throw new Error("Aborted");
+        throw signal.reason instanceof Error
+          ? signal.reason
+          : typeof signal.reason === "string" && signal.reason.trim()
+            ? new Error(signal.reason)
+            : new Error("Aborted");
       }
 
       if (step > 0) {
@@ -1715,9 +1724,10 @@ export async function runParallelSubagents(params: {
   checkpointId?: string;
   maxSteps?: number;
   perStepTimeoutMs?: number;
+  maxConcurrency?: number;
   onGroupUpdate?: (agents: SubagentRunResult[]) => void;
 }): Promise<SubagentRunResult[]> {
-  const bounded = params.tasks.slice(0, 4);
+  const bounded = params.tasks.slice(0, MAX_PARALLEL_SUBAGENTS);
   const snapshots: SubagentRunResult[] = bounded.map((t, i) => ({
     id: `pending_${i}`,
     role: t.role.trim() || `Sub-Agent ${i + 1}`,
@@ -1729,8 +1739,20 @@ export async function runParallelSubagents(params: {
 
   params.onGroupUpdate?.(snapshots.map((s) => ({ ...s })));
 
-  const results = await Promise.all(
-    bounded.map((spec, idx) => {
+  const results: SubagentRunResult[] = new Array(bounded.length);
+  const concurrency = Math.max(
+    1,
+    Math.min(
+      bounded.length || 1,
+      params.maxConcurrency ?? SUBAGENT_CONCURRENCY_LIMIT
+    )
+  );
+  let nextIdx = 0;
+
+  const runWorker = async () => {
+    while (nextIdx < bounded.length) {
+      const idx = nextIdx++;
+      const spec = bounded[idx];
       const preset = resolveSubagentPreset(spec.role, spec.preset);
       const wantsWrite = Boolean(spec.allowWrite && params.allowMutations);
       const effectiveChain =
@@ -1765,12 +1787,15 @@ export async function runParallelSubagents(params: {
         },
       };
 
-      if (spec.workspace === "worktree" && wantsWrite && params.canUseLocalFs) {
-        return runWorktreeIsolatedSubagent(commonOpts);
-      }
-      return runSingleSubagent(commonOpts);
-    })
-  );
+      const res =
+        spec.workspace === "worktree" && wantsWrite && params.canUseLocalFs
+          ? await runWorktreeIsolatedSubagent(commonOpts)
+          : await runSingleSubagent(commonOpts);
+      snapshots[idx] = res;
+      results[idx] = res;
+    }
+  };
 
+  await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
   return results;
 }

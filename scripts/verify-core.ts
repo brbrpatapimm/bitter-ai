@@ -6654,6 +6654,305 @@ public class McpTool {
     }
   });
 
+  // 69. v0.13.2 Sub-Agent Overhaul (2-8 dynamic scaling, bounded concurrency, no 35s false abort) & High-IQ Harness Hardening
+  await check("v0.13.2-subagents-and-harness-iq: dynamic 1-8 sub-agents, timeout vs abort, PS 5.1 table-driven recovery & prompt flags", async () => {
+    const hiq = (await import(
+      pathToFileURL(path.resolve(root, "lib/harness-iq.ts")).href
+    )) as typeof import("@/lib/harness-iq");
+    const subMod = (await import(
+      pathToFileURL(path.resolve(root, "lib/subagents.ts")).href
+    )) as typeof import("@/lib/subagents");
+
+    // 1. Sub-agent constants, pre-flight guards & dynamic cap
+    assert.equal(subMod.MAX_PARALLEL_SUBAGENTS, 8);
+    assert.equal(subMod.SUBAGENT_CONCURRENCY_LIMIT, 4);
+
+    assert.equal(
+      subMod.planAutoSubagents({
+        message: "tolong spawn sub agent untuk review https://github.com/MegaProfGPN/OpenScreen secara menyeluruh",
+        enabled: true,
+        canUseLocalFs: true,
+        hasWorkspaceFiles: true,
+        hasSourceCodeFiles: true,
+        isDesktopControlTurn: false,
+        autoDeepResearch: false,
+      }),
+      null,
+      "External GitHub URL + explicit spawn must skip generic local 2-scout pre-flight"
+    );
+    assert.equal(
+      subMod.planAutoSubagents({
+        message: "analisa mendalam repo ithub.com/MegaProfGPN/OpenScreen dan cek arsitekturnya",
+        enabled: true,
+        canUseLocalFs: true,
+        hasWorkspaceFiles: true,
+        hasSourceCodeFiles: true,
+        isDesktopControlTurn: false,
+        autoDeepResearch: false,
+      }),
+      null,
+      "External repo typo (ithub.com/owner/repo) must skip local pre-flight scouts"
+    );
+    assert.equal(
+      subMod.planAutoSubagents({
+        message: "tolong spawn 5 sub-agent paralel untuk audit keamanan dan arsitektur modul ini",
+        enabled: true,
+        canUseLocalFs: true,
+        hasWorkspaceFiles: true,
+        hasSourceCodeFiles: true,
+        isDesktopControlTurn: false,
+        autoDeepResearch: false,
+      }),
+      null,
+      "Explicit sub-agent request must let coordinator call spawn_subagents directly with exact dynamic count"
+    );
+
+    const routeSrc = fs.readFileSync(path.resolve(root, "app/api/chat/route.ts"), "utf8");
+    const subSrc = fs.readFileSync(path.resolve(root, "lib/subagents.ts"), "utf8");
+    const toolDefsSrc = fs.readFileSync(path.resolve(root, "lib/chat/tool-definitions.ts"), "utf8");
+    assert.ok(routeSrc.includes("rawTasks\n                .slice(0, MAX_PARALLEL_SUBAGENTS)") || routeSrc.includes("slice(0, MAX_PARALLEL_SUBAGENTS)"));
+    assert.ok(routeSrc.includes("Pre-flight scout timed out after 60s") && !routeSrc.includes('autoSubPlan.reason !== "explicit_parallel"'));
+    assert.ok(subSrc.includes("signal.reason instanceof Error") && subSrc.includes("SUBAGENT_CONCURRENCY_LIMIT"));
+    assert.ok(toolDefsSrc.includes("Delegate 1 to 8 independent subtasks"));
+
+    // 2. Prompt flag consistency, safeCwd sanitization, and dynamic sub-agent guidance
+    const fullPrompt = hiq.buildHighIqLocalSystemPrompt({
+      localCwd: "C:\\Users\\Admin\\Repo\r\nInjected",
+      controlDeviceAuthorized: true,
+      hasEnabledSkills: true,
+      autoSubagentsEnabled: true,
+    });
+    assert.ok(fullPrompt.length < 2800, `Core prompt should stay < 2800 chars (got ${fullPrompt.length})`);
+    assert.ok(fullPrompt.includes("Active workspace: C:\\Users\\Admin\\Repo Injected"), "safeCwd must strip control chars without doubling backslashes");
+    assert.ok(!fullPrompt.includes("Apakah rencana ini sesuai?"), "Core prompt must stay language-neutral");
+    assert.ok(fullPrompt.includes("1-8") && fullPrompt.includes("3-5") && fullPrompt.includes("5-8") && !fullPrompt.includes("(2-3 specialists)"));
+    assert.ok(fullPrompt.includes("pivot after 2x same error, max 6 retries total"));
+
+    const restrictedPrompt = hiq.buildHighIqLocalSystemPrompt({
+      localCwd: "C:\\Demo",
+      controlDeviceAuthorized: false,
+      hasEnabledSkills: false,
+      autoSubagentsEnabled: false,
+    });
+    assert.ok(!restrictedPrompt.includes("control_app") && !restrictedPrompt.includes("mouse_sequence"), "Disabled PC control must not leak control_app/mouse_sequence");
+    assert.ok(!restrictedPrompt.includes("spawn_subagents") && !restrictedPrompt.includes("6. SUB-AGENTS"), "Disabled autoSubagents must not leak spawn_subagents");
+
+    // 3. Table-driven positive & negative tests for buildToolRecoveryHint
+    const tableCases: Array<{
+      name: string;
+      ctx: Parameters<typeof hiq.buildToolRecoveryHint>[0];
+      expectNull?: boolean;
+      mustMatch?: RegExp[];
+      mustNotMatch?: RegExp[];
+    }> = [
+      // Negative cases (false-positive guards)
+      {
+        name: "git log HEAD.. failure must NOT trigger Unix syntax hint",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "git log HEAD..origin/main" },
+          result: { exitCode: 128, output: "fatal: ambiguous argument 'HEAD..origin/main': unknown revision, check tail of cat log" },
+        },
+        mustMatch: [/Command exited with code 128/],
+        mustNotMatch: [/Unix syntax/i, /Replace '&&'/],
+      },
+      {
+        name: "successful exitCode 0 command with 'error' text in stdout must return null",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "npm test" },
+          result: { ok: true, exitCode: 0, output: "PASS: ENOENT no such file or directory handled; EADDRINUSE handled" },
+        },
+        expectNull: true,
+      },
+      {
+        name: "user OCR app using tesseract must NOT trigger PDF->PPTX hint",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "python ocr_service.py" },
+          result: { exitCode: 1, output: "tesseract failed to decode corrupted image input" },
+        },
+        mustNotMatch: [/python-pptx|convert_pdf_to_editable_pptx|Windows\.Media\.Ocr/i],
+      },
+      {
+        name: "non-tray app close failure must NOT suggest Stop-Process -Force / taskkill /F",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "window", window_action: "close", app: "WINWORD" },
+          result: { ok: false, error: "Window did not close" },
+        },
+        mustMatch: [/unsaved-changes/i, /Get-Process/],
+        mustNotMatch: [/Stop-Process|taskkill/i],
+      },
+      {
+        name: "generic 'not enabled' in control_app must NOT trigger CDP enable hint",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "click", app: "Notepad" },
+          result: { ok: false, error: "Accessibility feature is not enabled for target element" },
+        },
+        mustNotMatch: [/enable_browser_cdp/i],
+      },
+      // Positive cases (real PS 5.1 outputs, quoting, branch priority, Windows errors)
+      {
+        name: "PS 5.1 ls -la error triggers Unix syntax hint",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "ls -la" },
+          result: { exitCode: 1, output: "Get-ChildItem : A parameter cannot be found that matches parameter name 'la'." },
+        },
+        mustMatch: [/Windows PowerShell 5\.1 rejected Unix syntax/],
+      },
+      {
+        name: "PS 5.1 rm -rf error triggers Unix syntax hint",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "rm -rf dist" },
+          result: { exitCode: 1, output: "Remove-Item : A parameter cannot be found that matches parameter name 'rf'." },
+        },
+        mustMatch: [/Windows PowerShell 5\.1 rejected Unix syntax/],
+      },
+      {
+        name: "PS 5.1 cat -n error triggers Unix syntax hint",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "cat -n package.json" },
+          result: { exitCode: 1, output: "Get-Content : A parameter cannot be found that matches parameter name 'n'." },
+        },
+        mustMatch: [/Windows PowerShell 5\.1 rejected Unix syntax/],
+      },
+      {
+        name: "PS 5.1 grep not recognized triggers Unix syntax hint",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "grep foo bar.txt" },
+          result: { exitCode: 1, output: "grep : The term 'grep' is not recognized as the name of a cmdlet" },
+        },
+        mustMatch: [/Windows PowerShell 5\.1 rejected Unix syntax/],
+      },
+      {
+        name: "control_app tray kill sanitizes injection and avoids .exe.exe",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "window", window_action: "close", app: "Discord.exe'; Remove-Item -Recurse C:\\" },
+          result: { ok: false, error: "Failed to close" },
+        },
+        mustMatch: [/Stop-Process -Name 'Discord'/, /taskkill \/IM "Discord\.exe" \/F/],
+        mustNotMatch: [/Remove-Item/i, /\.exe\.exe/i, /';/],
+      },
+      {
+        name: "control_app Direct3D with empty app omits app=''",
+        ctx: {
+          toolName: "control_app",
+          args: { action: "click", app: "" },
+          result: { ok: false, error: "native Windows/Direct3D surface requires visual click" },
+        },
+        mustMatch: [/capture_screenshot\(\)/],
+        mustNotMatch: [/app=''/],
+      },
+      {
+        name: "Next.js crash with ENOENT prioritizes Next.js hint over ENOENT/CMD_NOT_FOUND without hardcoded downgrade",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "npm run build" },
+          result: { exitCode: 1, output: "Error: ENOENT: no such file or directory\n at C:\\app\\node_modules\\next\\dist\\build\\index.js" },
+        },
+        mustMatch: [/Next\.js internal build crash/, /node -v/],
+        mustNotMatch: [/next@15\.5\.12/, /Executable not found in PATH/],
+      },
+      {
+        name: "Windows Cannot find path triggers path-not-found (NOT Executable not found)",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "Get-Content missing.txt" },
+          result: { exitCode: "1", output: "Get-Content : Cannot find path 'C:\\missing.txt' because it does not exist." },
+        },
+        mustMatch: [/Target file or directory was not found/],
+        mustNotMatch: [/Executable not found in PATH/],
+      },
+      {
+        name: "Windows ExecutionPolicy error gets dedicated hint",
+        ctx: {
+          toolName: "run_command",
+          args: { command: ".\\script.ps1" },
+          result: { exitCode: 1, output: "File script.ps1 cannot be loaded because running scripts is disabled on this system." },
+        },
+        mustMatch: [/ExecutionPolicy Bypass/],
+      },
+      {
+        name: "Windows Microsoft Store python stub gets dedicated hint",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "python main.py" },
+          result: { exitCode: 9009, output: "Python was not found; run without arguments to install from the Microsoft Store" },
+        },
+        mustMatch: [/Microsoft Store/, /py -0p/],
+      },
+      {
+        name: "Windows Access is denied gets lock/permission hint",
+        ctx: {
+          toolName: "run_command",
+          args: { command: "Remove-Item locked.jar" },
+          result: { exitCode: 1, output: "Access to the path 'locked.jar' is denied." },
+        },
+        mustMatch: [/Access denied or file locked/],
+      },
+      {
+        name: "edit_file non-unique occurrences gets context-lines hint",
+        ctx: {
+          toolName: "edit_file",
+          args: { path: "lib/foo.ts" },
+          result: { ok: false, error: { code: "AMBIGUOUS", message: "Found 3 occurrences of target block" } },
+        },
+        mustMatch: [/matched multiple locations/, /surrounding context/],
+      },
+      {
+        name: "edit_file ENOENT suggests list_files/write_file (not read_file)",
+        ctx: {
+          toolName: "edit_file",
+          args: { path: "lib/new-file.ts" },
+          result: { ok: false, error: "ENOENT: no such file or directory" },
+        },
+        mustMatch: [/list_files/, /write_file/],
+        mustNotMatch: [/Call read_file/],
+      },
+      {
+        name: "read_file too large suggests startLine/endLine range",
+        ctx: {
+          toolName: "read_file",
+          args: { path: "big.log" },
+          result: { ok: false, error: "File too large (exceeds 2MB limit)" },
+        },
+        mustMatch: [/startLine\/endLine/],
+      },
+      {
+        name: "read_file binary suggests non-text parser instead of list_files",
+        ctx: {
+          toolName: "read_file",
+          args: { path: "app.exe" },
+          result: { ok: false, error: "Binary file detected (null byte)" },
+        },
+        mustMatch: [/binary/i],
+        mustNotMatch: [/list_files/],
+      },
+    ];
+
+    for (const tc of tableCases) {
+      const hint = hiq.buildToolRecoveryHint(tc.ctx);
+      if (tc.expectNull) {
+        assert.equal(hint, null, `[${tc.name}] expected null, got: ${hint}`);
+        continue;
+      }
+      assert.ok(typeof hint === "string" && hint.length > 0, `[${tc.name}] expected non-empty hint`);
+      for (const re of tc.mustMatch ?? []) {
+        assert.match(hint, re, `[${tc.name}] hint "${hint}" failed to match ${re}`);
+      }
+      for (const re of tc.mustNotMatch ?? []) {
+        assert.doesNotMatch(hint, re, `[${tc.name}] hint "${hint}" unexpectedly matched ${re}`);
+      }
+    }
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
   localFs.shutdownWarmPowerShellWorker();
 }

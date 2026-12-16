@@ -565,13 +565,13 @@ const SPAWN_SUBAGENTS_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   function: {
     name: "spawn_subagents",
     description:
-      "Delegate 1 to 4 independent subtasks to isolated parallel specialist sub-agents (planner, verifier, reviewer, coder, researcher). Automatically uses Tiered Fast/Smart routing: read-only scouts run on low-latency fast models while coder sub-agents run on strongest reasoning models.",
+      "Delegate 1 to 8 independent subtasks to isolated parallel specialist sub-agents (planner, verifier, reviewer, coder, researcher). Scale count to prompt scope: 2-3 for focused multi-angle reviews, 3-5 for multi-layer repo/feature audits, 5-8 for full-codebase/multi-module sweeps, or match the user's requested count. Automatically runs with bounded concurrency and Tiered Fast/Smart routing.",
     parameters: {
       type: "object",
       properties: {
         tasks: {
           type: "array",
-          description: "List of 1 to 4 independent subtasks to execute in parallel",
+          description: "List of 1 to 8 independent subtasks to execute in parallel (1 per independent domain/module/review angle)",
           items: {
             type: "object",
             properties: {
