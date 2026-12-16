@@ -375,13 +375,16 @@ export interface LocalWorkspaceFileEntry {
   updated_at: string;
 }
 
+const MAX_EAGER_WORKSPACE_CONTENT_BYTES = 2 * 1024 * 1024;
+
 export function listLocalWorkspaceFiles(
   cwd: string,
   workspaceId: string,
-  maxFiles = 80
+  maxFiles = 60
 ): LocalWorkspaceFileEntry[] {
   const root = cwd && fs.existsSync(cwd) ? path.resolve(cwd) : getDefaultLocalCwd();
   const results: LocalWorkspaceFileEntry[] = [];
+  let eagerBytesLoaded = 0;
 
   const walk = (dir: string, depth: number) => {
     if (depth > 3 || results.length >= maxFiles) return;
@@ -411,11 +414,24 @@ export function listLocalWorkspaceFiles(
       const abs = path.join(dir, d.name);
       try {
         const stat = fs.statSync(abs);
-        if (stat.size > 200_000) continue;
+        if (stat.size > 120_000) continue;
+        const rel = path.relative(root, abs).replace(/\\/g, "/");
+        // Bound eager content payload to 2MB total so workspace refresh never bloats browser RAM
+        if (eagerBytesLoaded + stat.size > MAX_EAGER_WORKSPACE_CONTENT_BYTES) {
+          results.push({
+            id: `local:${rel}`,
+            workspace_id: workspaceId,
+            path: rel,
+            content: "",
+            storage_path: abs,
+            updated_at: stat.mtime.toISOString(),
+          });
+          continue;
+        }
         const buf = fs.readFileSync(abs);
         // Skip binary files containing null bytes
         if (buf.subarray(0, 1024).includes(0)) continue;
-        const rel = path.relative(root, abs).replace(/\\/g, "/");
+        eagerBytesLoaded += buf.length;
         results.push({
           id: `local:${rel}`,
           workspace_id: workspaceId,

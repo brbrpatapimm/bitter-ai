@@ -1230,7 +1230,7 @@ function ModelSelector({
   );
 }
 
-export function ChatPane({
+export const ChatPane = React.memo(function ChatPane({
   viewMode,
   workspaces,
   activeWorkspace,
@@ -1551,12 +1551,32 @@ export function ChatPane({
 
     const syncSelection = () => {
       const next = resolveAssistantSelection();
-      setSelectionPopup(next);
+      setSelectionPopup((prev) => {
+        if (!prev && !next) return prev;
+        if (
+          prev &&
+          next &&
+          prev.text === next.text &&
+          Math.abs(prev.top - next.top) < 2 &&
+          Math.abs(prev.left - next.left) < 2
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    };
+
+    // On selectionchange, only clear an open popup when selection collapses (avoid 60Hz reflow/re-render while dragging or typing)
+    const onSelectionChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) {
+        setSelectionPopup((prev) => (prev ? null : prev));
+      }
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setSelectionPopup(null);
+        setSelectionPopup((prev) => (prev ? null : prev));
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
@@ -1568,18 +1588,24 @@ export function ChatPane({
       }
     };
 
+    let selRafId: number | null = null;
     const onMouseUp = () => {
-      window.requestAnimationFrame(syncSelection);
+      if (selRafId !== null) window.cancelAnimationFrame(selRafId);
+      selRafId = window.requestAnimationFrame(() => {
+        selRafId = null;
+        syncSelection();
+      });
     };
 
-    document.addEventListener("mouseup", onMouseUp);
-    document.addEventListener("keyup", onMouseUp);
-    document.addEventListener("selectionchange", syncSelection);
+    document.addEventListener("mouseup", onMouseUp, { passive: true });
+    document.addEventListener("keyup", onMouseUp, { passive: true });
+    document.addEventListener("selectionchange", onSelectionChange, { passive: true });
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      if (selRafId !== null) window.cancelAnimationFrame(selRafId);
       document.removeEventListener("mouseup", onMouseUp);
       document.removeEventListener("keyup", onMouseUp);
-      document.removeEventListener("selectionchange", syncSelection);
+      document.removeEventListener("selectionchange", onSelectionChange);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [viewMode, attachQuotedSnippet]);
@@ -1792,12 +1818,15 @@ export function ChatPane({
     [streamingConvIds, streamingConvId]
   );
 
-  const minimapItems = React.useMemo<MinimapItem[]>(() => {
+  // Split static message minimap from live streaming preview so every text delta
+  // never re-runs markdown regex across all 50+ historical messages!
+  const staticMinimapState = React.useMemo(() => {
     let turnNum = 0;
     const list: MinimapItem[] = messages.map((msg) => {
       if (msg.role === "user") turnNum += 1;
       const tools = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
-      const clean = (msg.content || "")
+      const rawSnippet = (msg.content || "").slice(0, 320);
+      const clean = rawSnippet
         .replace(/```[\s\S]*?```/g, "[code]")
         .replace(/[`#>*_~\-|]/g, " ")
         .replace(/\s+/g, " ")
@@ -1816,23 +1845,34 @@ export function ChatPane({
         hasTools: tools.length > 0,
       };
     });
+    return { list, turnNum };
+  }, [messages]);
 
-    if (isStreamingThisConv) {
-      const streamPreview = streamingText
-        .replace(/```[\s\S]*?```/g, "[code]")
-        .replace(/[`#>*_~\-|]/g, " ")
-        .replace(/\s+/g, " ")
-        .trim();
-      list.push({
+  const streamPreviewHead = isStreamingThisConv ? streamingText.slice(0, 140) : "";
+  const minimapItems = React.useMemo<MinimapItem[]>(() => {
+    if (!isStreamingThisConv) return staticMinimapState.list;
+    const streamPreview = streamPreviewHead
+      .replace(/```[\s\S]*?```/g, "[code]")
+      .replace(/[`#>*_~\-|]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return [
+      ...staticMinimapState.list,
+      {
         id: "__streaming__",
         role: "assistant",
-        turnLabel: `#${Math.max(1, turnNum)}`,
+        turnLabel: `#${Math.max(1, staticMinimapState.turnNum)}`,
         preview: (streamPreview || "Responding...").slice(0, 96),
         hasTools: streamingTools.length > 0 || streamingSteps.length > 0,
-      });
-    }
-    return list;
-  }, [messages, isStreamingThisConv, streamingText, streamingTools.length, streamingSteps.length]);
+      },
+    ];
+  }, [
+    staticMinimapState,
+    isStreamingThisConv,
+    streamPreviewHead,
+    streamingTools.length,
+    streamingSteps.length,
+  ]);
 
   const lastMinimapScanAtRef = React.useRef(0);
 
@@ -1906,15 +1946,26 @@ export function ChatPane({
     setSelectedIndex(0);
   }, [inboxQuery, inboxFilter]);
 
-  const adjustComposerHeight = React.useCallback(() => {
+  const composerExpandedRef = React.useRef(false);
+  const adjustComposerHeight = React.useCallback((textVal: string) => {
     const el = composerRef.current;
     if (!el) return;
+    // Fast-path single-line short input without forcing synchronous scrollHeight layout reflow on every keystroke
+    if (!textVal.includes("\n") && textVal.length < 44) {
+      if (composerExpandedRef.current) {
+        el.style.height = "auto";
+        composerExpandedRef.current = false;
+      }
+      return;
+    }
+    composerExpandedRef.current = true;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, []);
 
   React.useEffect(() => {
-    adjustComposerHeight();
+    const raf = window.requestAnimationFrame(() => adjustComposerHeight(input));
+    return () => window.cancelAnimationFrame(raf);
   }, [input, adjustComposerHeight]);
 
   const handleAddFiles = React.useCallback(async (fileList: File[]) => {
@@ -2226,8 +2277,451 @@ export function ChatPane({
     return () => window.removeEventListener("keydown", onKey);
   }, [undoTarget, undoBusy]);
 
+  // Keep latest message-action handlers in a ref so memoized message list NEVER re-renders on typing or streaming deltas
+  const msgHandlersRef = React.useRef({
+    onUndoToPoint,
+    onProposalAction,
+    onInspectProposal,
+    onCommandAction,
+    onApprovePlan,
+    onChangeExecutionMode,
+    onSendMessage,
+    onForkConversation,
+    onRetryLast,
+    onOpenUiReference,
+  });
+  msgHandlersRef.current = {
+    onUndoToPoint,
+    onProposalAction,
+    onInspectProposal,
+    onCommandAction,
+    onApprovePlan,
+    onChangeExecutionMode,
+    onSendMessage,
+    onForkConversation,
+    onRetryLast,
+    onOpenUiReference,
+  };
+
+  const hasUndoHandler = Boolean(onUndoToPoint);
+  const activeConvIdForMsgs = activeConversation?.id ?? null;
+
+  const renderedMessages = React.useMemo(() => {
+    return messages.map((msg, idx) => {
+      const isOffscreenCandidate = idx < messages.length - 2;
+      if (msg.role === "user") {
+        const canUndoThisMessage =
+          hasUndoHandler &&
+          Boolean(activeConvIdForMsgs) &&
+          Boolean(msg.id) &&
+          !msg.id.startsWith("temp_");
+        const openUndoConfirm = () => {
+          const afterSlice = messages.slice(idx);
+          let editedFilesAfter = 0;
+          for (const m of afterSlice) {
+            if (m.role !== "assistant" || !Array.isArray(m.tool_calls)) continue;
+            for (const tc of m.tool_calls) {
+              if (tc.kind === "write_file" && tc.status === "applied") {
+                editedFilesAfter += 1;
+              }
+            }
+          }
+          setUndoRollbackFiles(isDesktop && Boolean(localCwd) && editedFilesAfter > 0);
+          setUndoTarget({
+            messageId: msg.id,
+            content: msg.content || "",
+            removedCount: afterSlice.length,
+            editedFilesAfter,
+          });
+        };
+        const userInner = (
+          <>
+            <div className="surface-active min-w-0 max-w-[85%] space-y-2 rounded-xl border border-border px-4 py-2.5 text-sm leading-relaxed text-foreground break-words [overflow-wrap:anywhere]">
+              {msg.attachments && msg.attachments.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {msg.attachments.map((att) =>
+                    att.kind === "image" && att.dataUrl ? (
+                      <div
+                        key={att.id}
+                        className="overflow-hidden rounded-lg border border-border bg-background/60"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={att.dataUrl}
+                          alt={att.name}
+                          className="max-h-36 max-w-[200px] object-cover"
+                        />
+                      </div>
+                    ) : (
+                      <div
+                        key={att.id}
+                        className="inline-flex max-w-[220px] items-center gap-1.5 rounded-lg border border-border bg-background/60 px-2.5 py-1 text-xs text-text-secondary"
+                      >
+                        {att.kind === "image" ? (
+                          <ImageIcon className="size-3.5 shrink-0 stroke-[1.5]" />
+                        ) : (
+                          <FileText className="size-3.5 shrink-0 stroke-[1.5]" />
+                        )}
+                        <span className="truncate font-mono text-[11px] text-foreground">
+                          {att.name}
+                        </span>
+                      </div>
+                    )
+                  )}
+                </div>
+              )}
+              {msg.content &&
+                (() => {
+                  const parsedQuote = parseAskQuotedUserMessage(msg.content);
+                  if (!parsedQuote) {
+                    return (
+                      <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                        {renderUserMessageWithSlashHighlight(msg.content)}
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="space-y-2">
+                      <UserAskQuoteCapsule quote={parsedQuote.quote} />
+                      {parsedQuote.body && (
+                        <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                          {renderUserMessageWithSlashHighlight(parsedQuote.body)}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+            </div>
+            {canUndoThisMessage && (
+              <div className="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+                <button
+                  type="button"
+                  onClick={openUndoConfirm}
+                  title="Undo percakapan ke titik ini (reset konteks AI & kembalikan pertanyaan ke input)"
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                >
+                  <RotateCcw className="size-3 stroke-[1.75]" />
+                  <span>Undo to this point</span>
+                </button>
+              </div>
+            )}
+          </>
+        );
+        if (isOffscreenCandidate) {
+          return (
+            <div
+              key={msg.id}
+              ref={(el) => {
+                if (el) msgRefs.current.set(msg.id, el);
+                else msgRefs.current.delete(msg.id);
+              }}
+              className="bitter-msg-item group flex flex-col items-end gap-1"
+            >
+              {userInner}
+            </div>
+          );
+        }
+        return (
+          <motion.div
+            key={msg.id}
+            ref={(el) => {
+              if (el) msgRefs.current.set(msg.id, el);
+              else msgRefs.current.delete(msg.id);
+            }}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="group flex flex-col items-end gap-1"
+          >
+            {userInner}
+          </motion.div>
+        );
+      }
+
+      const tools = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+      const isLastAssistant = idx === messages.length - 1;
+
+      const assistantInner = (
+        <>
+          {/* 01 · Pure Seamless Live Update Lead (above untouched step-by-step & automated steps) */}
+          {tools
+            .filter(
+              (item): item is LiveUpdateItem =>
+                item.kind === "live_update" &&
+                item.phase !== "progress" &&
+                item.text.trim() !== (msg.content || "").trim()
+            )
+            .map((item) => (
+              <div
+                key={item.id}
+                data-live-update="lead"
+                className="min-w-0 max-w-full"
+              >
+                <MemoizedMarkdown content={item.text} components={markdownComponents} />
+              </div>
+            ))}
+
+          {tools
+            .filter((item) => item.kind === "plan")
+            .map((item) => (
+              <AgentPlanCard key={item.id} steps={item.steps} />
+            ))}
+
+          {tools
+            .filter((item) => item.kind === "subagent_group")
+            .map((item) => (
+              <SubagentGroupCard
+                key={item.id}
+                agents={item.agents}
+                autoSpawned={item.autoSpawned}
+              />
+            ))}
+
+          {tools
+            .filter((item): item is ImagePreviewItem => item.kind === "image_preview")
+            .map((item) => (
+              <ImagePreviewCard key={item.id} item={item} />
+            ))}
+
+          {tools
+            .filter((item): item is VisualDiffItem => item.kind === "visual_diff")
+            .map((item) => (
+              <VisualDiffCard key={item.id} item={item} />
+            ))}
+
+          {tools
+            .filter(
+              (item): item is UiReferenceShowcaseItem => item.kind === "ui_references"
+            )
+            .map((item) => (
+              <UiReferenceChatCard
+                key={item.id}
+                item={item}
+                isActiveInPanel={activeUiReferenceId === item.id}
+                onOpenPreview={(target) => msgHandlersRef.current.onOpenUiReference?.(target)}
+              />
+            ))}
+
+          {tools
+            .filter(
+              (item): item is ResearchSourcesItem => item.kind === "research_sources"
+            )
+            .map((item) => (
+              <ResearchSourcesCard
+                key={item.id}
+                item={item}
+                reportMarkdown={msg.content || undefined}
+                onSelectFollowUp={
+                  !isStreaming ? (q) => void msgHandlersRef.current.onSendMessage(q) : undefined
+                }
+              />
+            ))}
+
+          {/* 01 · Pure Seamless Interleaved Live Update Progress (below steps, above final reply) */}
+          {tools
+            .filter(
+              (item): item is LiveUpdateItem =>
+                item.kind === "live_update" &&
+                item.phase === "progress" &&
+                item.text.trim() !== (msg.content || "").trim()
+            )
+            .map((item) => (
+              <div
+                key={item.id}
+                data-live-update="progress"
+                className="min-w-0 max-w-full text-foreground/85"
+              >
+                <MemoizedMarkdown content={item.text} components={markdownComponents} />
+              </div>
+            ))}
+
+          {msg.content &&
+            !tools.some(
+              (item) =>
+                item.kind === "plan_approval" &&
+                Boolean(item.title) &&
+                (Boolean(item.summary) || (item.steps?.length ?? 0) > 0)
+            ) && (
+            <div data-assistant-reply="true" className="min-w-0 max-w-full">
+              {msg.id === latestStreamedMsgId &&
+              !finishedRevealIds[msg.id] &&
+              streamRevealedLenRef.current < Math.max(0, msg.content.length - 80) ? (
+                <SmoothStreamingMarkdown
+                  text={msg.content}
+                  streaming={false}
+                  initialRevealedLengthRef={streamRevealedLenRef}
+                  onProgress={handleStreamRevealProgress}
+                  onComplete={() =>
+                    setFinishedRevealIds((prev) => ({ ...prev, [msg.id]: true }))
+                  }
+                  components={markdownComponents}
+                />
+              ) : (
+                <MemoizedMarkdown content={msg.content} components={markdownComponents} />
+              )}
+            </div>
+          )}
+
+          {tools
+            .filter(
+              (item): item is FileProposal | CommandRequest =>
+                (item.kind === "write_file" || item.kind === "run_command") &&
+                item.status === "pending"
+            )
+            .map((item) =>
+              item.kind === "write_file" ? (
+                <ProposalCard
+                  key={item.id}
+                  proposal={item}
+                  onApply={() => msgHandlersRef.current.onProposalAction(msg.id, item.id, "apply")}
+                  onReject={() => msgHandlersRef.current.onProposalAction(msg.id, item.id, "reject")}
+                  onInspect={() => msgHandlersRef.current.onInspectProposal(item, msg.id)}
+                />
+              ) : (
+                <CommandCard
+                  key={item.id}
+                  req={item}
+                  running={runningCommand}
+                  onRun={() => msgHandlersRef.current.onCommandAction(msg.id, item, false)}
+                  onDeny={() => msgHandlersRef.current.onCommandAction(msg.id, item, true)}
+                />
+              )
+            )}
+
+          {tools
+            .filter((item) => item.kind === "plan_approval")
+            .map((item) => (
+              <PlanApprovalCard
+                key={item.id}
+                item={item}
+                isStreaming={isStreaming}
+                onApprove={() => msgHandlersRef.current.onApprovePlan(msg.id)}
+                onEdit={() => {
+                  msgHandlersRef.current.onChangeExecutionMode("plan");
+                  composerRef.current?.focus();
+                }}
+              />
+            ))}
+
+          {!isStreaming &&
+            tools
+              .filter(
+                (item): item is FollowUpSuggestionsItem =>
+                  item.kind === "follow_up_chips"
+              )
+              .map((item) => (
+                <div key={item.id} className="flex flex-wrap gap-1.5 pt-1">
+                  {item.chips.map((chip) => (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      onClick={() => void msgHandlersRef.current.onSendMessage(chip.prompt)}
+                      className="rounded-full border border-border bg-card px-3 py-1 text-[11px] text-muted-foreground transition-colors hover:border-control-border-hover hover:bg-secondary/70 hover:text-foreground"
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+              ))}
+
+          <div className="flex items-center justify-between pt-0.5">
+            <span className="font-mono text-xs text-muted-foreground">
+              {msg.model_used || ""}
+            </span>
+
+            <div className="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+              {msg.content && (
+                <CopyButton
+                  value={msg.content}
+                  variant="ghost"
+                  size="sm"
+                  copyLabel="Copy response"
+                  copiedLabel="Copied"
+                  successTone="neutral"
+                  className="h-6 px-2 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                >
+                  Copy
+                </CopyButton>
+              )}
+              {activeConvIdForMsgs &&
+                !isStreaming &&
+                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+                  msg.id
+                ) && (
+                <motion.button
+                  type="button"
+                  {...press}
+                  onClick={() => void msgHandlersRef.current.onForkConversation(msg.id)}
+                  title="Fork conversation from this message"
+                  className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                >
+                  <GitBranch className="size-3" />
+                  <span>Fork</span>
+                </motion.button>
+              )}
+              {isLastAssistant && !isStreaming && (
+                <motion.button
+                  type="button"
+                  {...press}
+                  onClick={() => msgHandlersRef.current.onRetryLast()}
+                  className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                >
+                  <RotateCcw className="size-3 stroke-[1.5]" />
+                  <span>Retry</span>
+                </motion.button>
+              )}
+            </div>
+          </div>
+        </>
+      );
+
+      if (isOffscreenCandidate) {
+        return (
+          <div
+            key={msg.id}
+            ref={(el) => {
+              if (el) msgRefs.current.set(msg.id, el);
+              else msgRefs.current.delete(msg.id);
+            }}
+            className="bitter-msg-item group min-w-0 max-w-full space-y-3"
+          >
+            {assistantInner}
+          </div>
+        );
+      }
+      return (
+        <motion.div
+          key={msg.id}
+          ref={(el) => {
+            if (el) msgRefs.current.set(msg.id, el);
+            else msgRefs.current.delete(msg.id);
+          }}
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          className="group min-w-0 max-w-full space-y-3"
+        >
+          {assistantInner}
+        </motion.div>
+      );
+    });
+  }, [
+    messages,
+    hasUndoHandler,
+    activeConvIdForMsgs,
+    isDesktop,
+    localCwd,
+    markdownComponents,
+    activeUiReferenceId,
+    isStreaming,
+    latestStreamedMsgId,
+    finishedRevealIds,
+    handleStreamRevealProgress,
+    runningCommand,
+  ]);
+
   const renderInboxRow = (conv: ConversationData, idx: number) => {
-    const isRunning = streamingConvId === conv.id;
+    const isRunning = streamingConvSet.has(conv.id);
     const isRecent = nowMs - new Date(conv.updated_at).getTime() < 60 * 60 * 1000;
     const isKeyboardActive = idx === clampedIndex && Boolean(inboxQuery);
 
@@ -2612,364 +3106,7 @@ export function ChatPane({
         >
           <div className="mx-auto flex w-full max-w-[680px] min-w-0 flex-col gap-6 py-8 pr-10 pl-6">
 
-          {messages.map((msg, idx) => {
-            if (msg.role === "user") {
-              const canUndoThisMessage =
-                Boolean(onUndoToPoint) &&
-                Boolean(activeConversation?.id) &&
-                Boolean(msg.id) &&
-                !msg.id.startsWith("temp_");
-              const openUndoConfirm = () => {
-                const afterSlice = messages.slice(idx);
-                let editedFilesAfter = 0;
-                for (const m of afterSlice) {
-                  if (m.role !== "assistant" || !Array.isArray(m.tool_calls)) continue;
-                  for (const tc of m.tool_calls) {
-                    if (tc.kind === "write_file" && tc.status === "applied") {
-                      editedFilesAfter += 1;
-                    }
-                  }
-                }
-                setUndoRollbackFiles(isDesktop && Boolean(localCwd) && editedFilesAfter > 0);
-                setUndoTarget({
-                  messageId: msg.id,
-                  content: msg.content || "",
-                  removedCount: afterSlice.length,
-                  editedFilesAfter,
-                });
-              };
-              return (
-                <motion.div
-                  key={msg.id}
-                  ref={(el) => {
-                    if (el) msgRefs.current.set(msg.id, el);
-                    else msgRefs.current.delete(msg.id);
-                  }}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                  className="group flex flex-col items-end gap-1"
-                >
-                  <div className="surface-active min-w-0 max-w-[85%] space-y-2 rounded-xl border border-border px-4 py-2.5 text-sm leading-relaxed text-foreground break-words [overflow-wrap:anywhere]">
-                    {msg.attachments && msg.attachments.length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {msg.attachments.map((att) =>
-                          att.kind === "image" && att.dataUrl ? (
-                            <div
-                              key={att.id}
-                              className="overflow-hidden rounded-lg border border-border bg-background/60"
-                            >
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img
-                                src={att.dataUrl}
-                                alt={att.name}
-                                className="max-h-36 max-w-[200px] object-cover"
-                              />
-                            </div>
-                          ) : (
-                            <div
-                              key={att.id}
-                              className="inline-flex max-w-[220px] items-center gap-1.5 rounded-lg border border-border bg-background/60 px-2.5 py-1 text-xs text-text-secondary"
-                            >
-                              {att.kind === "image" ? (
-                                <ImageIcon className="size-3.5 shrink-0 stroke-[1.5]" />
-                              ) : (
-                                <FileText className="size-3.5 shrink-0 stroke-[1.5]" />
-                              )}
-                              <span className="truncate font-mono text-[11px] text-foreground">
-                                {att.name}
-                              </span>
-                            </div>
-                          )
-                        )}
-                      </div>
-                    )}
-                    {msg.content &&
-                      (() => {
-                        const parsedQuote = parseAskQuotedUserMessage(msg.content);
-                        if (!parsedQuote) {
-                          return (
-                            <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                              {renderUserMessageWithSlashHighlight(msg.content)}
-                            </p>
-                          );
-                        }
-                        return (
-                          <div className="space-y-2">
-                            <UserAskQuoteCapsule quote={parsedQuote.quote} />
-                            {parsedQuote.body && (
-                              <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-                                {renderUserMessageWithSlashHighlight(parsedQuote.body)}
-                              </p>
-                            )}
-                          </div>
-                        );
-                      })()}
-                  </div>
-                  {canUndoThisMessage && (
-                    <div className="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
-                      <button
-                        type="button"
-                        onClick={openUndoConfirm}
-                        title="Undo percakapan ke titik ini (reset konteks AI & kembalikan pertanyaan ke input)"
-                        className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-                      >
-                        <RotateCcw className="size-3 stroke-[1.75]" />
-                        <span>Undo to this point</span>
-                      </button>
-                    </div>
-                  )}
-                </motion.div>
-              );
-            }
-
-            const tools = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
-            const isLastAssistant = idx === messages.length - 1;
-
-            return (
-              <motion.div
-                key={msg.id}
-                ref={(el) => {
-                  if (el) msgRefs.current.set(msg.id, el);
-                  else msgRefs.current.delete(msg.id);
-                }}
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                className="group min-w-0 max-w-full space-y-3"
-              >
-                {/* 01 · Pure Seamless Live Update Lead (above untouched step-by-step & automated steps) */}
-                {tools
-                  .filter(
-                    (item): item is LiveUpdateItem =>
-                      item.kind === "live_update" &&
-                      item.phase !== "progress" &&
-                      item.text.trim() !== (msg.content || "").trim()
-                  )
-                  .map((item) => (
-                    <div
-                      key={item.id}
-                      data-live-update="lead"
-                      className="min-w-0 max-w-full"
-                    >
-                      <MemoizedMarkdown content={item.text} components={markdownComponents} />
-                    </div>
-                  ))}
-
-                {tools
-                  .filter((item) => item.kind === "plan")
-                  .map((item) => (
-                    <AgentPlanCard key={item.id} steps={item.steps} />
-                  ))}
-
-                {tools
-                  .filter((item) => item.kind === "subagent_group")
-                  .map((item) => (
-                    <SubagentGroupCard
-                      key={item.id}
-                      agents={item.agents}
-                      autoSpawned={item.autoSpawned}
-                    />
-                  ))}
-
-                {tools
-                  .filter((item): item is ImagePreviewItem => item.kind === "image_preview")
-                  .map((item) => (
-                    <ImagePreviewCard key={item.id} item={item} />
-                  ))}
-
-                {tools
-                  .filter((item): item is VisualDiffItem => item.kind === "visual_diff")
-                  .map((item) => (
-                    <VisualDiffCard key={item.id} item={item} />
-                  ))}
-
-                {tools
-                  .filter(
-                    (item): item is UiReferenceShowcaseItem => item.kind === "ui_references"
-                  )
-                  .map((item) => (
-                    <UiReferenceChatCard
-                      key={item.id}
-                      item={item}
-                      isActiveInPanel={activeUiReferenceId === item.id}
-                      onOpenPreview={(target) => onOpenUiReference?.(target)}
-                    />
-                  ))}
-
-                {tools
-                  .filter(
-                    (item): item is ResearchSourcesItem => item.kind === "research_sources"
-                  )
-                  .map((item) => (
-                    <ResearchSourcesCard
-                      key={item.id}
-                      item={item}
-                      reportMarkdown={msg.content || undefined}
-                      onSelectFollowUp={
-                        !isStreaming ? (q) => void onSendMessage(q) : undefined
-                      }
-                    />
-                  ))}
-
-                {/* 01 · Pure Seamless Interleaved Live Update Progress (below steps, above final reply) */}
-                {tools
-                  .filter(
-                    (item): item is LiveUpdateItem =>
-                      item.kind === "live_update" &&
-                      item.phase === "progress" &&
-                      item.text.trim() !== (msg.content || "").trim()
-                  )
-                  .map((item) => (
-                    <div
-                      key={item.id}
-                      data-live-update="progress"
-                      className="min-w-0 max-w-full text-foreground/85"
-                    >
-                      <MemoizedMarkdown content={item.text} components={markdownComponents} />
-                    </div>
-                  ))}
-
-                {msg.content &&
-                  !tools.some(
-                    (item) =>
-                      item.kind === "plan_approval" &&
-                      Boolean(item.title) &&
-                      (Boolean(item.summary) || (item.steps?.length ?? 0) > 0)
-                  ) && (
-                  <div data-assistant-reply="true" className="min-w-0 max-w-full">
-                    {msg.id === latestStreamedMsgId &&
-                    !finishedRevealIds[msg.id] &&
-                    streamRevealedLenRef.current < Math.max(0, msg.content.length - 80) ? (
-                      <SmoothStreamingMarkdown
-                        text={msg.content}
-                        streaming={false}
-                        initialRevealedLengthRef={streamRevealedLenRef}
-                        onProgress={handleStreamRevealProgress}
-                        onComplete={() =>
-                          setFinishedRevealIds((prev) => ({ ...prev, [msg.id]: true }))
-                        }
-                        components={markdownComponents}
-                      />
-                    ) : (
-                      <MemoizedMarkdown content={msg.content} components={markdownComponents} />
-                    )}
-                  </div>
-                )}
-
-                {tools
-                  .filter(
-                    (item): item is FileProposal | CommandRequest =>
-                      (item.kind === "write_file" || item.kind === "run_command") &&
-                      item.status === "pending"
-                  )
-                  .map((item) =>
-                    item.kind === "write_file" ? (
-                      <ProposalCard
-                        key={item.id}
-                        proposal={item}
-                        onApply={() => onProposalAction(msg.id, item.id, "apply")}
-                        onReject={() => onProposalAction(msg.id, item.id, "reject")}
-                        onInspect={() => onInspectProposal(item, msg.id)}
-                      />
-                    ) : (
-                      <CommandCard
-                        key={item.id}
-                        req={item}
-                        running={runningCommand}
-                        onRun={() => onCommandAction(msg.id, item, false)}
-                        onDeny={() => onCommandAction(msg.id, item, true)}
-                      />
-                    )
-                  )}
-
-                {tools
-                  .filter((item) => item.kind === "plan_approval")
-                  .map((item) => (
-                    <PlanApprovalCard
-                      key={item.id}
-                      item={item}
-                      isStreaming={isStreaming}
-                      onApprove={() => onApprovePlan(msg.id)}
-                      onEdit={() => {
-                        onChangeExecutionMode("plan");
-                        composerRef.current?.focus();
-                      }}
-                    />
-                  ))}
-
-                {!isStreaming &&
-                  tools
-                    .filter(
-                      (item): item is FollowUpSuggestionsItem =>
-                        item.kind === "follow_up_chips"
-                    )
-                    .map((item) => (
-                      <div key={item.id} className="flex flex-wrap gap-1.5 pt-1">
-                        {item.chips.map((chip) => (
-                          <button
-                            key={chip.label}
-                            type="button"
-                            onClick={() => void onSendMessage(chip.prompt)}
-                            className="rounded-full border border-border bg-card px-3 py-1 text-[11px] text-muted-foreground transition-colors hover:border-control-border-hover hover:bg-secondary/70 hover:text-foreground"
-                          >
-                            {chip.label}
-                          </button>
-                        ))}
-                      </div>
-                    ))}
-
-                <div className="flex items-center justify-between pt-0.5">
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {msg.model_used || ""}
-                  </span>
-
-                  <div className="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
-                    {msg.content && (
-                      <CopyButton
-                        value={msg.content}
-                        variant="ghost"
-                        size="sm"
-                        copyLabel="Copy response"
-                        copiedLabel="Copied"
-                        successTone="neutral"
-                        className="h-6 px-2 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
-                      >
-                        Copy
-                      </CopyButton>
-                    )}
-                    {activeConversation &&
-                      !isStreaming &&
-                      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-                        msg.id
-                      ) && (
-                      <motion.button
-                        type="button"
-                        {...press}
-                        onClick={() => void onForkConversation(msg.id)}
-                        title="Fork conversation from this message"
-                        className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-                      >
-                        <GitBranch className="size-3" />
-                        <span>Fork</span>
-                      </motion.button>
-                    )}
-                    {isLastAssistant && !isStreaming && (
-                      <motion.button
-                        type="button"
-                        {...press}
-                        onClick={onRetryLast}
-                        className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-                      >
-                        <RotateCcw className="size-3 stroke-[1.5]" />
-                        <span>Retry</span>
-                      </motion.button>
-                    )}
-                  </div>
-                </div>
-              </motion.div>
-            );
-          })}
+          {renderedMessages}
 
           {/* Live Streaming Block with Wingo UI MatrixOrb, ReasoningIndicator & ToolCallTimeline */}
           {isStreamingThisConv && (
@@ -3933,7 +4070,7 @@ export function ChatPane({
     )}
     </>
   );
-}
+});
 
 function ImagePreviewCard({ item }: { item: ImagePreviewItem }) {
   const [zoomed, setZoomed] = React.useState(false);

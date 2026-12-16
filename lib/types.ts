@@ -65,7 +65,7 @@ export interface CommandRequest {
 
 export interface PlanStep {
   title: string;
-  status: "pending" | "in_progress" | "done" | "failed";
+  status: "pending" | "in_progress" | "done" | "skipped" | "failed";
 }
 
 export interface PlanChecklistItem {

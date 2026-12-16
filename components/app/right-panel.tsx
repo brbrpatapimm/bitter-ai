@@ -107,7 +107,7 @@ interface RightPanelProps {
 const MAX_UNSAVED_DRAFTS = 40;
 const unsavedFileDrafts = new Map<string, string>();
 
-export function RightPanel({
+export const RightPanel = React.memo(function RightPanel({
   activeTab,
   onTabChange,
   onClose,
@@ -695,4 +695,4 @@ export function RightPanel({
       </motion.div>
     </div>
   );
-}
+});

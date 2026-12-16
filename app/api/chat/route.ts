@@ -231,10 +231,9 @@ import {
   extractCleanLiveUpdateText,
   extractFallbackToolCalls,
   extractImplicitUserQuestion,
-  formatAutoStepForTool,
-  isSubstantiveTaskPrompt,
   looksLikePassiveDeferral,
   looksLikeUnfulfilledActionAnnouncement,
+  normalizeCommittedPlanSteps,
   normalizeToolCalls,
   parseLenientJson,
   sanitizeHistoryAssistantText,
@@ -1048,7 +1047,7 @@ export async function POST(request: Request) {
           "Keep answers concise and actionable. Respond in the user's language.",
           "Available tools (all execute IMMEDIATELY and AUTOMATICALLY with zero confirmation needed): update_plan, web_search (live internet search), scrape_url (scrape any public webpage/API), list_files, read_file, write_file, run_command, plus any enabled skills and MCP server tools.",
           "NEVER claim you cannot access the internet or see attached images — use web_search/scrape_url for web info and inspect attached images directly.",
-          "For multi-step bug fixes or building features/projects, call update_plan first and update step statuses until all steps are 'done'.",
+          "For multi-step tasks (3-8 steps), commit the full list upfront with update_plan using short, specific user-friendly titles matching the user's language (skip for 1-2 step tasks or Q&A), and update statuses as you progress.",
           `Current workspace files (${workspaceFiles.length}): ${workspaceFiles.map((f) => f.path).join(", ") || "(empty)"}`,
         ].join("\n")
   ) +
@@ -1556,20 +1555,24 @@ export async function POST(request: Request) {
       try {
         let currentLocalCwd = localCwd;
 
-        // Automatic live step-checklist tracker:
-        // Guarantees the user ALWAYS sees crisp real-time progress steps even when
-        // the underlying model skips calling `update_plan` or forgets to mark steps done.
-        let hasManualPlan = false;
+        // Committed Antigravity-style live step-checklist tracker:
+        // Strictly populated ONLY by explicit `update_plan` calls (or fixed-phase research pipelines).
+        // Never auto-appends reactive per-tool steps, "Drafting response", or status noise.
         let currentPlanSteps: PlanStep[] = [];
-        const autoStepGroupIndex = new Map<string, { idx: number; count: number; baseTitle: string }>();
 
-        const syncPlanToClient = (persist = false) => {
-          if (currentPlanSteps.length === 0) return;
+        const syncPlanToClient = (persist = false, allowEmpty = false) => {
+          if (currentPlanSteps.length === 0 && !allowEmpty) return;
           const snapshot = currentPlanSteps.map((s) => ({ ...s }));
           activePlanSnapshotForInterrupt = snapshot;
           send("plan", { steps: snapshot });
           if (persist) {
             const existingIdx = collectedToolItems.findIndex((i) => i.kind === "plan");
+            if (snapshot.length === 0) {
+              if (existingIdx >= 0) {
+                collectedToolItems.splice(existingIdx, 1);
+              }
+              return;
+            }
             const planItem: PlanChecklistItem = {
               id: existingIdx >= 0 ? collectedToolItems[existingIdx].id : `plan_auto_${randomUUID().slice(0, 8)}`,
               kind: "plan",
@@ -1582,57 +1585,6 @@ export async function POST(request: Request) {
             }
           }
         };
-
-        const markAutoActiveStepsDone = () => {
-          if (hasManualPlan) return;
-          for (const s of currentPlanSteps) {
-            if (s.status === "in_progress") s.status = "done";
-          }
-        };
-
-        const trackAutoToolStart = (toolName: string, args: Record<string, unknown>) => {
-          if (hasManualPlan || toolName === "update_plan" || toolName === "save_memory") return;
-          if (currentPlanSteps[currentPlanSteps.length - 1]?.title === "Drafting response") {
-            currentPlanSteps.pop();
-          }
-          markAutoActiveStepsDone();
-          const { groupKey, title } = formatAutoStepForTool(toolName, args);
-          const existing = autoStepGroupIndex.get(groupKey);
-          if (existing && currentPlanSteps[existing.idx]) {
-            existing.count += 1;
-            const groupedTitle =
-              groupKey === "read_files"
-                ? `Inspect project files (${existing.count})`
-                : groupKey === "inspect_files"
-                  ? `Inspect workspace folders (${existing.count})`
-                  : `${existing.baseTitle} (${existing.count})`;
-            currentPlanSteps[existing.idx] = { title: groupedTitle, status: "in_progress" };
-          } else if (currentPlanSteps.length < 10) {
-            const idx = currentPlanSteps.length;
-            currentPlanSteps.push({ title, status: "in_progress" });
-            autoStepGroupIndex.set(groupKey, { idx, count: 1, baseTitle: title });
-          }
-          syncPlanToClient(true);
-        };
-
-        const trackAutoToolDone = () => {
-          if (hasManualPlan || currentPlanSteps.length === 0) return;
-          markAutoActiveStepsDone();
-          syncPlanToClient(true);
-        };
-
-        // Immediately display initial processing step for any substantive prompt
-        if (isSubstantiveTaskPrompt(message, attachments.length > 0)) {
-          currentPlanSteps = [
-            {
-              title: isPlanMode
-                ? "Analyze request & draft plan"
-                : "Analyze request & inspect context",
-              status: "in_progress",
-            },
-          ];
-          syncPlanToClient(false);
-        }
 
         const usedSkillsMap = new Map<string, SkillUsedEntry>();
         const syncSkillsUsed = () => {
@@ -1694,11 +1646,6 @@ export async function POST(request: Request) {
               conversationId: activeConversationId,
               model: modelUsed,
             });
-            currentPlanSteps = [
-              { title: fastRes.label || "Execute instant desktop control", status: "done" },
-              { title: "Summarize & respond", status: "done" },
-            ];
-            syncPlanToClient(true);
 
             // Auto-pop QuestionDock when 2+ WhatsApp contacts closely match!
             if (fastRes.ambiguousContacts && fastRes.ambiguousContacts.length >= 2) {
@@ -1805,20 +1752,31 @@ export async function POST(request: Request) {
 
         // Auto Bitter Vane Search & Deep Research (strictly disabled in Local-Only Privacy Mode)
         if (autoDeepResearch && !agentPrefs.localOnlyPrivacyMode && !request.signal.aborted) {
-          currentPlanSteps = [
-            {
-              title: isVaneSearchTurn
-                ? "Vane Classifier: select mode & focus sources"
-                : "Planner: decompose research sub-queries",
-              status: "in_progress",
-            },
-            { title: "Round 1: parallel multi-source search & RRF ranking", status: "pending" },
-            ...(isVaneSearchTurn
-              ? []
-              : [{ title: "Round 2: recursive follow-up & deep scrape", status: "pending" as const }]),
-            { title: "Publisher: synthesize cited answer", status: "pending" },
-          ];
-          syncPlanToClient(true);
+          const researchSteps = isVaneSearchTurn
+            ? [
+                "Plan search queries & sources",
+                "Search & rank web sources",
+                "Synthesize cited answer",
+              ]
+            : [
+                "Plan research sub-queries",
+                "Search & rank primary sources",
+                "Run follow-up deep scrape",
+                "Synthesize cited report",
+              ];
+          const setResearchPhase = (activeIdx: number) => {
+            currentPlanSteps = researchSteps.map((title, idx) => ({
+              title,
+              status:
+                idx < activeIdx
+                  ? ("done" as const)
+                  : idx === activeIdx
+                    ? ("in_progress" as const)
+                    : ("pending" as const),
+            }));
+            syncPlanToClient(true);
+          };
+          setResearchPhase(0);
           send("tool_call", {
             name: "deep_research",
             path: message.replace(/^\/(?:research|search)\s+/i, "").slice(0, 64),
@@ -1828,23 +1786,9 @@ export async function POST(request: Request) {
             localCwd: canUseLocalFs ? currentLocalCwd : undefined,
             onProgress: (prog) => {
               if (prog.stage === "round1") {
-                currentPlanSteps = [
-                  { title: `Vane Planner: ${prog.queriesCount ?? 3} sub-queries`, status: "done" },
-                  { title: "Round 1: parallel multi-source search & RRF ranking", status: "in_progress" },
-                  ...(isVaneSearchTurn
-                    ? []
-                    : [{ title: "Round 2: recursive follow-up & deep scrape", status: "pending" as const }]),
-                  { title: "Publisher: synthesize cited answer", status: "pending" },
-                ];
-                syncPlanToClient(true);
-              } else if (prog.stage === "round2") {
-                currentPlanSteps = [
-                  { title: `Vane Planner: ${prog.queriesCount ?? 5} total sub-queries`, status: "done" },
-                  { title: "Round 1: parallel multi-source search & RRF ranking", status: "done" },
-                  { title: "Round 2: recursive follow-up & deep scrape", status: "in_progress" },
-                  { title: "Publisher: synthesize cited answer", status: "pending" },
-                ];
-                syncPlanToClient(true);
+                setResearchPhase(1);
+              } else if (prog.stage === "round2" && !isVaneSearchTurn) {
+                setResearchPhase(2);
               }
             },
           });
@@ -1866,19 +1810,7 @@ export async function POST(request: Request) {
             };
             collectedToolItems.push(researchItem);
             send("research_sources", researchItem);
-            currentPlanSteps = [
-              {
-                title: `Vane (${dr.mode}): ${dr.queriesRun.length} queries · ${dr.focusSources.join(", ")}`,
-                status: "done",
-              },
-              { title: "Multi-source search & RRF authority ranking", status: "done" },
-              {
-                title: `Analyzed ${dr.sources.length} sources${dr.localDocsCount > 0 ? ` (+${dr.localDocsCount} local)` : ""}`,
-                status: "done",
-              },
-              { title: "Publisher: synthesize cited answer", status: "in_progress" },
-            ];
-            syncPlanToClient(true);
+            setResearchPhase(researchSteps.length - 1);
             chatMessages.push({
               role: "system",
               content: [
@@ -1903,14 +1835,8 @@ export async function POST(request: Request) {
             });
           } else {
             // Clear any in-progress research plan that yielded 0 sources so DB never saves a stuck spinner
-            const stalePlanIdx = collectedToolItems.findIndex((i) => i.kind === "plan");
-            if (stalePlanIdx >= 0) {
-              collectedToolItems.splice(stalePlanIdx, 1);
-            }
-            currentPlanSteps = [
-              { title: "Analyze request & inspect context", status: "in_progress" },
-            ];
-            syncPlanToClient(false);
+            currentPlanSteps = [];
+            syncPlanToClient(true, true);
           }
         }
 
@@ -1966,14 +1892,6 @@ export async function POST(request: Request) {
               });
             }
             const autoGroupId = `subgrp_auto_${randomUUID().slice(0, 8)}`;
-            if (!hasManualPlan) {
-              markAutoActiveStepsDone();
-              currentPlanSteps.push({
-                title: `Parallel sub-agents (${autoSubPlan.tasks.length} scouts)`,
-                status: "in_progress",
-              });
-              syncPlanToClient(true);
-            }
             send("status", {
               message: `Auto-spawning ${autoSubPlan.tasks.length} parallel sub-agents...`,
             });
@@ -2020,11 +1938,6 @@ export async function POST(request: Request) {
             } finally {
               clearTimeout(autoSubTimer);
               request.signal.removeEventListener("abort", onParentAbort);
-            }
-
-            if (!hasManualPlan) {
-              markAutoActiveStepsDone();
-              syncPlanToClient(true);
             }
 
             const completedReports = autoResults
@@ -2520,13 +2433,6 @@ export async function POST(request: Request) {
                 releaseSlot: () => void;
               };
 
-              const clearWaitingSlotStep = () => {
-                if (!hasManualPlan && currentPlanSteps.some((s) => s.title === "Waiting for slot")) {
-                  currentPlanSteps = currentPlanSteps.filter((s) => s.title !== "Waiting for slot");
-                  syncPlanToClient(false);
-                }
-              };
-
               const startModelFirstChunk = async (
                 targetModel: string,
                 role: "primary" | "backup",
@@ -2551,19 +2457,8 @@ export async function POST(request: Request) {
                   signal: abortCtrl.signal,
                   onWait: () => {
                     send("status", { message: "Waiting for slot" });
-                    if (
-                      !hasManualPlan &&
-                      !currentPlanSteps.some((s) => s.title === "Waiting for slot")
-                    ) {
-                      currentPlanSteps.push({
-                        title: "Waiting for slot",
-                        status: "in_progress",
-                      });
-                      syncPlanToClient(false);
-                    }
                   },
                 });
-                clearWaitingSlotStep();
 
                 try {
                   const reqPayload = buildReqPayload(targetModel);
@@ -2736,23 +2631,6 @@ export async function POST(request: Request) {
                   if (choice.delta?.content && toolCallMap.size === 0) {
                     const visibleChunk = sanitizer.push(choice.delta.content);
                     if (visibleChunk) {
-                      if (currentPlanSteps.length > 0) {
-                        const lastStep = currentPlanSteps[currentPlanSteps.length - 1];
-                        if (
-                          lastStep &&
-                          lastStep.title !== "Drafting response" &&
-                          lastStep.title !== "Summarize & respond"
-                        ) {
-                          if (!hasManualPlan) {
-                            markAutoActiveStepsDone();
-                          }
-                          currentPlanSteps.push({
-                            title: "Drafting response",
-                            status: "in_progress",
-                          });
-                          syncPlanToClient(currentPlanSteps.length >= 3);
-                        }
-                      }
                       if (!stepText && assistantText.trim()) {
                         // Never concatenate stale prior-step draft text onto a fresh response step
                         assistantText = "";
@@ -2785,13 +2663,6 @@ export async function POST(request: Request) {
                         assistantText = assistantTextBeforeAttempt;
                         stepText = "";
                         send("replace_text", { text: assistantText });
-                      }
-                      if (
-                        !hasManualPlan &&
-                        currentPlanSteps[currentPlanSteps.length - 1]?.title === "Drafting response"
-                      ) {
-                        currentPlanSteps.pop();
-                        syncPlanToClient(false);
                       }
                     }
                     for (const tc of choice.delta.tool_calls) {
@@ -2896,23 +2767,6 @@ export async function POST(request: Request) {
                 if (!monologueLoopReason && !request.signal.aborted && toolCallMap.size === 0) {
                   const flushed = sanitizer.flush();
                   if (flushed) {
-                    if (currentPlanSteps.length > 0) {
-                      const lastStep = currentPlanSteps[currentPlanSteps.length - 1];
-                      if (
-                        lastStep &&
-                        lastStep.title !== "Drafting response" &&
-                        lastStep.title !== "Summarize & respond"
-                      ) {
-                        if (!hasManualPlan) {
-                          markAutoActiveStepsDone();
-                        }
-                        currentPlanSteps.push({
-                          title: "Drafting response",
-                          status: "in_progress",
-                        });
-                        syncPlanToClient(currentPlanSteps.length >= 3);
-                      }
-                    }
                     if (!stepText && assistantText.trim()) {
                       assistantText = "";
                       send("replace_text", { text: "" });
@@ -2950,12 +2804,6 @@ export async function POST(request: Request) {
                       assistantText = "";
                       stepText = "";
                       send("replace_text", { text: "" });
-                    }
-                    if (
-                      currentPlanSteps[currentPlanSteps.length - 1]?.title === "Drafting response"
-                    ) {
-                      currentPlanSteps.pop();
-                      syncPlanToClient(false);
                     }
                   }
                 }
@@ -3251,17 +3099,6 @@ export async function POST(request: Request) {
                     toModel: effectiveFollowUp,
                     rateLimited: info.rateLimited,
                   });
-                  if (info.rateLimited && !hasManualPlan && currentPlanSteps.length < 12) {
-                    const existingIdx = currentPlanSteps.findIndex((s) =>
-                      s.title.startsWith("Rate limited ·")
-                    );
-                    if (existingIdx >= 0) {
-                      currentPlanSteps[existingIdx] = { title: statusNote, status: "done" };
-                    } else {
-                      currentPlanSteps.push({ title: statusNote, status: "done" });
-                    }
-                    syncPlanToClient(true);
-                  }
                 }
 
                 omitToolsForRetry = isFinalWrapUpStep;
@@ -3270,7 +3107,6 @@ export async function POST(request: Request) {
               } finally {
                 activeWinner?.releaseSlot();
                 activeWinner = null;
-                clearWaitingSlotStep();
                 cleanupAttemptTimers();
                 request.signal.removeEventListener("abort", onParentAbort);
               }
@@ -3383,13 +3219,6 @@ export async function POST(request: Request) {
                   assistantText = assistantTextBeforeStep;
                   send("replace_text", { text: assistantText });
                 }
-                if (
-                  !hasManualPlan &&
-                  currentPlanSteps[currentPlanSteps.length - 1]?.title === "Drafting response"
-                ) {
-                  currentPlanSteps.pop();
-                  syncPlanToClient(false);
-                }
                 chatMessages.push({
                   role: "assistant",
                   content: stepText || "Applied code changes.",
@@ -3458,13 +3287,6 @@ export async function POST(request: Request) {
                 if (assistantText !== assistantTextBeforeStep) {
                   assistantText = assistantTextBeforeStep;
                   send("replace_text", { text: assistantText });
-                }
-                if (
-                  !hasManualPlan &&
-                  currentPlanSteps[currentPlanSteps.length - 1]?.title === "Drafting response"
-                ) {
-                  currentPlanSteps.pop();
-                  syncPlanToClient(false);
                 }
                 const issueList = criticRes.criticalIssues
                   .map(
@@ -3662,13 +3484,6 @@ export async function POST(request: Request) {
             if (assistantText !== assistantTextBeforeStep) {
               assistantText = assistantTextBeforeStep;
               send("replace_text", { text: assistantText });
-            }
-            if (
-              !hasManualPlan &&
-              currentPlanSteps[currentPlanSteps.length - 1]?.title === "Drafting response"
-            ) {
-              currentPlanSteps.pop();
-              syncPlanToClient(false);
             }
           }
 
@@ -4064,8 +3879,6 @@ export async function POST(request: Request) {
               continue;
             }
 
-            trackAutoToolStart(call.name, args);
-
             if (call.name === "ask_user") {
               const rawQs = Array.isArray(args.questions) ? args.questions : [];
               const normalizedQs: UserQuestionSpec[] = rawQs
@@ -4298,23 +4111,12 @@ export async function POST(request: Request) {
               }
             } else if (call.name === "update_plan") {
               const rawSteps = Array.isArray(args.steps) ? args.steps : [];
-              const normalizedSteps: PlanStep[] = rawSteps
-                .slice(0, 12)
-                .map((s) => {
-                  const rec = (s && typeof s === "object" ? s : {}) as Record<string, unknown>;
-                  const title = String(rec.title ?? "").trim();
-                  const st = String(rec.status ?? "pending");
-                  const status: PlanStep["status"] = isPlanMode
-                    ? "pending"
-                    : st === "done" || st === "in_progress" || st === "failed"
-                      ? st
-                      : "pending";
-                  return { title, status };
-                })
-                .filter((s) => s.title.length > 0);
+              const normalizedSteps: PlanStep[] = normalizeCommittedPlanSteps(
+                rawSteps,
+                isPlanMode
+              );
 
               if (normalizedSteps.length > 0) {
-                hasManualPlan = true;
                 currentPlanSteps = normalizedSteps;
                 syncPlanToClient(true);
               }
@@ -5984,7 +5786,6 @@ export async function POST(request: Request) {
                       'Invalid run_command arguments: missing non-empty "command" string. Pass {"command": "<PowerShell command>"} or use web_search/scrape_url/read_file.',
                   }),
                 });
-                trackAutoToolDone();
                 continue;
               }
 
@@ -7620,7 +7421,6 @@ export async function POST(request: Request) {
             ) {
               explorationCallsBeforeEdit += 1;
             }
-            trackAutoToolDone();
           }
 
           // Flush deferred system nudges AFTER all tool responses in this batch so
@@ -7843,54 +7643,30 @@ export async function POST(request: Request) {
           }
         }
 
-        // Finalize checklist cleanly:
-        // - Normal completion: mark remaining steps `done` so nothing is stuck in `in_progress`.
-        // - Step-limit / timeout wrap-up (`exitedByLimit`): preserve already-`done` steps and
-        //   demote unfinished `in_progress` steps back to `pending` (never falsely mark incomplete work `done`).
+        // Finalize committed checklist cleanly without ever appending bogus steps:
+        // - Normal completion: mark remaining non-terminal steps `done` so nothing is stuck in `in_progress`.
+        // - Step-limit / timeout wrap-up (`exitedByLimit`): preserve already-`done`/`skipped`/`failed` steps and
+        //   demote unfinished `in_progress` steps back to `pending`.
         const hasPlanApprovalItem = collectedToolItems.some((i) => i.kind === "plan_approval");
         if (currentPlanSteps.length > 0) {
           currentPlanSteps = currentPlanSteps.map((s) => {
-            if (s.status === "failed") return s;
-            const cleanTitle =
-              s.title === "Drafting response" ? "Summarize & respond" : s.title;
+            if (s.status === "failed" || s.status === "skipped") return s;
             if (isPlanMode || hasPlanApprovalItem) {
-              return {
-                ...s,
-                title: cleanTitle,
-                status: "pending" as const,
-              };
+              return { ...s, status: "pending" as const };
             }
             if (exitedByLimit) {
               return {
                 ...s,
-                title: cleanTitle,
                 status: s.status === "done" ? ("done" as const) : ("pending" as const),
               };
             }
-            return {
-              ...s,
-              title: cleanTitle,
-              status: "done" as const,
-            };
+            return { ...s, status: "done" as const };
           });
-          const hadRealToolSteps = autoStepGroupIndex.size > 0;
-          const hasPersistedPlan = collectedToolItems.some((i) => i.kind === "plan");
           if (hasPlanApprovalItem) {
             // The Ghost Plan Approval Card already renders the structured steps cleanly — avoid duplicate checklist
             syncPlanToClient(false);
-          } else if (!hasManualPlan && hadRealToolSteps) {
-            if (currentPlanSteps[currentPlanSteps.length - 1]?.title !== "Summarize & respond") {
-              currentPlanSteps.push({
-                title: "Summarize & respond",
-                status: exitedByLimit ? "pending" : "done",
-              });
-            }
-            syncPlanToClient(true);
-          } else if (hasManualPlan || hasPersistedPlan) {
-            syncPlanToClient(true);
           } else {
-            // Pure Q&A with no tool calls: complete live checklist cleanly without cluttering saved history
-            syncPlanToClient(false);
+            syncPlanToClient(true);
           }
         }
 

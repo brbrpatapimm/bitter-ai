@@ -6216,6 +6216,81 @@ public class McpTool {
     assert.ok(flowSrc.includes("data-flow-node-bg"));
   });
 
+  // 65. v0.11.7 FPS & Performance Overhaul: zero layout thrashing, O(1) streaming markdown, memoized ChatPane/Sidebar/RightPanel, GPU CSS & bounded SQLite WAL
+  await check("v0.11.7-fps-perf-overhaul: scroll rAF cache, stable markdown prefix, memoized panes, GPU keyframes & WAL caps", async () => {
+    const smoothScrollSrc = fs.readFileSync(path.resolve(root, "components/ui/smooth-scroll-area.tsx"), "utf8");
+    const globalsSrc = fs.readFileSync(path.resolve(root, "app/globals.css"), "utf8");
+    const codeBlockSrc = fs.readFileSync(path.resolve(root, "components/ui/code-block.tsx"), "utf8");
+    const settingsSrc = fs.readFileSync(path.resolve(root, "components/app/settings-dialog.tsx"), "utf8");
+    const streamMdSrc = fs.readFileSync(path.resolve(root, "components/app/smooth-streaming-markdown.tsx"), "utf8");
+    const chatSrc = fs.readFileSync(path.resolve(root, "components/app/chat-pane.tsx"), "utf8");
+    const shellSrc = fs.readFileSync(path.resolve(root, "components/app/workspace-shell.tsx"), "utf8");
+    const sidebarSrc = fs.readFileSync(path.resolve(root, "components/app/sidebar.tsx"), "utf8");
+    const rightPanelSrc = fs.readFileSync(path.resolve(root, "components/app/right-panel.tsx"), "utf8");
+    const localFsSrc = fs.readFileSync(path.resolve(root, "lib/local-fs.ts"), "utf8");
+    const graphSrc = fs.readFileSync(path.resolve(root, "lib/code-graph.ts"), "utf8");
+    const semSrc = fs.readFileSync(path.resolve(root, "lib/semantic-code-search.ts"), "utf8");
+
+    assert.ok(smoothScrollSrc.includes("cachedMaxScroll") && smoothScrollSrc.includes("SCROLLABLE_CANDIDATE_TAGS") && !smoothScrollSrc.includes("will-change-scroll"));
+    assert.ok(!settingsSrc.includes("will-change-scroll"));
+    assert.ok(globalsSrc.includes("bitter-msg-item") && globalsSrc.includes("content-visibility: auto") && globalsSrc.includes("translate3d(-110%, 0, 0)") && globalsSrc.includes("scaleX(0.1)"));
+    assert.ok(codeBlockSrc.includes("pageModeListeners") && codeBlockSrc.includes("sharedPageModeTeardown"));
+    assert.ok(streamMdSrc.includes("splitStableMarkdownPrefix") && streamMdSrc.includes("StableMarkdownPrefix") && streamMdSrc.includes("lastProgressAtRef"));
+    assert.ok(chatSrc.includes("export const ChatPane = React.memo(") && chatSrc.includes("renderedMessages = React.useMemo(") && chatSrc.includes("staticMinimapState = React.useMemo("));
+    assert.ok(shellSrc.includes("streamingConvKey") && shellSrc.includes("otherConvRunningSubagentsSig"));
+    assert.ok(sidebarSrc.includes("export const Sidebar = React.memo("));
+    assert.ok(rightPanelSrc.includes("export const RightPanel = React.memo("));
+    assert.ok(localFsSrc.includes("MAX_EAGER_WORKSPACE_CONTENT_BYTES"));
+    assert.ok(graphSrc.includes("PRAGMA journal_size_limit = 8388608") && graphSrc.includes("PRAGMA wal_checkpoint(TRUNCATE)"));
+    assert.ok(semSrc.includes("MAX_OPEN_SEMANTIC_DBS") && semSrc.includes("PRAGMA journal_size_limit = 8388608") && semSrc.includes("PRAGMA wal_checkpoint(TRUNCATE)"));
+  });
+
+  // 66. v0.11.7 Antigravity-Style Committed Step-by-Step Checklist (Zero Auto-Appending & Clean Single-Icon UI)
+  await check("v0.11.7-antigravity-steps: committed plan normalization, zero bogus auto-steps & clean AgentPlanCard", async () => {
+    const sg = (await import(
+      pathToFileURL(path.resolve(root, "lib/stream-guard.ts")).href
+    )) as typeof import("@/lib/stream-guard");
+    const routeSrc = fs.readFileSync(path.resolve(root, "app/api/chat/route.ts"), "utf8");
+    const toolDefsSrc = fs.readFileSync(path.resolve(root, "lib/chat/tool-definitions.ts"), "utf8");
+    const planCardSrc = fs.readFileSync(path.resolve(root, "components/app/agent-plan-card.tsx"), "utf8");
+
+    // 1. normalizeCommittedPlanSteps strips robotic prefixes, supports skipped, and deduplicates consecutive repeats
+    const normalized = sg.normalizeCommittedPlanSteps([
+      { title: "Step 1: Optimize scroll & CSS", status: "done" },
+      { title: "0.2. Optimize StreamingMarkdown rendering", status: "in_progress" },
+      { title: "2. Optimize StreamingMarkdown rendering", status: "in_progress" },
+      { title: "[P0] Clean up unused cache", status: "skipped" },
+      { title: "3) Verify build & unit tests", status: "pending" },
+      { title: "   ", status: "pending" },
+    ]);
+    assert.equal(normalized.length, 4);
+    assert.deepEqual(normalized[0], { title: "Optimize scroll & CSS", status: "done" });
+    assert.deepEqual(normalized[1], { title: "Optimize StreamingMarkdown rendering", status: "in_progress" });
+    assert.deepEqual(normalized[2], { title: "Clean up unused cache", status: "skipped" });
+    assert.deepEqual(normalized[3], { title: "Verify build & unit tests", status: "pending" });
+
+    const planModeSteps = sg.normalizeCommittedPlanSteps(
+      [{ title: "Phase 1: Draft API contract", status: "in_progress" }],
+      true
+    );
+    assert.deepEqual(planModeSteps, [{ title: "Draft API contract", status: "pending" }]);
+
+    // 2. Backend route never auto-appends reactive tool steps or bogus Drafting/Summarize/Waiting/Rate-limit steps
+    assert.ok(!routeSrc.includes("trackAutoToolStart"));
+    assert.ok(!routeSrc.includes('title: "Drafting response"'));
+    assert.ok(!routeSrc.includes('title: "Summarize & respond"'));
+    assert.ok(!routeSrc.includes('title: "Analyze request & inspect context"'));
+    assert.ok(!routeSrc.includes('title: "Waiting for slot"'));
+    assert.ok(routeSrc.includes("normalizeCommittedPlanSteps("));
+
+    // 3. Tool contract enforces committed upfront 3-8 user-friendly steps & supports skipped
+    assert.ok(toolDefsSrc.includes("FULL ordered list") && toolDefsSrc.includes('"skipped"'));
+
+    // 4. AgentPlanCard uses clean Antigravity single-left-icon layout without StepKindIcon or layout="position"
+    assert.ok(planCardSrc.includes("FourDotSpinner") && planCardSrc.includes("StepStatusIcon"));
+    assert.ok(!planCardSrc.includes("StepKindIcon") && !planCardSrc.includes('layout="position"'));
+  });
+
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);
   localFs.shutdownWarmPowerShellWorker();
 }

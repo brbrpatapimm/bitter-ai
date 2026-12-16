@@ -298,9 +298,7 @@ html[data-bitter-grid="true"] body::before {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion):not(.bitter-comet-head):not(.bitter-update-filament):not(.bitter-shimmer-motion):not(.animate-spin):not(.animate-pulse):not(.animate-ping):not(.animate-bounce):not(.ui-spinner):not(.ui-spinner-spin):not(.ui-spinner-orbit):not(.ui-spinner-dot):not(.ui-spinner-bar):not(.ui-spinner-ping):not(.ui-spinner-spoke),
-  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion):not(.bitter-comet-head):not(.bitter-update-filament):not(.bitter-shimmer-motion):not(.animate-spin):not(.animate-pulse):not(.animate-ping):not(.animate-bounce):not(.ui-spinner):not(.ui-spinner-spin):not(.ui-spinner-orbit):not(.ui-spinner-dot):not(.ui-spinner-bar):not(.ui-spinner-ping):not(.ui-spinner-spoke)::before,
-  *:not(.bitter-wise-moose-bar):not(.bitter-loading-motion):not(.bitter-comet-head):not(.bitter-update-filament):not(.bitter-shimmer-motion):not(.animate-spin):not(.animate-pulse):not(.animate-ping):not(.animate-bounce):not(.ui-spinner):not(.ui-spinner-spin):not(.ui-spinner-orbit):not(.ui-spinner-dot):not(.ui-spinner-bar):not(.ui-spinner-ping):not(.ui-spinner-spoke)::after {
+  *:not(.animate-spin):not(.ui-spinner-spin):not(.bitter-shimmer-motion):not(.bitter-word-fade):not(.bitter-update-filament):not(.bitter-wise-moose-bar):not(.bitter-comet-head):not(.bitter-loading-motion) {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
@@ -337,13 +335,13 @@ html[data-bitter-grid="true"] body::before {
   }
 }
 
-/* #5 Razor Filament Underline Dock — softened border & corner, glides smoothly even with reduced-motion */
+/* #5 Razor Filament Underline Dock — GPU-only transform animation (0% main-thread layout cost) */
 @keyframes bitter-update-filament-glide {
   0% {
-    left: -45%;
+    transform: translate3d(-110%, 0, 0);
   }
   100% {
-    left: 112%;
+    transform: translate3d(260%, 0, 0);
   }
 }
 
@@ -368,7 +366,7 @@ html[data-bitter-grid="true"] body::before {
 }
 
 .bitter-update-filament-line {
-  left: -40%;
+  left: 0;
   animation: bitter-update-filament-glide 1.9s cubic-bezier(0.4, 0, 0.2, 1) infinite !important;
 }
 
@@ -376,7 +374,7 @@ html[data-bitter-grid="true"] body::before {
   content: "";
   position: absolute;
   bottom: 0;
-  left: -40%;
+  left: 0;
   width: 42%;
   height: 1.5px;
   background: linear-gradient(90deg, transparent, rgba(24, 24, 27, 0.85), transparent);
@@ -385,13 +383,19 @@ html[data-bitter-grid="true"] body::before {
 }
 
 .dark .bitter-update-filament-line {
-  left: -40%;
+  left: 0;
   animation: bitter-update-filament-glide 1.9s cubic-bezier(0.4, 0, 0.2, 1) infinite !important;
 }
 
-.bitter-update-filament::after {
+.dark .bitter-update-filament::after {
   background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.92), transparent);
   box-shadow: 0 0 8px rgba(255, 255, 255, 0.65);
+}
+
+/* Off-screen chat message paint/layout deferral for 60/144Hz scrolling in long conversations */
+.bitter-msg-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
 }
 
 [data-bare-focus="true"]:focus,
@@ -721,16 +725,16 @@ html[data-bitter-grid="true"] body::before {
   transition: opacity 0.2s cubic-bezier(0.165, 0.84, 0.44, 1);
 }
 
-/* Bitter AI Razor Comet Filament Progress Bar */
+/* Bitter AI Razor Comet Filament Progress Bar — GPU-composited scaleX (zero main-thread layout) */
 @keyframes bitter-wise-moose {
   0% {
-    width: 10%;
+    transform: scaleX(0.1);
   }
   55% {
-    width: 96%;
+    transform: scaleX(0.96);
   }
   100% {
-    width: 10%;
+    transform: scaleX(0.1);
   }
 }
 
@@ -747,7 +751,8 @@ html[data-bitter-grid="true"] body::before {
 }
 
 .bitter-wise-moose-bar {
-  width: 22%;
+  width: 100%;
+  transform-origin: left center;
   animation: bitter-wise-moose 2.8s cubic-bezier(0.22, 1, 0.36, 1) infinite !important;
 }
 

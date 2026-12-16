@@ -94,6 +94,77 @@ function estimateRenderedTextLen(md: string): number {
 const REMARK_PLUGINS = [remarkGfm];
 
 /**
+ * Splits a streaming Markdown buffer into an immutable completed block prefix and a
+ * small live tail block at the last safe top-level `\n\n` boundary outside open code fences.
+ * Keeps per-frame streaming Markdown parsing O(1) instead of re-parsing 10,000+ chars on every word.
+ */
+function splitStableMarkdownPrefix(md: string): { stablePrefix: string; liveTail: string } {
+  if (!md || md.length < 320) {
+    return { stablePrefix: "", liveTail: md };
+  }
+
+  let inFence = false;
+  let fenceChar = "";
+  let lastSafeSplit = -1;
+  let i = 0;
+
+  while (i < md.length) {
+    const lineEnd = md.indexOf("\n", i);
+    const end = lineEnd === -1 ? md.length : lineEnd;
+    const line = md.slice(i, end).replace(/\r$/, "");
+    const trimmed = line.trimStart();
+
+    if (!inFence) {
+      if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+        inFence = true;
+        fenceChar = trimmed.slice(0, 3);
+      } else if (trimmed === "" && i > 0) {
+        const nextStart = end + 1;
+        if (nextStart < md.length) {
+          const nextLineEnd = md.indexOf("\n", nextStart);
+          const nextLine = md
+            .slice(nextStart, nextLineEnd === -1 ? md.length : nextLineEnd)
+            .replace(/\r$/, "");
+          // Never split immediately before a table row or indented continuation line
+          if (nextLine && !/^\s/.test(nextLine) && !nextLine.trimStart().startsWith("|")) {
+            lastSafeSplit = nextStart;
+          }
+        }
+      }
+    } else if (trimmed.startsWith(fenceChar)) {
+      inFence = false;
+      fenceChar = "";
+    }
+
+    if (lineEnd === -1) break;
+    i = lineEnd + 1;
+  }
+
+  if (lastSafeSplit < 200 || lastSafeSplit >= md.length) {
+    return { stablePrefix: "", liveTail: md };
+  }
+  return {
+    stablePrefix: md.slice(0, lastSafeSplit),
+    liveTail: md.slice(lastSafeSplit),
+  };
+}
+
+const StableMarkdownPrefix = React.memo(function StableMarkdownPrefix({
+  content,
+  components,
+}: {
+  content: string;
+  components?: Components;
+}) {
+  if (!content) return null;
+  return (
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
+      {content}
+    </ReactMarkdown>
+  );
+});
+
+/**
  * Advances `cursor` forward by `wordCount` words (including trailing spaces/newlines)
  * so every reveal tick lands cleanly on a word boundary.
  */
@@ -165,6 +236,7 @@ export function SmoothStreamingMarkdown({
   const revealedRef = React.useRef(initialStart);
   const prevTextRef = React.useRef(text);
   const lastStepAtRef = React.useRef(0);
+  const lastProgressAtRef = React.useRef(0);
   const completedNotifiedRef = React.useRef(false);
 
   targetRef.current = text;
@@ -234,7 +306,10 @@ export function SmoothStreamingMarkdown({
             revealedRef.current = nextPos;
             setRevealedLen(nextPos);
             onRevealedLengthChange?.(nextPos);
-            onProgress?.();
+            if (now - lastProgressAtRef.current >= 90) {
+              lastProgressAtRef.current = now;
+              onProgress?.();
+            }
           }
         }
         rafId = window.requestAnimationFrame(tick);
@@ -253,9 +328,15 @@ export function SmoothStreamingMarkdown({
 
   const isStillRevealing = streaming || revealedLen < text.length;
   const visibleSlice = isStillRevealing ? text.slice(0, revealedLen) : text;
-  const safeMarkdown = React.useMemo(
-    () => (isStillRevealing ? completeMarkdown(visibleSlice) : visibleSlice),
+
+  const { stablePrefix, liveTail } = React.useMemo(
+    () => (isStillRevealing ? splitStableMarkdownPrefix(visibleSlice) : { stablePrefix: "", liveTail: visibleSlice }),
     [isStillRevealing, visibleSlice]
+  );
+
+  const safeTailMarkdown = React.useMemo(
+    () => (isStillRevealing ? completeMarkdown(liveTail) : liveTail),
+    [isStillRevealing, liveTail]
   );
 
   // Never replay fade-in on already-visible prefix (measured in rendered-text coordinates so long
@@ -265,31 +346,42 @@ export function SmoothStreamingMarkdown({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
-  const renderedVisibleLen = React.useMemo(
-    () => estimateRenderedTextLen(safeMarkdown),
-    [safeMarkdown]
+  const stableRenderedLen = React.useMemo(
+    () => (stablePrefix ? estimateRenderedTextLen(stablePrefix) : 0),
+    [stablePrefix]
   );
-  const noFadeChars = React.useMemo(() => {
-    if (!isStillRevealing) return renderedVisibleLen + 1;
-    return Math.max(initialRenderedStart, Math.max(0, renderedVisibleLen - 22));
-  }, [isStillRevealing, renderedVisibleLen, initialRenderedStart]);
+  const tailRenderedLen = React.useMemo(
+    () => estimateRenderedTextLen(safeTailMarkdown),
+    [safeTailMarkdown]
+  );
+  const tailNoFadeChars = React.useMemo(() => {
+    if (!isStillRevealing) return tailRenderedLen + 1;
+    const totalRendered = stableRenderedLen + tailRenderedLen;
+    const globalNoFade = Math.max(initialRenderedStart, Math.max(0, totalRendered - 22));
+    return Math.max(0, globalNoFade - stableRenderedLen);
+  }, [isStillRevealing, stableRenderedLen, tailRenderedLen, initialRenderedStart]);
 
   const rehypePlugins = React.useMemo(
-    () => (noFadeChars >= renderedVisibleLen ? undefined : [createRehypeWordFade(noFadeChars)]),
-    [noFadeChars, renderedVisibleLen]
+    () => (tailNoFadeChars >= tailRenderedLen ? undefined : [createRehypeWordFade(tailNoFadeChars)]),
+    [tailNoFadeChars, tailRenderedLen]
   );
 
-  if (!safeMarkdown) return null;
+  if (!stablePrefix && !safeTailMarkdown) return null;
 
   return (
     <div className="bitter-prose">
-      <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={rehypePlugins}
-        components={components}
-      >
-        {safeMarkdown}
-      </ReactMarkdown>
+      {stablePrefix ? (
+        <StableMarkdownPrefix content={stablePrefix} components={components} />
+      ) : null}
+      {safeTailMarkdown ? (
+        <ReactMarkdown
+          remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={rehypePlugins}
+          components={components}
+        >
+          {safeTailMarkdown}
+        </ReactMarkdown>
+      ) : null}
     </div>
   );
 }

@@ -89,7 +89,7 @@ interface SidebarProps {
   onOpenSettings: () => void;
 }
 
-export function Sidebar({
+export const Sidebar = React.memo(function Sidebar({
   workspaces,
   conversations,
   activeWorkspaceId,
@@ -489,7 +489,6 @@ export function Sidebar({
                             return (
                               <motion.div
                                 key={conv.id}
-                                layout="position"
                                 initial={{ opacity: 0, x: -4 }}
                                 animate={{ opacity: 1, x: 0 }}
                                 transition={{
@@ -732,4 +731,4 @@ export function Sidebar({
       />
     </aside>
   );
-}
+});

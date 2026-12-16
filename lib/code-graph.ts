@@ -282,7 +282,10 @@ function getOrOpenCodeGraphDb(
   try {
     const db = new sqlite.DatabaseSync(dbPath);
     db.exec(`
+      PRAGMA busy_timeout = 3000;
       PRAGMA journal_mode = WAL;
+      PRAGMA wal_autocheckpoint = 1000;
+      PRAGMA journal_size_limit = 8388608;
       PRAGMA synchronous = NORMAL;
       PRAGMA temp_store = MEMORY;
       PRAGMA cache_size = -16000;
@@ -360,6 +363,11 @@ function getOrOpenCodeGraphDb(
         const oldestDb = pool.get(oldestKey);
         pool.delete(oldestKey);
         try {
+          oldestDb?.exec?.("PRAGMA wal_checkpoint(TRUNCATE);");
+        } catch {
+          // Ignore checkpoint error
+        }
+        try {
           oldestDb?.close?.();
         } catch {
           // Ignore close error on evicted handle
@@ -378,6 +386,11 @@ export function closeCodeGraphDb(rootDir?: string, baseDataDir?: string): void {
     if (gCodeGraph.__bitterCodeGraphDbs) {
       for (const [key, db] of gCodeGraph.__bitterCodeGraphDbs.entries()) {
         try {
+          db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+        } catch {
+          // Ignore checkpoint error
+        }
+        try {
           db.close();
         } catch {
           // Ignore close error
@@ -391,6 +404,11 @@ export function closeCodeGraphDb(rootDir?: string, baseDataDir?: string): void {
   const dbPath = getWorkspaceDbPath(rootDir, baseDataDir);
   const existing = gCodeGraph.__bitterCodeGraphDbs?.get(dbPath);
   if (existing) {
+    try {
+      existing.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      // Ignore checkpoint error
+    }
     try {
       existing.close();
     } catch {

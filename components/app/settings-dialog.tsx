@@ -1119,7 +1119,7 @@ export function SettingsDialog({
       {/* Right Content Canvas — strictly left-aligned with 60fps smooth wheel inertia */}
       <main
         ref={settingsMainScrollRef}
-        className="min-w-0 flex-1 overflow-y-auto px-4 py-5 will-change-scroll sm:px-7 md:px-9 md:py-6"
+        className="min-w-0 flex-1 overflow-y-auto px-4 py-5 sm:px-7 md:px-9 md:py-6"
       >
         <div className="w-full max-w-[920px] space-y-6 text-left">
           <div className="flex flex-wrap items-center justify-between gap-3">

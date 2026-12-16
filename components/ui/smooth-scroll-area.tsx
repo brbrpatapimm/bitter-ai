@@ -92,6 +92,13 @@ export const SmoothScrollArea = React.forwardRef<
     const content = contentRef.current;
     if (!wrapper || !content) return;
 
+    // Cache maxScroll so 60/120/144Hz inertia step() never forces read-after-write layout reflow per frame
+    let cachedMaxScroll = Math.max(0, wrapper.scrollHeight - wrapper.clientHeight);
+    const refreshMaxScroll = () => {
+      cachedMaxScroll = Math.max(0, wrapper.scrollHeight - wrapper.clientHeight);
+      return cachedMaxScroll;
+    };
+
     let emitRafId: number | null = null;
     const scheduleEmit = () => {
       if (emitRafId !== null) return;
@@ -108,8 +115,7 @@ export const SmoothScrollArea = React.forwardRef<
     let lastTs = 0;
     let isWriting = false;
 
-    const getMaxScroll = () => Math.max(0, wrapper.scrollHeight - wrapper.clientHeight);
-    const clampScroll = (v: number) => Math.max(0, Math.min(getMaxScroll(), v));
+    const clampScroll = (v: number) => Math.max(0, Math.min(cachedMaxScroll, v));
 
     const stopInertia = () => {
       if (animRafId !== null) {
@@ -125,9 +131,8 @@ export const SmoothScrollArea = React.forwardRef<
       const dt = lastTs ? Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000)) : 1 / 60;
       lastTs = ts;
 
-      // Clamp target dynamically in case content height shrank during glide
-      const max = getMaxScroll();
-      if (targetTop > max) targetTop = max;
+      // Use ResizeObserver-cached maxScroll — zero synchronous layout reads inside rAF!
+      if (targetTop > cachedMaxScroll) targetTop = cachedMaxScroll;
       if (targetTop < 0) targetTop = 0;
 
       const alpha = 1 - Math.exp(-stiffness * dt);
@@ -158,6 +163,7 @@ export const SmoothScrollArea = React.forwardRef<
     };
 
     scrollToRef.current = (top: number, immediate = false) => {
+      refreshMaxScroll();
       const clamped = clampScroll(top);
       if (immediate) {
         if (animRafId !== null) {
@@ -180,6 +186,18 @@ export const SmoothScrollArea = React.forwardRef<
       startInertia();
     };
 
+    const SCROLLABLE_CANDIDATE_TAGS = new Set([
+      "DIV",
+      "PRE",
+      "TEXTAREA",
+      "SECTION",
+      "ASIDE",
+      "MAIN",
+      "UL",
+      "OL",
+      "NAV",
+    ]);
+
     const onWheel = (e: WheelEvent) => {
       if (
         e.ctrlKey ||
@@ -191,24 +209,30 @@ export const SmoothScrollArea = React.forwardRef<
         return;
       }
 
-      // Smart nested-scroll chaining: honor data-lenis-prevent & nested vertical scrollers that still have room
+      // Smart nested-scroll chaining: skip expensive getComputedStyle on inline text/span/button/svg nodes
       let node = e.target as HTMLElement | null;
       while (node && node !== wrapper) {
         if (node.getAttribute("data-lenis-prevent") === "true") return;
-        const style = window.getComputedStyle(node);
-        const scrollableY =
-          (style.overflowY === "auto" || style.overflowY === "scroll") &&
-          node.scrollHeight > node.clientHeight + 2;
-        if (scrollableY) {
-          const canUp = e.deltaY < 0 && node.scrollTop > 1;
-          const canDown =
-            e.deltaY > 0 && node.scrollTop + node.clientHeight < node.scrollHeight - 1;
-          if (canUp || canDown) return;
+        if (
+          SCROLLABLE_CANDIDATE_TAGS.has(node.tagName) &&
+          node.clientHeight > 0 &&
+          node.scrollHeight > node.clientHeight + 2
+        ) {
+          const style = window.getComputedStyle(node);
+          if (style.overflowY === "auto" || style.overflowY === "scroll") {
+            const canUp = e.deltaY < 0 && node.scrollTop > 1;
+            const canDown =
+              e.deltaY > 0 && node.scrollTop + node.clientHeight < node.scrollHeight - 1;
+            if (canUp || canDown) return;
+          }
         }
         node = node.parentElement;
       }
 
-      if (getMaxScroll() <= 1) return;
+      if (animRafId === null) {
+        refreshMaxScroll();
+      }
+      if (cachedMaxScroll <= 1) return;
 
       e.preventDefault();
       if (e.deltaY < 0) {
@@ -248,7 +272,10 @@ export const SmoothScrollArea = React.forwardRef<
     wrapper.addEventListener("scroll", onScroll, { passive: true });
     wrapper.addEventListener("pointerdown", onManualInterrupt, { passive: true });
     wrapper.addEventListener("touchstart", onManualInterrupt, { passive: true });
-    const ro = new ResizeObserver(scheduleEmit);
+    const ro = new ResizeObserver(() => {
+      refreshMaxScroll();
+      scheduleEmit();
+    });
     ro.observe(wrapper);
     ro.observe(content);
 
@@ -323,7 +350,7 @@ export const SmoothScrollArea = React.forwardRef<
         data-scroll-physics="lenis-silky-momentum"
         style={{ scrollBehavior: "auto" }}
         className={cn(
-          "h-full w-full overflow-x-hidden overflow-y-auto overscroll-contain will-change-scroll",
+          "h-full w-full overflow-x-hidden overflow-y-auto overscroll-contain",
           hideScrollbar && "no-scrollbar",
           viewportClassName
         )}

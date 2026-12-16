@@ -998,6 +998,50 @@ export function isSubstantiveTaskPrompt(message: string, hasAttachments: boolean
   );
 }
 
+export interface NormalizedPlanStep {
+  title: string;
+  status: "pending" | "in_progress" | "done" | "skipped" | "failed";
+}
+
+/**
+ * Normalizes a committed step list from `update_plan`:
+ * - Strips accidental step prefixes ("Step 1:", "1.", "0.1 ", "[P0] ")
+ * - Validates statuses including "skipped"
+ * - Deduplicates consecutive identical titles and caps at 12 steps
+ */
+export function normalizeCommittedPlanSteps(
+  rawSteps: unknown[],
+  forcePending = false
+): NormalizedPlanStep[] {
+  const out: NormalizedPlanStep[] = [];
+  for (const item of rawSteps.slice(0, 12)) {
+    const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+    const rawTitle = String(rec.title ?? "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(
+        /^(?:(?:\[)?(?:step|fase|phase|tahap|task)\s*\d+[a-z]?(?:\])?\s*[:.\-–—]\s*|\d+(?:\.\d+)*\s*[.):\-–—]\s*|\[?P[0-3]\]?\s*[:.\-–—]?\s*)/i,
+        ""
+      )
+      .trim();
+    if (!rawTitle) continue;
+    const title = rawTitle.length > 110 ? `${rawTitle.slice(0, 107).trimEnd()}...` : rawTitle;
+    const st = String(rec.status ?? "pending").trim().toLowerCase();
+    const status: NormalizedPlanStep["status"] = forcePending
+      ? "pending"
+      : st === "done" || st === "in_progress" || st === "skipped" || st === "failed"
+        ? st
+        : "pending";
+    const prev = out[out.length - 1];
+    if (prev && prev.title.toLowerCase() === title.toLowerCase()) {
+      prev.status = status;
+      continue;
+    }
+    out.push({ title, status });
+  }
+  return out;
+}
+
 /**
  * Produces a concise, human-readable Antigravity-style checklist label for any tool call.
  */

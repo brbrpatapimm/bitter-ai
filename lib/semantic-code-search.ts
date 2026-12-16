@@ -100,14 +100,21 @@ function getRepoHash(rootDir: string): string {
     .slice(0, 16);
 }
 
+const MAX_OPEN_SEMANTIC_DBS = 8;
+
 function openSemanticDb(rootDir: string, baseDataDir?: string): SqliteDatabaseLike | null {
   const sqlite = loadNodeSqlite();
   if (!sqlite) return null;
   const dir = path.join(baseDataDir ?? getBitterDataDir(), "code-index");
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const dbPath = path.join(dir, `semantic_${getRepoHash(rootDir)}.db`);
-  const existing = gSem.__bitterSemanticDbs?.get(dbPath);
-  if (existing) return existing;
+  const pool = gSem.__bitterSemanticDbs;
+  const existing = pool?.get(dbPath);
+  if (existing && pool) {
+    pool.delete(dbPath);
+    pool.set(dbPath, existing);
+    return existing;
+  }
 
   let db: SqliteDatabaseLike | null = null;
   try {
@@ -115,6 +122,8 @@ function openSemanticDb(rootDir: string, baseDataDir?: string): SqliteDatabaseLi
     db.exec(`
       PRAGMA busy_timeout = 3000;
       PRAGMA journal_mode = WAL;
+      PRAGMA wal_autocheckpoint = 1000;
+      PRAGMA journal_size_limit = 8388608;
       PRAGMA synchronous = NORMAL;
       PRAGMA temp_store = MEMORY;
 
@@ -158,7 +167,25 @@ function openSemanticDb(rootDir: string, baseDataDir?: string): SqliteDatabaseLi
       END;
     `);
 
-    gSem.__bitterSemanticDbs!.set(dbPath, db);
+    if (pool) {
+      while (pool.size >= MAX_OPEN_SEMANTIC_DBS) {
+        const oldestKey = pool.keys().next().value;
+        if (!oldestKey) break;
+        const oldestDb = pool.get(oldestKey);
+        pool.delete(oldestKey);
+        try {
+          oldestDb?.exec?.("PRAGMA wal_checkpoint(TRUNCATE);");
+        } catch {
+          // Ignore checkpoint failure
+        }
+        try {
+          oldestDb?.close?.();
+        } catch {
+          // Ignore close failure
+        }
+      }
+      pool.set(dbPath, db);
+    }
     return db;
   } catch {
     try {
@@ -175,6 +202,11 @@ export function closeSemanticSearchDb(rootDir?: string, baseDataDir?: string): v
     if (gSem.__bitterSemanticDbs) {
       for (const [key, db] of gSem.__bitterSemanticDbs.entries()) {
         try {
+          db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+        } catch {
+          // Ignore checkpoint failure
+        }
+        try {
           db.close();
         } catch {
           // Ignore
@@ -188,6 +220,11 @@ export function closeSemanticSearchDb(rootDir?: string, baseDataDir?: string): v
   const dbPath = path.join(dir, `semantic_${getRepoHash(rootDir)}.db`);
   const existing = gSem.__bitterSemanticDbs?.get(dbPath);
   if (existing) {
+    try {
+      existing.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      // Ignore checkpoint failure
+    }
     try {
       existing.close();
     } catch {

@@ -92,21 +92,37 @@ function resolvePageMode(): 'dark' | 'light' {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
+// Single shared observer across all mounted CodeBlock instances (avoids N MutationObservers in long chats)
+const pageModeListeners = new Set<() => void>()
+let sharedPageModeTeardown: (() => void) | null = null
+
 function subscribeToPageMode(onChange: () => void) {
-    const observer = new MutationObserver(onChange)
-    observer.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ['class', 'data-theme'],
-    })
-    const media =
-        typeof window.matchMedia === 'function'
-            ? window.matchMedia('(prefers-color-scheme: dark)')
-            : null
-    // old Safari doesn't have addEventListener here
-    media?.addEventListener?.('change', onChange)
+    pageModeListeners.add(onChange)
+    if (!sharedPageModeTeardown) {
+        const notifyAll = () => {
+            for (const fn of pageModeListeners) fn()
+        }
+        const observer = new MutationObserver(notifyAll)
+        observer.observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ['class', 'data-theme'],
+        })
+        const media =
+            typeof window.matchMedia === 'function'
+                ? window.matchMedia('(prefers-color-scheme: dark)')
+                : null
+        media?.addEventListener?.('change', notifyAll)
+        sharedPageModeTeardown = () => {
+            observer.disconnect()
+            media?.removeEventListener?.('change', notifyAll)
+            sharedPageModeTeardown = null
+        }
+    }
     return () => {
-        observer.disconnect()
-        media?.removeEventListener?.('change', onChange)
+        pageModeListeners.delete(onChange)
+        if (pageModeListeners.size === 0 && sharedPageModeTeardown) {
+            sharedPageModeTeardown()
+        }
     }
 }
 

@@ -618,7 +618,11 @@ export function WorkspaceShell({
   const activeStream = currentStreamKey ? streamsByConv[currentStreamKey] : undefined;
   const isStreaming = Boolean(activeStream);
   const streamingConvId = activeStream ? currentStreamKey : null;
-  const streamingConvIds = React.useMemo(() => Object.keys(streamsByConv), [streamsByConv]);
+  const streamingConvKey = Object.keys(streamsByConv).sort().join("|");
+  const streamingConvIds = React.useMemo(
+    () => (streamingConvKey ? streamingConvKey.split("|") : []),
+    [streamingConvKey]
+  );
   const streamingText = activeStream?.text ?? "";
   const streamingStatus = activeStream?.status ?? null;
   const streamingTools = activeStream?.tools ?? EMPTY_STREAM_TOOLS;
@@ -854,6 +858,9 @@ export function WorkspaceShell({
     }
   }, [applyingUpdate, availableUpdate]);
 
+  const filesRef = React.useRef(files);
+  filesRef.current = files;
+
   const handleOpenFileLink = React.useCallback(
     async (rawHref: string) => {
       if (!rawHref) return;
@@ -872,15 +879,16 @@ export function WorkspaceShell({
       const normWin = decoded.replace(/\//g, "\\");
 
       // 1. Check already-loaded workspace files first (exact path match before longest suffix match)
+      const currentFiles = filesRef.current;
       const targetLow = normFwd.toLowerCase();
-      let matched = files.find((f) => {
+      let matched = currentFiles.find((f) => {
         const p = f.path.replace(/\\/g, "/").toLowerCase();
         const sp = (f.storage_path || "").replace(/\\/g, "/").toLowerCase();
         return p === targetLow || sp === targetLow;
       });
       if (!matched) {
         let bestLen = -1;
-        for (const f of files) {
+        for (const f of currentFiles) {
           const p = f.path.replace(/\\/g, "/").toLowerCase();
           if (p.length > bestLen && targetLow.endsWith(`/${p}`)) {
             matched = f;
@@ -888,7 +896,7 @@ export function WorkspaceShell({
           }
         }
       }
-      if (matched) {
+      if (matched && matched.content.length > 0) {
         setSelectedFilePath(matched.path);
         setShowEditor(true);
         setRightTab("files");
@@ -939,9 +947,15 @@ export function WorkspaceShell({
           // Fall through to error toast
         }
       }
+      if (matched) {
+        setSelectedFilePath(matched.path);
+        setShowEditor(true);
+        setRightTab("files");
+        return;
+      }
       toast.error(`Could not open file: ${decoded.split(/[\\/]/).pop() || decoded}`);
     },
-    [files, isDesktop, localCwd, defaultLocalDir, activeWorkspaceId]
+    [isDesktop, localCwd, defaultLocalDir, activeWorkspaceId]
   );
 
   // Sync localCwd & Right Panel File Explorer whenever active workspace or its linked folder changes
@@ -2940,6 +2954,27 @@ export function WorkspaceShell({
     (p) => p.proposal.status === "pending"
   ).length;
 
+  // Compute a stable signature of running subagents in OTHER conversations so streaming text deltas
+  // in the active conversation never force sessionOverview / RightPanel / OverviewPanel to recompute 20x/sec!
+  const streamsByConvRef = React.useRef(streamsByConv);
+  streamsByConvRef.current = streamsByConv;
+  const otherConvRunningSubagentsSig = (() => {
+    const parts: string[] = [];
+    for (const [streamKey, streamState] of Object.entries(streamsByConv)) {
+      if (streamKey === currentStreamKey) continue;
+      if (!Array.isArray(streamState.subagents) || streamState.subagents.length === 0) continue;
+      for (const grp of streamState.subagents) {
+        if (!Array.isArray(grp.agents)) continue;
+        for (const ag of grp.agents) {
+          if (ag?.id && ag.status === "running") {
+            parts.push(`${streamKey}:${ag.id}:${ag.stepsCount ?? 0}`);
+          }
+        }
+      }
+    }
+    return parts.join("|");
+  })();
+
   const sessionOverview = React.useMemo(() => {
     const fileMap = new Map<string, OverviewModifiedFile>();
     const uploads: OverviewUploadItem[] = [];
@@ -3012,13 +3047,15 @@ export function WorkspaceShell({
     }
 
     // Live running sub-agents from any other concurrent background conversations
-    for (const [streamKey, streamState] of Object.entries(streamsByConv)) {
-      if (streamKey === currentStreamKey) continue;
-      if (!Array.isArray(streamState.subagents) || streamState.subagents.length === 0) continue;
-      const convTitle =
-        conversations.find((c) => c.id === streamKey)?.title || "Background chat";
-      for (const grp of streamState.subagents) {
-        absorbSubagentGroup(grp, convTitle, true);
+    if (otherConvRunningSubagentsSig) {
+      for (const [streamKey, streamState] of Object.entries(streamsByConvRef.current)) {
+        if (streamKey === currentStreamKey) continue;
+        if (!Array.isArray(streamState.subagents) || streamState.subagents.length === 0) continue;
+        const convTitle =
+          conversations.find((c) => c.id === streamKey)?.title || "Background chat";
+        for (const grp of streamState.subagents) {
+          absorbSubagentGroup(grp, convTitle, true);
+        }
       }
     }
 
@@ -3039,7 +3076,7 @@ export function WorkspaceShell({
     messages,
     streamingTools,
     streamingSubagents,
-    streamsByConv,
+    otherConvRunningSubagentsSig,
     currentStreamKey,
     conversations,
   ]);

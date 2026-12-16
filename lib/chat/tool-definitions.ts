@@ -95,23 +95,32 @@ const UPDATE_PLAN_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   function: {
     name: "update_plan",
     description:
-      "Show and update a live step-by-step progress checklist for the user whenever fixing bugs, refactoring, or building a project/feature. Call this right after thinking with 3-7 concise steps (first step 'in_progress', rest 'pending'), update each step to 'done' as you progress, and mark all steps 'done' before finishing.",
+      "Show the user a clean, committed live checklist of the steps you are carrying out (Antigravity style).\n" +
+      "When to use:\n" +
+      "- Call once you commit to an ordered list of 3 to 8 distinct steps (bug fix, feature build, refactor, audit, or research pipeline).\n" +
+      "- SKIP for 1-2 step tasks, pure Q&A, or open-ended exploration where concrete steps aren't known yet — NEVER invent filler steps.\n" +
+      "How to use:\n" +
+      "- Always send the FULL ordered list (each call replaces the previous list). Commit the complete plan upfront so steps do not randomly grow mid-turn (only re-plan when scope genuinely changes).\n" +
+      "- Call in parallel with the first tool call of a step: once at the start (first step 'in_progress', rest 'pending'), then each time you advance (mark finished step 'done' and next step 'in_progress' in the same call), and once more with all steps 'done' before your final reply.\n" +
+      "Titles:\n" +
+      "- Short, specific, imperative (2-6 words) in plain user-friendly language matching the user's prompt language (e.g. 'Fix scroll physics & sidebar', 'Optimize StreamingMarkdown rendering', 'Perbaiki validasi login & tes').\n" +
+      "- NO step numbers/IDs ('Step 1:', '0.1', 'P0'), NO generic robotic labels ('Analyze request', 'Inspect files', 'Run command', 'Drafting response', 'Summarize & respond'), and group small related edits into one clear milestone.",
     parameters: {
       type: "object",
       properties: {
         steps: {
           type: "array",
-          description: "Ordered list of task steps",
+          description: "Full ordered list of committed task steps (3-8 ideal, max 12). Replaces any previous list.",
           items: {
             type: "object",
             properties: {
               title: {
                 type: "string",
-                description: "Short imperative step title (2-8 words)",
+                description: "Short, specific imperative title (2-6 words) in plain user-friendly language matching the user's prompt",
               },
               status: {
                 type: "string",
-                enum: ["pending", "in_progress", "done", "failed"],
+                enum: ["pending", "in_progress", "done", "skipped", "failed"],
               },
             },
             required: ["title", "status"],
