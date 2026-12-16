@@ -78,6 +78,11 @@ export interface PlanApprovalItem {
   id: string;
   kind: "plan_approval";
   status: "pending" | "approved";
+  trigger?: "manual" | "auto";
+  title?: string;
+  summary?: string;
+  steps?: string[];
+  lang?: "id" | "en";
 }
 
 export interface SubagentRunResult {

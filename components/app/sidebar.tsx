@@ -1,8 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { AnimatePresence, motion, useAnimate } from "motion/react";
-import { arc } from "motion";
+import { AnimatePresence, motion } from "motion/react";
 import {
   ChevronRight,
   Clock,
@@ -129,60 +128,6 @@ export function Sidebar({
   const [deleteTarget, setDeleteTarget] = React.useState<WorkspaceData | null>(null);
   const [renamingId, setRenamingId] = React.useState<string | null>(null);
   const [renameDraft, setRenameDraft] = React.useState("");
-
-  // Wingo UI BounceSidebar arc-hopping active dot across sidebar conversations
-  const [bounceDotRef, animateBounceDot] = useAnimate<HTMLSpanElement>();
-  const listContainerRef = React.useRef<HTMLDivElement | null>(null);
-  const rowRefs = React.useRef<Map<string, HTMLDivElement>>(new Map());
-  const prevDotYRef = React.useRef<number | null>(null);
-  const [dotVisible, setDotVisible] = React.useState(false);
-
-  const selectedChatId = viewMode === "chat" ? activeConversationId : null;
-
-  React.useEffect(() => {
-    const dotEl = bounceDotRef.current;
-    const containerEl = listContainerRef.current;
-    if (!dotEl || !containerEl || !selectedChatId) {
-      setDotVisible(false);
-      prevDotYRef.current = null;
-      return;
-    }
-
-    const rowEl = rowRefs.current.get(selectedChatId);
-    if (!rowEl) {
-      setDotVisible(false);
-      return;
-    }
-
-    const updatePosition = (instant: boolean) => {
-      const cRect = containerEl.getBoundingClientRect();
-      const rRect = rowEl.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
-      const toY = Math.round((rRect.top - cRect.top + rRect.height / 2 - 3) * dpr) / dpr;
-
-      if (instant || prevDotYRef.current === null) {
-        animateBounceDot(dotEl, { x: 0, y: toY }, { duration: 0 });
-        prevDotYRef.current = toY;
-        setDotVisible(true);
-        return;
-      }
-
-      const delta = toY - prevDotYRef.current;
-      prevDotYRef.current = toY;
-      setDotVisible(true);
-      if (Math.abs(delta) < 0.5) return;
-
-      const distance = Math.abs(delta);
-      const path = arc({
-        strength: Math.min(0.8, 12 / distance),
-        direction: delta > 0 ? "ccw" : "cw",
-      });
-      animateBounceDot(dotEl, { x: 0, y: toY }, { duration: 0.28, ease: "easeOut", path });
-    };
-
-    const raf = window.requestAnimationFrame(() => updatePosition(false));
-    return () => window.cancelAnimationFrame(raf);
-  }, [selectedChatId, expanded, conversations.length, animateBounceDot, bounceDotRef]);
 
   const toggleWorkspace = (id: string) => {
     setExpanded((prev) => ({ ...prev, [id]: !(prev[id] ?? true) }));
@@ -398,15 +343,7 @@ export function Sidebar({
       </div>
 
       <SmoothScrollArea className="px-3">
-        <div ref={listContainerRef} className="relative space-y-3 pb-4">
-          {/* Wingo UI BounceSidebar arc-hopping active dot */}
-          <span
-            ref={bounceDotRef}
-            aria-hidden
-            style={{ opacity: dotVisible ? 1 : 0 }}
-            className="pointer-events-none absolute top-0 left-1.5 z-20 size-[6px] rounded-full bg-foreground transition-opacity duration-150"
-          />
-
+        <div className="relative space-y-3 pb-4">
           {workspaces.map((ws) => {
             const isOpen = expanded[ws.id] ?? true;
             const isActiveWs = ws.id === activeWorkspaceId;
@@ -548,10 +485,6 @@ export function Sidebar({
                             return (
                               <motion.div
                                 key={conv.id}
-                                ref={(el) => {
-                                  if (el) rowRefs.current.set(conv.id, el);
-                                  else rowRefs.current.delete(conv.id);
-                                }}
                                 layout="position"
                                 initial={{ opacity: 0, x: -4 }}
                                 animate={{ opacity: 1, x: 0 }}
@@ -607,13 +540,8 @@ export function Sidebar({
                                     </button>
 
                                     <div className="relative z-10 ml-1 flex items-center gap-1">
-                                      {(isRunning || isSelected) && (
-                                        <span
-                                          className={cn(
-                                            "size-1.5 rounded-full bg-espresso group-hover:hidden",
-                                            isRunning && "animate-pulse"
-                                          )}
-                                        />
+                                      {isRunning && (
+                                        <Loader2 className="size-3 animate-spin text-muted-foreground group-hover:hidden" />
                                       )}
                                       <button
                                         type="button"

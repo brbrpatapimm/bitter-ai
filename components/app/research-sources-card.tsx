@@ -8,8 +8,9 @@ import {
   Download,
   FileText,
   Globe,
+  Loader2,
   Printer,
-  Sparkles,
+  Search,
 } from "lucide-react";
 import type { ResearchSourcesItem } from "@/lib/types";
 
@@ -42,6 +43,38 @@ function buildExportMarkdown(item: ResearchSourcesItem, reportBody?: string): st
   return lines.join("\n") + "\n";
 }
 
+/**
+ * 01 · Quiet Signal Card (Monochrome) — live Vane searching state.
+ */
+export function VaneSearchingLiveCard({ status }: { status: string }) {
+  return (
+    <div
+      data-vane-style="quiet-signal-live"
+      className="overflow-hidden rounded-[10px] border border-foreground/[0.08] bg-foreground/[0.025] dark:border-white/[0.07] dark:bg-white/[0.025]"
+    >
+      <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+        <div className="flex min-w-0 items-center gap-2 text-foreground">
+          <Loader2 className="size-3.5 shrink-0 animate-spin text-foreground" />
+          <span className="truncate font-medium">Vane searching web…</span>
+        </div>
+        <span className="shrink-0 font-mono text-[11px] text-muted-foreground">live</span>
+      </div>
+      <div className="relative h-[1.5px] w-full overflow-hidden bg-border/60">
+        <div className="bitter-update-filament-line absolute inset-y-0 w-[38%] bg-gradient-to-r from-transparent via-foreground/55 to-transparent" />
+      </div>
+      {status.trim() && (
+        <div className="flex items-center gap-1.5 px-3 py-2 text-[11.5px] text-muted-foreground">
+          <Search className="size-3 shrink-0 opacity-70" />
+          <span className="truncate">{status}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 01 · Quiet Signal Card (Monochrome) — completed Vane Search / Deep Research card.
+ */
 export function ResearchSourcesCard({
   item,
   reportMarkdown,
@@ -52,14 +85,6 @@ export function ResearchSourcesCard({
   onSelectFollowUp?: (question: string) => void;
 }) {
   const [showQueries, setShowQueries] = React.useState(false);
-  const modeLabel =
-    item.mode === "speed"
-      ? "Vane Speed"
-      : item.mode === "balanced"
-        ? "Vane Balanced"
-        : item.mode === "quality"
-          ? "Vane Quality"
-          : null;
 
   const handleDownloadMd = () => {
     const md = buildExportMarkdown(item, reportMarkdown);
@@ -102,7 +127,7 @@ export function ResearchSourcesCard({
       h2 { font-size: 15px; border-top: 1px solid #e5e5e5; padding-top: 14px; }
       ul { padding-left: 18px; }
       li { margin-bottom: 6px; }
-      a { color: #2563eb; text-decoration: none; }
+      a { color: #4366A8; text-decoration: none; }
     </style></head><body>
       <h1>${escapeHtml(item.topic)}</h1>
       <div class="meta">Bitter Deep Research · ${item.sources.length} sources · ${item.queriesRun.length} queries${
@@ -117,62 +142,44 @@ export function ResearchSourcesCard({
     setTimeout(() => win.print(), 250);
   };
 
+  const titleLabel =
+    item.mode === "speed" || item.mode === "balanced"
+      ? `Vane Search · ${item.sources.length} sources`
+      : `Deep Research · ${item.sources.length} sources`;
+
   return (
-    <div className="space-y-2.5 rounded-xl border border-border bg-card/70 px-3.5 py-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Globe className="size-3.5 text-blue-500 dark:text-[#60A5FA]" />
-          <span className="font-medium text-foreground">
-            {item.mode === "speed" || item.mode === "balanced"
-              ? `Vane Search · ${item.sources.length} Sources`
-              : `Deep Research · ${item.sources.length} Sources`}
-          </span>
-          {modeLabel && (
-            <span className="rounded-sm border border-violet-500/25 bg-violet-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-violet-600 dark:text-violet-300">
-              {modeLabel}
-            </span>
-          )}
-          {item.focusSources &&
-            item.focusSources
-              .filter((s) => s !== "web")
-              .slice(0, 3)
-              .map((src) => (
-                <span
-                  key={`${item.id}_focus_${src}`}
-                  className="rounded-sm border border-border bg-secondary/70 px-1.5 py-0.5 font-mono text-[10px] capitalize text-muted-foreground"
-                >
-                  {src}
-                </span>
-              ))}
-          {item.depth && item.depth > 1 && (
-            <span className="rounded-sm border border-blue-500/25 bg-blue-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-blue-600 dark:text-[#60A5FA]">
-              Depth {item.depth}
-            </span>
-          )}
+    <div
+      data-vane-style="quiet-signal"
+      className="overflow-hidden rounded-[10px] border border-foreground/[0.08] bg-foreground/[0.025] dark:border-white/[0.07] dark:bg-white/[0.025]"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-foreground/[0.07] px-3 py-2 text-xs dark:border-white/[0.06]">
+        <div className="flex flex-wrap items-center gap-2 text-foreground">
+          <Globe className="size-3.5 text-muted-foreground" />
+          <span className="font-medium">{titleLabel}</span>
           {typeof item.localDocsCount === "number" && item.localDocsCount > 0 && (
-            <span className="rounded-sm border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+            <span className="font-mono text-[10.5px] text-muted-foreground">
               +{item.localDocsCount} local
             </span>
           )}
+        </div>
+
+        <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
           {item.queriesRun.length > 0 && (
             <button
               type="button"
               onClick={() => setShowQueries((v) => !v)}
-              className="inline-flex items-center gap-0.5 rounded-sm px-1 py-0.5 font-mono text-[10px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             >
+              <span>{item.queriesRun.length} queries</span>
               {showQueries ? (
                 <ChevronDown className="size-3" />
               ) : (
                 <ChevronRight className="size-3" />
               )}
-              <span>{item.queriesRun.length} queries</span>
             </button>
           )}
-        </div>
-
-        <div className="flex items-center gap-1.5">
           {typeof item.durationMs === "number" && (
-            <span className="font-mono text-[10px] tabular-nums">
+            <span className="font-mono text-[11px] tabular-nums">
               {(item.durationMs / 1000).toFixed(1)}s
             </span>
           )}
@@ -182,7 +189,7 @@ export function ResearchSourcesCard({
                 type="button"
                 onClick={handleDownloadMd}
                 title="Export full research report as Markdown (.md)"
-                className="inline-flex items-center gap-1 rounded-md border border-border bg-background/80 px-1.5 py-0.5 text-[10.5px] font-medium text-foreground transition-colors hover:bg-secondary"
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-background/80 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               >
                 <Download className="size-3" />
                 <span>.md</span>
@@ -191,7 +198,7 @@ export function ResearchSourcesCard({
                 type="button"
                 onClick={handlePrintPdf}
                 title="Print / Save research report as PDF"
-                className="inline-flex items-center gap-1 rounded-md border border-border bg-background/80 px-1.5 py-0.5 text-[10.5px] font-medium text-foreground transition-colors hover:bg-secondary"
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-background/80 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               >
                 <Printer className="size-3" />
                 <span>PDF</span>
@@ -201,67 +208,69 @@ export function ResearchSourcesCard({
         </div>
       </div>
 
-      {showQueries && item.queriesRun.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 border-t border-border/60 pt-2">
-          {item.queriesRun.map((q, idx) => (
-            <span
-              key={`${item.id}_q_${idx}`}
-              className="rounded-md border border-border/80 bg-background/70 px-2 py-0.5 font-mono text-[10.5px] text-amber-700 dark:text-[#E5B567]"
-            >
-              {idx + 1}. {q}
-            </span>
-          ))}
-        </div>
-      )}
-
-      <div className="flex flex-wrap gap-1.5">
-        {item.sources.map((src) => {
-          const isLocal = src.sourceType === "local";
-          return (
-            <a
-              key={`${item.id}_${src.index}`}
-              href={src.url}
-              target={isLocal ? undefined : "_blank"}
-              rel={isLocal ? undefined : "noreferrer"}
-              title={`${src.title} — ${src.url}`}
-              className="inline-flex max-w-[235px] items-center gap-1.5 rounded-lg border border-border bg-background px-2 py-1 text-[11px] text-foreground transition-colors hover:border-control-border-hover hover:bg-secondary/60"
-            >
-              {isLocal ? (
-                <FileText className="size-3 shrink-0 text-emerald-500 dark:text-emerald-400" />
-              ) : (
-                <span className="font-mono text-[10px] font-medium text-blue-600 dark:text-[#60A5FA]">
-                  [{src.index}]
-                </span>
-              )}
-              <span className="truncate font-medium">{src.domain}</span>
-            </a>
-          );
-        })}
-      </div>
-
-      {onSelectFollowUp &&
-        item.followUpQuestions &&
-        item.followUpQuestions.length > 0 && (
-          <div className="space-y-1.5 border-t border-border/60 pt-2">
-            <div className="flex items-center gap-1 text-[10.5px] font-medium text-muted-foreground">
-              <Sparkles className="size-3 text-violet-500 dark:text-violet-400" />
-              <span>Related follow-ups</span>
-            </div>
-            <div className="flex flex-col gap-1">
-              {item.followUpQuestions.slice(0, 3).map((q) => (
-                <button
-                  key={`${item.id}_fu_${q}`}
-                  type="button"
-                  onClick={() => onSelectFollowUp(q)}
-                  className="group flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/60 px-2.5 py-1.5 text-left text-[11.5px] text-muted-foreground transition-colors hover:border-control-border-hover hover:bg-secondary/60 hover:text-foreground"
-                >
-                  <span className="line-clamp-1">{q}</span>
-                  <ArrowUpRight className="size-3 shrink-0 opacity-50 transition-opacity group-hover:opacity-100" />
-                </button>
-              ))}
-            </div>
+      <div className="space-y-2.5 px-3 py-2.5">
+        {showQueries && item.queriesRun.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {item.queriesRun.map((q, idx) => (
+              <span
+                key={`${item.id}_q_${idx}`}
+                className="inline-flex items-center gap-1.5 rounded-md border border-foreground/[0.07] bg-background/70 px-2 py-0.5 font-mono text-[10.5px] text-text-secondary dark:border-white/[0.06]"
+              >
+                <Search className="size-2.5 shrink-0 opacity-65" />
+                <span>{q}</span>
+              </span>
+            ))}
           </div>
         )}
+
+        <div className="flex flex-wrap gap-1.5">
+          {item.sources.map((src) => {
+            const isLocal = src.sourceType === "local";
+            return (
+              <a
+                key={`${item.id}_${src.index}`}
+                href={src.url}
+                target={isLocal ? undefined : "_blank"}
+                rel={isLocal ? undefined : "noreferrer"}
+                title={`${src.title} — ${src.url}`}
+                className="inline-flex max-w-[235px] items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1 text-[11.5px] text-foreground transition-colors hover:border-control-border-hover hover:bg-secondary/60"
+              >
+                {isLocal ? (
+                  <FileText className="size-3 shrink-0 text-muted-foreground" />
+                ) : (
+                  <span className="font-mono text-[10.5px] text-muted-foreground">
+                    {src.index}
+                  </span>
+                )}
+                <span className="truncate">{src.domain}</span>
+              </a>
+            );
+          })}
+        </div>
+
+        {onSelectFollowUp &&
+          item.followUpQuestions &&
+          item.followUpQuestions.length > 0 && (
+            <div className="space-y-1 border-t border-foreground/[0.06] pt-2 dark:border-white/[0.055]">
+              <div className="text-[11px] font-medium text-muted-foreground">
+                Related follow-ups
+              </div>
+              <div className="flex flex-col gap-1">
+                {item.followUpQuestions.slice(0, 3).map((q) => (
+                  <button
+                    key={`${item.id}_fu_${q}`}
+                    type="button"
+                    onClick={() => onSelectFollowUp(q)}
+                    className="group flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/60 px-2.5 py-1.5 text-left text-[11.5px] text-muted-foreground transition-colors hover:border-control-border-hover hover:bg-secondary/60 hover:text-foreground"
+                  >
+                    <span className="line-clamp-1">{q}</span>
+                    <ArrowUpRight className="size-3 shrink-0 opacity-50 transition-opacity group-hover:opacity-100" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+      </div>
     </div>
   );
 }

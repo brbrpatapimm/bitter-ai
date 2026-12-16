@@ -8,6 +8,7 @@ import {
   getDefaultLocalCwd,
   isLocalDesktopRuntime,
   listLocalWorkspaceFiles,
+  readLocalFile,
   writeLocalFile,
 } from "@/lib/local-fs";
 import { isSensitiveHostConfigDir, resolvePathConfinedToRoot } from "@/lib/request-security";
@@ -31,7 +32,48 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const rawCwd = searchParams.get("cwd")?.trim() || "";
   const workspaceId = searchParams.get("workspaceId")?.trim() || "local";
+  const singleFile = searchParams.get("file")?.trim() || "";
   const effectiveCwd = rawCwd && fs.existsSync(rawCwd) ? rawCwd : getDefaultLocalCwd();
+
+  if (singleFile) {
+    const resolvedTarget = path.isAbsolute(singleFile)
+      ? path.resolve(singleFile)
+      : path.resolve(effectiveCwd, singleFile);
+    if (isSensitiveHostConfigDir(path.dirname(resolvedTarget))) {
+      return NextResponse.json(
+        { error: "Reading sensitive host config directories is blocked" },
+        { status: 403 }
+      );
+    }
+    if (!fs.existsSync(resolvedTarget)) {
+      return NextResponse.json({ error: "File not found" }, { status: 404 });
+    }
+    const stat = fs.statSync(resolvedTarget);
+    if (stat.isDirectory()) {
+      return NextResponse.json({ kind: "directory", path: resolvedTarget });
+    }
+    if (stat.size > 1_000_000) {
+      return NextResponse.json({ kind: "binary_or_large", path: resolvedTarget });
+    }
+    const readRes = readLocalFile(resolvedTarget, effectiveCwd);
+    if (readRes.error || typeof readRes.content !== "string") {
+      return NextResponse.json({ kind: "binary_or_large", path: resolvedTarget });
+    }
+    const relOrAbs = resolvedTarget.toLowerCase().startsWith(path.resolve(effectiveCwd).toLowerCase())
+      ? path.relative(path.resolve(effectiveCwd), resolvedTarget).replace(/\\/g, "/")
+      : resolvedTarget.replace(/\\/g, "/");
+    return NextResponse.json({
+      kind: "file",
+      file: {
+        id: `local:${relOrAbs}`,
+        workspace_id: workspaceId,
+        path: relOrAbs,
+        content: readRes.content,
+        storage_path: resolvedTarget,
+        updated_at: stat.mtime.toISOString(),
+      },
+    });
+  }
 
   const files = listLocalWorkspaceFiles(effectiveCwd, workspaceId);
   return NextResponse.json({ files, cwd: effectiveCwd });

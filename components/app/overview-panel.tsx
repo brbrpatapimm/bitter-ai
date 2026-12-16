@@ -6,13 +6,11 @@ import {
   AlertCircle,
   ArrowUpCircle,
   Brain,
-  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Cpu,
   FileCode2,
-  FileText,
   FolderOpen,
   GitBranch,
   GitCommitHorizontal,
@@ -183,7 +181,6 @@ function formatStatusMeta(status?: string): { label: string; dotClass: string } 
 
 export function OverviewPanel({
   modifiedFiles,
-  uploads,
   skillsUsed,
   subagents = [],
   localCwd,
@@ -198,6 +195,8 @@ export function OverviewPanel({
   const [health, setHealth] = React.useState<WorkspaceHealthSnapshot | null>(null);
   const [loadingHealth, setLoadingHealth] = React.useState(false);
   const [expandedSubagents, setExpandedSubagents] = React.useState<Record<string, boolean>>({});
+  const [showAllSubagents, setShowAllSubagents] = React.useState(false);
+  const [showAllModifiedFiles, setShowAllModifiedFiles] = React.useState(false);
   const [intel, setIntel] = React.useState<IntelligenceSnapshot | null>(null);
   const [showRules, setShowRules] = React.useState(false);
   const [showDoctor, setShowDoctor] = React.useState(false);
@@ -465,7 +464,7 @@ export function OverviewPanel({
             </p>
           ) : (
             <div className="space-y-1.5">
-              {subagents.map((agent) => {
+              {(showAllSubagents ? subagents : subagents.slice(0, 2)).map((agent) => {
                 const isOpen = Boolean(expandedSubagents[agent.id]);
                 const secs =
                   typeof agent.durationMs === "number"
@@ -493,11 +492,11 @@ export function OverviewPanel({
                     >
                       <span className="mt-0.5 shrink-0">
                         {agent.status === "running" ? (
-                          <Loader2 className="size-3.5 animate-spin text-blue-500 dark:text-[#60A5FA]" />
+                          <Loader2 className="size-3.5 animate-spin text-foreground" />
                         ) : agent.status === "failed" ? (
                           <AlertCircle className="size-3.5 text-destructive" />
                         ) : (
-                          <CheckCircle2 className="size-3.5 text-emerald-500 dark:text-emerald-400" />
+                          <CheckCircle2 className="size-3.5 text-muted-foreground" />
                         )}
                       </span>
 
@@ -507,8 +506,8 @@ export function OverviewPanel({
                             {agent.role}
                           </span>
                           {agent.autoSpawned && (
-                            <span className="shrink-0 rounded-sm border border-border bg-background/80 px-1 py-0.2 font-mono text-[9.5px] font-medium uppercase text-muted-foreground">
-                              Auto
+                            <span className="shrink-0 font-mono text-[9.5px] text-muted-foreground">
+                              auto
                             </span>
                           )}
                         </div>
@@ -516,7 +515,7 @@ export function OverviewPanel({
                           {agent.prompt}
                         </div>
                         {agent.conversationTitle && (
-                          <div className="mt-0.5 truncate font-mono text-[10px] text-blue-600/90 dark:text-[#60A5FA]/90">
+                          <div className="mt-0.5 truncate font-mono text-[10px] text-[#4366A8] dark:text-[#96B4E3]">
                             {agent.conversationTitle}
                           </div>
                         )}
@@ -524,7 +523,7 @@ export function OverviewPanel({
 
                       <div className="flex shrink-0 items-center gap-1.5 pt-0.5 text-[10.5px] text-muted-foreground">
                         {agent.status === "running" ? (
-                          <span className="font-mono text-[10px] text-blue-600 dark:text-[#60A5FA]">
+                          <span className="font-mono text-[10px] text-foreground">
                             live
                           </span>
                         ) : (
@@ -570,11 +569,22 @@ export function OverviewPanel({
                   </div>
                 );
               })}
+              {subagents.length > 2 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllSubagents((v) => !v)}
+                  className="mt-1 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground"
+                >
+                  <span>
+                    {showAllSubagents ? "Show less" : `See all (${subagents.length})`}
+                  </span>
+                </button>
+              )}
             </div>
           )}
         </section>
 
-        {/* Modified Files (Flat List — Zero Clipping) */}
+        {/* Modified Files (Max 2 + See all) */}
         <section className="px-4 py-3.5">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-[11px] font-medium text-muted-foreground">
@@ -591,7 +601,7 @@ export function OverviewPanel({
             </p>
           ) : (
             <div className="space-y-1">
-              {modifiedFiles.map((file) => {
+              {(showAllModifiedFiles ? modifiedFiles : modifiedFiles.slice(0, 2)).map((file) => {
                 const statusMeta = formatStatusMeta(file.status);
                 return (
                   <button
@@ -620,47 +630,22 @@ export function OverviewPanel({
                   </button>
                 );
               })}
+              {modifiedFiles.length > 2 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllModifiedFiles((v) => !v)}
+                  className="mt-1 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground"
+                >
+                  <span>
+                    {showAllModifiedFiles
+                      ? "Show less"
+                      : `See all (${modifiedFiles.length})`}
+                  </span>
+                </button>
+              )}
             </div>
           )}
         </section>
-
-        {/* Captures & Uploads — only shown when present to keep Overview uncluttered */}
-        {uploads.length > 0 && (
-          <section className="px-4 py-3.5">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-[11px] font-medium text-muted-foreground">
-                Captures &amp; uploads
-              </span>
-              <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground">
-                {uploads.length}
-              </span>
-            </div>
-            <div className="space-y-1">
-              {uploads.slice(0, 8).map((item) => (
-                <div
-                  key={item.id}
-                  className="flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5"
-                >
-                  {item.kind === "image" ? (
-                    <Camera className="size-3.5 shrink-0 text-muted-foreground" />
-                  ) : (
-                    <FileText className="size-3.5 shrink-0 text-muted-foreground" />
-                  )}
-                  <div className="min-w-0 flex-1 overflow-hidden">
-                    <div className="truncate text-xs font-medium text-foreground">
-                      {item.name}
-                    </div>
-                    {item.subtitle && (
-                      <div className="truncate text-[10.5px] text-muted-foreground">
-                        {item.subtitle}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
 
         {/* Active Skills */}
         {skillsUsed.length > 0 && (

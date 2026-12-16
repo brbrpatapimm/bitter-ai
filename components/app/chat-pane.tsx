@@ -88,7 +88,11 @@ import {
 } from "@/components/ui/smooth-scroll-area";
 import { ChatMinimapRail, type MinimapItem } from "@/components/app/chat-minimap";
 import { AgentPlanCard } from "@/components/app/agent-plan-card";
-import { ResearchSourcesCard } from "@/components/app/research-sources-card";
+import { PlanApprovalCard } from "@/components/app/plan-approval-card";
+import {
+  ResearchSourcesCard,
+  VaneSearchingLiveCard,
+} from "@/components/app/research-sources-card";
 import { SubagentGroupCard } from "@/components/app/subagent-group-card";
 import { VisualDiffCard } from "@/components/app/visual-diff-card";
 import { UiReferenceChatCard } from "@/components/app/ui-reference-preview";
@@ -249,6 +253,7 @@ interface ChatPaneProps {
   onDismissQuestion?: () => void;
   activeUiReferenceId?: string | null;
   onOpenUiReference?: (item: UiReferenceShowcaseItem) => void;
+  onOpenFileLink?: (href: string) => void;
 }
 
 interface InlineCitationItem {
@@ -745,7 +750,7 @@ function CodeBlock({
     }
 
     return (
-      <code className="max-w-full rounded-[5px] border border-amber-500/20 bg-amber-500/[0.08] px-1.5 py-[1px] font-mono text-[12.5px] text-amber-700 break-words [overflow-wrap:anywhere] whitespace-pre-wrap dark:border-white/[0.08] dark:bg-white/[0.06] dark:text-[#E5B567]">
+      <code className="max-w-full rounded-[5px] border border-[#856E38]/20 bg-[#856E38]/[0.08] px-1.5 py-[1px] font-mono text-[12.5px] text-[#856E38] break-words whitespace-pre-wrap dark:border-[#D6C79C]/[0.16] dark:bg-[#D6C79C]/[0.075] dark:text-[#D6C79C]">
         {children}
       </code>
     );
@@ -1246,6 +1251,7 @@ export function ChatPane({
   chatError,
   onCancelAutoRetry,
   selectedModel,
+  executionMode,
   effortLevel,
   instructionFilesCount,
   models,
@@ -1253,6 +1259,7 @@ export function ChatPane({
   terminalMode,
   localCwd,
   onSelectModel,
+  onChangeExecutionMode,
   onChangeEffortLevel,
   onApprovePlan,
   onForkConversation,
@@ -1285,6 +1292,7 @@ export function ChatPane({
   onDismissQuestion,
   activeUiReferenceId,
   onOpenUiReference,
+  onOpenFileLink,
 }: ChatPaneProps) {
   const [input, setInput] = React.useState("");
   const [quotedSelection, setQuotedSelection] = React.useState<string | null>(null);
@@ -1609,7 +1617,15 @@ export function ChatPane({
               href={hrefStr || undefined}
               target={isFileLink ? undefined : "_blank"}
               rel={isFileLink ? undefined : "noopener noreferrer"}
-              className="bitter-file-link inline-flex items-baseline gap-1 font-medium text-blue-600 dark:text-[#60A5FA]"
+              onClick={
+                isFileLink && onOpenFileLink
+                  ? (e) => {
+                      e.preventDefault();
+                      onOpenFileLink(hrefStr);
+                    }
+                  : undefined
+              }
+              className="bitter-file-link inline-flex items-baseline gap-1 font-medium text-[#4366A8] dark:text-[#96B4E3]"
             >
               {badge && (
                 <span
@@ -1635,7 +1651,7 @@ export function ChatPane({
             href={hrefStr || undefined}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-blue-600 underline decoration-blue-500/40 underline-offset-3 hover:decoration-blue-500 dark:text-[#60A5FA] dark:decoration-[#60A5FA]/40 dark:hover:decoration-[#60A5FA]"
+            className="text-[#4366A8] underline decoration-[#4366A8]/30 underline-offset-3 hover:decoration-[#4366A8] dark:text-[#96B4E3] dark:decoration-[#96B4E3]/35 dark:hover:decoration-[#96B4E3]"
           >
             {children}
           </a>
@@ -1666,6 +1682,11 @@ export function ChatPane({
           />
         );
       },
+      table: ({ children }: { children?: React.ReactNode }) => (
+        <div className="bitter-table-wrap my-3">
+          <table>{children}</table>
+        </div>
+      ),
       p: ({ children }: { children?: React.ReactNode }) => (
         <p>{groupInlineCitations(children)}</p>
       ),
@@ -1673,7 +1694,7 @@ export function ChatPane({
         <li>{groupInlineCitations(children)}</li>
       ),
     }),
-    [attachQuotedSnippet]
+    [attachQuotedSnippet, onOpenFileLink]
   );
 
   const handleStreamRevealProgress = React.useCallback(() => {
@@ -2790,7 +2811,13 @@ export function ChatPane({
                     </div>
                   ))}
 
-                {msg.content && (
+                {msg.content &&
+                  !tools.some(
+                    (item) =>
+                      item.kind === "plan_approval" &&
+                      Boolean(item.title) &&
+                      (Boolean(item.summary) || (item.steps?.length ?? 0) > 0)
+                  ) && (
                   <div data-assistant-reply="true" className="min-w-0 max-w-full">
                     {msg.id === latestStreamedMsgId &&
                     !finishedRevealIds[msg.id] &&
@@ -2840,31 +2867,16 @@ export function ChatPane({
                 {tools
                   .filter((item) => item.kind === "plan_approval")
                   .map((item) => (
-                    <div
+                    <PlanApprovalCard
                       key={item.id}
-                      className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span className="size-1.5 rounded-full bg-foreground" />
-                        <span className="font-medium text-foreground">
-                          {item.status === "approved"
-                            ? "Plan approved & executed in Auto mode"
-                            : "Plan ready — review before Bitter AI modifies files"}
-                        </span>
-                      </div>
-                      {item.status === "pending" && !isStreaming && (
-                        <div className="flex items-center gap-1.5">
-                          <Button
-                            type="button"
-                            size="xs"
-                            onClick={() => onApprovePlan(msg.id)}
-                          >
-                            <Play className="size-3" />
-                            <span>Approve &amp; Execute</span>
-                          </Button>
-                        </div>
-                      )}
-                    </div>
+                      item={item}
+                      isStreaming={isStreaming}
+                      onApprove={() => onApprovePlan(msg.id)}
+                      onEdit={() => {
+                        onChangeExecutionMode("plan");
+                        composerRef.current?.focus();
+                      }}
+                    />
                   ))}
 
                 {!isStreaming &&
@@ -2993,13 +3005,20 @@ export function ChatPane({
                   }}
                   labels={BITTER_REASONING_LABELS}
                 />
-                {streamingStatus && (
-                  <span className="inline-flex min-w-0 max-w-[360px] items-center gap-1.5 rounded-full border border-border bg-secondary/70 px-2.5 py-0.5 text-[11px] text-text-secondary">
-                    <Loader2 className="size-3 shrink-0 animate-spin text-muted-foreground" />
-                    <span className="truncate">{streamingStatus}</span>
-                  </span>
-                )}
+                {streamingStatus &&
+                  !/\b(vane|deep research|searching web|researching)\b/i.test(streamingStatus) && (
+                    <span className="inline-flex min-w-0 max-w-[360px] items-center gap-1.5 rounded-full border border-border bg-secondary/70 px-2.5 py-0.5 text-[11px] text-text-secondary">
+                      <Loader2 className="size-3 shrink-0 animate-spin text-muted-foreground" />
+                      <span className="truncate">{streamingStatus}</span>
+                    </span>
+                  )}
               </div>
+
+              {/* 01 · Quiet Signal Card (Live Vane Searching State) */}
+              {streamingStatus &&
+                /\b(vane|deep research|searching web|researching)\b/i.test(streamingStatus) && (
+                  <VaneSearchingLiveCard status={streamingStatus} />
+                )}
 
               {/* Live Agent Task Checklist (appears right after thinking for multi-step fixes & builds) */}
               {streamingPlan.length > 0 && (
@@ -3484,6 +3503,11 @@ export function ChatPane({
                 }
               }}
               onKeyDown={(e) => {
+                if (e.key === "Tab" && e.shiftKey) {
+                  e.preventDefault();
+                  onChangeExecutionMode(executionMode === "plan" ? "auto" : "plan");
+                  return;
+                }
                 const acListLen =
                   activeAcTrigger?.mode === "slash"
                     ? filteredSlashItems.length
@@ -3537,7 +3561,9 @@ export function ChatPane({
                   ? "Drop files here"
                   : isStreaming
                     ? "Queue message..."
-                    : "Ask anything..."
+                    : executionMode === "plan"
+                      ? "Describe what you want to plan..."
+                      : "Ask anything..."
               }
               rows={1}
               className={cn(
@@ -3575,6 +3601,40 @@ export function ChatPane({
                   </span>
                 )}
               </Button>
+
+              {/* Whisper Ghost Auto | Plan Mode Toggle (non-locking default Auto + manual Plan) */}
+              <div
+                data-execution-mode-toggle="ghost"
+                role="group"
+                aria-label="Execution mode"
+                title="Auto executes directly (with smart auto-plan on big tasks). Switch to Plan (or Shift+Tab) to review a plan first."
+                className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-foreground/[0.08] bg-foreground/[0.015] p-0.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => onChangeExecutionMode("auto")}
+                  className={cn(
+                    "h-full rounded-[6px] px-2 text-[11px] font-medium transition-colors",
+                    executionMode === "auto"
+                      ? "bg-foreground/[0.08] text-foreground"
+                      : "text-muted-foreground hover:text-foreground/80"
+                  )}
+                >
+                  Auto
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeExecutionMode("plan")}
+                  className={cn(
+                    "h-full rounded-[6px] px-2 text-[11px] font-medium transition-colors",
+                    executionMode === "plan"
+                      ? "bg-[#4366A8]/12 text-[#4366A8] dark:bg-[#96B4E3]/12 dark:text-[#96B4E3]"
+                      : "text-muted-foreground hover:text-foreground/80"
+                  )}
+                >
+                  Plan
+                </button>
+              </div>
 
               {instructionFilesCount > 0 && (
                 <span

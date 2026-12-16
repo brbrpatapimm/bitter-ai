@@ -421,6 +421,10 @@ export class FileTimeTracker {
     this.recordRead(resolvedPath);
   }
 
+  hasRead(resolvedPath: string): boolean {
+    return this.readMtimes.has(this.key(resolvedPath));
+  }
+
   checkFreshness(resolvedPath: string): { fresh: boolean; reason?: string } {
     const k = this.key(resolvedPath);
     const prev = this.readMtimes.get(k);

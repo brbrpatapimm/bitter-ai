@@ -72,6 +72,15 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandItem[] = [
     immediate: false,
   },
   {
+    id: "cmd-plan",
+    command: "plan",
+    title: "/plan",
+    description: "Review a clear, step-by-step plan before any files are changed",
+    category: "built-in",
+    badge: "Plan",
+    immediate: false,
+  },
+  {
     id: "cmd-search",
     command: "search",
     title: "/search",

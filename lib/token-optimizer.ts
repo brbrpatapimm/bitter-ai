@@ -330,11 +330,6 @@ export function buildLazyMcpDirectoryPrompt(bindings: LazyMcpBindingLike[]): str
     const sortedNames = [...srv.tools].sort();
     lines.push(`- ${srv.id} (${srv.name}, ${sortedNames.length} tools): ${sortedNames.join(", ")}`);
   }
-  for (const srv of sortedServers) {
-    if (srv.instructions) {
-      lines.push(`<mcp_server_instructions server="${srv.name}">\n${srv.instructions}\n</mcp_server_instructions>`);
-    }
-  }
   lines.push("</mcp_servers>");
   return lines.join("\n");
 }
@@ -350,6 +345,7 @@ export function resolveLazyMcpToolSchemas(
   ok: boolean;
   matchedCount: number;
   servers: string[];
+  serverInstructions: Record<string, string>;
   tools: Array<{
     name: string;
     server: string;
@@ -382,10 +378,17 @@ export function resolveLazyMcpToolSchemas(
 
   const sliced = matched.slice(0, maxResults);
   const serverSet = Array.from(new Set(sliced.map((b) => b.server.id)));
+  const serverInstructions: Record<string, string> = {};
+  for (const b of sliced) {
+    if (b.serverInstructions && !serverInstructions[b.server.id]) {
+      serverInstructions[b.server.id] = b.serverInstructions;
+    }
+  }
   return {
     ok: sliced.length > 0,
     matchedCount: matched.length,
     servers: serverSet,
+    serverInstructions,
     tools: sliced.map((b) => ({
       name: b.functionName,
       server: b.server.id,

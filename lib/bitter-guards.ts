@@ -43,15 +43,27 @@ export function validateFullFileRewriteGuard(options: {
   existingContent: string;
   proposedContent: string;
   priorWritesToPath?: number;
+  wasReadInTurn?: boolean;
 }): { allowed: boolean; reason?: string } {
-  const { targetPath, existingContent, priorWritesToPath = 0 } = options;
+  const {
+    targetPath,
+    existingContent,
+    priorWritesToPath = 0,
+    wasReadInTurn,
+  } = options;
   if (!existingContent) return { allowed: true };
   const existingLines = existingContent.split(/\r?\n/).length;
   const existingChars = existingContent.length;
+  if (wasReadInTurn === false && (existingLines >= 40 || existingChars >= 1_200)) {
+    return {
+      allowed: false,
+      reason: `READ BEFORE OVERWRITE: "${targetPath}" already exists (${existingLines} lines) and was not read in this turn. Call read_file("${targetPath}") first, then use edit_file for targeted updates instead of rewriting from memory.`,
+    };
+  }
   if (existingLines < 80 && existingChars < 3_500) {
     return { allowed: true };
   }
-  if (existingLines >= 180 || (priorWritesToPath >= 1 && existingLines >= 80)) {
+  if (existingLines >= 120 || (priorWritesToPath >= 1 && existingLines >= 80)) {
     return {
       allowed: false,
       reason: `SURGICAL EDIT REQUIRED (TOKEN & SPEED GUARD): "${targetPath}" already exists (${existingLines} lines). Do NOT rewrite the full file with write_file — use edit_file(path, edits=[{target, replacement}]) for targeted diffs (5x faster & 90% fewer output tokens).`,

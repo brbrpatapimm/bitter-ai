@@ -1,0 +1,194 @@
+import type { PlanApprovalItem, PlanStep } from "@/lib/types";
+
+export type PlanTriggerKind = "manual" | "auto";
+export type PlanCardLang = "id" | "en";
+
+const INDONESIAN_SIGNAL_RE =
+  /\b(saya|aku|kamu|tolong|buatkan|bikin|ubah|ganti|tambah|tambahkan|hapus|perbaiki|rencana|rancang|bangun|rombak|migrasi|pakai|dengan|untuk|yang|tidak|jangan|bisa|sudah|belum|lanjut|gimana|kenapa|apakah|coba|cek|fitur|halaman|tombol|tampilan)\b/i;
+
+const DIRECT_EXECUTION_OVERRIDE_RE =
+  /\b(langsung\s+(aja|saja|kerjain|kerjakan|eksekusi|fix|buat|buatkan|gas|jalan|ubah|patch|ganti|hapus|terapkan)|just\s+(do|build|fix|run|implement|apply|make)|skip\s+plan|tanpa\s+plan|no\s+plan|approved\.?\s*execute|lanjut\s+eksekusi|langsung\s+eksekusi)\b/i;
+
+const EXPLICIT_PLAN_REQUEST_RE =
+  /\b(buatkan\s+rencana|bikin\s+rencana|bikin\s+plan|buatkan\s+plan|plan\s+dulu|rencana\s+dulu|rancang\s+dulu|rencana\s+implementasi|draft\s+a?\s*plan|make\s+a?\s*plan|create\s+a?\s*plan|plan\s+before|planning\s+dulu|susun\s+rencana)\b/i;
+
+const NON_PLAN_QUESTION_OR_SIMPLE_RE =
+  /^\s*(apakah|kenapa|mengapa|gimana|bagaimana|berapa|apa\s+itu|jelaskan|coba\s+cek|cek\s+|review|analisa|bandingkan|kasih\s+referensi|berikan\s+referensi|buatkan\s+referensi|what\s+is|why\s+|how\s+does|check\s+|explain\s+|compare\s+)/i;
+
+const BIG_ARCHITECTURAL_INTENT_RE =
+  /\b(bangun\s+(aplikasi|sistem|web|website|platform|mod|project|fitur\s+lengkap)|build\s+(a\s+)?(full|complete|new\s+app|system|platform|architecture)|from\s+scratch|dari\s+nol|rombak\s+(total|besar|keseluruhan|arsitektur)|full[- ]stack|multi[- ]?(module|modul|service|layanan|layer)|migrasi\s+(database|schema|skema|sistem|besar)|database\s+migration|schema\s+migration|redesign\s+(keseluruhan|total|full)|refactor\s+(seluruh|besar|arsitektur|entire)|sistem\s+(login|auth|autentikasi|pembayaran|payment|checkout|role|permission)\s+dan\s+|end[- ]to[- ]end\s+(system|architecture|flow))\b/i;
+
+/**
+ * Detect user's prompt language for Match-Prompt plan UI labels ("id" vs "en").
+ */
+export function detectPlanLanguage(text: string): PlanCardLang {
+  const sample = (text || "").trim();
+  if (!sample) return "en";
+  return INDONESIAN_SIGNAL_RE.test(sample) ? "id" : "en";
+}
+
+/**
+ * Parse a manual `/plan ...` slash command without tripping ACP slash sanitizers.
+ */
+export function parseManualPlanSlash(raw: string): {
+  isSlashPlan: boolean;
+  prompt: string;
+} {
+  const trimmed = (raw || "").trim();
+  const match = /^\/plan(?:\s+([\s\S]*))?$/i.exec(trimmed);
+  if (!match) return { isSlashPlan: false, prompt: trimmed };
+  return {
+    isSlashPlan: true,
+    prompt: (match[1] || "").trim(),
+  };
+}
+
+/**
+ * Non-locking Smart Auto-Plan detector.
+ * Returns true ONLY when the user explicitly requests a plan OR submits a genuinely
+ * large, multi-module, architectural, or risky build request — NEVER interrupts
+ * normal edits, quick bugfixes, Q&A, commands, or "langsung aja" directives.
+ */
+export function shouldAutoTriggerPlanMode(opts: {
+  message: string;
+  skipAutoPlan?: boolean;
+  isDesktopControlTurn?: boolean;
+  lockSecondInterview?: boolean;
+}): boolean {
+  if (opts.skipAutoPlan || opts.isDesktopControlTurn || opts.lockSecondInterview) {
+    return false;
+  }
+  const msg = (opts.message || "").trim();
+  if (!msg) return false;
+  if (DIRECT_EXECUTION_OVERRIDE_RE.test(msg)) return false;
+  if (EXPLICIT_PLAN_REQUEST_RE.test(msg)) return true;
+
+  // Never interrupt short messages, questions, reviews, or quick tweaks
+  if (msg.length < 95) return false;
+  if (NON_PLAN_QUESTION_OR_SIMPLE_RE.test(msg)) return false;
+
+  return BIG_ARCHITECTURAL_INTENT_RE.test(msg);
+}
+
+/**
+ * Build the dynamic `<plan_mode>` system directive (injected ONLY when Plan Mode is active,
+ * keeping the core system prompt budget untouched).
+ * Produces a Vibe-Coder-friendly, zero-jargon Summary + Steps plan matching the prompt's language.
+ */
+export function buildPlanModeDirective(
+  trigger: PlanTriggerKind,
+  lang: PlanCardLang
+): string {
+  const langRule =
+    lang === "id"
+      ? "Write ENTIRELY in natural, everyday Indonesian matching the user's prompt."
+      : "Write ENTIRELY in natural, everyday language matching the user's prompt.";
+
+  const triggerNote =
+    trigger === "auto"
+      ? "Smart Auto-Plan activated because this task is large/architectural (the user can approve or adjust before any file changes)."
+      : "Manual Plan Mode is active (read-only until the user approves).";
+
+  return [
+    "",
+    "<plan_mode>",
+    `${triggerNote} READ-ONLY: inspect relevant files with read-only tools only; do NOT edit files or run mutating commands.`,
+    "1. Call ask_user AT MOST ONCE if genuinely ambiguous. If the user already answered, output the final plan right away.",
+    `2. ${langRule}`,
+    "3. Write for ANY user (including non-coders / Vibe Coders): ZERO coding jargon, ZERO internal symbol/file names, ZERO CLI commands, ZERO filler.",
+    "4. Call update_plan with 3–5 short plain-language steps (all 'pending'), then output ONLY this compact structured format (<=120 words total):",
+    "   **Title** (1 short plain line)",
+    "   1 concise sentence explaining what will change and how it feels/looks to the user.",
+    "   1. Short clear step",
+    "   2. Short clear step",
+    "   3. Short clear step",
+    "5. Do NOT add a closing 'please confirm/approve' sentence — the Approve button renders automatically.",
+    "</plan_mode>",
+  ].join("\n");
+}
+
+function cleanLine(raw: string): string {
+  return raw
+    .replace(/^#{1,4}\s+/, "")
+    .replace(/^\*\*([^*]+)\*\*\s*:?$/, "$1")
+    .replace(/^\*\*([^*]+)\*\*\s*[-—:]\s*/, "$1 — ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Extract structured Summary + Steps Ghost Card data from the AI's Plan Mode reply
+ * and `update_plan` checklist so the UI renders clean, non-redundant human steps.
+ */
+export function buildPlanApprovalPayload(opts: {
+  assistantText: string;
+  planSteps: PlanStep[];
+  trigger: PlanTriggerKind;
+  userPrompt: string;
+}): Omit<PlanApprovalItem, "id" | "kind" | "status"> {
+  const lang = detectPlanLanguage(opts.userPrompt || opts.assistantText);
+  const rawLines = (opts.assistantText || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let title = "";
+  const summaryParts: string[] = [];
+  const extractedSteps: string[] = [];
+
+  for (const line of rawLines) {
+    // Skip raw markdown table/divider/code fence lines
+    if (/^(\|---|```|---+|\*\*\*+)$/.test(line)) continue;
+
+    const numbered = /^(?:\d+[.)]|[-*•])\s+(.+)$/.exec(line);
+    if (numbered) {
+      const cleaned = cleanLine(numbered[1]);
+      if (cleaned && extractedSteps.length < 6) {
+        extractedSteps.push(cleaned);
+      }
+      continue;
+    }
+
+    const cleaned = cleanLine(line);
+    if (!cleaned) continue;
+
+    if (!title) {
+      // If first line is very long (>92 chars), treat as summary instead of title
+      if (cleaned.length <= 92) {
+        title = cleaned;
+      } else {
+        summaryParts.push(cleaned);
+      }
+    } else if (summaryParts.length < 2 && extractedSteps.length === 0) {
+      summaryParts.push(cleaned);
+    }
+  }
+
+  // Prefer explicit update_plan steps if clean & meaningful, otherwise parsed numbered steps
+  const checklistSteps = (opts.planSteps || [])
+    .map((s) => cleanLine(s.title))
+    .filter(
+      (t) =>
+        t.length > 0 &&
+        !/^(analyze request|summarize & respond|drafting response)$/i.test(t)
+    );
+
+  const steps =
+    extractedSteps.length >= 2
+      ? extractedSteps.slice(0, 6)
+      : checklistSteps.length > 0
+        ? checklistSteps.slice(0, 6)
+        : extractedSteps.slice(0, 6);
+
+  const fallbackTitle =
+    lang === "id" ? "Rencana pengerjaan" : "Implementation plan";
+
+  return {
+    trigger: opts.trigger,
+    title: title || fallbackTitle,
+    summary: summaryParts.join(" ").trim() || undefined,
+    steps,
+    lang,
+  };
+}

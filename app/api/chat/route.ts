@@ -102,6 +102,12 @@ import {
   manageMemoryEntry,
   rankSessionSnippets,
 } from "@/lib/bitter-memory";
+import {
+  buildPlanApprovalPayload,
+  buildPlanModeDirective,
+  detectPlanLanguage,
+  shouldAutoTriggerPlanMode,
+} from "@/lib/plan-mode";
 import { getKnownProviderSecrets } from "@/lib/cloud-providers";
 import {
   acquireProviderSlot,
@@ -316,6 +322,7 @@ const chatSchema = z
     attachments: z.array(attachmentSchema).max(6).optional(),
     modelPreset: z.string().trim().min(1).max(120).optional(),
     executionMode: z.enum(["auto", "plan"]).optional().default("auto"),
+    skipAutoPlan: z.boolean().optional().default(false),
     effort: z.enum(["low", "medium", "high", "max"]).optional(),
     localContext: z
       .object({
@@ -374,11 +381,11 @@ export async function POST(request: Request) {
     message,
     attachments = [],
     modelPreset,
+    executionMode: requestedExecutionMode,
+    skipAutoPlan,
     effort: requestedEffort,
     localContext,
   } = parsed.data;
-  // Read-only /plan mode is disabled permanently; Bitter AI always runs in full Auto execution mode.
-  const isPlanMode = false;
   const canUseLocalFs = Boolean(localContext?.enabled) && isLocalDesktopRuntime();
   const isLocalMode = canUseLocalFs;
   const localCwd = canUseLocalFs
@@ -397,10 +404,32 @@ export async function POST(request: Request) {
   let conversationId = parsed.data.conversationId;
 
   const preControlCmd = parseControlDeviceCommand(message);
-  const isLikelyControlDevice =
+  const preIsLikelyDesktopControl =
     canUseLocalFs &&
-    !isPlanMode &&
     (preControlCmd.invoked || isPureDesktopControlTurn(preControlCmd.instruction));
+  const looksLikeApprovalOrAnswer =
+    /^\s*1\.\s+[\s\S]*?(?:→|->)/m.test(message) ||
+    /\b(?:approved\.?\s*execute|lanjut eksekusi|setujui & jalankan)\b/i.test(message);
+
+  // Dual-Trigger Non-Locking Planning Mode:
+  // - Manual ("plan"): user toggled Plan pill, pressed Shift+Tab, or ran /plan
+  // - Auto ("auto"): Smart Auto-Plan activates ONLY on large/architectural/explicit-plan tasks
+  //   (normal edits, fixes, Q&A, commands, and "langsung aja" execute immediately without locking)
+  const planTrigger: "manual" | "auto" | null =
+    requestedExecutionMode === "plan"
+      ? "manual"
+      : shouldAutoTriggerPlanMode({
+            message,
+            skipAutoPlan: Boolean(skipAutoPlan),
+            isDesktopControlTurn: preIsLikelyDesktopControl,
+            lockSecondInterview: looksLikeApprovalOrAnswer,
+          })
+        ? "auto"
+        : null;
+  const isPlanMode = planTrigger !== null;
+  const planLang = detectPlanLanguage(message);
+
+  const isLikelyControlDevice = preIsLikelyDesktopControl && !isPlanMode;
   if (isLikelyControlDevice) {
     warmAppAutomationWorker();
   }
@@ -758,15 +787,7 @@ export async function POST(request: Request) {
       : { block: "", count: 0 };
   const effortAndStyleBlock = buildEffortAndStylePromptBlock(effectiveEffort, agentPrefs);
   const planModeBlock = isPlanMode
-    ? [
-        "",
-        "<plan_mode>",
-        "PLAN MODE IS ACTIVE (READ-ONLY).",
-        "1. Explore relevant files using read-only tools only. Do NOT modify files or run mutating commands.",
-        "2. Call ask_user AT MOST ONCE if genuinely ambiguous. If the user already answered questions (or said 'lanjut'/'proceed'), DO NOT ask again — output the final plan immediately.",
-        "3. Call update_plan with 3-6 concise steps (all 'pending'), then write a SHORT, TO-THE-POINT plan (<=220 words total, tight bullets ONLY — NO essays, NO 'why I chose X' lectures, NO closing 'Silakan balas setuju...' since the Approve button renders automatically): Goal (1 line), Files (compact list), Key Changes (3-5 crisp bullets), Verification (1 line).",
-        "</plan_mode>",
-      ].join("\n")
+    ? buildPlanModeDirective(planTrigger ?? "manual", planLang)
     : "";
 
   // Unified MCP Exposure + Lazy MCP Catalog (v0.9.0):
@@ -5673,6 +5694,7 @@ export async function POST(request: Request) {
                           existingContent: originalContent,
                           proposedContent,
                           priorWritesToPath,
+                          wasReadInTurn: fileTimeTracker.hasRead(finalPath),
                         });
                   if (!overwriteCheck.allowed) {
                     writeError =
@@ -7660,6 +7682,13 @@ export async function POST(request: Request) {
             if (s.status === "failed") return s;
             const cleanTitle =
               s.title === "Drafting response" ? "Summarize & respond" : s.title;
+            if (isPlanMode) {
+              return {
+                ...s,
+                title: cleanTitle,
+                status: "pending" as const,
+              };
+            }
             if (exitedByLimit) {
               return {
                 ...s,
@@ -7702,12 +7731,20 @@ export async function POST(request: Request) {
           assistantText.trim() &&
           !collectedToolItems.some((i) => i.kind === "ask_user")
         ) {
+          const structuredPlan = buildPlanApprovalPayload({
+            assistantText,
+            planSteps: currentPlanSteps,
+            trigger: planTrigger ?? "manual",
+            userPrompt: message,
+          });
           const approvalItem: PlanApprovalItem = {
             id: `plan_approval_${randomUUID()}`,
             kind: "plan_approval",
             status: "pending",
+            ...structuredPlan,
           };
           collectedToolItems.push(approvalItem);
+          send("plan_approval", approvalItem);
         }
 
         // Smart implicit question fallback: if the model ended with a clear confirmation

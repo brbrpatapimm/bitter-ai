@@ -32,9 +32,13 @@ interface SmoothScrollAreaProps {
 }
 
 /**
- * Native GPU-accelerated container scroller (zero idle rAF loop).
- * Preserves the SmoothScrollHandle API without continuous 60fps CPU/GPU burn.
+ * Lenis Silky Momentum container scroller (60/120/144Hz frame-rate independent, 0% idle CPU).
+ * Uses exponential decay (stiffness 7.8, multiplier 1.12) that starts rAF only on wheel/scroll
+ * and stops completely once settled, with smart nested-scroll chaining and full SmoothScrollHandle sync.
  */
+const DEFAULT_LENIS_STIFFNESS = 7.8;
+const DEFAULT_WHEEL_MULTIPLIER = 1.12;
+
 export const SmoothScrollArea = React.forwardRef<
   SmoothScrollHandle,
   SmoothScrollAreaProps
@@ -45,6 +49,8 @@ export const SmoothScrollArea = React.forwardRef<
     viewportClassName,
     contentClassName,
     hideScrollbar = false,
+    lerp,
+    wheelMultiplier = DEFAULT_WHEEL_MULTIPLIER,
     overlay,
     onScrollChange,
   },
@@ -53,6 +59,15 @@ export const SmoothScrollArea = React.forwardRef<
   const wrapperRef = React.useRef<HTMLDivElement | null>(null);
   const contentRef = React.useRef<HTMLDivElement | null>(null);
   const onScrollChangeRef = React.useRef(onScrollChange);
+  const scrollToRef = React.useRef<((top: number, immediate?: boolean) => void) | null>(null);
+
+  const stiffness = React.useMemo(() => {
+    if (typeof lerp !== "number" || !Number.isFinite(lerp)) {
+      return DEFAULT_LENIS_STIFFNESS;
+    }
+    const clampedLerp = Math.min(0.45, Math.max(0.04, lerp));
+    return -Math.log(1 - clampedLerp) * 60;
+  }, [lerp]);
 
   React.useEffect(() => {
     onScrollChangeRef.current = onScrollChange;
@@ -76,16 +91,164 @@ export const SmoothScrollArea = React.forwardRef<
     const content = contentRef.current;
     if (!wrapper || !content) return;
 
-    let rafId: number | null = null;
+    let emitRafId: number | null = null;
     const scheduleEmit = () => {
-      if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
+      if (emitRafId !== null) return;
+      emitRafId = window.requestAnimationFrame(() => {
+        emitRafId = null;
         emitState();
       });
     };
 
-    wrapper.addEventListener("scroll", scheduleEmit, { passive: true });
+    // On-demand 60fps+ Lenis Silky Momentum wheel inertia engine (0% idle CPU when resting)
+    let animRafId: number | null = null;
+    let currentTop = wrapper.scrollTop;
+    let targetTop = wrapper.scrollTop;
+    let lastTs = 0;
+    let isWriting = false;
+
+    const prefersReducedMotion = () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    const getMaxScroll = () => Math.max(0, wrapper.scrollHeight - wrapper.clientHeight);
+    const clampScroll = (v: number) => Math.max(0, Math.min(getMaxScroll(), v));
+
+    const stopInertia = () => {
+      if (animRafId !== null) {
+        window.cancelAnimationFrame(animRafId);
+        animRafId = null;
+      }
+      lastTs = 0;
+      currentTop = wrapper.scrollTop;
+      targetTop = wrapper.scrollTop;
+    };
+
+    const step = (ts: number) => {
+      const dt = lastTs ? Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000)) : 1 / 60;
+      lastTs = ts;
+
+      // Clamp target dynamically in case content height shrank during glide
+      const max = getMaxScroll();
+      if (targetTop > max) targetTop = max;
+      if (targetTop < 0) targetTop = 0;
+
+      const alpha = 1 - Math.exp(-stiffness * dt);
+      currentTop += (targetTop - currentTop) * alpha;
+
+      if (Math.abs(targetTop - currentTop) < 0.35) {
+        isWriting = true;
+        wrapper.scrollTop = targetTop;
+        isWriting = false;
+        currentTop = targetTop;
+        animRafId = null;
+        lastTs = 0;
+        scheduleEmit();
+        return;
+      }
+
+      isWriting = true;
+      wrapper.scrollTop = currentTop;
+      isWriting = false;
+      scheduleEmit();
+      animRafId = window.requestAnimationFrame(step);
+    };
+
+    const startInertia = () => {
+      if (animRafId === null) {
+        lastTs = 0;
+        animRafId = window.requestAnimationFrame(step);
+      }
+    };
+
+    scrollToRef.current = (top: number, immediate = false) => {
+      const clamped = clampScroll(top);
+      if (immediate || prefersReducedMotion()) {
+        if (animRafId !== null) {
+          window.cancelAnimationFrame(animRafId);
+          animRafId = null;
+        }
+        lastTs = 0;
+        isWriting = true;
+        wrapper.scrollTop = clamped;
+        isWriting = false;
+        currentTop = clamped;
+        targetTop = clamped;
+        scheduleEmit();
+        return;
+      }
+      if (animRafId === null) {
+        currentTop = wrapper.scrollTop;
+      }
+      targetTop = clamped;
+      startInertia();
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (prefersReducedMotion()) return;
+      if (
+        e.ctrlKey ||
+        e.metaKey ||
+        e.shiftKey ||
+        Math.abs(e.deltaX) > Math.abs(e.deltaY) ||
+        Math.abs(e.deltaY) < 0.01
+      ) {
+        return;
+      }
+
+      // Smart nested-scroll chaining: honor data-lenis-prevent & nested vertical scrollers that still have room
+      let node = e.target as HTMLElement | null;
+      while (node && node !== wrapper) {
+        if (node.getAttribute("data-lenis-prevent") === "true") return;
+        const style = window.getComputedStyle(node);
+        const scrollableY =
+          (style.overflowY === "auto" || style.overflowY === "scroll") &&
+          node.scrollHeight > node.clientHeight + 2;
+        if (scrollableY) {
+          const canUp = e.deltaY < 0 && node.scrollTop > 1;
+          const canDown =
+            e.deltaY > 0 && node.scrollTop + node.clientHeight < node.scrollHeight - 1;
+          if (canUp || canDown) return;
+        }
+        node = node.parentElement;
+      }
+
+      if (getMaxScroll() <= 1) return;
+
+      e.preventDefault();
+      let dy = e.deltaY;
+      if (e.deltaMode === 1) dy *= 28;
+      else if (e.deltaMode === 2) dy *= wrapper.clientHeight * 0.85;
+
+      if (animRafId === null) {
+        currentTop = wrapper.scrollTop;
+        targetTop = wrapper.scrollTop;
+      }
+      targetTop = clampScroll(targetTop + dy * wheelMultiplier);
+      startInertia();
+    };
+
+    const onScroll = () => {
+      if (!isWriting) {
+        if (animRafId !== null && Math.abs(wrapper.scrollTop - currentTop) > 2) {
+          stopInertia();
+        } else if (animRafId === null) {
+          currentTop = wrapper.scrollTop;
+          targetTop = wrapper.scrollTop;
+        }
+      }
+      scheduleEmit();
+    };
+
+    const onManualInterrupt = () => {
+      if (animRafId !== null) stopInertia();
+    };
+
+    wrapper.addEventListener("wheel", onWheel, { passive: false });
+    wrapper.addEventListener("scroll", onScroll, { passive: true });
+    wrapper.addEventListener("pointerdown", onManualInterrupt, { passive: true });
+    wrapper.addEventListener("touchstart", onManualInterrupt, { passive: true });
     const ro = new ResizeObserver(scheduleEmit);
     ro.observe(wrapper);
     ro.observe(content);
@@ -93,11 +256,16 @@ export const SmoothScrollArea = React.forwardRef<
     scheduleEmit();
 
     return () => {
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      scrollToRef.current = null;
+      if (animRafId !== null) window.cancelAnimationFrame(animRafId);
+      if (emitRafId !== null) window.cancelAnimationFrame(emitRafId);
       ro.disconnect();
-      wrapper.removeEventListener("scroll", scheduleEmit);
+      wrapper.removeEventListener("wheel", onWheel);
+      wrapper.removeEventListener("scroll", onScroll);
+      wrapper.removeEventListener("pointerdown", onManualInterrupt);
+      wrapper.removeEventListener("touchstart", onManualInterrupt);
     };
-  }, [emitState]);
+  }, [emitState, stiffness, wheelMultiplier]);
 
   React.useImperativeHandle(
     ref,
@@ -106,14 +274,22 @@ export const SmoothScrollArea = React.forwardRef<
         const el = wrapperRef.current;
         if (!el) return;
         const target = Math.max(0, el.scrollHeight - el.clientHeight);
-        el.scrollTo({ top: target, behavior: immediate ? "auto" : "smooth" });
+        if (scrollToRef.current) {
+          scrollToRef.current(target, immediate);
+        } else {
+          el.scrollTo({ top: target, behavior: immediate ? "auto" : "smooth" });
+        }
       },
       scrollToPosition: (top: number, immediate = false) => {
         const el = wrapperRef.current;
         if (!el) return;
         const max = Math.max(0, el.scrollHeight - el.clientHeight);
         const clamped = Math.max(0, Math.min(max, top));
-        el.scrollTo({ top: clamped, behavior: immediate ? "auto" : "smooth" });
+        if (scrollToRef.current) {
+          scrollToRef.current(clamped, immediate);
+        } else {
+          el.scrollTo({ top: clamped, behavior: immediate ? "auto" : "smooth" });
+        }
       },
       scrollToElement: (targetEl: HTMLElement, offset = -20, immediate = false) => {
         const el = wrapperRef.current;
@@ -123,7 +299,11 @@ export const SmoothScrollArea = React.forwardRef<
         const targetTop = el.scrollTop + (targetRect.top - wrapRect.top) + offset;
         const max = Math.max(0, el.scrollHeight - el.clientHeight);
         const clamped = Math.max(0, Math.min(max, targetTop));
-        el.scrollTo({ top: clamped, behavior: immediate ? "auto" : "smooth" });
+        if (scrollToRef.current) {
+          scrollToRef.current(clamped, immediate);
+        } else {
+          el.scrollTo({ top: clamped, behavior: immediate ? "auto" : "smooth" });
+        }
       },
       resize: () => {
         emitState();
@@ -137,8 +317,9 @@ export const SmoothScrollArea = React.forwardRef<
     <div className={cn("relative min-h-0 flex-1 overflow-hidden", className)}>
       <div
         ref={wrapperRef}
+        data-scroll-physics="lenis-silky-momentum"
         className={cn(
-          "h-full w-full overflow-x-hidden overflow-y-auto overscroll-contain",
+          "h-full w-full overflow-x-hidden overflow-y-auto overscroll-contain will-change-scroll",
           hideScrollbar && "no-scrollbar",
           viewportClassName
         )}

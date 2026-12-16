@@ -62,6 +62,7 @@ import {
 } from "@/components/app/settings-dialog";
 import type { TerminalEntry } from "@/components/app/terminal-panel";
 import type { AvailableModel } from "@/lib/models";
+import { parseManualPlanSlash } from "@/lib/plan-mode";
 import type {
   AgentExecutionMode,
   AgentToolItem,
@@ -853,6 +854,90 @@ export function WorkspaceShell({
     }
   }, [applyingUpdate, availableUpdate]);
 
+  const handleOpenFileLink = React.useCallback(
+    async (rawHref: string) => {
+      if (!rawHref) return;
+      // Decode file:///C:/Users/.../JsonUtil.java#L12-L40 -> C:\Users\...\JsonUtil.java
+      const withoutHash = rawHref.split("#")[0] || rawHref;
+      let decoded = withoutHash.replace(/^file:\/\//i, "");
+      try {
+        decoded = decodeURIComponent(decoded);
+      } catch {
+        // Keep raw if malformed URI percent-encoding
+      }
+      if (/^\/[A-Za-z]:\//.test(decoded)) {
+        decoded = decoded.slice(1);
+      }
+      const normFwd = decoded.replace(/\\/g, "/");
+      const normWin = decoded.replace(/\//g, "\\");
+
+      // 1. Check already-loaded workspace files first
+      const matched = files.find((f) => {
+        const p = f.path.replace(/\\/g, "/").toLowerCase();
+        const sp = (f.storage_path || "").replace(/\\/g, "/").toLowerCase();
+        const targetLow = normFwd.toLowerCase();
+        return (
+          p === targetLow ||
+          sp === targetLow ||
+          (p.length > 0 && targetLow.endsWith(`/${p}`))
+        );
+      });
+      if (matched) {
+        setSelectedFilePath(matched.path);
+        setShowEditor(true);
+        setRightTab("files");
+        return;
+      }
+
+      // 2. Load on demand via /api/local/files?file=... in desktop mode
+      if (isDesktop) {
+        try {
+          const qs = new URLSearchParams({
+            file: normWin,
+            cwd: localCwd || defaultLocalDir || "",
+            workspaceId: activeWorkspaceId || "local",
+          });
+          const res = await fetch(`/api/local/files?${qs.toString()}`, {
+            cache: "no-store",
+          });
+          if (res.ok) {
+            const data = (await res.json()) as {
+              kind?: "file" | "directory" | "binary_or_large";
+              file?: WorkspaceFileData;
+              path?: string;
+            };
+            if (data.kind === "file" && data.file) {
+              const loadedFile = data.file;
+              setFiles((prev) => {
+                const exists = prev.some((f) => f.path === loadedFile.path);
+                return exists
+                  ? prev.map((f) => (f.path === loadedFile.path ? loadedFile : f))
+                  : [loadedFile, ...prev];
+              });
+              setSelectedFilePath(loadedFile.path);
+              setShowEditor(true);
+              setRightTab("files");
+              return;
+            }
+            if ((data.kind === "directory" || data.kind === "binary_or_large") && isTauriDesktop()) {
+              await invokeTauri("open_in_explorer", { path: data.path || normWin });
+              return;
+            }
+          }
+          // Fallback: reveal in OS File Explorer if file exists on disk
+          if (isTauriDesktop()) {
+            await invokeTauri("open_in_explorer", { path: normWin });
+            return;
+          }
+        } catch {
+          // Fall through to error toast
+        }
+      }
+      toast.error(`Could not open file: ${decoded.split(/[\\/]/).pop() || decoded}`);
+    },
+    [files, isDesktop, localCwd, defaultLocalDir, activeWorkspaceId]
+  );
+
   // Sync localCwd & Right Panel File Explorer whenever active workspace or its linked folder changes
   React.useEffect(() => {
     if (!isDesktop || !activeWorkspace) return;
@@ -1190,13 +1275,16 @@ export function WorkspaceShell({
     attachments: ChatAttachment[] = [],
     options?: {
       executionModeOverride?: AgentExecutionMode;
+      skipAutoPlan?: boolean;
       modelPresetOverride?: string;
       isAutoRecovery?: boolean;
       conversationIdOverride?: string | null;
       workspaceIdOverride?: string;
     }
   ) => {
-    const cleanText = text.trim();
+    const rawTrimmed = text.trim();
+    const slashPlan = parseManualPlanSlash(rawTrimmed);
+    const cleanText = slashPlan.isSlashPlan ? slashPlan.prompt : rawTrimmed;
     if (!cleanText && attachments.length === 0) return;
 
     cancelAutoRetryCountdown();
@@ -1283,7 +1371,13 @@ export function WorkspaceShell({
       ...prev.slice(0, 19),
     ]);
 
-    const effectiveExecMode: AgentExecutionMode = "auto";
+    const effectiveExecMode: AgentExecutionMode =
+      options?.executionModeOverride ??
+      (slashPlan.isSlashPlan ? "plan" : executionMode);
+    const skipAutoPlanForTurn = Boolean(options?.skipAutoPlan);
+    if (slashPlan.isSlashPlan && executionMode === "plan") {
+      setExecutionMode("auto");
+    }
 
     const tempUserMsg: MessageData = {
       id: `local_${Date.now()}_${runId}`,
@@ -1353,6 +1447,7 @@ export function WorkspaceShell({
               : undefined,
           modelPreset: options?.modelPresetOverride ?? selectedModel,
           executionMode: effectiveExecMode,
+          skipAutoPlan: skipAutoPlanForTurn,
           effort: effortLevel,
           localContext:
             isDesktop && terminalMode === "local"
@@ -1766,6 +1861,14 @@ export function WorkspaceShell({
             updateConvStream(streamKey, (cur) => ({
               ...cur,
               tools: [...cur.tools, rItem],
+            }));
+          }
+        } else if (eventName === "plan_approval") {
+          const pItem = payload as unknown as import("@/lib/types").PlanApprovalItem;
+          if (pItem && pItem.kind === "plan_approval") {
+            updateConvStream(streamKey, (cur) => ({
+              ...cur,
+              tools: [...cur.tools.filter((t) => t.kind !== "plan_approval"), pItem],
             }));
           }
         } else if (eventName === "follow_up_chips") {
@@ -2275,7 +2378,7 @@ export function WorkspaceShell({
     void handleSendMessage(
       "Approved. Execute the implementation plan above step by step and verify the result.",
       [],
-      { executionModeOverride: "auto" }
+      { executionModeOverride: "auto", skipAutoPlan: true }
     );
   };
 
@@ -3274,6 +3377,7 @@ export function WorkspaceShell({
                         setShowEditor(true);
                         setRightTab("preview");
                       }}
+                      onOpenFileLink={handleOpenFileLink}
                     />
                   )}
               </div>
