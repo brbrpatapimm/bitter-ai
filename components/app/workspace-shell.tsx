@@ -871,17 +871,23 @@ export function WorkspaceShell({
       const normFwd = decoded.replace(/\\/g, "/");
       const normWin = decoded.replace(/\//g, "\\");
 
-      // 1. Check already-loaded workspace files first
-      const matched = files.find((f) => {
+      // 1. Check already-loaded workspace files first (exact path match before longest suffix match)
+      const targetLow = normFwd.toLowerCase();
+      let matched = files.find((f) => {
         const p = f.path.replace(/\\/g, "/").toLowerCase();
         const sp = (f.storage_path || "").replace(/\\/g, "/").toLowerCase();
-        const targetLow = normFwd.toLowerCase();
-        return (
-          p === targetLow ||
-          sp === targetLow ||
-          (p.length > 0 && targetLow.endsWith(`/${p}`))
-        );
+        return p === targetLow || sp === targetLow;
       });
+      if (!matched) {
+        let bestLen = -1;
+        for (const f of files) {
+          const p = f.path.replace(/\\/g, "/").toLowerCase();
+          if (p.length > bestLen && targetLow.endsWith(`/${p}`)) {
+            matched = f;
+            bestLen = p.length;
+          }
+        }
+      }
       if (matched) {
         setSelectedFilePath(matched.path);
         setShowEditor(true);

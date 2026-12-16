@@ -60,6 +60,7 @@ export const SmoothScrollArea = React.forwardRef<
   const contentRef = React.useRef<HTMLDivElement | null>(null);
   const onScrollChangeRef = React.useRef(onScrollChange);
   const scrollToRef = React.useRef<((top: number, immediate?: boolean) => void) | null>(null);
+  const lastUserWheelUpAtRef = React.useRef<number>(0);
 
   const stiffness = React.useMemo(() => {
     if (typeof lerp !== "number" || !Number.isFinite(lerp)) {
@@ -217,6 +218,11 @@ export const SmoothScrollArea = React.forwardRef<
       if (getMaxScroll() <= 1) return;
 
       e.preventDefault();
+      if (e.deltaY < 0) {
+        lastUserWheelUpAtRef.current = performance.now();
+      } else if (e.deltaY > 0) {
+        lastUserWheelUpAtRef.current = 0;
+      }
       let dy = e.deltaY;
       if (e.deltaMode === 1) dy *= 28;
       else if (e.deltaMode === 2) dy *= wrapper.clientHeight * 0.85;
@@ -273,6 +279,10 @@ export const SmoothScrollArea = React.forwardRef<
       scrollToBottom: (immediate = false) => {
         const el = wrapperRef.current;
         if (!el) return;
+        // Respect user scrolling upward during streaming: never yank back down within 750ms of wheel-up
+        if (!immediate && performance.now() - lastUserWheelUpAtRef.current < 750) {
+          return;
+        }
         const target = Math.max(0, el.scrollHeight - el.clientHeight);
         if (scrollToRef.current) {
           scrollToRef.current(target, immediate);

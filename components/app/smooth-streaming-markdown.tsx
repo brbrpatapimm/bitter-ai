@@ -81,6 +81,16 @@ function createRehypeWordFade(noFadeChars: number) {
   };
 }
 
+function estimateRenderedTextLen(md: string): number {
+  if (!md) return 0;
+  return md
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/```[a-zA-Z0-9_-]*\n?|```/g, "")
+    .replace(/(^|\s)[#>*`~_-]{1,3}(?=\s|$)/gm, "$1")
+    .replace(/\*\*|__|~~/g, "")
+    .length;
+}
+
 const REMARK_PLUGINS = [remarkGfm];
 
 /**
@@ -248,17 +258,25 @@ export function SmoothStreamingMarkdown({
     [isStillRevealing, visibleSlice]
   );
 
-  // Never replay fade-in on already-visible prefix:
-  // - On post-stream handoff (!streaming), keep everything up to initialStart solid immediately.
-  // - During streaming, trail ~24 chars behind revealedLen so restructured paragraphs stay solid opacity 1.
+  // Never replay fade-in on already-visible prefix (measured in rendered-text coordinates so long
+  // file:/// or https:// URLs in Markdown never skew the fade window):
+  const initialRenderedStart = React.useMemo(
+    () => estimateRenderedTextLen(text.slice(0, initialStart)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const renderedVisibleLen = React.useMemo(
+    () => estimateRenderedTextLen(safeMarkdown),
+    [safeMarkdown]
+  );
   const noFadeChars = React.useMemo(() => {
-    if (!isStillRevealing) return safeMarkdown.length;
-    return Math.max(initialStart, Math.max(0, revealedLen - 24));
-  }, [isStillRevealing, safeMarkdown.length, initialStart, revealedLen]);
+    if (!isStillRevealing) return renderedVisibleLen + 1;
+    return Math.max(initialRenderedStart, Math.max(0, renderedVisibleLen - 22));
+  }, [isStillRevealing, renderedVisibleLen, initialRenderedStart]);
 
   const rehypePlugins = React.useMemo(
-    () => (noFadeChars >= safeMarkdown.length ? undefined : [createRehypeWordFade(noFadeChars)]),
-    [noFadeChars, safeMarkdown.length]
+    () => (noFadeChars >= renderedVisibleLen ? undefined : [createRehypeWordFade(noFadeChars)]),
+    [noFadeChars, renderedVisibleLen]
   );
 
   if (!safeMarkdown) return null;

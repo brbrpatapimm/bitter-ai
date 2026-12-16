@@ -1707,6 +1707,10 @@ export function ChatPane({
   }, []);
 
   React.useEffect(() => {
+    streamRevealedLenRef.current = 0;
+  }, [activeConversation?.id]);
+
+  React.useEffect(() => {
     if (isStreaming) {
       if (!streamingText) {
         streamRevealedLenRef.current = 0;

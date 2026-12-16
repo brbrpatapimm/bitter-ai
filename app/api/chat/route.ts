@@ -725,15 +725,34 @@ export async function POST(request: Request) {
     const tc = (row as { tool_calls?: unknown }).tool_calls;
     return Array.isArray(tc) && tc.length > 0;
   });
+  const preDirectSlash = /^\/([a-zA-Z0-9_:-]+)(?:\s+([\s\S]*))?$/.exec(message.trim());
+  const hasPreDirectSkill = Boolean(
+    preDirectSlash?.[1] &&
+      enabledSkills.some((s) => s.slug.toLowerCase() === preDirectSlash[1].toLowerCase())
+  );
+  const classifiedToolProfile = classifyToolProfile({
+    message,
+    recentContext: recentContextText,
+    isDesktopControlTurn,
+    isActiveDesktopContext,
+    isPlanMode,
+    isDeepCoding,
+    autoDeepResearch,
+    hasAttachments: attachments.length > 0,
+    hasImageAttachments,
+    hasDirectSkill: hasPreDirectSkill,
+    hasRelevantMcp: mcpBindings.length > 0,
+  });
+
   const earlyComplexity = classifyTurnComplexity({
     message,
     historyCount: (historyRows ?? []).length,
-    toolProfile: isDeepCoding ? "coding" : turnMode === "research" ? "research" : "casual",
+    toolProfile: classifiedToolProfile,
     isDeepCoding,
     isDesktopControlTurn,
     autoDeepResearch,
     hasAttachments: attachments.length > 0,
-    hasDirectSkill: false,
+    hasDirectSkill: hasPreDirectSkill,
     repoFileCount: trackedRepoFilesForRouting,
     hasLocalWorkspace: canUseLocalFs,
     hasPriorTools: hasPriorToolsInConv,
@@ -858,20 +877,6 @@ export async function POST(request: Request) {
       return false;
     }
     return true;
-  });
-
-  const classifiedToolProfile = classifyToolProfile({
-    message,
-    recentContext: recentContextText,
-    isDesktopControlTurn,
-    isActiveDesktopContext,
-    isPlanMode,
-    isDeepCoding,
-    autoDeepResearch,
-    hasAttachments: attachments.length > 0,
-    hasImageAttachments: attachments.some((a) => a.kind === "image"),
-    hasDirectSkill: Boolean(directInvokedSkill),
-    hasRelevantMcp: activeMcpBindings.length > 0,
   });
 
   // Unified Static Tool Catalog + Lazy MCP (v0.7.0 / v0.11.2):
@@ -2076,6 +2081,7 @@ export async function POST(request: Request) {
         let consecutiveBlockedSteps = 0;
         let totalBlockedSteps = 0;
         let lastDraftSignature = "";
+        let turnEmittedInteractivePlan = false;
         let stickyWorkingModel: string | null = null;
         const loadedSkillSlugs = new Set<string>(
           autoTriggeredSkills.map((s) => s.slug.toLowerCase())
@@ -3527,7 +3533,6 @@ export async function POST(request: Request) {
 
           if (
             calls.length === 0 &&
-            !isPlanMode &&
             !isFinalWrapUpStep &&
             acpNativeToolRecoveries < 2 &&
             stepAcpNativeToolRejected
@@ -4163,11 +4168,21 @@ export async function POST(request: Request) {
             } else if (call.name === "present_plan") {
               const planTitle = String(args.title ?? "").trim().slice(0, 110);
               const planSummary = String(args.summary ?? "").trim().slice(0, 320);
-              const rawPlanSteps = Array.isArray(args.steps)
-                ? args.steps
-                : typeof args.steps === "string"
-                  ? args.steps.split(/\r?\n/)
-                  : [];
+              let rawPlanSteps: unknown[] = [];
+              if (Array.isArray(args.steps)) {
+                rawPlanSteps = args.steps;
+              } else if (typeof args.steps === "string") {
+                const cleanedStepsStr = args.steps
+                  .trim()
+                  .replace(/^```(?:json)?\s*/i, "")
+                  .replace(/\s*```\s*$/i, "");
+                const parsedSteps = parseLenientJson(cleanedStepsStr);
+                if (parsedSteps.ok && Array.isArray(parsedSteps.value)) {
+                  rawPlanSteps = parsedSteps.value;
+                } else {
+                  rawPlanSteps = args.steps.split(/\r?\n/);
+                }
+              }
               const normalizedPlanSteps = rawPlanSteps
                 .map((s) =>
                   String(s ?? "")
@@ -4185,7 +4200,6 @@ export async function POST(request: Request) {
                   title: t,
                   status: "pending" as const,
                 }));
-                hasManualPlan = true;
                 syncPlanToClient(false);
 
                 const approvalItem: PlanApprovalItem = {
@@ -4212,6 +4226,7 @@ export async function POST(request: Request) {
                 });
                 send("plan_approval", approvalItem);
                 emittedInteractivePlan = true;
+                turnEmittedInteractivePlan = true;
 
                 // Keep compact plain-text copy in DB history so follow-up execution turns have full context
                 assistantText = [
@@ -7792,12 +7807,13 @@ export async function POST(request: Request) {
         // - Normal completion: mark remaining steps `done` so nothing is stuck in `in_progress`.
         // - Step-limit / timeout wrap-up (`exitedByLimit`): preserve already-`done` steps and
         //   demote unfinished `in_progress` steps back to `pending` (never falsely mark incomplete work `done`).
+        const hasPlanApprovalItem = collectedToolItems.some((i) => i.kind === "plan_approval");
         if (currentPlanSteps.length > 0) {
           currentPlanSteps = currentPlanSteps.map((s) => {
             if (s.status === "failed") return s;
             const cleanTitle =
               s.title === "Drafting response" ? "Summarize & respond" : s.title;
-            if (isPlanMode || collectedToolItems.some((i) => i.kind === "plan_approval")) {
+            if (isPlanMode || hasPlanApprovalItem) {
               return {
                 ...s,
                 title: cleanTitle,
@@ -7819,7 +7835,10 @@ export async function POST(request: Request) {
           });
           const hadRealToolSteps = autoStepGroupIndex.size > 0;
           const hasPersistedPlan = collectedToolItems.some((i) => i.kind === "plan");
-          if (!hasManualPlan && hadRealToolSteps) {
+          if (hasPlanApprovalItem) {
+            // The Ghost Plan Approval Card already renders the structured steps cleanly — avoid duplicate checklist
+            syncPlanToClient(false);
+          } else if (!hasManualPlan && hadRealToolSteps) {
             if (currentPlanSteps[currentPlanSteps.length - 1]?.title !== "Summarize & respond") {
               currentPlanSteps.push({
                 title: "Summarize & respond",
@@ -7835,10 +7854,12 @@ export async function POST(request: Request) {
           }
         }
 
-        const cleanedFinalText = stripMetaSelfTalk(assistantText);
-        if (cleanedFinalText !== assistantText.trim() && cleanedFinalText) {
-          assistantText = cleanedFinalText;
-          send("replace_text", { text: assistantText });
+        if (!turnEmittedInteractivePlan) {
+          const cleanedFinalText = stripMetaSelfTalk(assistantText);
+          if (cleanedFinalText !== assistantText.trim() && cleanedFinalText) {
+            assistantText = cleanedFinalText;
+            send("replace_text", { text: assistantText });
+          }
         }
 
         if (
@@ -7862,10 +7883,13 @@ export async function POST(request: Request) {
           send("plan_approval", approvalItem);
         }
 
+        const effectivePlanShown =
+          isPlanMode || collectedToolItems.some((i) => i.kind === "plan_approval");
+
         // Smart implicit question fallback: if the model ended with a clear confirmation
         // or numbered choice question without calling `ask_user`, auto-dock clickable options!
         if (
-          !isPlanMode &&
+          !effectivePlanShown &&
           !lockSecondInterview &&
           assistantText.trim() &&
           !collectedToolItems.some((i) => i.kind === "ask_user")
@@ -7892,7 +7916,7 @@ export async function POST(request: Request) {
           hadDesktopControl,
           lastDesktopAction,
           hasAskUser: collectedToolItems.some((i) => i.kind === "ask_user"),
-          isPlanMode,
+          isPlanMode: effectivePlanShown,
           userMessage: message,
         });
         if (followUpChips.length > 0) {
@@ -7911,8 +7935,8 @@ export async function POST(request: Request) {
         }
 
         // Auto-resolve any Google Vertex grounding / Bing / DDG redirect URLs in the final answer
-        // (skipped in Local-Only Privacy Mode to guarantee zero outbound network traffic).
-        if (assistantText.trim() && !agentPrefs.localOnlyPrivacyMode) {
+        // (skipped in Local-Only Privacy Mode or when present_plan card already owns the display).
+        if (!turnEmittedInteractivePlan && assistantText.trim() && !agentPrefs.localOnlyPrivacyMode) {
           const resolvedText = await resolveRedirectUrlsInMarkdown(assistantText);
           if (resolvedText !== assistantText) {
             assistantText = resolvedText;
