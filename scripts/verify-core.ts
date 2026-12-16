@@ -6447,8 +6447,17 @@ public class McpTool {
     const chatPaneSrc = fs.readFileSync(path.resolve(root, "components/app/chat-pane.tsx"), "utf8");
     assert.ok(queueApiSrc.includes("isLocalDesktopRuntime()") && queueApiSrc.includes("verifyConversationOwnership"));
     assert.ok(chatRouteSrc.includes("QUEUED_PROMPT_INTERNAL_NOTE") && chatRouteSrc.includes("ensureTurnCheckpoint(") && chatRouteSrc.includes("turnOutcome"));
+    assert.ok(chatRouteSrc.includes("isSoftContextDedupe") && chatRouteSrc.includes("unrecoveredLoopBreaker") && chatRouteSrc.includes("unrecoveredStuckDetector || exitedByLimit"));
     assert.ok(crownSrc.includes("queued") && crownSrc.includes("Clear queue") && crownSrc.includes("Send now") && crownSrc.includes("Resume") && crownSrc.includes("Add prompt to queue") && crownSrc.includes("Type queued prompt...") && !crownSrc.includes("GripVertical"));
     assert.ok(chatPaneSrc.includes("<span>Prompt Queue</span>") && chatPaneSrc.includes("<PromptQueueCrown") && chatPaneSrc.includes("openBlankQueueInput"));
+    // Composer input must clear synchronously BEFORE awaiting onSendMessage so the prompt never stays stuck during streaming
+    const submitIdx = chatPaneSrc.indexOf("const handleSubmit =");
+    const submitSlice = chatPaneSrc.slice(submitIdx, submitIdx + 1800);
+    assert.ok(
+      submitSlice.indexOf('setInput("")') > 0 &&
+        submitSlice.indexOf("await onSendMessage(") > submitSlice.indexOf('setInput("")'),
+      "handleSubmit must clear input before awaiting onSendMessage"
+    );
   });
 
   console.log(`\nALL ${passed} CORE VERIFICATION SUITES PASSED.`);

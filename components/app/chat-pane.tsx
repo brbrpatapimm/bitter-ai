@@ -152,7 +152,10 @@ import type {
   VisualDiffItem,
   WorkspaceData,
 } from "@/lib/types";
-import type { PromptQueueState } from "@/lib/prompt-queue";
+import {
+  MAX_PROMPT_QUEUE_ITEMS,
+  type PromptQueueState,
+} from "@/lib/prompt-queue";
 
 const BITTER_REASONING_LABELS = {
   thinking: "Thinking",
@@ -2217,8 +2220,8 @@ export const ChatPane = React.memo(function ChatPane({
         ? `${quotedBlock}\n\n${trimmed}`
         : `${quotedBlock}\n\nJelaskan bagian ini lebih detail.`;
     }
-    const sent = await onSendMessage(outgoingText, outgoingAttachments);
-    if (sent === false) {
+    if (isStreamingThisConv && promptQueue.items.length >= MAX_PROMPT_QUEUE_ITEMS) {
+      toast.warning(`Queue is full (max ${MAX_PROMPT_QUEUE_ITEMS} items).`);
       return;
     }
     setInput("");
@@ -2227,6 +2230,7 @@ export const ChatPane = React.memo(function ChatPane({
     if (composerRef.current) {
       composerRef.current.style.height = "auto";
     }
+    await onSendMessage(outgoingText, outgoingAttachments);
   };
 
   const wsNameMap = React.useMemo(

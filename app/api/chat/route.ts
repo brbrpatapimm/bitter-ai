@@ -1751,8 +1751,8 @@ export async function POST(request: Request) {
         let autoVerifyTriggered = false;
         let autoCriticTriggered = false;
         let consecutivePostEditTestFailures = 0;
-        let hadLoopBreakerTrigger = false;
-        let hadStuckDetectorTrigger = false;
+        let unrecoveredLoopBreaker = false;
+        let unrecoveredStuckDetector = false;
         let lastVerificationFailed = false;
         let tournamentEscalationSuggested = false;
         let explorationCallsBeforeEdit = 0;
@@ -3267,6 +3267,8 @@ export async function POST(request: Request) {
               if (autoVer.exitCode === 0) {
                 hadVerification = true;
                 lastVerificationFailed = false;
+                unrecoveredLoopBreaker = false;
+                unrecoveredStuckDetector = false;
                 consecutivePostEditTestFailures = 0;
               } else {
                 lastVerificationFailed = true;
@@ -3922,7 +3924,12 @@ export async function POST(request: Request) {
               resolvedLoopPath
             );
             if (!loopCheck.allowed) {
-              hadLoopBreakerTrigger = true;
+              const isSoftContextDedupe = Boolean(
+                loopCheck.message?.startsWith("ALREADY_IN_CONTEXT:")
+              );
+              if (!isSoftContextDedupe) {
+                unrecoveredLoopBreaker = true;
+              }
               blockedCallsInStep += 1;
               send("tool_call", {
                 name: call.name,
@@ -5434,6 +5441,10 @@ export async function POST(request: Request) {
               collectedToolItems.push(verReq);
               hadVerification = true;
               lastVerificationFailed = res.exitCode !== 0;
+              if (res.exitCode === 0) {
+                unrecoveredLoopBreaker = false;
+                unrecoveredStuckDetector = false;
+              }
               toolsUsed.push("run_verification");
               send("tool_call", { name: "run_verification", path: res.command || kind });
               send("command_request", { ...verReq, cwd: currentLocalCwd });
@@ -5926,7 +5937,7 @@ export async function POST(request: Request) {
                 };
                 collectedToolItems.push(executedReq);
                 const isVerifyOrTestCmd =
-                  /\b(node\s+--test|npm test|npm run test|npx\b.*tsc|npm run lint|vitest|jest|pytest|runtests\.py|python(?:3)?\s+-m\s+(?:unittest|pytest)|cargo (?:check|test)|go test)\b/i.test(
+                  /\b(node\s+--test|npm test|npm run test|npx\b.*tsc|npm run lint|vitest|jest|pytest|runtests\.py|python(?:3)?\s+-m\s+(?:unittest|pytest)|cargo (?:check|test)|go test|gradlew(?:\.bat)?\s+(?:test|check|build)|mvn\s+(?:test|verify))\b/i.test(
                     command
                   );
                 let tournamentEscalationHint: string | undefined;
@@ -5945,7 +5956,7 @@ export async function POST(request: Request) {
                       testDigestBlock = formatTestFailureDigestBlock(parsedDigest, delta);
                     }
                     if (stuck.stuck && stuck.directive) {
-                      hadStuckDetectorTrigger = true;
+                      unrecoveredStuckDetector = true;
                       stuckDirective = stuck.directive;
                       traceRecorder.recordGuard(`stuck_detector:${stuck.kind || "test"}`);
                       send("intelligence_event", {
@@ -5961,6 +5972,8 @@ export async function POST(request: Request) {
                   if (exitCode === 0) {
                     hadVerification = true;
                     lastVerificationFailed = false;
+                    unrecoveredLoopBreaker = false;
+                    unrecoveredStuckDetector = false;
                     consecutivePostEditTestFailures = 0;
                   } else {
                     lastVerificationFailed = true;
@@ -7583,6 +7596,20 @@ export async function POST(request: Request) {
             }
           }
 
+          // If the agent made clean unblocked forward progress in this step, clear transient loop-breaker state
+          if (
+            blockedCallsInStep === 0 &&
+            calls.some(
+              (c) =>
+                c.name === "edit_file" ||
+                c.name === "write_file" ||
+                c.name === "run_command" ||
+                c.name === "run_verification"
+            )
+          ) {
+            unrecoveredLoopBreaker = false;
+          }
+
           if (!isPlanMode && !isDesktopControlTurn) {
             const batchTip = serialBatchTracker.recordStep(calls.map((c) => c.name));
             if (batchTip) {
@@ -7598,7 +7625,7 @@ export async function POST(request: Request) {
           if (!isPlanMode && !isDesktopControlTurn && canUseLocalFs) {
             const oscSignal = stuckDetector.checkOscillationOrReadLoop();
             if (oscSignal.stuck && oscSignal.directive) {
-              hadStuckDetectorTrigger = true;
+              unrecoveredStuckDetector = true;
               traceRecorder.recordGuard(`stuck_detector:${oscSignal.kind || "loop"}`);
               send("intelligence_event", {
                 kind: "critic",
@@ -7920,8 +7947,8 @@ export async function POST(request: Request) {
             aborted: false,
             errored: false,
             awaitingApproval: hasAwaitingApproval,
-            stuckDetected: hadStuckDetectorTrigger,
-            loopBreakerTriggered: hadLoopBreakerTrigger,
+            stuckDetected: unrecoveredStuckDetector || exitedByLimit,
+            loopBreakerTriggered: unrecoveredLoopBreaker,
             verificationFailed: lastVerificationFailed,
           }),
           checkpointId: turnCheckpointId,
