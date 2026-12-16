@@ -7,6 +7,8 @@ import {
   upsertEpisodicMemory,
 } from "@/lib/memory-index";
 import { persistRepoOperationalRules } from "@/lib/repo-learning";
+import { observeTurnForHabits } from "@/lib/habits-engine";
+import { updateSessionStateDoc } from "@/lib/session-state-doc";
 import type { TurnTraceRecord } from "@/lib/chat/turn-state";
 
 export interface DetectedUserCorrection {
@@ -75,6 +77,8 @@ export interface SelfLearningReflectionResult {
   distilledSkillName: string | null;
   skillsUpdated: number;
   repoRulesSaved: number;
+  habitPromoted: string | null;
+  sessionDocUpdated: boolean;
 }
 
 /**
@@ -103,6 +107,8 @@ export function reflectAndLearnFromTurn(
     distilledSkillName: null,
     skillsUpdated: 0,
     repoRulesSaved: 0,
+    habitPromoted: null,
+    sessionDocUpdated: false,
   };
 
   try {
@@ -325,6 +331,29 @@ export function reflectAndLearnFromTurn(
       baseDataDir: options.baseDataDir,
     });
     result.repoRulesSaved = repoLearning.savedCount;
+
+    // 6. Global 2-Tier Behavioral Habit Observation (~/.bitter-ai/HABITS.md):
+    // Detects explicit habits immediately & promotes implicit repeated workflows at 2x repeats.
+    const habitObs = observeTurnForHabits({
+      userMessage: options.userMessage,
+      cwd: options.cwd,
+      baseDataDir: options.baseDataDir,
+    });
+    if (habitObs.promotedHabit) {
+      result.habitPromoted = habitObs.promotedHabit.id;
+    }
+
+    // 7. Rolling Per-Session Scratchpad (SESSION.md <= 1,200 chars):
+    // Persists active goal, verified commands, touched files, and pending items for next turn.
+    if (trace.conversationId) {
+      const updatedDoc = updateSessionStateDoc(trace, {
+        userMessage: options.userMessage,
+        assistantReply: options.assistantReply,
+        cwd: options.cwd,
+        baseDataDir: options.baseDataDir,
+      });
+      result.sessionDocUpdated = Boolean(updatedDoc);
+    }
   } catch {
     // Background reflection must never throw into request lifecycle
   }

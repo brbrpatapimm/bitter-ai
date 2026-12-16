@@ -663,6 +663,64 @@ const SOLVE_WITH_TOURNAMENT_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   },
 };
 
+const READ_PROJECT_DOC_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "read_project_doc",
+    description:
+      "Read a specific section (or compact summary) from workspace/session context docs (AGENTS.md, DESIGN.md, ARCHITECTURE.md, global HABITS.md, or rolling SESSION.md) without loading the full file into context.",
+    parameters: {
+      type: "object",
+      properties: {
+        doc: {
+          type: "string",
+          enum: ["AGENTS", "DESIGN", "ARCHITECTURE", "HABITS", "SESSION"],
+          description: "Which context document to read",
+        },
+        section: {
+          type: "string",
+          description: "Optional heading/section name to fetch only that specific section",
+        },
+      },
+      required: ["doc"],
+    },
+  },
+};
+
+const MANAGE_HABITS_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "manage_habits",
+    description:
+      "Manage global user habits in ~/.bitter-ai/HABITS.md (tagged with scope 'global', 'project:<slug>', or 'stack:<type>'). Use 'confirm' when user approves a suggested habit, 'save' when user explicitly requests an automatic recurring behavior, 'list', or 'remove'.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "save", "confirm", "remove"] },
+        id: { type: "string", description: "Habit ID (for confirm or remove)" },
+        scope: {
+          type: "string",
+          description: "'global' (default), 'project:<slug>', or 'stack:<gradle|node|rust|python|tauri>'",
+        },
+        trigger: {
+          type: "string",
+          description: "Trigger event: 'always', 'after_build', 'after_bugfix', 'on_release', 'ui_design', 'smoke_test'",
+        },
+        action_text: {
+          type: "string",
+          description: "Concise habit behavior instruction (for save)",
+        },
+        safety: {
+          type: "string",
+          enum: ["auto", "confirm"],
+          description: "'auto' for safe local actions; 'confirm' for public/irreversible actions like push/release",
+        },
+      },
+      required: ["action"],
+    },
+  },
+};
+
 const SAVE_MEMORY_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   type: "function",
   function: {
@@ -932,8 +990,9 @@ export function buildAgentTools(
       MANAGE_DEV_SERVER_TOOL,
       SESSION_SEARCH_TOOL,
       LSP_DIAGNOSTICS_TOOL,
+      READ_PROJECT_DOC_TOOL,
       ...(autoMemoryEnabled
-        ? [SAVE_MEMORY_TOOL, MANAGE_MEMORY_TOOL, LEARN_SKILL_TOOL]
+        ? [SAVE_MEMORY_TOOL, MANAGE_MEMORY_TOOL, MANAGE_HABITS_TOOL, LEARN_SKILL_TOOL]
         : []),
       {
         type: "function",

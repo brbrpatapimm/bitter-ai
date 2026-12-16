@@ -265,7 +265,10 @@ export interface LoadedInstructionFile {
  * - ~/.bitter-ai/BITTER.md, ~/.claude/CLAUDE.md
  * - <cwd>/BITTER.md, <cwd>/AGENTS.md, <cwd>/CLAUDE.md, <cwd>/.bitter/BITTER.md, <cwd>/.claude/CLAUDE.md
  */
-export function loadProjectInstructions(workspaceCwd?: string): {
+export function loadProjectInstructions(
+  workspaceCwd?: string,
+  options?: { excludeManagedAgentsDoc?: boolean }
+): {
   files: LoadedInstructionFile[];
   promptBlock: string;
 } {
@@ -279,7 +282,12 @@ export function loadProjectInstructions(workspaceCwd?: string): {
     const cwd = path.resolve(workspaceCwd);
     candidates.push(
       { label: "BITTER.md", filePath: path.join(cwd, "BITTER.md") },
-      { label: "AGENTS.md", filePath: path.join(cwd, "AGENTS.md") },
+      ...(!options?.excludeManagedAgentsDoc
+        ? [
+            { label: "AGENTS.md", filePath: path.join(cwd, "AGENTS.md") },
+            { label: "AGENT.md", filePath: path.join(cwd, "AGENT.md") },
+          ]
+        : []),
       { label: "CLAUDE.md", filePath: path.join(cwd, "CLAUDE.md") },
       { label: "GEMINI.md", filePath: path.join(cwd, "GEMINI.md") },
       { label: ".cursorrules", filePath: path.join(cwd, ".cursorrules") },
@@ -292,7 +300,7 @@ export function loadProjectInstructions(workspaceCwd?: string): {
   const loadedFiles: LoadedInstructionFile[] = [];
   const sections: string[] = [];
   const seenRealPaths = new Set<string>();
-  const MAX_TOTAL_CHARS = 24_000;
+  const MAX_TOTAL_CHARS = 10_000;
   let totalChars = 0;
 
   for (const cand of candidates) {

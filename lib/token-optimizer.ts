@@ -54,6 +54,7 @@ const CASUAL_TOOL_WHITELIST = new Set([
   "present_ui_references",
   "session_search",
   "save_memory",
+  "manage_habits",
 ]);
 
 const RESEARCH_TOOL_WHITELIST = new Set([
@@ -70,6 +71,8 @@ const RESEARCH_TOOL_WHITELIST = new Set([
   "session_search",
   "save_memory",
   "manage_memory",
+  "manage_habits",
+  "read_project_doc",
 ]);
 
 const CODING_EXCLUDED_TOOLS = new Set([

@@ -25,6 +25,7 @@ export const MUTATING_BARRIER_TOOLS = new Set<string>([
   "preview_web",
   "save_memory",
   "manage_memory",
+  "manage_habits",
   "learn_skill",
   "schedule_automation",
 ]);
@@ -37,6 +38,7 @@ export const MUTATING_BARRIER_TOOLS = new Set<string>([
 export const NON_BARRIER_META_TOOLS = new Set<string>([
   "update_plan",
   "read_skill",
+  "read_project_doc",
 ]);
 
 export const PARALLEL_LOCAL_READONLY_TOOLS = new Set<string>([

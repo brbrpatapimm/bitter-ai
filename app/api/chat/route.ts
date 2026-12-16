@@ -290,6 +290,23 @@ import {
   QUEUED_PROMPT_INTERNAL_NOTE,
 } from "@/lib/prompt-queue";
 import { setQueuedPromptStatusInDb } from "@/lib/prompt-queue-store";
+import {
+  buildRelevantHabitsPromptBlock,
+  confirmGlobalHabit,
+  deleteGlobalHabit,
+  listGlobalHabits,
+  normalizeProjectScopeSlug,
+  readGlobalHabitsMarkdown,
+  upsertGlobalHabit,
+} from "@/lib/habits-engine";
+import {
+  buildTieredProjectDocsContext,
+  readProjectDocSection,
+} from "@/lib/project-docs-index";
+import {
+  buildDynamicSessionStateBlock,
+  readSessionStateDoc,
+} from "@/lib/session-state-doc";
 import type {
   AgentToolItem,
   CommandRequest,
@@ -815,8 +832,31 @@ export async function POST(request: Request) {
           : agentPrefs.defaultEffort;
   const liveCatalogById = new Map(liveCatalog.models.map((m) => [m.id, m]));
   const projectInstructions = isLocalMode
-    ? loadProjectInstructions(localCwd)
+    ? loadProjectInstructions(localCwd, { excludeManagedAgentsDoc: true })
     : { files: [], promptBlock: "" };
+  const tieredProjectDocs = isLocalMode
+    ? buildTieredProjectDocsContext({
+        cwd: localCwd,
+        userMessage: message,
+        toolProfile: classifiedToolProfile,
+      })
+    : {
+        docs: [],
+        staticPrefixBlock: "",
+        lazyDynamicBlock: "",
+        loadedLazyKinds: [],
+        savedCharsEstimate: 0,
+      };
+  const relevantHabits =
+    isLocalMode && agentPrefs.autoMemoryEnabled
+      ? buildRelevantHabitsPromptBlock({
+          cwd: localCwd,
+          userMessage: message,
+          toolProfile: classifiedToolProfile,
+        })
+      : { promptBlock: "", activeCount: 0, candidateCount: 0 };
+  const dynamicSessionStateBlock =
+    isLocalMode && conversationId ? buildDynamicSessionStateBlock(conversationId) : "";
   const workspaceMemoryScope = workspaceId || localCwd || "global";
   const autoMemoryBlock = buildAutoMemoryPromptBlock(workspaceId || localCwd);
   const bitterMemoryBlock = buildBitterMemoryPromptBlock();
@@ -1075,6 +1115,7 @@ export async function POST(request: Request) {
     liveBrowserContextBlock +
     desktopIntelligenceBlock +
     projectInstructions.promptBlock +
+    tieredProjectDocs.staticPrefixBlock +
     autoMemoryBlock +
     (bitterMemoryBlock ? `\n\n${bitterMemoryBlock}` : "") +
     (episodicMemoryRecall.block ? `\n\n${episodicMemoryRecall.block}` : "") +
@@ -1316,6 +1357,21 @@ export async function POST(request: Request) {
       ...imageAttachments.map((img) => img.dataUrl!),
       ...videoKeyframeDataUrls,
     ];
+
+    // Dynamic per-turn context (lazy DESIGN/ARCHITECTURE sections, scope-filtered global HABITS,
+    // and rolling SESSION.md) placed right before the current user turn to keep the static prefix KV-cache hot.
+    const dynamicContextParts = [
+      tieredProjectDocs.lazyDynamicBlock.trim(),
+      relevantHabits.promptBlock.trim(),
+      dynamicSessionStateBlock.trim(),
+    ].filter(Boolean);
+    if (dynamicContextParts.length > 0) {
+      const insertAt = Math.max(0, chatMessages.length - 1);
+      chatMessages.splice(insertAt, 0, {
+        role: "system",
+        content: dynamicContextParts.join("\n\n"),
+      });
+    }
 
     if (fromQueue) {
       const insertAt = Math.max(0, chatMessages.length - 1);
@@ -7163,6 +7219,87 @@ export async function POST(request: Request) {
                   content: JSON.stringify(tourRes),
                 });
               }
+            } else if (call.name === "read_project_doc") {
+              const rawDoc = String(args.doc ?? "AGENTS").toUpperCase();
+              const section = typeof args.section === "string" ? args.section.trim() : undefined;
+              let payload: Record<string, unknown>;
+              if (rawDoc === "HABITS") {
+                const md = readGlobalHabitsMarkdown();
+                payload = md
+                  ? { ok: true, label: "~/.bitter-ai/HABITS.md", content: md.slice(0, 6000) }
+                  : { ok: false, error: "No global HABITS.md saved yet." };
+              } else if (rawDoc === "SESSION") {
+                const docText = activeConversationId
+                  ? readSessionStateDoc(activeConversationId)
+                  : "";
+                payload = docText
+                  ? { ok: true, label: "SESSION.md", content: docText }
+                  : { ok: false, error: "No rolling SESSION.md recorded for this session yet." };
+              } else if (
+                rawDoc === "AGENTS" ||
+                rawDoc === "DESIGN" ||
+                rawDoc === "ARCHITECTURE"
+              ) {
+                payload = canUseLocalFs
+                  ? readProjectDocSection({ cwd: currentLocalCwd, doc: rawDoc, section })
+                  : { ok: false, error: "Project docs require local desktop mode." };
+              } else {
+                payload = { ok: false, error: `Unsupported doc kind: ${rawDoc}` };
+              }
+              send("tool_call", {
+                name: "read_project_doc",
+                path: section ? `${rawDoc}.md#${section}` : `${rawDoc}.md`,
+              });
+              chatMessages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                content: JSON.stringify(payload),
+              });
+            } else if (call.name === "manage_habits") {
+              const actionRaw = String(args.action ?? "list").toLowerCase();
+              let payload: Record<string, unknown>;
+              if (!isLocalMode || !agentPrefs.autoMemoryEnabled) {
+                payload = { ok: false, error: "Global habits require local desktop mode with auto-memory enabled." };
+              } else if (actionRaw === "list") {
+                payload = { ok: true, habits: listGlobalHabits() };
+              } else if (actionRaw === "confirm") {
+                const id = String(args.id ?? "").trim();
+                const confirmed = id ? confirmGlobalHabit(id) : false;
+                payload = { ok: confirmed, id, habitsCount: listGlobalHabits().length };
+              } else if (actionRaw === "remove") {
+                const id = String(args.id ?? "").trim();
+                const removed = id ? deleteGlobalHabit(id) : false;
+                payload = { ok: removed, id, habitsCount: listGlobalHabits().length };
+              } else if (actionRaw === "save") {
+                const actionText = String(args.action_text ?? args.actionText ?? "").trim();
+                const rawScope = typeof args.scope === "string" ? args.scope.trim() : "";
+                const resolvedScope =
+                  rawScope ||
+                  (/\b(mod|mods|jar|gradlew|minecraft)\b/i.test(actionText)
+                    ? normalizeProjectScopeSlug(currentLocalCwd) || "global"
+                    : "global");
+                const saved = upsertGlobalHabit({
+                  scope: resolvedScope,
+                  trigger: typeof args.trigger === "string" ? args.trigger : "always",
+                  action: actionText,
+                  safety: args.safety === "confirm" ? "confirm" : "auto",
+                  status: "confirmed",
+                });
+                payload = saved.ok
+                  ? { ok: true, habit: saved.habit }
+                  : { ok: false, error: saved.error };
+              } else {
+                payload = { ok: false, error: `Unsupported manage_habits action: ${actionRaw}` };
+              }
+              send("tool_call", {
+                name: "manage_habits",
+                path: `HABITS.md (${actionRaw})`,
+              });
+              chatMessages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                content: JSON.stringify(payload),
+              });
             } else if (call.name === "save_memory") {
               const note = String(args.note ?? "").trim();
               const scope: "global" | "workspace" =
