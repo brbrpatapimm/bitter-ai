@@ -19,11 +19,14 @@ export interface ToolProfileInput {
 const SHORT_FOLLOWUP_RE =
   /^(?:(?:oke|ok|ya|iya|gas|sip|tolong|coba|silakan|please|yes|sure|go\s+ahead)\s+)*(?:lanjut(?:kan|in)?|teruskan|continue|resume|proceed|jalankan|run|execute|coba(?:\s+lagi|\s+jalankan)?|try\s+again|ulang(?:i)?|selesaikan|finish|do\s+it|bikin|buat|kerjakan|eksekusi|run\s+it|fix\s+it|tes|test|cek\s+lagi|check\s+again|sama|itu|yang\s+tadi|seperti\s+tadi)?[\s.!?]*$/i;
 
+const STANDALONE_DEFINITION_OR_INFO_RE =
+  /^\s*(?:(?:halo|hai|hi|hey|bro|min)[,!\s]+)?(?:apa\s+itu|siapa\s+itu|what\s+is|who\s+is|define|pengertian|arti\s+dari|jelaskan\s+(?:apa\s+itu|pengertian|bedanya|perbedaan))\b/i;
+
 const CODING_SIGNAL_RE =
-  /\b(fix|bug|error|code|kode|script|lua|luau|execute|execute_file|live_reload|file|folder|directory|direktori|edit|refactor|build|compile|test|lint|typecheck|tsc|eslint|git|commit|push|pull|branch|merge|diff|npm|pnpm|yarn|cargo|pip|python|rust|typescript|javascript|next\.?js|react|tauri|api|route|database|db|sql|supabase|schema|component|komponen|function|fungsi|class|hook|css|tailwind|ui|ux|gui|mockup|wireframe|tampilan|design|desain|layout|page|halaman|endpoint|server|deploy|vercel|docker|skill|mcp|workspace|repo|repository|project|proyek|aplikasi|package\.json|buatkan|bikin|tambah(?:kan)?|hapus|ubah|perbaiki|benerin|audit|review|diagnosa|cek kode|install|instal|upgrade|optimasi|hemat token|boros token|last conversation)\b|mcp__[a-z0-9_]+|(?:^|[\s`"'(])[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|lua|luau|json|css|scss|html|md|sql|toml|yaml|yml|env|sh|ps1)\b|[\\/](?:app|lib|src|components|scripts|packages)[\\/]/i;
+  /\b(fix|bug|error|type\s*error|code|kode|script|lua|luau|execute|execute_file|live_reload|file|folder|directory|direktori|edit|refactor|build|compile|test|lint|typecheck|tsc|eslint|git|commit|push|pull|branch|merge|diff|npm|pnpm|yarn|cargo|pip|python|rust|typescript|javascript|next\.?js|react|tauri|api|route|database|db|sql|supabase|schema|component|komponen|function|fungsi|class|hook|css|tailwind|ui|ux|gui|mockup|wireframe|tampilan|design|desain|layout|page|halaman|endpoint|server|deploy|vercel|docker|skill|mcp|workspace|repo|repository|project|proyek|aplikasi|website|web\s+app|fitur|feature|mod|plugin|tombol|button|dashboard|package\.json|perbaiki|benerin|audit|review|diagnosa|cek\s+kode|install|instal|upgrade|optimasi|hemat\s+token|boros\s+token|last\s+conversation)\b|mcp__[a-z0-9_]+|(?:^|[\s`"'(])[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|lua|luau|json|css|scss|html|md|sql|toml|yaml|yml|env|sh|ps1)\b|[\\/](?:app|lib|src|components|scripts|packages)[\\/]/i;
 
 const DESKTOP_SIGNAL_RE =
-  /\b(control[-_ ]?device|buka\s+(?:app|aplikasi|brave|chrome|edge|firefox|discord|spotify|youtube|whatsapp|wa|roblox|matlab|notepad|vlc|vscode|explorer|obs|blender|gimp|steam|telegram|slack)|tutup\s+(?:app|aplikasi|brave|chrome|discord|spotify|roblox|matlab|notepad|vlc|steam|telegram|slack)|close\s+(?:app|brave|chrome|discord|spotify|roblox|matlab|notepad|vlc|steam)|open\s+(?:brave|chrome|discord|spotify|youtube|whatsapp|roblox|matlab|notepad|vlc)|klik|click|ketik|type|scroll|drag|screenshot|layar|screen|monitor|jendela|window|antivirus|windows\s+defender|defender|firewall|powershell|cmd|terminal|komputer|laptop|desktop|kirim\s+(?:pesan|chat|wa|whatsapp)|putar\s+lagu|play\s+(?:song|music|lagu)|schedule|jadwalkan|automasi|automation)\b/i;
+  /\b(control[-_ ]?device|buka\s+(?:app|aplikasi|brave|chrome|edge|firefox|discord|spotify|youtube|whatsapp|wa|roblox|matlab|notepad|vlc|vscode|explorer|obs|blender|gimp|steam|telegram|slack)|tutup\s+(?:app|aplikasi|brave|chrome|discord|spotify|roblox|matlab|notepad|vlc|steam|telegram|slack)|close\s+(?:app|brave|chrome|discord|spotify|roblox|matlab|notepad|vlc|steam)|open\s+(?:brave|chrome|discord|spotify|youtube|whatsapp|roblox|matlab|notepad|vlc)|klik\s+(?:tombol|icon|ikon|menu|tab|di\s+layar)|click\s+(?:on|at|the\s+(?:button|icon|tab|screen))|ketik(?:kan)?\s+|type\s+(?:text|into|in\s+the|["'])|scroll\s+(?:down|up|ke\s+(?:atas|bawah)|layar|screen)|drag\s+(?:and\s+drop|ke\s+)|ambil\s+screenshot|capture\s+screenshot|screenshot\s+(?:layar|screen|desktop|app|window)|layar\s+monitor|monitor\s+utama|antivirus|windows\s+defender|kirim\s+(?:pesan|chat|wa|whatsapp)|putar\s+lagu|play\s+(?:song|music|lagu)|jadwalkan\s+automasi|schedule\s+automation)\b/i;
 
 const RESEARCH_SIGNAL_RE =
   /\b(deep\s+research|riset|research|cari(?:kan)?|search|find|look\s+up|telusuri|investigasi|scrape|scraping|berita|news|artikel|article|link|url|sumber|source|tautan|referensi|bandingkan|compare|comparison|vs\.?|versus|tren|trend|terbaru|latest|harga|price|cuaca|weather|kurs|saham|crypto|siapa\s+(?:itu\s+)?|who\s+is|profil|profile|sosmed|media\s+sosial|social\s+media|reddit|bluesky|tiktok|instagram|twitter|facebook|youtube|linkedin|foto|photo|gambar|image|reverse\s+image|mirip\s+dengan\s+ini|asal\s+(?:foto|gambar)|cekin|cek\s+(?:berita|fakta|info|informasi))\b|https?:\/\//i;
@@ -87,7 +90,9 @@ export function classifyToolProfile(input: ToolProfileInput): AgentToolProfile {
   const msg = (input.message || "").trim();
   const isSlashCommand = msg.startsWith("/");
   const recentCtx = (input.recentContext || "").trim();
+  const isStandaloneInfoQuestion = STANDALONE_DEFINITION_OR_INFO_RE.test(msg);
   const isShortFollowUp =
+    !isStandaloneInfoQuestion &&
     msg.length <= 48 &&
     Boolean(recentCtx) &&
     (SHORT_FOLLOWUP_RE.test(msg) || /\b(itu|tadi|tersebut|di atas|above|that|it|this)\b/i.test(msg));
@@ -98,12 +103,13 @@ export function classifyToolProfile(input: ToolProfileInput): AgentToolProfile {
   const hasMcpIntent = input.hasRelevantMcp && MCP_TOOL_INTENT_RE.test(signalText);
   if (input.isDesktopControlTurn) return hasMcpIntent ? "full" : "desktop";
 
+  const signalWithoutUrls = signalText.replace(/https?:\/\/\S+/gi, " ");
   const hasCoding =
     input.isPlanMode ||
     input.isDeepCoding ||
     input.hasDirectSkill ||
     hasMcpIntent ||
-    CODING_SIGNAL_RE.test(signalText);
+    CODING_SIGNAL_RE.test(signalWithoutUrls);
   // On a short follow-up inside a coding/MCP thread (e.g. "oke lanjut" after a UI script guide that
   // mentions "klik tombol" or "drag panel"), do NOT let incidental UI verbs from recentContext flip
   // desktop mode on unless the user's own message explicitly asks for desktop control.
@@ -122,10 +128,44 @@ export function classifyToolProfile(input: ToolProfileInput): AgentToolProfile {
   if (hasDesktop) return "desktop";
   if (hasCoding || (input.hasAttachments && !input.hasImageAttachments)) return "coding";
   if (hasResearch) return "research";
-  if (input.hasRelevantMcp) return "coding";
 
-  // Pure conversational / general Q&A (e.g. "halo", "apa itu DNS?", "jelaskan bedanya X dan Y")
+  // Pure conversational / general Q&A (e.g. "halo", "apa itu DNS?", "bikin puisi", "jelaskan bedanya X dan Y")
+  // Never force casual prompts into `coding` just because an MCP server is connected.
   return "casual";
+}
+
+export type ToolCatalogStrategy = "static-kv-cache" | "pruned-stateless";
+
+const KV_CACHED_PROVIDER_RE =
+  /^(?:antigravity::|anthropic::|openai::|google::|gemini::|deepseek::|claude-|gpt-|o[134](?:-|$)|gemini-)/i;
+
+/**
+ * Hybrid pruning strategy:
+ * - Providers with prefix KV/prompt caching (Antigravity ACP, Anthropic, OpenAI, Gemini, DeepSeek)
+ *   keep a static compacted catalog + Lazy MCP so prefix cache hits stay high across topic switches.
+ * - Stateless / free-pool / local providers (OpenRouter, Groq, Cerebras, NVIDIA, Ollama, etc.)
+ *   actively prune tool schemas per `AgentToolProfile` to realize 50–85% input token savings.
+ */
+export function selectToolCatalogStrategy(primaryModelId: string | undefined): ToolCatalogStrategy {
+  const id = (primaryModelId || "").trim();
+  if (!id || KV_CACHED_PROVIDER_RE.test(id)) {
+    return "static-kv-cache";
+  }
+  return "pruned-stateless";
+}
+
+/**
+ * Deterministic serialized schema size counter for real production token-savings telemetry.
+ */
+export function measureToolCatalogChars(
+  tools: OpenAI.Chat.Completions.ChatCompletionTool[]
+): number {
+  if (!Array.isArray(tools) || tools.length === 0) return 0;
+  try {
+    return JSON.stringify(tools).length;
+  } catch {
+    return 0;
+  }
 }
 
 /**

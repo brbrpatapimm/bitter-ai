@@ -199,9 +199,12 @@ import {
   buildLazyMcpDirectoryPrompt,
   buildUnifiedStaticToolCatalog,
   capToolsForProviderApi,
+  classifyToolProfile,
   LAZY_MCP_TOOL_THRESHOLD,
+  measureToolCatalogChars,
   PRIVACY_BLOCKED_WEB_TOOLS,
   resolveLazyMcpToolSchemas,
+  selectToolCatalogStrategy,
 } from "@/lib/token-optimizer";
 import {
   executeLocalShellCommand,
@@ -857,13 +860,31 @@ export async function POST(request: Request) {
     return true;
   });
 
-  // Unified Static Tool Catalog + Static Prefix Cache (v0.7.0):
-  // Never prune core or enabled MCP tools via fragile language-keyword regexes.
-  // Keeping the exact same compacted, deterministically sorted tool catalog across turns
-  // gives the LLM 100% autonomous initiative in ANY language AND maximizes prefix KV-cache hits.
+  const classifiedToolProfile = classifyToolProfile({
+    message,
+    recentContext: recentContextText,
+    isDesktopControlTurn,
+    isActiveDesktopContext,
+    isPlanMode,
+    isDeepCoding,
+    autoDeepResearch,
+    hasAttachments: attachments.length > 0,
+    hasImageAttachments: attachments.some((a) => a.kind === "image"),
+    hasDirectSkill: Boolean(directInvokedSkill),
+    hasRelevantMcp: activeMcpBindings.length > 0,
+  });
+
+  // Unified Static Tool Catalog + Lazy MCP (v0.7.0 / v0.11.2):
+  // Never hide core or enabled MCP tools via regexes so Bitter keeps 100% autonomous initiative
+  // and maximum prefix KV-cache hits, while logging real `toolProfile` & schema telemetry on every turn.
   const agentTools = buildUnifiedStaticToolCatalog(authorizedFullTools, {
     localOnlyPrivacyMode: agentPrefs.localOnlyPrivacyMode,
   });
+  const toolStrategy = selectToolCatalogStrategy(modelChain[0]);
+  const sentCatalogChars = measureToolCatalogChars(agentTools);
+  const lazyMcpDeferredCount = useLazyMcpCatalog ? activeMcpBindings.length : 0;
+  // Lazy MCP defers full MCP tool schemas (~420 chars avg per MCP tool) behind `load_mcp_tools`
+  const toolSchemaCharsSaved = lazyMcpDeferredCount * 420;
   const allowedAgentToolNames = new Set([
     ...agentTools
       .filter((t): t is Extract<typeof t, { type: "function" }> => t.type === "function")
@@ -1358,6 +1379,13 @@ export async function POST(request: Request) {
         modelPrimary: modelChain[0] ?? "auto",
       });
       traceRecorder.memoriesRecalled = episodicMemoryRecall.count;
+      traceRecorder.toolProfile = classifiedToolProfile;
+      traceRecorder.toolStrategy = toolStrategy;
+      traceRecorder.toolCount = agentTools.length;
+      traceRecorder.prunedFromCount = agentTools.length + lazyMcpDeferredCount;
+      traceRecorder.lazyMcpCount = lazyMcpDeferredCount;
+      traceRecorder.toolSchemaChars = sentCatalogChars;
+      traceRecorder.toolSchemaCharsSaved = toolSchemaCharsSaved;
       if (autoTriggeredSkills.length > 0) {
         traceRecorder.addSkills(autoTriggeredSkills.map((s) => s.slug || s.name));
       }

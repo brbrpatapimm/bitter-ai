@@ -5,6 +5,7 @@ import { getBitterDataDir } from "@/lib/mcp-store";
 import { NON_DESKTOP_RESEARCH_OR_INFO_RE } from "@/lib/app-automation";
 import { redactSecrets } from "@/lib/secret-mask";
 import type { ChatTurnMode } from "@/lib/chat/intent-router";
+import type { AgentToolProfile, ToolCatalogStrategy } from "@/lib/token-optimizer";
 
 export type TurnPhase =
   | "route"
@@ -35,6 +36,13 @@ export interface TurnTraceRecord {
   conversationId: string;
   workspaceScope: string;
   turnMode: ChatTurnMode;
+  toolProfile?: AgentToolProfile;
+  toolStrategy?: ToolCatalogStrategy;
+  toolCount?: number;
+  prunedFromCount?: number;
+  lazyMcpCount?: number;
+  toolSchemaChars?: number;
+  toolSchemaCharsSaved?: number;
   startedAt: string;
   finishedAt: string;
   durationMs: number;
@@ -132,6 +140,13 @@ export class TurnTraceRecorder {
   phase: TurnPhase = "route";
   stepsCount = 0;
   memoriesRecalled = 0;
+  toolProfile?: AgentToolProfile;
+  toolStrategy?: ToolCatalogStrategy;
+  toolCount?: number;
+  prunedFromCount?: number;
+  lazyMcpCount?: number;
+  toolSchemaChars?: number;
+  toolSchemaCharsSaved?: number;
 
   private readonly skillsSet = new Set<string>();
   private readonly guards: string[] = [];
@@ -214,6 +229,19 @@ export class TurnTraceRecorder {
       conversationId: this.conversationId,
       workspaceScope: this.workspaceScope,
       turnMode: this.turnMode,
+      ...(this.toolProfile ? { toolProfile: this.toolProfile } : {}),
+      ...(this.toolStrategy ? { toolStrategy: this.toolStrategy } : {}),
+      ...(typeof this.toolCount === "number" ? { toolCount: this.toolCount } : {}),
+      ...(typeof this.prunedFromCount === "number"
+        ? { prunedFromCount: this.prunedFromCount }
+        : {}),
+      ...(typeof this.lazyMcpCount === "number" ? { lazyMcpCount: this.lazyMcpCount } : {}),
+      ...(typeof this.toolSchemaChars === "number"
+        ? { toolSchemaChars: this.toolSchemaChars }
+        : {}),
+      ...(typeof this.toolSchemaCharsSaved === "number"
+        ? { toolSchemaCharsSaved: this.toolSchemaCharsSaved }
+        : {}),
       startedAt: new Date(this.startedAtMs).toISOString(),
       finishedAt: new Date(finishedAtMs).toISOString(),
       durationMs: Math.max(0, finishedAtMs - this.startedAtMs),
