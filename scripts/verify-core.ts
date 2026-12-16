@@ -6447,7 +6447,14 @@ public class McpTool {
     const chatPaneSrc = fs.readFileSync(path.resolve(root, "components/app/chat-pane.tsx"), "utf8");
     assert.ok(queueApiSrc.includes("isLocalDesktopRuntime()") && queueApiSrc.includes("verifyConversationOwnership"));
     assert.ok(chatRouteSrc.includes("QUEUED_PROMPT_INTERNAL_NOTE") && chatRouteSrc.includes("ensureTurnCheckpoint(") && chatRouteSrc.includes("turnOutcome"));
-    assert.ok(chatRouteSrc.includes("isSoftContextDedupe") && chatRouteSrc.includes("unrecoveredLoopBreaker") && chatRouteSrc.includes("unrecoveredStuckDetector || exitedByLimit"));
+    assert.ok(
+      chatRouteSrc.includes("isSoftContextDedupe") &&
+        chatRouteSrc.includes("isSoftPacingBudget") &&
+        chatRouteSrc.includes("exitedByLoopBreaker") &&
+        chatRouteSrc.includes("effectiveLoopBreakerTriggered") &&
+        chatRouteSrc.includes("effectiveStuckDetected") &&
+        chatRouteSrc.includes('!i.id.startsWith("ask_auto_")')
+    );
     assert.ok(crownSrc.includes("queued") && crownSrc.includes("Clear queue") && crownSrc.includes("Send now") && crownSrc.includes("Resume") && crownSrc.includes("Add prompt to queue") && crownSrc.includes("Type queued prompt...") && !crownSrc.includes("GripVertical"));
     assert.ok(chatPaneSrc.includes("<span>Prompt Queue</span>") && chatPaneSrc.includes("<PromptQueueCrown") && chatPaneSrc.includes("openBlankQueueInput"));
     // Composer input must clear synchronously BEFORE awaiting onSendMessage so the prompt never stays stuck during streaming

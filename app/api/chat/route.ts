@@ -1809,6 +1809,7 @@ export async function POST(request: Request) {
         let consecutivePostEditTestFailures = 0;
         let unrecoveredLoopBreaker = false;
         let unrecoveredStuckDetector = false;
+        let unrecoveredTestStuckDetector = false;
         let lastVerificationFailed = false;
         let tournamentEscalationSuggested = false;
         let explorationCallsBeforeEdit = 0;
@@ -2116,6 +2117,7 @@ export async function POST(request: Request) {
         const turnLoopStartedAt = Date.now();
         let forceFinalWrapUp = false;
         let exitedByLimit = false;
+        let exitedByLoopBreaker = false;
         let passiveDeferralNudged = false;
         let unfulfilledAnnouncementNudged = false;
         let acpNativeToolRecoveries = 0;
@@ -3325,6 +3327,7 @@ export async function POST(request: Request) {
                 lastVerificationFailed = false;
                 unrecoveredLoopBreaker = false;
                 unrecoveredStuckDetector = false;
+                unrecoveredTestStuckDetector = false;
                 consecutivePostEditTestFailures = 0;
               } else {
                 lastVerificationFailed = true;
@@ -3983,7 +3986,10 @@ export async function POST(request: Request) {
               const isSoftContextDedupe = Boolean(
                 loopCheck.message?.startsWith("ALREADY_IN_CONTEXT:")
               );
-              if (!isSoftContextDedupe) {
+              const isSoftPacingBudget =
+                loopCheck.reason === "exploration_budget" ||
+                loopCheck.reason === "web_budget";
+              if (!isSoftContextDedupe && !isSoftPacingBudget) {
                 unrecoveredLoopBreaker = true;
               }
               blockedCallsInStep += 1;
@@ -5500,6 +5506,7 @@ export async function POST(request: Request) {
               if (res.exitCode === 0) {
                 unrecoveredLoopBreaker = false;
                 unrecoveredStuckDetector = false;
+                unrecoveredTestStuckDetector = false;
               }
               toolsUsed.push("run_verification");
               send("tool_call", { name: "run_verification", path: res.command || kind });
@@ -6013,6 +6020,7 @@ export async function POST(request: Request) {
                     }
                     if (stuck.stuck && stuck.directive) {
                       unrecoveredStuckDetector = true;
+                      unrecoveredTestStuckDetector = true;
                       stuckDirective = stuck.directive;
                       traceRecorder.recordGuard(`stuck_detector:${stuck.kind || "test"}`);
                       send("intelligence_event", {
@@ -6030,6 +6038,7 @@ export async function POST(request: Request) {
                     lastVerificationFailed = false;
                     unrecoveredLoopBreaker = false;
                     unrecoveredStuckDetector = false;
+                    unrecoveredTestStuckDetector = false;
                     consecutivePostEditTestFailures = 0;
                   } else {
                     lastVerificationFailed = true;
@@ -7741,7 +7750,8 @@ export async function POST(request: Request) {
                 c.name === "edit_file" ||
                 c.name === "write_file" ||
                 c.name === "run_command" ||
-                c.name === "run_verification"
+                c.name === "run_verification" ||
+                c.name.startsWith("mcp__")
             )
           ) {
             unrecoveredLoopBreaker = false;
@@ -7828,6 +7838,7 @@ export async function POST(request: Request) {
             consecutiveBlockedSteps += 1;
             totalBlockedSteps += 1;
             if (consecutiveBlockedSteps >= 4 || totalBlockedSteps >= 8) {
+              exitedByLoopBreaker = true;
               if (assistantText.trim().length >= 80) {
                 break;
               }
@@ -8074,18 +8085,29 @@ export async function POST(request: Request) {
 
         const hasAwaitingApproval = collectedToolItems.some(
           (i) =>
-            i.kind === "ask_user" ||
+            (i.kind === "ask_user" && !i.id.startsWith("ask_auto_")) ||
             i.kind === "plan_approval" ||
             (i.kind === "write_file" && i.status === "pending") ||
             (i.kind === "run_command" && i.status === "pending")
         );
+        // Mid-turn pacing/dedupe/read-loop nudges that the model obeyed to deliver a clean,
+        // substantive final answer must NOT falsely pause the Prompt Queue.
+        // Only hard termination (`exitedByLoopBreaker` / `exitedByLimit`), unresolved failing-test
+        // stuck detection, or an empty reply after a guard trigger count as abnormal.
+        const hasSubstantiveFinalAnswer = assistantText.trim().length > 0;
+        const effectiveLoopBreakerTriggered =
+          exitedByLoopBreaker || (unrecoveredLoopBreaker && !hasSubstantiveFinalAnswer);
+        const effectiveStuckDetected =
+          (exitedByLimit && !exitedByLoopBreaker) ||
+          unrecoveredTestStuckDetector ||
+          (unrecoveredStuckDetector && !hasSubstantiveFinalAnswer);
         const turnOutcome = {
           ...evaluateTurnOutcome({
             aborted: false,
             errored: false,
             awaitingApproval: hasAwaitingApproval,
-            stuckDetected: unrecoveredStuckDetector || exitedByLimit,
-            loopBreakerTriggered: unrecoveredLoopBreaker,
+            stuckDetected: effectiveStuckDetected,
+            loopBreakerTriggered: effectiveLoopBreakerTriggered,
             verificationFailed: lastVerificationFailed,
           }),
           checkpointId: turnCheckpointId,
