@@ -123,9 +123,20 @@ function readUtf8WithMtimeCache(resolvedPath: string, stat: fs.Stats): string {
     localReadCache.set(resolvedPath, cached);
     return cached.content;
   }
-  const raw = fs.readFileSync(resolvedPath, "utf8");
-  const content =
-    stat.size > 2_000_000 ? raw.slice(0, 2_000_000) + "\n... (truncated at 2MB)" : raw;
+  let content: string;
+  if (stat.size > 2_000_000) {
+    // Bounded 2MB read avoids loading 500MB+ logs/dumps into V8 heap before truncating
+    const fd = fs.openSync(resolvedPath, "r");
+    try {
+      const buf = Buffer.allocUnsafe(2_000_000);
+      const bytesRead = fs.readSync(fd, buf, 0, 2_000_000, 0);
+      content = buf.toString("utf8", 0, bytesRead) + "\n... (truncated at 2MB)";
+    } finally {
+      fs.closeSync(fd);
+    }
+  } else {
+    content = fs.readFileSync(resolvedPath, "utf8");
+  }
   const bytes = Buffer.byteLength(content, "utf8");
   if (bytes <= 2_500_000) {
     if (cached) {

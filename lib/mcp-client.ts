@@ -112,7 +112,22 @@ const toolsCache = gMcp.__bitterMcpToolsCache;
 const inspectInFlight = gMcp.__bitterMcpInFlight;
 const stdioSessions = gMcp.__bitterMcpStdioSessions;
 const TOOLS_CACHE_TTL_MS = 15 * 60_000;
-const FAILED_CACHE_TTL_MS = 30 * 60_000;
+const FAILED_CACHE_TTL_MS = 5 * 60_000;
+const LOCAL_FAILED_CACHE_TTL_MS = 20_000;
+
+function getMcpCacheTtlMs(server: McpServerConfig, ok: boolean | undefined): number {
+  if (ok) return TOOLS_CACHE_TTL_MS;
+  const rawUrl = (server.url || "").trim().toLowerCase();
+  if (
+    server.transport === "http" &&
+    (rawUrl.startsWith("http://127.0.0.1") ||
+      rawUrl.startsWith("http://localhost") ||
+      rawUrl.startsWith("http://[::1]"))
+  ) {
+    return LOCAL_FAILED_CACHE_TTL_MS;
+  }
+  return FAILED_CACHE_TTL_MS;
+}
 
 function terminateProcessTree(pid: number | undefined): void {
   if (!pid || pid <= 0) return;
@@ -633,7 +648,7 @@ export async function inspectMcpServer(
   forceRefresh = false
 ): Promise<McpInspectionResult> {
   const cached = toolsCache.get(server.id);
-  const cacheTtl = cached?.result.ok ? TOOLS_CACHE_TTL_MS : FAILED_CACHE_TTL_MS;
+  const cacheTtl = getMcpCacheTtlMs(server, cached?.result.ok);
   if (!forceRefresh && cached && Date.now() - cached.fetchedAt < cacheTtl) {
     return cached.result;
   }
@@ -866,7 +881,7 @@ export function warmActiveMcpServersInBackground(): void {
   if (enabledServers.length === 0) return;
   for (const server of enabledServers.slice(0, MAX_ACTIVE_MCP_SERVERS)) {
     const cached = toolsCache.get(server.id);
-    const cacheTtl = cached?.result.ok ? TOOLS_CACHE_TTL_MS : FAILED_CACHE_TTL_MS;
+    const cacheTtl = getMcpCacheTtlMs(server, cached?.result.ok);
     if (cached && Date.now() - cached.fetchedAt < cacheTtl) continue;
     if (inspectInFlight.has(server.id)) continue;
     void inspectMcpServer(server, false).catch(() => {});
@@ -891,7 +906,7 @@ export async function loadActiveMcpToolBindings(options?: {
   const inspections = await Promise.all(
     enabledServers.slice(0, MAX_ACTIVE_MCP_SERVERS).map(async (server) => {
       const cached = toolsCache.get(server.id);
-      const cacheTtl = cached?.result.ok ? TOOLS_CACHE_TTL_MS : FAILED_CACHE_TTL_MS;
+      const cacheTtl = getMcpCacheTtlMs(server, cached?.result.ok);
       if (cached && Date.now() - cached.fetchedAt < cacheTtl) {
         return { server, result: cached.result };
       }

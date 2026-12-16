@@ -260,6 +260,8 @@ function getWorkspaceDbPath(rootDir: string, baseDataDir?: string): string {
   return path.join(dir, `repo_${hash}.db`);
 }
 
+const MAX_OPEN_CODE_GRAPH_DBS = 8;
+
 function getOrOpenCodeGraphDb(
   rootDir: string,
   baseDataDir?: string
@@ -268,8 +270,12 @@ function getOrOpenCodeGraphDb(
   if (!sqlite) return null;
 
   const dbPath = getWorkspaceDbPath(rootDir, baseDataDir);
-  const existing = gCodeGraph.__bitterCodeGraphDbs?.get(dbPath);
-  if (existing) {
+  const pool = gCodeGraph.__bitterCodeGraphDbs;
+  const existing = pool?.get(dbPath);
+  if (existing && pool) {
+    // Refresh LRU order
+    pool.delete(dbPath);
+    pool.set(dbPath, existing);
     return { db: existing, dbPath };
   }
 
@@ -347,7 +353,20 @@ function getOrOpenCodeGraphDb(
       CREATE INDEX IF NOT EXISTS idx_call_refs_file ON call_refs(caller_file);
     `);
 
-    gCodeGraph.__bitterCodeGraphDbs?.set(dbPath, db);
+    if (pool) {
+      while (pool.size >= MAX_OPEN_CODE_GRAPH_DBS) {
+        const oldestKey = pool.keys().next().value;
+        if (!oldestKey) break;
+        const oldestDb = pool.get(oldestKey);
+        pool.delete(oldestKey);
+        try {
+          oldestDb?.close?.();
+        } catch {
+          // Ignore close error on evicted handle
+        }
+      }
+      pool.set(dbPath, db);
+    }
     return { db, dbPath };
   } catch {
     return null;

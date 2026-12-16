@@ -1824,6 +1824,8 @@ export function ChatPane({
     return list;
   }, [messages, isStreamingThisConv, streamingText, streamingTools.length, streamingSteps.length]);
 
+  const lastMinimapScanAtRef = React.useRef(0);
+
   const handleChatScrollChange = React.useCallback(
     (state: SmoothScrollState) => {
       isNearBottomRef.current = state.isNearBottom;
@@ -1839,6 +1841,11 @@ export function ChatPane({
         setActiveMsgId((prev) => (prev === lastId ? prev : lastId));
         return;
       }
+
+      // Throttle DOM layout measurement to max ~8Hz so 60/120/144fps scroll never forces reflow every frame
+      const now = performance.now();
+      if (now - lastMinimapScanAtRef.current < 120) return;
+      lastMinimapScanAtRef.current = now;
 
       const wrapRect = wrap.getBoundingClientRect();
       let candidate = minimapItems[0]?.id ?? null;

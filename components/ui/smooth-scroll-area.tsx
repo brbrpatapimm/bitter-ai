@@ -108,11 +108,6 @@ export const SmoothScrollArea = React.forwardRef<
     let lastTs = 0;
     let isWriting = false;
 
-    const prefersReducedMotion = () =>
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
     const getMaxScroll = () => Math.max(0, wrapper.scrollHeight - wrapper.clientHeight);
     const clampScroll = (v: number) => Math.max(0, Math.min(getMaxScroll(), v));
 
@@ -152,7 +147,6 @@ export const SmoothScrollArea = React.forwardRef<
       isWriting = true;
       wrapper.scrollTop = currentTop;
       isWriting = false;
-      scheduleEmit();
       animRafId = window.requestAnimationFrame(step);
     };
 
@@ -165,7 +159,7 @@ export const SmoothScrollArea = React.forwardRef<
 
     scrollToRef.current = (top: number, immediate = false) => {
       const clamped = clampScroll(top);
-      if (immediate || prefersReducedMotion()) {
+      if (immediate) {
         if (animRafId !== null) {
           window.cancelAnimationFrame(animRafId);
           animRafId = null;
@@ -187,7 +181,6 @@ export const SmoothScrollArea = React.forwardRef<
     };
 
     const onWheel = (e: WheelEvent) => {
-      if (prefersReducedMotion()) return;
       if (
         e.ctrlKey ||
         e.metaKey ||
@@ -328,6 +321,7 @@ export const SmoothScrollArea = React.forwardRef<
       <div
         ref={wrapperRef}
         data-scroll-physics="lenis-silky-momentum"
+        style={{ scrollBehavior: "auto" }}
         className={cn(
           "h-full w-full overflow-x-hidden overflow-y-auto overscroll-contain will-change-scroll",
           hideScrollbar && "no-scrollbar",

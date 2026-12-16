@@ -385,7 +385,10 @@ async function openWarmPreviewTab(port: number): Promise<{ id: string; wsUrl: st
   // Chrome 115+ prefers PUT /json/new; older builds accept GET
   for (const method of ["PUT", "GET"] as const) {
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method });
+      const res = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, {
+        method,
+        signal: AbortSignal.timeout(5_000),
+      });
       if (res.ok) {
         const tab = (await res.json()) as { id?: string; webSocketDebuggerUrl?: string };
         if (tab.id && tab.webSocketDebuggerUrl) {
@@ -396,7 +399,9 @@ async function openWarmPreviewTab(port: number): Promise<{ id: string; wsUrl: st
       // try fallback
     }
   }
-  const listRes = await fetch(`http://127.0.0.1:${port}/json/list`);
+  const listRes = await fetch(`http://127.0.0.1:${port}/json/list`, {
+    signal: AbortSignal.timeout(5_000),
+  });
   if (listRes.ok) {
     const list = (await listRes.json()) as Array<{ id?: string; type?: string; webSocketDebuggerUrl?: string }>;
     const page = list.find((item) => item.type === "page" && item.id && item.webSocketDebuggerUrl);
@@ -409,7 +414,9 @@ async function openWarmPreviewTab(port: number): Promise<{ id: string; wsUrl: st
 
 async function closeWarmPreviewTab(port: number, tabId: string): Promise<void> {
   try {
-    await fetch(`http://127.0.0.1:${port}/json/close/${encodeURIComponent(tabId)}`);
+    await fetch(`http://127.0.0.1:${port}/json/close/${encodeURIComponent(tabId)}`, {
+      signal: AbortSignal.timeout(5_000),
+    });
   } catch {
     // ignore close errors
   }

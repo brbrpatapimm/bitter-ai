@@ -1971,6 +1971,7 @@ export async function startCopilotOAuthDeviceFlow(): Promise<{
         scope: "read:user",
       }),
       cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
     });
 
     if (!res.ok) {
@@ -2025,6 +2026,7 @@ export async function pollCopilotOAuthDeviceFlow(
         grant_type: "urn:ietf:params:oauth:grant-type:device_code",
       }),
       cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
     });
 
     const json = (await res.json()) as {
@@ -2058,6 +2060,7 @@ export async function pollCopilotOAuthDeviceFlow(
           "User-Agent": "BitterAI/1.0",
         },
         cache: "no-store",
+        signal: AbortSignal.timeout(15_000),
       });
       if (userRes.ok) {
         const userJson = (await userRes.json()) as { login?: string };
@@ -2079,6 +2082,7 @@ export async function pollCopilotOAuthDeviceFlow(
           "User-Agent": "GitHubCopilotChat/0.26.0",
         },
         cache: "no-store",
+        signal: AbortSignal.timeout(15_000),
       });
       if (cpRes.ok) {
         const cpJson = (await cpRes.json()) as { token?: string };
@@ -2515,6 +2519,7 @@ export async function checkHubProviderUpdates(
         {
           headers: { Accept: "application/json" },
           cache: "no-store",
+          signal: AbortSignal.timeout(10_000),
         }
       );
       if (res.ok) {
@@ -2916,6 +2921,7 @@ export async function completeGoogleOAuthCallback(
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: body.toString(),
       cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
     });
 
     const tokenJson = (await tokenRes.json()) as {
@@ -2946,6 +2952,7 @@ export async function completeGoogleOAuthCallback(
       const userRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
         headers: { Authorization: `Bearer ${accessToken}` },
         cache: "no-store",
+        signal: AbortSignal.timeout(15_000),
       });
       if (userRes.ok) {
         const userJson = (await userRes.json()) as { email?: string; name?: string };
@@ -3038,6 +3045,7 @@ export async function refreshGoogleOAuthTokenIfNeeded(
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: body.toString(),
       cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) return false;
     const json = (await res.json()) as { access_token?: string; expires_in?: number };
@@ -3121,6 +3129,7 @@ export async function completeOpenRouterOAuthCallback(
         code_challenge_method: "S256",
       }),
       cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
     });
 
     const json = (await res.json()) as { key?: string; error?: string; message?: string };
