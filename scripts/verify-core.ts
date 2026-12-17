@@ -7371,6 +7371,25 @@ public class McpTool {
     assert.equal(boldAndNoFile.findings[1].file, "lib/store.ts");
     assert.equal(boldAndNoFile.findings[1].line, 88);
 
+    // Unclosed / truncated ```json block after a bare markdown heading (exact wf_b9fe427148 regression!)
+    const truncatedAudit = wfOrch.parseReviewerFindingsFromText(
+      '### Aggregated Audit Summary\n\nFound 3 logic bugs in Minecraft MCP.\n\n```json\n{"summary":"Found 3 verified logic bugs","findings":[{"severity":"high","file":"SafetyGuard.java","line":232,"issue":"Lock-held callback deadlock","fix":"Invoke hook outside synchronized block"},{"severity":"high","file":"LocalPathfinder.java","line":275,"issue":"Staircase midpoint deleted","fix":"Preserve vertical transition"},{"severity":"medium","file":"EventWaiter.java","line":90,"issue":"Unfinished truncated'
+    );
+    assert.equal(truncatedAudit.findings.length, 2, "Must salvage complete finding objects from unclosed truncated JSON");
+    assert.equal(truncatedAudit.summary, "Found 3 verified logic bugs");
+    assert.notEqual(truncatedAudit.summary, "### Aggregated Audit Summary");
+
+    // Grouped severity headings (#### Critical / #### High) with numbered items & bare heading stripped from summary
+    const groupedAudit = wfOrch.parseReviewerFindingsFromText(
+      "### Aggregated Audit Summary\n\nAudit uncovered critical locking and pathfinding bugs.\n\n#### Critical\n1. `SafetyGuard.java:232` — calls expiry hook while holding leaseLock -> release lock first\n\n#### High\n- `LocalPathfinder.java:275` — deletes staircase midpoint -> check dy change"
+    );
+    assert.equal(groupedAudit.findings.length, 2, "Must extract findings under grouped severity headings");
+    assert.equal(groupedAudit.findings[0].severity, "critical");
+    assert.equal(groupedAudit.findings[0].file, "SafetyGuard.java");
+    assert.equal(groupedAudit.findings[0].line, 232);
+    assert.equal(groupedAudit.findings[1].severity, "high");
+    assert.match(groupedAudit.summary, /Audit uncovered critical locking/);
+
     const slices = wfOrch.parseParallelSliceSpecs(
       '```json\n{"slices":[{"role":"Backend Slice","files":["app/api/a.ts"],"prompt":"Update API"},{"role":"UI Slice","files":["components/b.tsx"],"prompt":"Update UI"}]}\n```',
       "fallback"

@@ -127,13 +127,15 @@ export function AgentHubReview({
             </div>
 
             {run.reviewSummary && (
-              <p className="mt-2.5 text-xs text-muted-foreground">{run.reviewSummary}</p>
+              <p className="mt-2.5 whitespace-pre-wrap text-xs text-muted-foreground">
+                {run.reviewSummary}
+              </p>
             )}
 
             {/* Reviewer Findings */}
             {run.reviewFindings.length > 0 && (
               <div className="mt-3 space-y-1.5">
-                {run.reviewFindings.slice(0, 8).map((f, idx) => (
+                {run.reviewFindings.slice(0, 15).map((f, idx) => (
                   <div
                     key={`${run.id}_f_${idx}`}
                     className="flex items-start gap-2 rounded-lg border border-border/70 bg-background/60 px-2.5 py-2 text-xs"
@@ -160,9 +162,9 @@ export function AgentHubReview({
                     </div>
                   </div>
                 ))}
-                {run.reviewFindings.length > 8 && (
+                {run.reviewFindings.length > 15 && (
                   <div className="px-1 font-mono text-[11px] text-muted-foreground">
-                    +{run.reviewFindings.length - 8} more finding(s)
+                    +{run.reviewFindings.length - 15} more finding(s)
                   </div>
                 )}
               </div>

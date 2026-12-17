@@ -342,6 +342,126 @@ async function inspectWorktreeDiff(
 
 // ---------- Structured Finding & Slice Parsers (Pure & Unit-Testable) ----------
 
+function normalizeFindingItem(item: Record<string, unknown>): WorkflowReviewFinding | null {
+  const rawSev = String(item.severity ?? item.level ?? item.priority ?? "medium").toLowerCase();
+  const severity: WorkflowReviewFinding["severity"] =
+    rawSev.includes("crit") || rawSev === "p0"
+      ? "critical"
+      : rawSev.includes("high") || rawSev === "p1"
+        ? "high"
+        : rawSev.includes("low") || rawSev === "p3"
+          ? "low"
+          : "medium";
+  const issue = String(
+    item.issue ?? item.description ?? item.title ?? item.problem ?? item.message ?? ""
+  ).trim();
+  if (!issue) return null;
+  const rawLine = item.line ?? item.lineNumber ?? item.startLine;
+  const parsedLine =
+    typeof rawLine === "number" && Number.isFinite(rawLine)
+      ? Math.floor(rawLine)
+      : typeof rawLine === "string" && /^\d+$/.test(rawLine.trim())
+        ? Number(rawLine.trim())
+        : undefined;
+  return {
+    severity,
+    file: String(item.file ?? item.path ?? item.location ?? "workspace").trim() || "workspace",
+    ...(parsedLine && parsedLine > 0 ? { line: parsedLine } : {}),
+    issue,
+    fix: String(item.fix ?? item.suggestion ?? item.recommendation ?? "Apply surgical fix and verify.").trim(),
+  };
+}
+
+/** Salvage complete `{...}` finding objects & optional `"summary"` from a truncated/malformed JSON string. */
+function salvageTruncatedFindingsJson(raw: string): {
+  summary: string | null;
+  findings: WorkflowReviewFinding[];
+} {
+  const findings: WorkflowReviewFinding[] = [];
+  let salvagedSummary: string | null = null;
+  const sumMatch = /"summary"\s*:\s*"((?:\\.|[^"\\])*)"/.exec(raw);
+  if (sumMatch?.[1]) {
+    try {
+      salvagedSummary = JSON.parse(`"${sumMatch[1]}"`) as string;
+    } catch {
+      salvagedSummary = sumMatch[1];
+    }
+  }
+
+  let depth = 0;
+  let objStart = -1;
+  let inString = false;
+  let escaped = false;
+  const hasFindingsKey = /"(?:findings|issues|bugs)"\s*:/.test(raw);
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      depth += 1;
+      if (hasFindingsKey ? depth === 2 : depth === 1) {
+        objStart = i;
+      }
+    } else if (ch === "}") {
+      const targetDepth = hasFindingsKey ? 2 : 1;
+      if (objStart >= 0 && depth === targetDepth) {
+        const candidate = raw.slice(objStart, i + 1).replace(/,\s*([}\]])/g, "$1");
+        objStart = -1;
+        if (/"(?:issue|description|problem|title)"\s*:/.test(candidate)) {
+          try {
+            const parsedObj = JSON.parse(candidate) as Record<string, unknown>;
+            const norm = normalizeFindingItem(parsedObj);
+            if (norm) findings.push(norm);
+          } catch {
+            // Skip malformed object
+          }
+        }
+        if (findings.length >= 25) break;
+      }
+      depth = Math.max(0, depth - 1);
+    }
+  }
+  return { summary: salvagedSummary, findings };
+}
+
+function extractReadableSummary(clean: string, findingsCount: number): string {
+  const withoutFences = clean
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/```(?:json)?[\s\S]*$/i, "")
+    .trim();
+  const paragraphs = withoutFences
+    .split(/\n{2,}/)
+    .map((p) =>
+      p
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        // Skip bare markdown heading lines like "### Aggregated Audit Summary"
+        .filter((l) => l && !/^#{1,6}\s+/.test(l))
+        .join(" ")
+        .trim()
+    )
+    .filter((p) => p.length > 0 && !p.startsWith("{") && !p.startsWith("["));
+  const substantive = paragraphs.find((p) => p.length >= 16) ?? paragraphs[0] ?? "";
+  if (substantive) {
+    return substantive.slice(0, 600);
+  }
+  return findingsCount === 0
+    ? "Review completed cleanly."
+    : `Found ${findingsCount} verified finding(s).`;
+}
+
 export function parseReviewerFindingsFromText(rawText: string): {
   summary: string;
   findings: WorkflowReviewFinding[];
@@ -349,87 +469,144 @@ export function parseReviewerFindingsFromText(rawText: string): {
   const clean = (rawText || "").trim();
   if (!clean) return { summary: "Review completed with no findings.", findings: [] };
 
-  // 1. Scan ALL fenced blocks (preferring the LAST valid `{ findings: [...] }` JSON block)
-  const blockRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+  // 1. Collect all fenced JSON blocks (closed AND unclosed/truncated at EOF) plus bare JSON
   const candidateJsonStrings: string[] = [];
+  const closedBlockRe = /```(?:json)?\s*([\s\S]*?)```/gi;
   let match: RegExpExecArray | null;
-  while ((match = blockRe.exec(clean)) !== null) {
+  let lastClosedEnd = 0;
+  while ((match = closedBlockRe.exec(clean)) !== null) {
+    lastClosedEnd = closedBlockRe.lastIndex;
     if (match[1]?.trim()) candidateJsonStrings.push(match[1].trim());
   }
-  if (clean.startsWith("{") && clean.endsWith("}")) {
+  // Catch an unclosed/truncated ```json block at the tail of the output
+  const unclosedRe = /```(?:json)?\s*(\{[\s\S]*|\[[\s\S]*)$/i;
+  const tailAfterClosed = clean.slice(lastClosedEnd);
+  const unclosedMatch = unclosedRe.exec(tailAfterClosed);
+  if (unclosedMatch?.[1]?.trim()) {
+    candidateJsonStrings.push(unclosedMatch[1].trim());
+  }
+  if ((clean.startsWith("{") && clean.endsWith("}")) || (clean.startsWith("[") && clean.endsWith("]"))) {
     candidateJsonStrings.push(clean);
+  } else {
+    const firstBrace = clean.indexOf('{"summary"');
+    const altBrace = firstBrace >= 0 ? firstBrace : clean.indexOf('{"findings"');
+    if (altBrace >= 0) {
+      candidateJsonStrings.push(clean.slice(altBrace));
+    }
   }
 
   for (let i = candidateJsonStrings.length - 1; i >= 0; i--) {
+    const rawCandidate = candidateJsonStrings[i].replace(/,\s*([}\]])/g, "$1");
     try {
-      const parsed = JSON.parse(candidateJsonStrings[i]) as {
-        summary?: string;
-        findings?: Array<Record<string, unknown>>;
-      };
-      if (parsed && Array.isArray(parsed.findings)) {
-        const normalized: WorkflowReviewFinding[] = parsed.findings
-          .map((item) => {
-            const rawSev = String(item.severity ?? "medium").toLowerCase();
-            const severity: WorkflowReviewFinding["severity"] =
-              rawSev === "critical" || rawSev === "high" || rawSev === "medium" || rawSev === "low"
-                ? rawSev
-                : "medium";
-            return {
-              severity,
-              file: String(item.file ?? "workspace").trim() || "workspace",
-              ...(typeof item.line === "number" ? { line: item.line } : {}),
-              issue: String(item.issue ?? "").trim(),
-              fix: String(item.fix ?? "").trim(),
-            };
-          })
-          .filter((f) => f.issue.length > 0)
+      const parsed = JSON.parse(rawCandidate) as
+        | Array<Record<string, unknown>>
+        | {
+            summary?: string;
+            findings?: Array<Record<string, unknown>>;
+            issues?: Array<Record<string, unknown>>;
+            bugs?: Array<Record<string, unknown>>;
+          };
+      const rawArr = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.findings)
+          ? parsed.findings
+          : Array.isArray(parsed?.issues)
+            ? parsed.issues
+            : Array.isArray(parsed?.bugs)
+              ? parsed.bugs
+              : null;
+      if (rawArr) {
+        const normalized = rawArr
+          .map((item) => normalizeFindingItem(item))
+          .filter((f): f is WorkflowReviewFinding => Boolean(f))
           .slice(0, 25);
+        const parsedSum = !Array.isArray(parsed) && typeof parsed.summary === "string" ? parsed.summary.trim() : "";
         return {
           summary:
-            (typeof parsed.summary === "string" && parsed.summary.trim()) ||
+            parsedSum ||
             (normalized.length === 0
-              ? "Approved — no critical or high issues found."
-              : `Found ${normalized.length} issue(s).`),
+              ? extractReadableSummary(clean, 0)
+              : `Found ${normalized.length} verified issue(s).`),
           findings: normalized,
         };
       }
     } catch {
-      // Try earlier block
+      // Try salvaging complete finding objects from truncated/malformed JSON
+      const salvaged = salvageTruncatedFindingsJson(rawCandidate);
+      if (salvaged.findings.length > 0) {
+        return {
+          summary:
+            salvaged.summary?.trim() ||
+            extractReadableSummary(clean, salvaged.findings.length),
+          findings: salvaged.findings.slice(0, 25),
+        };
+      }
     }
   }
 
-  // 2. Fallback: extract severity-tagged markdown bullets (supports bold `**[HIGH]**` and optional path:line)
+  // 2. Fallback: extract severity-tagged markdown bullets, numbered lists, headings & severity-grouped sections
   const findings: WorkflowReviewFinding[] = [];
-  const lineRe =
-    /^[-*]\s*(?:\*\*)?\[?(CRITICAL|HIGH|MEDIUM|LOW)\]?(?:\*\*)?[:\s-]+(.+)$/i;
-  const pathLeadRe = /^`?((?:[\w@.-]+[\\/])+[\w@.-]+(?:\.[\w]+)?|[\w@.-]+\.[a-z0-9]{1,8})(?::(\d+))?`?\s*(?:[—–:-]\s*)?(.*)$/i;
-  for (const rawLine of clean.split(/\r?\n/)) {
-    const m = lineRe.exec(rawLine.trim());
-    if (!m) continue;
-    const sev = m[1].toLowerCase() as WorkflowReviewFinding["severity"];
-    const body = (m[2] || "").trim();
+  const inlineSevRe =
+    /^(?:[-*+]|\d+[.)]|#{2,6})\s*(?:\*\*|__)?\[?(CRITICAL|HIGH|MEDIUM|LOW)\]?(?:\*\*|__)?[:\s—–-]+(.+)$/i;
+  const groupHeadingRe =
+    /^(?:#{2,6}\s*|\*\*)(?:.*\b)?(CRITICAL|HIGH|MEDIUM|LOW)(?:\s+(?:SEVERITY|PRIORITY|BUGS?|ISSUES?|FINDINGS?))?(?:\*\*)?[:\s]*$/i;
+  const plainItemRe = /^(?:[-*+]|\d+[.)])\s+(.+)$/;
+  const pathLeadRe =
+    /^(?:\*\*|`)?((?:[\w@.-]+[\\/])+[\w@.-]+(?:\.[\w]+)?|[\w@.-]+\.[a-z0-9]{1,8})(?::(\d+)(?:-\d+)?)?(?:\*\*|`)?\s*(?:[—–:-]\s*)?(.*)$/i;
+
+  let activeGroupSeverity: WorkflowReviewFinding["severity"] | null = null;
+  const withoutCodeFences = clean
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/```[\s\S]*$/g, "");
+
+  for (const rawLine of withoutCodeFences.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    const grp = groupHeadingRe.exec(trimmed);
+    if (grp) {
+      activeGroupSeverity = grp[1].toLowerCase() as WorkflowReviewFinding["severity"];
+      continue;
+    }
+    if (/^#{1,3}\s+/.test(trimmed) && !inlineSevRe.test(trimmed)) {
+      activeGroupSeverity = null;
+      continue;
+    }
+
+    let sev: WorkflowReviewFinding["severity"] | null = null;
+    let body = "";
+    const inlineMatch = inlineSevRe.exec(trimmed);
+    if (inlineMatch) {
+      sev = inlineMatch[1].toLowerCase() as WorkflowReviewFinding["severity"];
+      body = (inlineMatch[2] || "").trim();
+    } else if (activeGroupSeverity) {
+      const itemMatch = plainItemRe.exec(trimmed);
+      if (itemMatch) {
+        sev = activeGroupSeverity;
+        body = (itemMatch[1] || "").trim();
+      }
+    }
+    if (!sev || !body) continue;
+
     const pathMatch = pathLeadRe.exec(body);
     const file = pathMatch ? pathMatch[1] : "workspace";
     const line = pathMatch && pathMatch[2] ? Number(pathMatch[2]) : undefined;
     const rest = (pathMatch ? pathMatch[3] : body).trim();
-    const splitFix = rest.split(/\s*(?:->|fix:)\s*/i);
-    const issueText = splitFix[0].trim();
-    if (!issueText) continue;
+    const splitFix = rest.split(/\s*(?:->|fix:|remediation:)\s*/i);
+    const issueText = splitFix[0].replace(/^\*\*|\*\*$/g, "").trim();
+    if (!issueText || issueText.length < 4) continue;
     findings.push({
       severity: sev,
       file,
       ...(line ? { line } : {}),
-      issue: issueText,
-      fix: (splitFix[1] || "Apply surgical fix and verify.").trim(),
+      issue: issueText.slice(0, 320),
+      fix: (splitFix[1] || "Apply surgical fix and verify.").trim().slice(0, 240),
     });
     if (findings.length >= 25) break;
   }
 
-  const firstParagraph = clean.split(/\n{2,}/)[0]?.replace(/```[\s\S]*?```/g, "").trim() || "";
   return {
-    summary:
-      firstParagraph.slice(0, 320) ||
-      (findings.length === 0 ? "Review completed cleanly." : `Found ${findings.length} finding(s).`),
+    summary: extractReadableSummary(clean, findings.length),
     findings,
   };
 }
@@ -1108,6 +1285,26 @@ async function executeWorkflowRun(
       maxSteps: 6,
       maxConcurrency: 4,
       perStepTimeoutMs: 75_000,
+      onGroupUpdate: (snaps) => {
+        const doneCount = snaps.filter((s) => s.status === "done").length;
+        const totalSteps = snaps.reduce((acc, s) => acc + s.stepsCount, 0);
+        const activeModel = snaps.find((s) => s.modelUsed)?.modelUsed ?? null;
+        upsertWorkflowStageRun({
+          runId,
+          stageIndex: 0,
+          stageKey: "audit_domains",
+          role: "Domain Auditors",
+          status: "running",
+          modelUsed: activeModel,
+          stepsCount: totalSteps,
+          startedAt: tAudit,
+          handoff: {
+            scopeFiles: [],
+            summary: `Auditing (${doneCount}/${snaps.length} completed · ${totalSteps} steps)...`,
+            findings: [],
+          },
+        });
+      },
     });
     if (signal.aborted) return;
 
@@ -1144,6 +1341,7 @@ async function executeWorkflowRun(
         scopeFiles: [],
         summary: `Completed ${succeededDomains.length}/${domainResults.length} domain audits.`,
         findings: [],
+        rawReport: auditCombined.slice(0, 14_000),
       },
     });
 
@@ -1163,7 +1361,7 @@ async function executeWorkflowRun(
         role: "Severity Aggregator",
         preset: "reviewer",
         allowWrite: false,
-        prompt: `Synthesize, deduplicate, and rank ONLY verified, concrete findings explicitly cited in the domain audit reports below.\nSTRICT RULES:\n- Do NOT call any tools or read extra files.\n- Do NOT invent files, modules, or bugs not mentioned in the reports.\n- If the reports found no concrete bugs (for example if the target folder is not a code repository), return "findings": [] and explain why in "summary".\n\nOutput a concise summary followed by a fenced \`\`\`json block:\n{"summary":"...","findings":[{"severity":"critical|high|medium|low","file":"path","line":12,"issue":"...","fix":"..."}]}\n\n${auditCombined.slice(0, 18_000)}`,
+        prompt: `Deduplicate and rank ONLY verified, concrete findings explicitly cited in the domain audit reports below.\nSTRICT RULES:\n- Output ONLY a single valid fenced \`\`\`json block (NO markdown headings or prose essay before or after the JSON).\n- Keep "summary" concise (1-3 sentences) and each "issue"/"fix" concise (<= 200 chars), max 15 highest-impact findings.\n- Do NOT invent files, modules, or bugs not mentioned in the reports.\n- If no verified bugs were found, return "findings": [] and explain why in "summary".\n\nExact format:\n\`\`\`json\n{"summary":"...","findings":[{"severity":"critical|high|medium|low","file":"path","line":12,"issue":"...","fix":"..."}]}\n\`\`\`\n\n${auditCombined.slice(0, 18_000)}`,
       },
       modelChain: effectiveSmart,
       canUseLocalFs: false,
@@ -1172,6 +1370,7 @@ async function executeWorkflowRun(
       fileMap: emptyFileMap,
       signal,
       maxSteps: 1,
+      maxTokens: 8192,
       disableTools: true,
       perStepTimeoutMs: 75_000,
     });
@@ -1194,7 +1393,29 @@ async function executeWorkflowRun(
       throw new Error(aggErr);
     }
 
-    const parsedAudit = parseReviewerFindingsFromText(aggRes.summary);
+    let parsedAudit = parseReviewerFindingsFromText(aggRes.summary);
+    // Safety net: if Stage 02 output couldn't be parsed into findings, salvage directly from Stage 01 domain reports so audit work is never lost!
+    if (parsedAudit.findings.length === 0) {
+      const fromDomains = parseReviewerFindingsFromText(auditCombined);
+      if (fromDomains.findings.length > 0) {
+        const deduped: WorkflowReviewFinding[] = [];
+        const seenKeys = new Set<string>();
+        for (const f of fromDomains.findings) {
+          const k = `${f.file.toLowerCase()}:${f.line ?? 0}:${f.issue.slice(0, 60).toLowerCase()}`;
+          if (seenKeys.has(k)) continue;
+          seenKeys.add(k);
+          deduped.push(f);
+        }
+        parsedAudit = {
+          summary:
+            parsedAudit.summary && !/^Review completed/i.test(parsedAudit.summary)
+              ? parsedAudit.summary
+              : `Aggregated ${deduped.length} finding(s) across ${succeededDomains.length} domain auditors.`,
+          findings: deduped.slice(0, 20),
+        };
+      }
+    }
+    const readableRawReport = (aggRes.summary || auditCombined).slice(0, 14_000);
     upsertWorkflowStageRun({
       runId,
       stageIndex: 1,
@@ -1209,6 +1430,7 @@ async function executeWorkflowRun(
         scopeFiles: Array.from(new Set(parsedAudit.findings.map((f) => f.file))),
         summary: parsedAudit.summary,
         findings: parsedAudit.findings,
+        rawReport: readableRawReport,
       },
     });
     upsertWorkflowStageRun({

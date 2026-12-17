@@ -393,6 +393,8 @@ export interface WorkflowStageHandoff {
   scopeFiles: string[];
   summary: string;
   findings: WorkflowReviewFinding[];
+  /** Full readable stage output preserved so detailed reports are never lost on parser fallback. */
+  rawReport?: string | null;
   verification?: {
     command: string;
     exitCode: number;

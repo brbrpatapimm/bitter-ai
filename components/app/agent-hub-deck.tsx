@@ -498,6 +498,47 @@ export function AgentHubDeck({
               {inspectedStage.handoff.summary}
             </p>
           )}
+          {inspectedStage.handoff?.findings && inspectedStage.handoff.findings.length > 0 && (
+            <div className="mt-2.5 space-y-1.5">
+              {inspectedStage.handoff.findings.slice(0, 12).map((f, fIdx) => (
+                <div
+                  key={`${inspectedStage.id}_f_${fIdx}`}
+                  className="rounded-md border border-border/70 bg-card/60 px-2.5 py-1.5 text-[11.5px]"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded border border-border px-1 py-0.2 font-mono text-[9.5px] uppercase text-foreground/85">
+                      {f.severity}
+                    </span>
+                    <span className="font-mono text-[11px] text-foreground/90">
+                      {f.file}
+                      {f.line ? `:${f.line}` : ""}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-muted-foreground">{f.issue}</div>
+                  {f.fix && (
+                    <div className="mt-0.5 text-[11px] text-muted-foreground/80">
+                      Fix: {f.fix}
+                    </div>
+                  )}
+                </div>
+              ))}
+              {inspectedStage.handoff.findings.length > 12 && (
+                <div className="font-mono text-[10.5px] text-muted-foreground">
+                  +{inspectedStage.handoff.findings.length - 12} more finding(s) in Review tab
+                </div>
+              )}
+            </div>
+          )}
+          {inspectedStage.handoff?.rawReport && (
+            <details className="mt-2">
+              <summary className="cursor-pointer text-[11px] text-muted-foreground hover:text-foreground">
+                View raw stage report
+              </summary>
+              <pre className="mt-1.5 max-h-56 overflow-auto whitespace-pre-wrap rounded border border-border bg-muted/40 p-2 font-mono text-[11px] text-muted-foreground dark:bg-black/40">
+                {inspectedStage.handoff.rawReport}
+              </pre>
+            </details>
+          )}
           {inspectedStage.handoff?.verification?.outputTail && (
             <pre className="mt-2 max-h-40 overflow-auto rounded border border-border bg-black/40 p-2 font-mono text-[11px] text-muted-foreground">
               {inspectedStage.handoff.verification.outputTail}

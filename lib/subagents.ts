@@ -451,6 +451,7 @@ interface RunSubagentOptions {
   checkpointId?: string;
   maxSteps?: number;
   perStepTimeoutMs?: number;
+  maxTokens?: number;
   /** Disable all tool definitions for pure 1-shot synthesis stages (prevents wasted tool loops & hallucinated file reads). */
   disableTools?: boolean;
   reuseId?: string;
@@ -877,10 +878,12 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
     signal,
     maxSteps = 8,
     perStepTimeoutMs = 35_000,
+    maxTokens,
     disableTools = false,
     onProgress,
     onStepLabel,
   } = opts;
+  const effectiveMaxTokens = maxTokens ?? (disableTools ? 8192 : 4096);
 
   const id = opts.reuseId?.trim() || `sub_${randomUUID().slice(0, 8)}`;
   const t0 = Date.now();
@@ -953,7 +956,7 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
             model: upstreamModel,
             messages,
             ...(withTools ? { tools } : {}),
-            max_tokens: 2400,
+            max_tokens: effectiveMaxTokens,
           },
           { signal: attemptAbort.signal }
         );
