@@ -3591,7 +3591,9 @@ export function WorkspaceShell({
                       sessions={mergedBgSessions}
                       workspaces={sortedWorkspaces}
                       activeWorkspaceId={activeWorkspaceId}
+                      defaultLocalCwd={localCwd || defaultLocalDir || null}
                       conversations={conversations}
+                      onSelectWorkspaceFolder={handleSelectWorkspaceFolder}
                       onLaunchBackgroundAgent={handleLaunchBackgroundAgent}
                       onOpenSession={handleOpenBackgroundSession}
                       onStopSession={handleStopBackgroundSession}

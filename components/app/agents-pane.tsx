@@ -47,7 +47,9 @@ interface AgentsPaneProps {
   sessions: BackgroundAgentSession[];
   workspaces: WorkspaceData[];
   activeWorkspaceId: string;
+  defaultLocalCwd?: string | null;
   conversations: ConversationData[];
+  onSelectWorkspaceFolder?: (workspaceId: string) => Promise<void> | void;
   onLaunchBackgroundAgent: (
     workspaceId: string,
     prompt: string,
@@ -91,6 +93,8 @@ export function AgentsPane({
   sessions,
   workspaces,
   activeWorkspaceId,
+  defaultLocalCwd = null,
+  onSelectWorkspaceFolder,
   onLaunchBackgroundAgent,
   onOpenSession,
   onStopSession,
@@ -152,6 +156,18 @@ export function AgentsPane({
     [workspaces, selectedWsId]
   );
 
+  // Match Chat/Overview behavior: use workspace's linked local_path, falling back to active desktop defaultLocalCwd
+  const effectiveLocalCwd = React.useMemo(
+    () => currentWorkspace?.local_path || defaultLocalCwd || null,
+    [currentWorkspace?.local_path, defaultLocalCwd]
+  );
+
+  const effectiveFolderLabel = React.useMemo(() => {
+    if (!effectiveLocalCwd) return null;
+    const parts = effectiveLocalCwd.split(/[\\/]/).filter(Boolean);
+    return parts[parts.length - 1] || effectiveLocalCwd;
+  }, [effectiveLocalCwd]);
+
   const fetchHubState = React.useCallback(
     async (silent = false) => {
       if (!selectedWsId) return;
@@ -165,8 +181,8 @@ export function AgentsPane({
       if (!silent) setLoading(true);
       try {
         const params = new URLSearchParams({ workspaceId: selectedWsId, windowDays: "7" });
-        if (currentWorkspace?.local_path) {
-          params.set("localCwd", currentWorkspace.local_path);
+        if (effectiveLocalCwd) {
+          params.set("localCwd", effectiveLocalCwd);
         }
         const res = await fetch(`/api/engineering?${params.toString()}`, {
           signal: ac.signal,
@@ -196,7 +212,7 @@ export function AgentsPane({
         if (!silent && mySeq === requestSeqRef.current) setLoading(false);
       }
     },
-    [selectedWsId, currentWorkspace?.local_path]
+    [selectedWsId, effectiveLocalCwd]
   );
 
   React.useEffect(() => {
@@ -241,7 +257,7 @@ export function AgentsPane({
           body: JSON.stringify({
             workspaceId: selectedWsId || "default",
             workspaceName: currentWorkspace?.name || "Workspace",
-            localCwd: currentWorkspace?.local_path || null,
+            localCwd: effectiveLocalCwd,
             ...payload,
           }),
         });
@@ -283,7 +299,7 @@ export function AgentsPane({
         }
       }
     },
-    [selectedWsId, currentWorkspace]
+    [selectedWsId, currentWorkspace, effectiveLocalCwd]
   );
 
   const heroRun = React.useMemo(() => {
@@ -369,6 +385,28 @@ export function AgentsPane({
               ))}
             </SelectContent>
           </Select>
+          {onSelectWorkspaceFolder && selectedWsId && (
+            <button
+              type="button"
+              onClick={() => void onSelectWorkspaceFolder(selectedWsId)}
+              title={
+                effectiveLocalCwd
+                  ? `Target folder: ${effectiveLocalCwd} (click to change)`
+                  : "Click to link a local project folder for this workspace"
+              }
+              className={cn(
+                "inline-flex h-7 max-w-[200px] items-center gap-1.5 rounded-md border px-2 text-[11px] transition-colors",
+                currentWorkspace?.local_path
+                  ? "border-border/70 bg-secondary/20 text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
+                  : "border-border bg-secondary/40 text-foreground/85 hover:bg-secondary/70"
+              )}
+            >
+              <FolderOpen className="size-3 shrink-0" />
+              <span className="truncate font-mono">
+                {effectiveFolderLabel || "Link folder..."}
+              </span>
+            </button>
+          )}
           {metrics?.repo.isGitRepo && metrics.repo.branch && (
             <span className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-secondary/20 px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
               <GitBranch className="size-3" />
@@ -486,7 +524,7 @@ export function AgentsPane({
                     value={draftAutonomy}
                     onValueChange={(v) => setDraftAutonomy(v as WorkflowAutonomy)}
                   >
-                    <SelectTrigger className="h-7 w-[165px] text-xs">
+                    <SelectTrigger className="h-7 w-[198px] text-xs">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>

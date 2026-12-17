@@ -7629,6 +7629,8 @@ public class McpTool {
         agentsPaneSrc.includes("Repo &amp; Agent Health Pulse") &&
         agentsPaneSrc.includes("requestSeqRef") &&
         agentsPaneSrc.includes("inFlightPostsRef") &&
+        agentsPaneSrc.includes("effectiveLocalCwd") &&
+        agentsPaneSrc.includes("onSelectWorkspaceFolder") &&
         agentsPaneSrc.includes("busyRunIds")
     );
     assert.ok(
