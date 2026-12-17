@@ -30,6 +30,8 @@ import {
 } from "@/components/ui/select";
 import { AgentHubDeck } from "@/components/app/agent-hub-deck";
 import { AgentHubReview } from "@/components/app/agent-hub-review";
+import { ModelSelector } from "@/components/app/chat-pane";
+import type { AvailableModel } from "@/lib/models";
 import type {
   BackgroundAgentSession,
   ConversationData,
@@ -48,8 +50,12 @@ interface AgentsPaneProps {
   workspaces: WorkspaceData[];
   activeWorkspaceId: string;
   defaultLocalCwd?: string | null;
+  models?: AvailableModel[];
+  selectedModel?: string;
   conversations: ConversationData[];
   onSelectWorkspaceFolder?: (workspaceId: string) => Promise<void> | void;
+  onOpenModelSettings?: () => void;
+  onOpenCustomProviderSettings?: () => void;
   onLaunchBackgroundAgent: (
     workspaceId: string,
     prompt: string,
@@ -94,7 +100,11 @@ export function AgentsPane({
   workspaces,
   activeWorkspaceId,
   defaultLocalCwd = null,
+  models = [],
+  selectedModel = "smartest",
   onSelectWorkspaceFolder,
+  onOpenModelSettings,
+  onOpenCustomProviderSettings,
   onLaunchBackgroundAgent,
   onOpenSession,
   onStopSession,
@@ -105,6 +115,21 @@ export function AgentsPane({
   const [selectedWsId, setSelectedWsId] = React.useState(
     activeWorkspaceId || workspaces[0]?.id || ""
   );
+  const [hubModel, setHubModel] = React.useState<string>(() => {
+    if (typeof window !== "undefined") {
+      const saved = window.localStorage.getItem("bitter_agent_hub_model");
+      if (saved && saved.trim()) return saved.trim();
+    }
+    return selectedModel || "smartest";
+  });
+  const handleSelectHubModel = React.useCallback((next: string) => {
+    setHubModel(next);
+    try {
+      window.localStorage.setItem("bitter_agent_hub_model", next);
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, []);
   const [section, setSection] = React.useState<HubSection>("overview");
   const [tasks, setTasks] = React.useState<EngineeringTaskData[]>([]);
   const [runs, setRuns] = React.useState<WorkflowRunData[]>([]);
@@ -258,6 +283,7 @@ export function AgentsPane({
             workspaceId: selectedWsId || "default",
             workspaceName: currentWorkspace?.name || "Workspace",
             localCwd: effectiveLocalCwd,
+            model: hubModel,
             ...payload,
           }),
         });
@@ -299,7 +325,7 @@ export function AgentsPane({
         }
       }
     },
-    [selectedWsId, currentWorkspace, effectiveLocalCwd]
+    [selectedWsId, currentWorkspace, effectiveLocalCwd, hubModel]
   );
 
   const heroRun = React.useMemo(() => {
@@ -418,7 +444,19 @@ export function AgentsPane({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {models.length > 0 && (
+            <ModelSelector
+              value={hubModel}
+              models={models}
+              onChange={handleSelectHubModel}
+              onOpenGatewaySettings={onOpenModelSettings}
+              onOpenCustomProviderSettings={onOpenCustomProviderSettings}
+              side="bottom"
+              align="end"
+              triggerClassName="h-7 border border-border bg-secondary/40 text-foreground/90 hover:bg-secondary/70"
+            />
+          )}
           <Button
             size="sm"
             variant="ghost"
@@ -532,6 +570,18 @@ export function AgentsPane({
                       <SelectItem value="full_auto" className="text-xs">Full Auto (Auto-Merge)</SelectItem>
                     </SelectContent>
                   </Select>
+                )}
+                {composerMode === "pipeline" && models.length > 0 && (
+                  <ModelSelector
+                    value={hubModel}
+                    models={models}
+                    onChange={handleSelectHubModel}
+                    onOpenGatewaySettings={onOpenModelSettings}
+                    onOpenCustomProviderSettings={onOpenCustomProviderSettings}
+                    side="bottom"
+                    align="start"
+                    triggerClassName="h-7 border border-border bg-background text-foreground/90 hover:bg-secondary/60"
+                  />
                 )}
               </div>
               <Button

@@ -223,6 +223,14 @@ export function AgentHubDeck({
             <span className="rounded border border-border/80 bg-background/60 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
               {run.preset}
             </span>
+            {run.model && (
+              <span
+                className="max-w-[180px] truncate rounded border border-border/80 bg-background/60 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground"
+                title={`Model: ${run.model}`}
+              >
+                {run.model.replace(/^custom:/, "").replace(/^[^:]+::/, "")}
+              </span>
+            )}
             {run.worktreeBranch && (
               <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
                 <GitBranch className="size-3" />

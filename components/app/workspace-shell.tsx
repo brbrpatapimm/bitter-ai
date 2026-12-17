@@ -3592,8 +3592,19 @@ export function WorkspaceShell({
                       workspaces={sortedWorkspaces}
                       activeWorkspaceId={activeWorkspaceId}
                       defaultLocalCwd={localCwd || defaultLocalDir || null}
+                      models={models}
+                      selectedModel={selectedModel}
                       conversations={conversations}
                       onSelectWorkspaceFolder={handleSelectWorkspaceFolder}
+                      onOpenModelSettings={() => {
+                        setSettingsTab("model");
+                        setSettingsOpen(true);
+                      }}
+                      onOpenCustomProviderSettings={() => {
+                        setSettingsTab("model");
+                        setCustomProviderSignal((n) => n + 1);
+                        setSettingsOpen(true);
+                      }}
                       onLaunchBackgroundAgent={handleLaunchBackgroundAgent}
                       onOpenSession={handleOpenBackgroundSession}
                       onStopSession={handleStopBackgroundSession}

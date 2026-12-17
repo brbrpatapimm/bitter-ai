@@ -7361,6 +7361,7 @@ export async function POST(request: Request) {
                       prompt: promptText,
                       preset,
                       autonomy: "semi_auto",
+                      model: effectivePreset || null,
                     });
                     payload = {
                       ok: true,

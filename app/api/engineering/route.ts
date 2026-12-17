@@ -243,6 +243,11 @@ export async function POST(request: Request) {
         ? (body.autonomy as WorkflowAutonomy)
         : "semi_auto";
 
+      const model =
+        typeof body.model === "string" && body.model.trim()
+          ? body.model.trim().slice(0, 180)
+          : null;
+
       const run = enqueueWorkflowRun({
         taskId: task?.id ?? null,
         workspaceId: task?.workspaceId ?? workspaceId,
@@ -252,6 +257,7 @@ export async function POST(request: Request) {
         prompt: rawPrompt,
         preset,
         autonomy,
+        model,
       });
       return NextResponse.json({ ok: true, run, ...(await snapshot()) });
     }

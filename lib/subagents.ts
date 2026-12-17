@@ -451,6 +451,8 @@ interface RunSubagentOptions {
   checkpointId?: string;
   maxSteps?: number;
   perStepTimeoutMs?: number;
+  /** Disable all tool definitions for pure 1-shot synthesis stages (prevents wasted tool loops & hallucinated file reads). */
+  disableTools?: boolean;
   reuseId?: string;
   existingMessages?: OpenAI.Chat.Completions.ChatCompletionMessageParam[];
   onProgress?: (update: SubagentRunResult) => void;
@@ -875,6 +877,7 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
     signal,
     maxSteps = 8,
     perStepTimeoutMs = 35_000,
+    disableTools = false,
     onProgress,
     onStepLabel,
   } = opts;
@@ -887,9 +890,9 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
     canUseLocalFs,
     Boolean(spec.allowWrite && allowMutations)
   );
-  const canWrite = caps.canWrite;
-  const canVerify = caps.canVerify;
-  const tools = buildSubagentTools(canUseLocalFs, canWrite, canVerify, localCwd);
+  const canWrite = disableTools ? false : caps.canWrite;
+  const canVerify = disableTools ? false : caps.canVerify;
+  const tools = disableTools ? [] : buildSubagentTools(canUseLocalFs, canWrite, canVerify, localCwd);
   const loopBreaker = new ToolLoopBreaker(3, 5);
   const subCheckpointId = opts.checkpointId || `cp_sub_${Date.now()}_${id}`;
 
@@ -988,7 +991,7 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
     let editedAnyFile = false;
     let verifiedProject = false;
     let autoVerifyRan = false;
-    const boundedMaxSteps = Math.max(4, Math.min(18, maxSteps));
+    const boundedMaxSteps = disableTools ? 1 : Math.max(4, Math.min(18, maxSteps));
 
     for (let step = 0; step < boundedMaxSteps; step++) {
       if (signal.aborted) {
@@ -1011,11 +1014,11 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
         );
       }
 
-      const responseMsg = await callModelWithTimeout(true);
+      const responseMsg = await callModelWithTimeout(!disableTools && tools.length > 0);
       const contentText = (responseMsg.content || "").trim();
-      let toolCalls = responseMsg.tool_calls ?? [];
+      let toolCalls = disableTools ? [] : (responseMsg.tool_calls ?? []);
 
-      if (toolCalls.length === 0 && contentText) {
+      if (!disableTools && toolCalls.length === 0 && contentText) {
         const fallback = normalizeToolCalls(extractFallbackToolCalls(contentText));
         if (fallback.length > 0) {
           toolCalls = fallback.map((fc) => ({

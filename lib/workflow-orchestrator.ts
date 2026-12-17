@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fetchLiveModels } from "@/lib/llm";
-import { resolveModelChain } from "@/lib/models";
+import { parseModelSelection, resolveModelChain } from "@/lib/models";
 import { runProjectVerification } from "@/lib/project-intel";
 import {
   resolveSubagentModelChain,
@@ -490,6 +490,7 @@ export function enqueueWorkflowRun(input: {
   prompt: string;
   preset?: WorkflowPreset;
   autonomy?: WorkflowAutonomy;
+  model?: string | null;
 }): WorkflowRunData {
   // Never silently fall back to Bitter AI's own process.cwd()!
   const validCwd = input.workspaceCwd?.trim() || "";
@@ -534,6 +535,10 @@ export function enqueueWorkflowRun(input: {
     prompt: input.prompt,
     preset,
     autonomy: input.autonomy ?? "semi_auto",
+    model:
+      typeof input.model === "string" && input.model.trim()
+        ? input.model.trim().slice(0, 180)
+        : null,
     initialStages: stages,
   });
 
@@ -1012,21 +1017,37 @@ async function executeWorkflowRun(
   const liveCatalog = await fetchLiveModels();
   if (signal.aborted) return;
 
+  const requestedModel = run.model?.trim() || "smartest";
+  const parsedSelection = parseModelSelection(requestedModel);
+  const isExplicitCustomModel =
+    parsedSelection.preset === "custom" && Boolean(parsedSelection.customModel);
+
+  const selectedChain = resolveModelChain(requestedModel, liveCatalog.models);
   const smartChain = resolveModelChain("smartest", liveCatalog.models);
   const balancedChain = resolveModelChain("balanced", liveCatalog.models);
   const fastChain = resolveSubagentModelChain(liveCatalog.models, balancedChain);
-  const effectiveSmart = smartChain.length > 0 ? smartChain : balancedChain;
-  const effectiveFast = fastChain.length > 0 ? fastChain : effectiveSmart;
+  const effectiveSmart =
+    selectedChain.length > 0
+      ? selectedChain
+      : smartChain.length > 0
+        ? smartChain
+        : balancedChain;
+  // When user explicitly picks a specific LLM in Agent Hub, honor it across ALL stages instead of downgrading to free-tier fast routing
+  const effectiveFast = isExplicitCustomModel
+    ? effectiveSmart
+    : fastChain.length > 0
+      ? fastChain
+      : effectiveSmart;
 
   const primaryCoderModel = effectiveSmart[0] || "";
-  const crossCritic = selectCrossFamilyCriticModel(
-    primaryCoderModel,
-    liveCatalog.models,
-    effectiveFast
-  );
-  const reviewerChain = crossCritic
-    ? [crossCritic.modelId, ...effectiveFast.filter((id) => id !== crossCritic.modelId)]
-    : effectiveFast;
+  const crossCritic = isExplicitCustomModel
+    ? null
+    : selectCrossFamilyCriticModel(primaryCoderModel, liveCatalog.models, effectiveFast);
+  const reviewerChain = isExplicitCustomModel
+    ? effectiveSmart
+    : crossCritic
+      ? [crossCritic.modelId, ...effectiveFast.filter((id) => id !== crossCritic.modelId)]
+      : effectiveFast;
 
   const emptyFileMap = new Map<string, string>();
   const stageIdxOf = (key: string) =>
@@ -1051,24 +1072,28 @@ async function executeWorkflowRun(
           role: "Architecture & Design Auditor",
           preset: "reviewer",
           allowWrite: false,
+          ...(isExplicitCustomModel ? { modelChainOverride: effectiveSmart } : {}),
           prompt: `Audit architecture, module boundaries, and design debt for:\n${run.prompt}\nCite exact path:line for every finding.`,
         },
         {
           role: "Logic & Edge-Case Hunter",
           preset: "reviewer",
           allowWrite: false,
+          ...(isExplicitCustomModel ? { modelChainOverride: effectiveSmart } : {}),
           prompt: `Hunt for real logic bugs, race conditions, null/empty edge cases, and state-machine defects for:\n${run.prompt}\nCite exact path:line.`,
         },
         {
           role: "Security & Input Safety Auditor",
           preset: "reviewer",
           allowWrite: false,
+          ...(isExplicitCustomModel ? { modelChainOverride: effectiveSmart } : {}),
           prompt: `Audit security boundaries, injection, path traversal, auth/ownership checks, and SSRF for:\n${run.prompt}\nCite exact path:line.`,
         },
         {
           role: "Performance & Test Auditor",
           preset: "reviewer",
           allowWrite: false,
+          ...(isExplicitCustomModel ? { modelChainOverride: effectiveSmart } : {}),
           prompt: `Audit hot-path performance, memory/SQLite caps, and missing regression test coverage for:\n${run.prompt}\nCite exact path:line.`,
         },
       ],
@@ -1082,6 +1107,7 @@ async function executeWorkflowRun(
       signal,
       maxSteps: 6,
       maxConcurrency: 4,
+      perStepTimeoutMs: 75_000,
     });
     if (signal.aborted) return;
 
@@ -1110,6 +1136,7 @@ async function executeWorkflowRun(
       stageKey: "audit_domains",
       role: "Domain Auditors",
       status: "done",
+      modelUsed: succeededDomains[0]?.modelUsed ?? null,
       stepsCount: domainResults.reduce((acc, r) => acc + r.stepsCount, 0),
       durationMs: Date.now() - tAudit,
       finishedAt: Date.now(),
@@ -1136,15 +1163,17 @@ async function executeWorkflowRun(
         role: "Severity Aggregator",
         preset: "reviewer",
         allowWrite: false,
-        prompt: `Deduplicate and rank ONLY verified, concrete findings from these domain audits.\nOutput a concise summary followed by a fenced \`\`\`json block:\n{"summary":"...","findings":[{"severity":"critical|high|medium|low","file":"path","line":12,"issue":"...","fix":"..."}]}\n\n${auditCombined.slice(0, 18_000)}`,
+        prompt: `Synthesize, deduplicate, and rank ONLY verified, concrete findings explicitly cited in the domain audit reports below.\nSTRICT RULES:\n- Do NOT call any tools or read extra files.\n- Do NOT invent files, modules, or bugs not mentioned in the reports.\n- If the reports found no concrete bugs (for example if the target folder is not a code repository), return "findings": [] and explain why in "summary".\n\nOutput a concise summary followed by a fenced \`\`\`json block:\n{"summary":"...","findings":[{"severity":"critical|high|medium|low","file":"path","line":12,"issue":"...","fix":"..."}]}\n\n${auditCombined.slice(0, 18_000)}`,
       },
       modelChain: effectiveSmart,
-      canUseLocalFs: true,
+      canUseLocalFs: false,
       localCwd: baseCwd,
       allowMutations: false,
       fileMap: emptyFileMap,
       signal,
-      maxSteps: 4,
+      maxSteps: 1,
+      disableTools: true,
+      perStepTimeoutMs: 75_000,
     });
     if (signal.aborted) return;
 
@@ -1347,6 +1376,7 @@ async function executeWorkflowRun(
           preset: "coder" as const,
           allowWrite: true,
           workspace: "worktree" as const,
+          ...(isExplicitCustomModel ? { modelChainOverride: effectiveSmart } : {}),
           prompt: s.prompt,
         })),
         modelChain: effectiveSmart,
@@ -1359,6 +1389,7 @@ async function executeWorkflowRun(
         signal,
         maxSteps: 10,
         maxConcurrency: 3,
+        perStepTimeoutMs: 75_000,
       });
       if (signal.aborted) return;
       const doneSlices = sliceResults.filter((r) => r.status === "done");

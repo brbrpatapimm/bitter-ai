@@ -432,6 +432,7 @@ export interface WorkflowRunData {
   prompt: string;
   preset: WorkflowPreset;
   autonomy: WorkflowAutonomy;
+  model?: string | null;
   status: WorkflowRunStatus;
   currentStage: string | null;
   worktreePath: string | null;

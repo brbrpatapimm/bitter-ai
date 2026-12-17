@@ -7616,7 +7616,9 @@ public class McpTool {
         orchSrc.includes("reviewSucceeded") &&
         orchSrc.includes("listAllActiveWorkflowWorktreePaths") &&
         orchSrc.includes("...HEAD") &&
-        orchSrc.includes("Cannot discard a workflow that has already been merged.")
+        orchSrc.includes("Cannot discard a workflow that has already been merged.") &&
+        orchSrc.includes("isExplicitCustomModel") &&
+        orchSrc.includes("disableTools: true")
     );
     assert.ok(
       metricsSrc.includes('wtBranch.startsWith("bitter-workflow/")') &&
@@ -7627,6 +7629,7 @@ public class McpTool {
     assert.ok(
       agentsPaneSrc.includes("<AgentHubDeck") &&
         agentsPaneSrc.includes("<AgentHubReview") &&
+        agentsPaneSrc.includes("<ModelSelector") &&
         agentsPaneSrc.includes("Repo &amp; Agent Health Pulse") &&
         agentsPaneSrc.includes("requestSeqRef") &&
         agentsPaneSrc.includes("inFlightPostsRef") &&

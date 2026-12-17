@@ -958,13 +958,16 @@ function EffortSelector({
   );
 }
 
-function ModelSelector({
+export function ModelSelector({
   value,
   models,
   activeModelUsed,
   onChange,
   onOpenGatewaySettings,
   onOpenCustomProviderSettings,
+  side = "top",
+  align = "end",
+  triggerClassName,
 }: {
   value: string;
   models: AvailableModel[];
@@ -972,6 +975,9 @@ function ModelSelector({
   onChange: (next: string) => void;
   onOpenGatewaySettings?: () => void;
   onOpenCustomProviderSettings?: () => void;
+  side?: "top" | "bottom";
+  align?: "start" | "center" | "end";
+  triggerClassName?: string;
 }) {
   const parsed = parseModelSelection(value);
   const pickerVisibleModels = React.useMemo(
@@ -1060,7 +1066,10 @@ function ModelSelector({
               ? `Smartest · Auto-selected: ${activeSmartestLabel}`
               : label
           }
-          className="h-7 gap-1.5 rounded-md px-2.5 text-xs font-normal text-text-secondary hover:text-foreground"
+          className={cn(
+            "h-7 gap-1.5 rounded-md px-2.5 text-xs font-normal text-text-secondary hover:text-foreground",
+            triggerClassName
+          )}
         >
           <span className="max-w-[200px] truncate">
             {label}
@@ -1073,7 +1082,7 @@ function ModelSelector({
           <ChevronDown className="size-3.5 opacity-70" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="top" className="w-68">
+      <DropdownMenuContent align={align} side={side} className="w-68">
         <DropdownMenuLabel>Model presets</DropdownMenuLabel>
         {(["smartest", "balanced"] as const).map((key) => {
           const subtitle =

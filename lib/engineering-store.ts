@@ -153,6 +153,7 @@ function openEngineeringDb(baseDataDir?: string): SqliteDatabaseLike | null {
       prompt TEXT NOT NULL,
       preset TEXT NOT NULL DEFAULT 'build_review_verify',
       autonomy TEXT NOT NULL DEFAULT 'semi_auto',
+      model TEXT,
       status TEXT NOT NULL DEFAULT 'queued',
       current_stage TEXT,
       worktree_path TEXT,
@@ -192,6 +193,17 @@ function openEngineeringDb(baseDataDir?: string): SqliteDatabaseLike | null {
     CREATE INDEX IF NOT EXISTS idx_wf_stages_run
       ON workflow_stage_runs(run_id, stage_index);
   `);
+
+  // Safe additive migration for existing SQLite databases created before v0.14.3
+  try {
+    const cols = db.prepare("PRAGMA table_info(workflow_runs)").all();
+    const hasModelCol = cols.some((c) => String(c.name ?? "") === "model");
+    if (!hasModelCol) {
+      db.exec("ALTER TABLE workflow_runs ADD COLUMN model TEXT");
+    }
+  } catch {
+    // Ignore migration check error
+  }
 
   pool.set(dbPath, db);
   if (!gEngDb.__bitterEngineeringRecovered!.has(dbPath)) {
@@ -341,6 +353,7 @@ function hydrateRunsWithStages(
       prompt: String(row.prompt ?? ""),
       preset: VALID_WORKFLOW_PRESETS.has(preset) ? preset : "build_review_verify",
       autonomy: VALID_AUTONOMY_MODES.has(autonomy) ? autonomy : "semi_auto",
+      model: typeof row.model === "string" && row.model.trim() ? row.model.trim() : null,
       status: String(row.status ?? "queued") as WorkflowRunStatus,
       currentStage: typeof row.current_stage === "string" ? row.current_stage : null,
       worktreePath: typeof row.worktree_path === "string" ? row.worktree_path : null,
@@ -633,6 +646,7 @@ export function createWorkflowRun(
     prompt: string;
     preset?: WorkflowPreset;
     autonomy?: WorkflowAutonomy;
+    model?: string | null;
     initialStages?: Array<{ stageKey: string; role: string }>;
   },
   baseDataDir?: string
@@ -649,6 +663,8 @@ export function createWorkflowRun(
       : "build_review_verify";
   const autonomy: WorkflowAutonomy =
     input.autonomy && VALID_AUTONOMY_MODES.has(input.autonomy) ? input.autonomy : "semi_auto";
+  const cleanModel =
+    typeof input.model === "string" && input.model.trim() ? input.model.trim().slice(0, 180) : null;
   const cleanTitle = input.title.trim().slice(0, MAX_TASK_TITLE_CHARS) || "Agent Workflow";
   const cleanPrompt = input.prompt.trim().slice(0, MAX_WORKFLOW_PROMPT_CHARS);
 
@@ -656,8 +672,8 @@ export function createWorkflowRun(
   try {
     db.prepare(
       `INSERT INTO workflow_runs
-       (id, task_id, workspace_id, workspace_name, workspace_cwd, title, prompt, preset, autonomy, status, current_stage, started_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`
+       (id, task_id, workspace_id, workspace_name, workspace_cwd, title, prompt, preset, autonomy, model, status, current_stage, started_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`
     ).run(
       id,
       input.taskId ?? null,
@@ -668,6 +684,7 @@ export function createWorkflowRun(
       cleanPrompt,
       preset,
       autonomy,
+      cleanModel,
       input.initialStages?.[0]?.stageKey ?? null,
       now,
       now
