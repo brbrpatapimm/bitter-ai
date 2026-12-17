@@ -7620,7 +7620,8 @@ public class McpTool {
     );
     assert.ok(
       metricsSrc.includes('wtBranch.startsWith("bitter-workflow/")') &&
-        metricsSrc.includes("listAllActiveWorkflowWorktreePaths")
+        metricsSrc.includes("listAllActiveWorkflowWorktreePaths") &&
+        metricsSrc.includes("normalizeWorktreePathKey")
     );
     assert.ok(sidebarSrc.includes("<span>Agent Hub</span>"));
     assert.ok(

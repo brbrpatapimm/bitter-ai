@@ -22,6 +22,7 @@ import {
   listAllActiveWorkflowWorktreePaths,
   listEngineeringTasks,
   listWorkflowRuns,
+  normalizeWorktreePathKey,
   updateEngineeringTask,
   updateWorkflowRun,
   upsertWorkflowStageRun,
@@ -974,7 +975,7 @@ export async function pruneStaleWorkflowWorktrees(
     if (!wtPath.includes(".bitter-worktrees")) continue;
     const branch = brLine ? brLine.slice("branch refs/heads/".length).trim() : null;
     if (!branch?.startsWith("bitter-workflow/")) continue;
-    if (globalActivePaths.has(path.resolve(wtPath).toLowerCase())) continue;
+    if (globalActivePaths.has(normalizeWorktreePathKey(wtPath))) continue;
     await removeWorkflowWorktree(gitRoot, wtPath, branch);
     pruned += 1;
   }

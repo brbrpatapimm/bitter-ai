@@ -539,6 +539,21 @@ export function updateEngineeringTask(
   return getEngineeringTask(existing.id, baseDataDir);
 }
 
+/** Canonicalize worktree paths (resolving Windows 8.3 short names & NTFS junctions) for safe set comparisons. */
+export function normalizeWorktreePathKey(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return "";
+  try {
+    const real =
+      typeof fs.realpathSync.native === "function"
+        ? fs.realpathSync.native(trimmed)
+        : fs.realpathSync(trimmed);
+    return path.resolve(real).toLowerCase();
+  } catch {
+    return path.resolve(trimmed).toLowerCase();
+  }
+}
+
 export function listAllActiveWorkflowWorktreePaths(baseDataDir?: string): Set<string> {
   const db = openEngineeringDb(baseDataDir);
   const paths = new Set<string>();
@@ -552,7 +567,7 @@ export function listAllActiveWorkflowWorktreePaths(baseDataDir?: string): Set<st
     .all();
   for (const r of rows) {
     if (typeof r.worktree_path === "string" && r.worktree_path.trim()) {
-      paths.add(path.resolve(r.worktree_path).toLowerCase());
+      paths.add(normalizeWorktreePathKey(r.worktree_path));
     }
   }
   return paths;

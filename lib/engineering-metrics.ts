@@ -10,6 +10,7 @@ import {
   listAllActiveWorkflowWorktreePaths,
   listEngineeringTasks,
   listWorkflowRuns,
+  normalizeWorktreePathKey,
 } from "@/lib/engineering-store";
 import type { EngineeringHealthMetrics } from "@/lib/types";
 
@@ -333,7 +334,7 @@ export async function computeEngineeringMetrics(input: {
             continue;
           }
           activeWorktrees += 1;
-          const norm = path.resolve(wtPath).toLowerCase();
+          const norm = normalizeWorktreePathKey(wtPath);
           if (!globalActiveWorkflowWorktrees.has(norm)) {
             staleWorktrees += 1;
           }
