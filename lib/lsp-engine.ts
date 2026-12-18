@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { buildSanitizedChildEnv, resolveLocalPath } from "@/lib/local-fs";
-import type { DiagnosticItem } from "@/lib/lsp-diagnostics";
+import type { DiagnosticItem } from "@/lib/lsp-types";
 import { findSymbolCallers, readSymbolSource } from "@/lib/code-graph";
 
 type TsModule = typeof import("typescript");

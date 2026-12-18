@@ -1,0 +1,63 @@
+import type { AvailableModel } from "@/lib/models";
+import type {
+  WorkflowAutonomy,
+  WorkflowPreset,
+  WorkflowRunData,
+} from "@/lib/types";
+
+export interface WorkflowStageTemplate {
+  stageKey: string;
+  role: string;
+}
+
+export interface OrchestratorRuntimeState {
+  controllers: Map<string, AbortController>;
+  runningIds: Set<string>;
+  runningPromises: Map<string, Promise<void>>;
+  pendingQueue: Array<{ runId: string; feedback?: string }>;
+  mergeLocks: Map<string, Promise<void>>;
+}
+
+export interface EnqueueWorkflowInput {
+  taskId?: string | null;
+  workspaceId: string;
+  workspaceName?: string;
+  workspaceCwd?: string | null;
+  title?: string;
+  prompt: string;
+  preset?: WorkflowPreset;
+  autonomy?: WorkflowAutonomy;
+  model?: string | null;
+}
+
+export interface WorkflowActionResult {
+  ok: boolean;
+  message: string;
+  run?: WorkflowRunData | null;
+}
+
+export interface WorktreeDiffSnapshot {
+  changedFiles: string[];
+  diffPreview: string;
+  insertions: number;
+  deletions: number;
+}
+
+export interface ResolvedWorkflowModels {
+  isExplicitCustomModel: boolean;
+  effectiveSmart: string[];
+  effectiveFast: string[];
+  reviewerChain: string[];
+  liveModels: AvailableModel[];
+}
+
+export interface MutatingExecutionContext {
+  run: WorkflowRunData;
+  runId: string;
+  gitRoot: string;
+  workCwd: string;
+  models: ResolvedWorkflowModels;
+  emptyFileMap: Map<string, string>;
+  signal: AbortSignal;
+  stageIdxOf: (key: string) => number;
+}

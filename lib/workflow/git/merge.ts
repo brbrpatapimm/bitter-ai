@@ -1,0 +1,230 @@
+import "server-only";
+
+import fs from "node:fs";
+import { invalidateEngineeringMetricsCache } from "@/lib/engineering-metrics";
+import {
+  getWorkflowRun,
+  updateEngineeringTask,
+  updateWorkflowRun,
+  upsertWorkflowStageRun,
+} from "@/lib/engineering-store";
+import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
+import { resolveGitRoot, runGit } from "@/lib/workflow/git/git-exec";
+import { withGitRootMergeLock } from "@/lib/workflow/git/merge-lock";
+import { removeWorkflowWorktree } from "@/lib/workflow/git/worktree";
+import { getWorkflowRuntimeState } from "@/lib/workflow/registry";
+import type { WorkflowActionResult } from "@/lib/workflow/types";
+
+export async function approveAndMergeWorkflowRun(
+  runId: string,
+  options?: { allowFromInternalAutoMerge?: boolean }
+): Promise<WorkflowActionResult> {
+  const orchState = getWorkflowRuntimeState();
+  const run = getWorkflowRun(runId);
+  if (!run) return { ok: false, message: "Workflow run not found." };
+  if (run.status !== "awaiting_approval") {
+    return {
+      ok: false,
+      message: `Cannot merge workflow in '${run.status}' state (must be awaiting_approval).`,
+      run,
+    };
+  }
+  if (!options?.allowFromInternalAutoMerge && orchState.runningIds.has(run.id)) {
+    return { ok: false, message: "Workflow is still running; wait until it finishes.", run };
+  }
+
+  if (run.preset === "deep_audit") {
+    const updated = updateWorkflowRun(run.id, {
+      status: "merged",
+      finishedAt: Date.now(),
+    });
+    if (run.taskId) updateEngineeringTask(run.taskId, { status: "done" });
+    invalidateEngineeringMetricsCache();
+    return { ok: true, message: "Audit marked complete.", run: updated };
+  }
+
+  const gitRoot = run.workspaceCwd ? await resolveGitRoot(run.workspaceCwd) : null;
+  if (!gitRoot || !run.worktreePath || !run.worktreeBranch || !fs.existsSync(run.worktreePath)) {
+    return { ok: false, message: "No active isolated Git worktree found for this run." };
+  }
+
+  return withGitRootMergeLock(gitRoot, async () => {
+    const freshRun = getWorkflowRun(runId);
+    if (
+      !freshRun ||
+      freshRun.status !== "awaiting_approval" ||
+      !freshRun.worktreePath ||
+      !freshRun.worktreeBranch
+    ) {
+      return { ok: false, message: "Workflow state changed before merge started.", run: freshRun };
+    }
+
+    // Protect user's pre-existing merge state in main repository
+    const existingMergeHead = await runGit(gitRoot, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+    if (existingMergeHead.ok && existingMergeHead.stdout) {
+      return {
+        ok: false,
+        message:
+          "Main repository already has an unresolved Git merge in progress. Resolve it before merging.",
+        run: freshRun,
+      };
+    }
+
+    const addRes = await runGit(freshRun.worktreePath, ["add", "-A"]);
+    if (!addRes.ok) {
+      return {
+        ok: false,
+        message: `Failed to stage worktree changes: ${addRes.stderr}`,
+        run: freshRun,
+      };
+    }
+
+    const commitMsg = `Bitter Agent Hub (${freshRun.preset}): ${freshRun.title.replace(/"/g, "'")}`;
+    const commitRes = await runGit(freshRun.worktreePath, [
+      "-c",
+      "user.name=Bitter AI",
+      "-c",
+      "user.email=agent@bitter.local",
+      "commit",
+      "-m",
+      commitMsg,
+    ]);
+    if (!commitRes.ok && !/nothing to commit/i.test(commitRes.stdout + commitRes.stderr)) {
+      return {
+        ok: false,
+        message: `Failed to commit worktree changes: ${commitRes.stderr}`,
+        run: freshRun,
+      };
+    }
+
+    const mergeRes = await runGit(gitRoot, [
+      "-c",
+      "user.name=Bitter AI",
+      "-c",
+      "user.email=agent@bitter.local",
+      "merge",
+      "--no-edit",
+      freshRun.worktreeBranch,
+    ]);
+    if (!mergeRes.ok) {
+      const ourMergeHead = await runGit(gitRoot, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+      if (ourMergeHead.ok && ourMergeHead.stdout) {
+        await runGit(gitRoot, ["merge", "--abort"]);
+      }
+      const errMsg = `Merge conflict detected (aborted cleanly to protect main workspace): ${mergeRes.stderr || mergeRes.stdout}`;
+      const refreshedDiff = await inspectWorktreeDiff(freshRun.worktreePath, gitRoot);
+      const updatedErr = updateWorkflowRun(freshRun.id, {
+        error: errMsg,
+        changedFiles: refreshedDiff.changedFiles,
+        diffPreview: refreshedDiff.diffPreview,
+      });
+      return { ok: false, message: errMsg, run: updatedErr };
+    }
+
+    await removeWorkflowWorktree(gitRoot, freshRun.worktreePath, freshRun.worktreeBranch);
+
+    const stageIdx = freshRun.stages.findIndex((s) => s.stageKey === "merge_gate");
+    if (stageIdx >= 0) {
+      upsertWorkflowStageRun({
+        runId: freshRun.id,
+        stageIndex: stageIdx,
+        stageKey: "merge_gate",
+        role: "Approve & Merge",
+        status: "done",
+        stepsCount: 1,
+        finishedAt: Date.now(),
+        handoff: {
+          scopeFiles: freshRun.changedFiles,
+          summary: `Merged ${freshRun.changedFiles.length} file(s) cleanly into main workspace.`,
+          findings: [],
+        },
+      });
+    }
+
+    const updated = updateWorkflowRun(freshRun.id, {
+      status: "merged",
+      currentStage: "merge_gate",
+      worktreePath: null,
+      worktreeBranch: null,
+      error: null,
+      finishedAt: Date.now(),
+    });
+    if (freshRun.taskId) {
+      updateEngineeringTask(freshRun.taskId, { status: "done" });
+    }
+    invalidateEngineeringMetricsCache();
+    return {
+      ok: true,
+      message: `Merged ${freshRun.changedFiles.length} file(s) into workspace and cleaned up worktree.`,
+      run: updated,
+    };
+  });
+}
+
+export async function discardWorkflowRun(runId: string): Promise<WorkflowActionResult> {
+  const orchState = getWorkflowRuntimeState();
+  const run = getWorkflowRun(runId);
+  if (!run) return { ok: false, message: "Workflow run not found." };
+  if (run.status === "merged") {
+    return {
+      ok: false,
+      message: "Cannot discard a workflow that has already been merged.",
+      run,
+    };
+  }
+
+  orchState.pendingQueue = orchState.pendingQueue.filter((q) => q.runId !== run.id);
+  const ac = orchState.controllers.get(run.id);
+  if (ac) ac.abort(new Error("Discarded by user"));
+
+  const inFlight = orchState.runningPromises.get(run.id);
+  if (inFlight) {
+    await Promise.race([
+      inFlight.catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 4_000)),
+    ]);
+  }
+
+  const latestRun = getWorkflowRun(runId) ?? run;
+  if (latestRun.status === "merged") {
+    return {
+      ok: false,
+      message: "Cannot discard a workflow that has already been merged.",
+      run: latestRun,
+    };
+  }
+  if (latestRun.workspaceCwd && (latestRun.worktreePath || latestRun.worktreeBranch)) {
+    const gitRoot = await resolveGitRoot(latestRun.workspaceCwd);
+    if (gitRoot) {
+      await removeWorkflowWorktree(gitRoot, latestRun.worktreePath, latestRun.worktreeBranch);
+    }
+  }
+
+  const now = Date.now();
+  for (const st of latestRun.stages) {
+    if (st.status === "running" || st.status === "waiting") {
+      upsertWorkflowStageRun({
+        runId: latestRun.id,
+        stageIndex: st.stageIndex,
+        stageKey: st.stageKey,
+        role: st.role,
+        status: "skipped",
+        stepsCount: st.stepsCount,
+        durationMs: st.startedAt ? Math.max(0, now - st.startedAt) : st.durationMs,
+        finishedAt: now,
+      });
+    }
+  }
+
+  const updated = updateWorkflowRun(latestRun.id, {
+    status: "discarded",
+    worktreePath: null,
+    worktreeBranch: null,
+    finishedAt: now,
+  });
+  if (latestRun.taskId) {
+    updateEngineeringTask(latestRun.taskId, { status: "backlog", activeRunId: null });
+  }
+  invalidateEngineeringMetricsCache();
+  return { ok: true, message: "Workflow worktree discarded cleanly.", run: updated };
+}

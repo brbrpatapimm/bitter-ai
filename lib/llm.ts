@@ -18,6 +18,7 @@ import {
   fetchSignedInCliModels,
   getHiddenHubModelsByGateway,
   getProviderEnvMap,
+  refreshCopilotApiTokenIfNeeded,
   refreshGoogleOAuthTokenIfNeeded,
 } from "@/lib/providers-hub";
 import {
@@ -407,7 +408,10 @@ export async function fetchLiveModels(forceRefresh = false): Promise<{
   models: AvailableModel[];
   live: boolean;
 }> {
-  await refreshGoogleOAuthTokenIfNeeded().catch(() => false);
+  await Promise.all([
+    refreshGoogleOAuthTokenIfNeeded().catch(() => false),
+    refreshCopilotApiTokenIfNeeded().catch(() => false),
+  ]);
   if (!forceRefresh && llmState.modelsCache) {
     const ttl = llmState.modelsCache.live ? CACHE_TTL_MS : OFFLINE_RETRY_TTL_MS;
     if (Date.now() - llmState.modelsCache.fetchedAt < ttl) {

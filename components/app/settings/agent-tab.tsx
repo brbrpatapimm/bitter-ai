@@ -1,0 +1,163 @@
+"use client";
+
+import * as React from "react";
+import { motion } from "motion/react";
+import { Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card, CardDescription, CardRow, CardSectionHeading, CardTitle } from "@/components/ui/card";
+import { springs } from "@/lib/motion";
+import { HabitsSection } from "./habits-section";
+import { SearchApiKeysCard } from "./search-api-keys-card";
+import { SettingsSwitch } from "./settings-switch";
+import type { HabitItem, SearchKeyProvider, SearchKeyStatus } from "./settings-types";
+
+interface AgentTabProps {
+  activeTraitCount: number;
+  autoSubagentsEnabled: boolean;
+  autoMemoryEnabled: boolean;
+  globalMemoryDraft: string;
+  savingMemory: boolean;
+  habitsList: HabitItem[];
+  habitsDraft: string;
+  savingHabits: boolean;
+  searchKeys: SearchKeyStatus[];
+  searchKeyDrafts: Record<string, string>;
+  savingSearchKey: string | null;
+  onOpenPersonalization: () => void;
+  onToggleAutoSubagents: () => void;
+  onToggleAutoMemory: () => void;
+  onGlobalMemoryDraftChange: (value: string) => void;
+  onSaveGlobalMemory: () => void;
+  onHabitsDraftChange: (value: string) => void;
+  onSaveHabits: () => void;
+  onHabitAction: (action: "confirm_habit" | "delete_habit", id: string) => void;
+  onSearchKeyDraftChange: (provider: SearchKeyProvider, value: string) => void;
+  onSaveSearchKey: (provider: SearchKeyProvider, apiKey: string) => void;
+}
+
+export function AgentTab({
+  activeTraitCount,
+  autoSubagentsEnabled,
+  autoMemoryEnabled,
+  globalMemoryDraft,
+  savingMemory,
+  habitsList,
+  habitsDraft,
+  savingHabits,
+  searchKeys,
+  searchKeyDrafts,
+  savingSearchKey,
+  onOpenPersonalization,
+  onToggleAutoSubagents,
+  onToggleAutoMemory,
+  onGlobalMemoryDraftChange,
+  onSaveGlobalMemory,
+  onHabitsDraftChange,
+  onSaveHabits,
+  onHabitAction,
+  onSearchKeyDraftChange,
+  onSaveSearchKey,
+}: AgentTabProps) {
+  return (
+    <motion.div
+      key="agent"
+      initial={{ opacity: 0, y: 4 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -4 }}
+      transition={springs.smooth}
+      className="space-y-3"
+    >
+      <CardSectionHeading>Behavior</CardSectionHeading>
+
+      <Card className="divide-y divide-border">
+        <CardRow>
+          <div className="space-y-0.5">
+            <CardTitle>Communication &amp; output style</CardTitle>
+            <CardDescription>
+              {activeTraitCount} combined traits active. Manage voice, formatting, and language in Personalization.
+            </CardDescription>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={onOpenPersonalization}
+            className="text-xs"
+          >
+            Customize
+          </Button>
+        </CardRow>
+
+        <div className="p-4">
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-0.5">
+              <CardTitle>Auto-spawn sub-agents</CardTitle>
+              <CardDescription>
+                Run fast parallel read-only sub-agents automatically on deep audits, performance debugging, and multi-module tasks.
+              </CardDescription>
+            </div>
+            <SettingsSwitch
+              ariaLabel="Auto-spawn sub-agents"
+              checked={autoSubagentsEnabled}
+              onToggle={onToggleAutoSubagents}
+            />
+          </div>
+        </div>
+
+        <div className="space-y-3 p-4">
+          <div className="flex items-center justify-between gap-4">
+            <div className="space-y-0.5">
+              <CardTitle>Auto-memory</CardTitle>
+              <CardDescription>Remember your working preferences locally.</CardDescription>
+            </div>
+            <SettingsSwitch
+              ariaLabel="Auto-memory"
+              checked={autoMemoryEnabled}
+              onToggle={onToggleAutoMemory}
+            />
+          </div>
+
+          {autoMemoryEnabled && (
+            <div className="space-y-2.5">
+              <textarea
+                rows={3}
+                value={globalMemoryDraft}
+                onChange={(e) => onGlobalMemoryDraftChange(e.target.value)}
+                placeholder="Global notes..."
+                className="w-full rounded-lg border border-input bg-background px-3 py-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground transition-colors hover:border-control-border-hover focus-visible:border-control-border-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
+              />
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={savingMemory}
+                  onClick={onSaveGlobalMemory}
+                  className="text-xs"
+                >
+                  {savingMemory && <Loader2 className="size-3.5 animate-spin" />}
+                  <span>Save</span>
+                </Button>
+              </div>
+
+              <HabitsSection
+                habitsList={habitsList}
+                habitsDraft={habitsDraft}
+                savingHabits={savingHabits}
+                onHabitsDraftChange={onHabitsDraftChange}
+                onSaveHabits={onSaveHabits}
+                onHabitAction={onHabitAction}
+              />
+            </div>
+          )}
+        </div>
+      </Card>
+
+      <SearchApiKeysCard
+        searchKeys={searchKeys}
+        searchKeyDrafts={searchKeyDrafts}
+        savingSearchKey={savingSearchKey}
+        onDraftChange={onSearchKeyDraftChange}
+        onSaveKey={onSaveSearchKey}
+      />
+    </motion.div>
+  );
+}

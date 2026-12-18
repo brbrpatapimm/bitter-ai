@@ -30,7 +30,7 @@ import {
 } from "@/components/ui/select";
 import { AgentHubDeck } from "@/components/app/agent-hub-deck";
 import { AgentHubReview } from "@/components/app/agent-hub-review";
-import { ModelSelector } from "@/components/app/chat-pane";
+import { ModelSelector } from "@/components/app/model-selector/model-selector";
 import type { AvailableModel } from "@/lib/models";
 import type {
   BackgroundAgentSession,

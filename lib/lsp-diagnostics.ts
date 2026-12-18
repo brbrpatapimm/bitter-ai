@@ -6,24 +6,9 @@ import path from "node:path";
 import vm from "node:vm";
 import { buildSanitizedChildEnv, resolveLocalPath } from "@/lib/local-fs";
 import { getPersistentTsDiagnostics, notifyLspFileChanged } from "@/lib/lsp-engine";
+import type { DiagnosticItem, FileDiagnosticsResult } from "@/lib/lsp-types";
 
-export interface DiagnosticItem {
-  file: string;
-  line: number;
-  col: number;
-  severity: "error" | "warning";
-  code?: string;
-  message: string;
-  source: string;
-}
-
-export interface FileDiagnosticsResult {
-  ok: boolean;
-  language: string;
-  diagnostics: DiagnosticItem[];
-  summary: string;
-  durationMs?: number;
-}
+export type { DiagnosticItem, FileDiagnosticsResult };
 
 const TSC_CACHE_TTL_MS = 4000;
 const tscWorkspaceCache = new Map<

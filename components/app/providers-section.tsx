@@ -81,6 +81,7 @@ export interface ProviderHubItem {
   hasLocalSession: boolean;
   agyInstalled?: boolean;
   agyLoginActive?: boolean;
+  codexDesktopInstalled?: boolean;
   installedVersion: string | null;
   npmPackage?: string;
   statusLabel: string;
@@ -201,6 +202,10 @@ export function ProvidersSection({
 
   // Google Antigravity CLI (agy acp --login) interactive state
   const [agyConnecting, setAgyConnecting] = React.useState(false);
+  // Codex Desktop sign-in interactive state
+  const [codexDesktopWaiting, setCodexDesktopWaiting] = React.useState<{
+    prevMtimeMs?: number;
+  } | null>(null);
   const [confirmDisconnectProvider, setConfirmDisconnectProvider] =
     React.useState<ProviderHubItem | null>(null);
   const [confirmAgySwitch, setConfirmAgySwitch] = React.useState(false);
@@ -321,7 +326,7 @@ export function ProvidersSection({
             providers: ProviderHubItem[];
           };
           const found = data.providers.find((p) => p.id === waitingForCliLogin);
-          if (found?.hasLocalSession) {
+          if (found?.hasLocalSession || found?.canImportLocalAuth) {
             // Auto-import detected local session
             const impRes = await fetch("/api/providers", {
               method: "POST",
@@ -495,6 +500,67 @@ export function ProvidersSection({
     };
   }, [agyConnecting, loadHub, onModelsUpdated]);
 
+  // Poll Codex Desktop sign-in (~/.codex/auth.json) cleanly while waiting
+  React.useEffect(() => {
+    if (!codexDesktopWaiting) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let attempts = 0;
+    const maxAttempts = 120; // 3 minutes at 1.5s interval
+
+    const pollCodex = async () => {
+      if (cancelled) return;
+      attempts += 1;
+      try {
+        const res = await fetch("/api/providers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "poll_codex_desktop_login",
+            ...(typeof codexDesktopWaiting.prevMtimeMs === "number"
+              ? { prevMtimeMs: codexDesktopWaiting.prevMtimeMs }
+              : {}),
+          }),
+        });
+        const data = (await res.json()) as {
+          status?: "connected" | "waiting";
+          accountLabel?: string;
+          hub?: { defaultProviderId: string; providers: ProviderHubItem[] };
+        };
+        if (cancelled) return;
+        if (data.status === "connected") {
+          setCodexDesktopWaiting(null);
+          if (data.hub) {
+            setDefaultProviderId(data.hub.defaultProviderId);
+            setProviders(data.hub.providers);
+          } else {
+            await loadHub(true);
+          }
+          setInlineStatus({
+            ok: true,
+            message: `Signed in via Codex Desktop (${data.accountLabel || "ChatGPT"})`,
+          });
+          onModelsUpdated?.();
+          toast.success("ChatGPT connected via Codex Desktop");
+          return;
+        }
+      } catch {
+        // Retry next tick
+      }
+      if (!cancelled && attempts < maxAttempts) {
+        timer = setTimeout(() => void pollCodex(), 1500);
+      } else if (!cancelled) {
+        setCodexDesktopWaiting(null);
+      }
+    };
+
+    timer = setTimeout(() => void pollCodex(), 1500);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [codexDesktopWaiting, loadHub, onModelsUpdated]);
+
   const openProviderDetail = (item: ProviderHubItem) => {
     setSelectedId(item.id);
     setShowKeyForm(false);
@@ -514,6 +580,7 @@ export function ProvidersSection({
     setShowGoogleOAuthSetup(false);
     setGoogleProjectIdDraft(item.oauthProjectId || "");
     setAgyConnecting(Boolean(item.id === "gemini" && item.agyLoginActive));
+    setCodexDesktopWaiting(null);
     setConfirmDisconnectProvider(null);
   };
 
@@ -867,6 +934,74 @@ export function ProvidersSection({
     }
   };
 
+  const handleStartCodexDesktopLogin = async (forceRelogin = false) => {
+    setBusyAction("oauth");
+    setInlineStatus(null);
+    setShowOverflowMenu(false);
+    try {
+      const res = await fetch("/api/providers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "start_codex_desktop_login", forceRelogin }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        status?: "connected" | "waiting" | "error";
+        accountLabel?: string;
+        prevMtimeMs?: number;
+        message?: string;
+        error?: string;
+        hub?: { defaultProviderId: string; providers: ProviderHubItem[] };
+      };
+      if (data.hub) {
+        setDefaultProviderId(data.hub.defaultProviderId);
+        setProviders(data.hub.providers);
+      }
+      if (!res.ok || !data.ok || data.status === "error") {
+        setCodexDesktopWaiting(null);
+        setInlineStatus({
+          ok: false,
+          message: data.message || data.error || "Could not connect to Codex Desktop",
+        });
+        return;
+      }
+      if (data.status === "connected") {
+        setCodexDesktopWaiting(null);
+        setInlineStatus({
+          ok: true,
+          message: data.message || `Connected via Codex Desktop`,
+        });
+        onModelsUpdated?.();
+        toast.success("ChatGPT connected via Codex Desktop");
+        return;
+      }
+      setCodexDesktopWaiting({ prevMtimeMs: data.prevMtimeMs });
+      setInlineStatus({
+        ok: true,
+        message:
+          data.message ||
+          "Opened Codex Desktop — sign in there and Bitter AI will connect automatically.",
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleOpenCodexDesktop = async () => {
+    setShowOverflowMenu(false);
+    const res = await fetch("/api/providers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "open_codex_desktop" }),
+    });
+    const data = (await res.json()) as { ok?: boolean; message?: string };
+    if (data.ok) {
+      toast.success("Opened Codex Desktop");
+    } else {
+      setInlineStatus({ ok: false, message: data.message || "Codex Desktop not found" });
+    }
+  };
+
   const handleToggleModelVisibility = async (
     id: string,
     modelId: string,
@@ -899,6 +1034,10 @@ export function ProvidersSection({
   };
 
   const handlePrimaryConnect = async (provider: ProviderHubItem) => {
+    if (provider.id === "chatgpt") {
+      await handleStartCodexDesktopLogin(Boolean(provider.connected));
+      return;
+    }
     if (provider.id === "gemini") {
       if (provider.agyInstalled) {
         if (provider.connected) {
@@ -927,6 +1066,10 @@ export function ProvidersSection({
     }
     if (provider.oauthKind === "github" || provider.authKinds.includes("oauth")) {
       await handleStartCopilotOAuth();
+      return;
+    }
+    if (!provider.connected && provider.canImportLocalAuth) {
+      await handleImportLocalAuth(provider.id);
       return;
     }
     if (provider.canLaunchCliLogin) {
@@ -975,6 +1118,7 @@ export function ProvidersSection({
         message: data.message || (data.ok ? "Imported" : "No credentials found"),
       });
       if (data.ok) {
+        if (id === "chatgpt") setCodexDesktopWaiting(null);
         onModelsUpdated?.();
         toast.success(data.message || "Credentials imported");
       }
@@ -1161,16 +1305,22 @@ export function ProvidersSection({
         ? selectedProvider.installedVersion
           ? `${selectedProvider.installedVersion} · Google Antigravity CLI`
           : "Google Antigravity CLI"
-        : selectedProvider.availableLocally
+        : selectedProvider.codexDesktopInstalled
           ? selectedProvider.installedVersion
-            ? `${selectedProvider.installedVersion} · installed locally`
-            : "Installed on this computer"
-          : selectedProvider.canInstallCli
-            ? `Not installed · ${selectedProvider.installCommand}`
-            : "Cloud endpoint · no local runtime needed";
+            ? `${selectedProvider.installedVersion} · Codex Desktop`
+            : "Codex Desktop"
+          : selectedProvider.availableLocally
+            ? selectedProvider.installedVersion
+              ? `${selectedProvider.installedVersion} · installed locally`
+              : "Installed on this computer"
+            : selectedProvider.canInstallCli
+              ? `Not installed · ${selectedProvider.installCommand}`
+              : "Cloud endpoint · no local runtime needed";
 
     const isAgyConnectingHere =
       selectedProvider.id === "gemini" && agyConnecting;
+    const isCodexConnectingHere =
+      selectedProvider.id === "chatgpt" && Boolean(codexDesktopWaiting);
     const providerModels = selectedProvider.models ?? [];
     const visibleModelCount = providerModels.filter((m) => m.visible).length;
 
@@ -1185,6 +1335,7 @@ export function ProvidersSection({
               setOauthFlow(null);
               setWaitingForCliLogin(null);
               setWaitingForBrowserOAuth(null);
+              setCodexDesktopWaiting(null);
             }}
             className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
@@ -1215,7 +1366,7 @@ export function ProvidersSection({
                 <span
                   className={cn(
                     "size-1.5 rounded-full",
-                    isAgyConnectingHere
+                    isAgyConnectingHere || isCodexConnectingHere
                       ? "animate-pulse bg-action-accent"
                       : isConnected
                         ? "bg-positive"
@@ -1224,7 +1375,7 @@ export function ProvidersSection({
                   aria-hidden="true"
                 />
                 <span>
-                  {isAgyConnectingHere
+                  {isAgyConnectingHere || isCodexConnectingHere
                     ? "Connecting"
                     : isConnected
                       ? "Connected"
@@ -1257,16 +1408,20 @@ export function ProvidersSection({
         {/* Section 1: Sign-in */}
         <section className="space-y-2.5">
           <CardSectionHeading>
-            {isConnected && selectedProvider.agyInstalled ? "Accounts" : "Sign-in"}
+            {isConnected && (selectedProvider.agyInstalled || selectedProvider.codexDesktopInstalled)
+              ? "Accounts"
+              : "Sign-in"}
           </CardSectionHeading>
           <Card>
             <CardRow className="flex-wrap sm:flex-nowrap">
               <div className="min-w-0 space-y-0.5">
                 <CardTitle className="flex items-center gap-2">
-                  {isAgyConnectingHere ? (
+                  {isAgyConnectingHere || isCodexConnectingHere ? (
                     <>
                       <Loader2 className="size-3.5 animate-spin text-action-accent" />
-                      <span>Connecting</span>
+                      <span>
+                        {isCodexConnectingHere ? "Waiting for Codex Desktop" : "Connecting"}
+                      </span>
                     </>
                   ) : selectedProvider.accountLabel ? (
                     <span>{selectedProvider.accountLabel}</span>
@@ -1281,12 +1436,18 @@ export function ProvidersSection({
                 <CardDescription>
                   {isAgyConnectingHere
                     ? "Finish the sign-in if a browser page opens."
-                    : isConnected && selectedProvider.agyInstalled
-                      ? "Uses the shared Antigravity CLI login on this PC. Use an API key below for a separate Google account."
-                      : selectedProvider.authKinds.includes("oauth") ||
-                          selectedProvider.authKinds.includes("cli")
-                        ? `Sign in with ${selectedProvider.signInVendor} to use ${selectedProvider.name}.`
-                        : `Connect your ${selectedProvider.signInVendor} account to use ${selectedProvider.name}.`}
+                    : isCodexConnectingHere
+                      ? "Sign in inside Codex Desktop — Bitter AI will connect automatically."
+                      : isConnected && selectedProvider.agyInstalled
+                        ? "Uses the shared Antigravity CLI login on this PC. Use an API key below for a separate Google account."
+                        : isConnected && selectedProvider.codexDesktopInstalled
+                          ? "Uses your Codex Desktop sign-in on this PC. Use an API key below for a separate OpenAI key."
+                          : selectedProvider.codexDesktopInstalled
+                            ? "Sign in with Codex Desktop to use ChatGPT."
+                            : selectedProvider.authKinds.includes("oauth") ||
+                                selectedProvider.authKinds.includes("cli")
+                              ? `Sign in with ${selectedProvider.signInVendor} to use ${selectedProvider.name}.`
+                              : `Connect your ${selectedProvider.signInVendor} account to use ${selectedProvider.name}.`}
                 </CardDescription>
               </div>
 
@@ -1312,6 +1473,34 @@ export function ProvidersSection({
                       Restart
                     </Button>
                   </>
+                ) : isCodexConnectingHere ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={busyAction === "import"}
+                      onClick={() => void handleImportLocalAuth("chatgpt")}
+                      className="text-xs"
+                    >
+                      Check now
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => void handleOpenCodexDesktop()}
+                      className="text-xs"
+                    >
+                      Open Codex
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => setCodexDesktopWaiting(null)}
+                      className="text-xs"
+                    >
+                      Cancel
+                    </Button>
+                  </>
                 ) : (
                   !oauthFlow && (
                     <button
@@ -1323,20 +1512,24 @@ export function ProvidersSection({
                       {isSignInBusy && <Loader2 className="size-4 animate-spin" />}
                       <span>
                         {isConnected
-                          ? "Reconnect"
-                          : (selectedProvider.id === "gemini" &&
-                                !selectedProvider.agyInstalled) ||
-                              (selectedProvider.canInstallCli &&
-                                !selectedProvider.availableLocally)
-                            ? "Install & Connect"
-                            : "Connect"}
+                          ? selectedProvider.codexDesktopInstalled
+                            ? "Open Codex Desktop"
+                            : "Reconnect"
+                          : selectedProvider.codexDesktopInstalled
+                            ? "Sign in with Codex Desktop"
+                            : (selectedProvider.id === "gemini" &&
+                                  !selectedProvider.agyInstalled) ||
+                                (selectedProvider.canInstallCli &&
+                                  !selectedProvider.availableLocally)
+                              ? "Install & Connect"
+                              : "Connect"}
                       </span>
                     </button>
                   )
                 )}
 
                 {/* Overflow ••• menu */}
-                {!isAgyConnectingHere && (
+                {!isAgyConnectingHere && !isCodexConnectingHere && (
                   <div className="relative" ref={overflowRef}>
                     <button
                       type="button"
@@ -1386,6 +1579,18 @@ export function ProvidersSection({
                             <span>Google OAuth app</span>
                           </button>
                         )}
+                        {selectedProvider.id === "chatgpt" &&
+                          selectedProvider.codexDesktopInstalled && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => void handleOpenCodexDesktop()}
+                              className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-xs font-medium text-foreground transition-colors hover:bg-secondary"
+                            >
+                              <ExternalLink className="size-3.5 text-muted-foreground" />
+                              <span>Open Codex Desktop</span>
+                            </button>
+                          )}
                         {!selectedProvider.agyInstalled &&
                           (selectedProvider.canImportLocalAuth ||
                             selectedProvider.authKinds.includes("cli")) && (

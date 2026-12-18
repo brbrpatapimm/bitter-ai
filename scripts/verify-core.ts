@@ -5647,11 +5647,12 @@ public class McpTool {
     assert.ok(cliCompatSrc.includes("lastResponseControls") && cliCompatSrc.includes("[Updated User Personalization"), "ACP session reuse must propagate Personalization updates mid-conversation");
 
     // 6. Settings UI, API persistence, and chat live_update gate are cleanly wired in English
-    const settingsSrc = fs.readFileSync(path.resolve(root, "components/app/settings-dialog.tsx"), "utf8");
+    const settingsNavSrc = fs.readFileSync(path.resolve(root, "components/app/settings/settings-types.ts"), "utf8");
+    const personalizationTabSrc = fs.readFileSync(path.resolve(root, "components/app/settings/personalization-tab.tsx"), "utf8");
     const memoryRouteSrc = fs.readFileSync(path.resolve(root, "app/api/memory/route.ts"), "utf8");
     const routeSrc = fs.readFileSync(path.resolve(root, "app/api/chat/route.ts"), "utf8");
-    assert.ok(settingsSrc.includes('id: "personalization"') && settingsSrc.includes('label: "Personalization"'), "Settings must expose Personalization nav tab");
-    assert.ok(settingsSrc.includes("Communication style") && settingsSrc.includes("Match prompt"), "Personalization UI must be in English with Match prompt language option");
+    assert.ok(settingsNavSrc.includes('id: "personalization"') && settingsNavSrc.includes('label: "Personalization"'), "Settings must expose Personalization nav tab");
+    assert.ok(personalizationTabSrc.includes("Communication style") && personalizationTabSrc.includes("Match prompt"), "Personalization UI must be in English with Match prompt language option");
     assert.ok(memoryRouteSrc.includes("personalizationPatchSchema"), "POST /api/memory must validate and save personalization");
     assert.ok(routeSrc.includes('agentPrefs.personalization.liveUpdate === "off"'), "chat/route.ts must respect liveUpdate === 'off'");
   });
@@ -6067,8 +6068,14 @@ public class McpTool {
 
     // 5. web-preview CDP fetches, providers-hub OAuth fetches & code-graph SQLite LRU cap
     const webPrevSrc = fs.readFileSync(path.resolve(root, "lib/web-preview.ts"), "utf8");
-    const hubSrc = fs.readFileSync(path.resolve(root, "lib/providers-hub.ts"), "utf8");
-    const graphSrc = fs.readFileSync(path.resolve(root, "lib/code-graph.ts"), "utf8");
+    const hubSrc = [
+      "lib/providers/oauth-copilot.ts",
+      "lib/providers/oauth-browser.ts",
+      "lib/providers/oauth-openrouter.ts",
+    ]
+      .map((rel) => fs.readFileSync(path.resolve(root, rel), "utf8"))
+      .join("\n");
+    const graphSrc = fs.readFileSync(path.resolve(root, "lib/code-graph/db.ts"), "utf8");
     assert.ok(
       webPrevSrc.includes("/json/list`, {\n    signal: AbortSignal.timeout(5_000)") &&
         webPrevSrc.includes("/json/close/${encodeURIComponent(tabId)}`, {\n      signal: AbortSignal.timeout(5_000)"),
@@ -6080,7 +6087,9 @@ public class McpTool {
       "providers-hub OAuth fetches must enforce 15s AbortSignal.timeout"
     );
     assert.ok(
-      graphSrc.includes("MAX_OPEN_CODE_GRAPH_DBS = 8") && graphSrc.includes("oldestDb?.close?.()"),
+      graphSrc.includes("MAX_OPEN_CODE_GRAPH_DBS = 8") &&
+        (graphSrc.includes("oldestDb?.close?.()") ||
+          (graphSrc.includes("checkpointAndCloseHandle(oldestDb)") && graphSrc.includes("db.close()"))),
       "code-graph must enforce an LRU cap on open SQLite database handles"
     );
   });
@@ -6221,14 +6230,19 @@ public class McpTool {
     const smoothScrollSrc = fs.readFileSync(path.resolve(root, "components/ui/smooth-scroll-area.tsx"), "utf8");
     const globalsSrc = fs.readFileSync(path.resolve(root, "app/globals.css"), "utf8");
     const codeBlockSrc = fs.readFileSync(path.resolve(root, "components/ui/code-block.tsx"), "utf8");
-    const settingsSrc = fs.readFileSync(path.resolve(root, "components/app/settings-dialog.tsx"), "utf8");
+    const settingsSrc = [
+      "components/app/settings-dialog.tsx",
+      "components/app/settings/use-settings-scroll.ts",
+    ]
+      .map((rel) => fs.readFileSync(path.resolve(root, rel), "utf8"))
+      .join("\n");
     const streamMdSrc = fs.readFileSync(path.resolve(root, "components/app/smooth-streaming-markdown.tsx"), "utf8");
     const chatSrc = fs.readFileSync(path.resolve(root, "components/app/chat-pane.tsx"), "utf8");
     const shellSrc = fs.readFileSync(path.resolve(root, "components/app/workspace-shell.tsx"), "utf8");
     const sidebarSrc = fs.readFileSync(path.resolve(root, "components/app/sidebar.tsx"), "utf8");
     const rightPanelSrc = fs.readFileSync(path.resolve(root, "components/app/right-panel.tsx"), "utf8");
     const localFsSrc = fs.readFileSync(path.resolve(root, "lib/local-fs.ts"), "utf8");
-    const graphSrc = fs.readFileSync(path.resolve(root, "lib/code-graph.ts"), "utf8");
+    const graphSrc = fs.readFileSync(path.resolve(root, "lib/code-graph/db.ts"), "utf8");
     const semSrc = fs.readFileSync(path.resolve(root, "lib/semantic-code-search.ts"), "utf8");
 
     assert.ok(smoothScrollSrc.includes("cachedMaxScroll") && smoothScrollSrc.includes("SCROLLABLE_CANDIDATE_TAGS") && !smoothScrollSrc.includes("will-change-scroll"));
@@ -7614,7 +7628,18 @@ public class McpTool {
 
     // 4. Security, Orchestrator Safety, API, Chat Bridge & UI contract assertions
     const engApiSrc = fs.readFileSync(path.resolve(root, "app/api/engineering/route.ts"), "utf8");
-    const orchSrc = fs.readFileSync(path.resolve(root, "lib/workflow-orchestrator.ts"), "utf8");
+    const workflowFiles = [
+      "lib/workflow-orchestrator.ts",
+      "lib/workflow/git/merge.ts",
+      "lib/workflow/git/diff.ts",
+      "lib/workflow/git/worktree.ts",
+      "lib/workflow/runners/model-routing.ts",
+      "lib/workflow/runners/deep-audit.ts",
+      "lib/workflow/stages/approval.ts",
+    ];
+    const orchSrc = workflowFiles
+      .map((rel) => fs.readFileSync(path.resolve(root, rel), "utf8"))
+      .join("\n");
     const metricsSrc = fs.readFileSync(path.resolve(root, "lib/engineering-metrics.ts"), "utf8");
     const sidebarSrc = fs.readFileSync(path.resolve(root, "components/app/sidebar.tsx"), "utf8");
     const agentsPaneSrc = fs.readFileSync(path.resolve(root, "components/app/agents-pane.tsx"), "utf8");
@@ -7671,7 +7696,7 @@ public class McpTool {
     const appStoreSrc = fs.readFileSync(path.resolve(root, "lib/appearance-store.ts"), "utf8");
     const themeToggleSrc = fs.readFileSync(path.resolve(root, "components/theme-toggle.tsx"), "utf8");
     const shellSrc = fs.readFileSync(path.resolve(root, "components/app/workspace-shell.tsx"), "utf8");
-    const settingsSrc = fs.readFileSync(path.resolve(root, "components/app/settings-dialog.tsx"), "utf8");
+    const settingsAppearanceSrc = fs.readFileSync(path.resolve(root, "components/app/settings/use-appearance-settings.ts"), "utf8");
 
     assert.ok(
       appStoreSrc.includes("export function toggleLightDarkAppearance(") &&
@@ -7692,8 +7717,8 @@ public class McpTool {
       "WorkspaceShell must hydrate appearance once (no [setTheme] snap-back) and protect top-right controls from Tauri drag region"
     );
     assert.ok(
-      settingsSrc.includes("APPEARANCE_EVENT") &&
-        settingsSrc.includes("appearanceRef.current = next"),
+      settingsAppearanceSrc.includes("APPEARANCE_EVENT") &&
+        settingsAppearanceSrc.includes("appearanceRef.current = next"),
       "SettingsDialog must sync with APPEARANCE_EVENT and update appearance outside React setState updater"
     );
   });

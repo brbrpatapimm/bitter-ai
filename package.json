@@ -24,6 +24,8 @@
     "start": "next start",
     "lint": "eslint",
     "test": "npx tsx scripts/verify-core.ts",
+    "test:unit": "vitest run",
+    "test:unit:watch": "vitest",
     "test:optimizer": "npx tsx --conditions=react-server scripts/eval-token-optimizer.ts",
     "stats:optimizer": "npx tsx --conditions=react-server scripts/token-profile-stats.ts",
     "eval:initiative": "npx tsx scripts/eval-initiative.ts",
@@ -74,14 +76,17 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.5",
     "@tauri-apps/cli": "^2.12.6",
+    "@testing-library/react": "^16.3.3",
     "@types/diff": "^7.0.0",
     "@types/node": "^22.15.17",
     "@types/react": "^19.1.4",
     "@types/react-dom": "^19.1.4",
     "eslint": "^9.26.0",
     "eslint-config-next": "^15.3.2",
+    "jsdom": "^31.3.0",
     "postcss": "^8.5.3",
     "tailwindcss": "^4.1.5",
-    "typescript": "^5.8.3"
+    "typescript": "^5.8.3",
+    "vitest": "^5.1.2"
   }
 }

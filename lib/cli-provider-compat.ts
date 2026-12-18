@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type OpenAI from "openai";
+import { resolveCodexDesktopInfo } from "@/lib/providers/codex-desktop";
 import { ACP_NATIVE_TOOL_REJECTED_MARKER } from "@/lib/stream-guard";
 
 export type CliProviderKind = "antigravity" | "gemini-cli" | "claude-cli" | "codex-cli";
@@ -1238,16 +1239,44 @@ function spawnProviderProcess(
     };
   }
 
+  if (kind === "codex-cli") {
+    const codexArgs = [
+      "exec",
+      "--json",
+      "--skip-git-repo-check",
+      "--ephemeral",
+      ...(safeModel ? ["-m", safeModel] : []),
+      "-",
+    ];
+    const codexBin = resolveCodexDesktopInfo().codexCliPath;
+    if (codexBin) {
+      return {
+        child: spawn(codexBin, codexArgs, { env, windowsHide: true }),
+        writeStdin: true,
+      };
+    }
+    const modelFlag = safeModel ? `-m ${safeModel}` : "";
+    const cmdLine = `codex exec --json --skip-git-repo-check --ephemeral ${modelFlag} -`.replace(
+      /\s+/g,
+      " "
+    );
+    const child =
+      process.platform === "win32"
+        ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", cmdLine], {
+            env,
+            windowsHide: true,
+          })
+        : spawn("/bin/sh", ["-c", cmdLine], { env });
+    return { child, writeStdin: true };
+  }
+
   let cmdLine = "";
   if (kind === "gemini-cli") {
     const modelFlag = safeModel && safeModel !== "auto" ? `-m ${safeModel}` : "";
     cmdLine = `gemini --skip-trust ${modelFlag} -o stream-json -p ""`.replace(/\s+/g, " ");
-  } else if (kind === "claude-cli") {
+  } else {
     const modelFlag = safeModel ? `--model ${safeModel}` : "";
     cmdLine = `claude -p ${modelFlag} --output-format text`.replace(/\s+/g, " ");
-  } else {
-    const modelFlag = safeModel ? `-m ${safeModel}` : "";
-    cmdLine = `codex exec ${modelFlag} -`.replace(/\s+/g, " ");
   }
 
   const child =
@@ -1282,6 +1311,14 @@ function normalizeCliError(kind: CliProviderKind, stderr: string, exitCode: numb
     return "Google blocked personal Gemini CLI OAuth. Sign in via Antigravity CLI (Settings > Providers > Gemini) or add a free Google AI Studio API key.";
   }
 
+  if (kind === "codex-cli" && /not logged in|codex login|CODEX_API_KEY/i.test(clean)) {
+    return "Codex Desktop is not signed in. Open Settings > Providers > ChatGPT and sign in via Codex Desktop.";
+  }
+
+  if (kind === "claude-cli" && /not logged in|invalid api key|authentication|login/i.test(clean)) {
+    return "Claude CLI is not signed in. Open Settings > Providers > Claude to sign in or add an Anthropic API key.";
+  }
+
   return clean.slice(0, 320) || `${kind} exited with code ${exitCode}`;
 }
 
@@ -1310,7 +1347,39 @@ function extractStreamEvent(
         response?: string;
         error?: string;
       };
+      item?: {
+        type?: string;
+        text?: string;
+        content?: Array<{ type?: string; text?: string }>;
+      };
+      error?: string | { message?: string };
+      message?: string;
     };
+
+    if (kind === "codex-cli") {
+      if (obj.type === "error" || obj.type === "turn.failed") {
+        const errMsg =
+          typeof obj.error === "string"
+            ? obj.error
+            : obj.error?.message || obj.message || "Codex Desktop execution failed";
+        return { error: errMsg };
+      }
+      if (typeof obj.delta === "string" && obj.delta.length > 0) {
+        return { delta: obj.delta };
+      }
+      if (obj.type === "item.completed" && obj.item?.type === "agent_message") {
+        if (typeof obj.item.text === "string" && obj.item.text.length > 0) {
+          return { finalResponse: obj.item.text };
+        }
+        if (Array.isArray(obj.item.content)) {
+          const joined = obj.item.content
+            .map((part) => (typeof part?.text === "string" ? part.text : ""))
+            .join("");
+          if (joined) return { finalResponse: joined };
+        }
+      }
+      return null;
+    }
 
     if (kind === "antigravity") {
       if (obj.event === "step_update" && obj.step_update) {
@@ -1393,7 +1462,7 @@ async function runCliText(
 
     child.stdout.on("data", (chunk: Buffer) => {
       const str = chunk.toString("utf8");
-      if (kind === "antigravity" || kind === "gemini-cli") {
+      if (kind === "antigravity" || kind === "gemini-cli" || kind === "codex-cli") {
         stdoutBuf += str;
         const lines = stdoutBuf.split(/\r?\n/);
         stdoutBuf = lines.pop() ?? "";
@@ -1414,7 +1483,7 @@ async function runCliText(
 
     child.on("close", (code) => {
       signal?.removeEventListener("abort", onAbort);
-      if ((kind === "antigravity" || kind === "gemini-cli") && stdoutBuf.trim()) {
+      if ((kind === "antigravity" || kind === "gemini-cli" || kind === "codex-cli") && stdoutBuf.trim()) {
         consumeJsonLine(stdoutBuf);
       }
       const combined = (textParts.join("") || fallbackFinal).trim();
@@ -1501,7 +1570,7 @@ async function* streamCliChunks(
 
   child.stdout.on("data", (chunk: Buffer) => {
     const str = chunk.toString("utf8");
-    if (kind === "antigravity" || kind === "gemini-cli") {
+    if (kind === "antigravity" || kind === "gemini-cli" || kind === "codex-cli") {
       stdoutBuf += str;
       const lines = stdoutBuf.split(/\r?\n/);
       stdoutBuf = lines.pop() ?? "";
@@ -1524,7 +1593,7 @@ async function* streamCliChunks(
 
   child.on("close", (code) => {
     exitCode = code ?? 0;
-    if ((kind === "antigravity" || kind === "gemini-cli") && stdoutBuf.trim()) {
+    if ((kind === "antigravity" || kind === "gemini-cli" || kind === "codex-cli") && stdoutBuf.trim()) {
       consumeJsonLine(stdoutBuf);
     }
     if (!emittedAny && queue.length === 0 && fallbackFinal) {

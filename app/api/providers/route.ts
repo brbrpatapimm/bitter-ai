@@ -13,14 +13,17 @@ import {
   getAgyLoginFlowState,
   importLocalProviderCredentials,
   installHubProviderCli,
+  launchCodexDesktopApp,
   launchHubProviderCliLogin,
   listProvidersHubStatus,
+  pollCodexDesktopLoginFlow,
   pollCopilotOAuthDeviceFlow,
   saveGoogleOAuthAppConfig,
   saveHubProviderEnvVar,
   setDefaultHubProvider,
   setHubProviderEnabled,
   startAgyLoginFlow,
+  startCodexDesktopLoginFlow,
   startCopilotOAuthDeviceFlow,
   startGoogleOAuthFlow,
   startOpenRouterOAuthFlow,
@@ -107,6 +110,17 @@ const postSchema = z.discriminatedUnion("action", [
   }),
   z.object({
     action: z.literal("poll_agy_login"),
+  }),
+  z.object({
+    action: z.literal("start_codex_desktop_login"),
+    forceRelogin: z.boolean().optional(),
+  }),
+  z.object({
+    action: z.literal("poll_codex_desktop_login"),
+    prevMtimeMs: z.number().optional(),
+  }),
+  z.object({
+    action: z.literal("open_codex_desktop"),
   }),
   z.object({
     action: z.literal("toggle_model_visibility"),
@@ -273,6 +287,26 @@ export async function POST(request: Request) {
         });
       }
       return NextResponse.json(state);
+    }
+
+    if (data.action === "start_codex_desktop_login") {
+      const res = startCodexDesktopLoginFlow({
+        forceRelogin: Boolean(data.forceRelogin),
+      });
+      if (res.status === "connected") resetModelsCache();
+      return NextResponse.json(res);
+    }
+
+    if (data.action === "poll_codex_desktop_login") {
+      const res = pollCodexDesktopLoginFlow({
+        prevMtimeMs: data.prevMtimeMs,
+      });
+      if (res.status === "connected") resetModelsCache();
+      return NextResponse.json(res);
+    }
+
+    if (data.action === "open_codex_desktop") {
+      return NextResponse.json(launchCodexDesktopApp());
     }
 
     if (data.action === "toggle_model_visibility") {
