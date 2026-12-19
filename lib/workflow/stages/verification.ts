@@ -88,7 +88,7 @@ export async function runVerificationGateStage(
       verification: {
         command: verifyCommand,
         exitCode: verRes.exitCode,
-        passed: verifyStatus !== "failed",
+        passed: verifyStatus === "passed",
         outputTail: (verifyOutput ?? "").slice(-1500),
       },
     },
