@@ -23,6 +23,17 @@ interface VerifyToolStepInput {
   step: number;
 }
 
+function didRunVerification(toolName: string, result: Record<string, unknown>): boolean {
+  switch (toolName) {
+    case "run_verification":
+      return result.status === "passed" || result.status === "failed";
+    case "run_command":
+      return result.executed === true && typeof result.exitCode === "number";
+    default:
+      return typeof result.ok === "boolean";
+  }
+}
+
 export function verifyToolStep({
     traceRecorder,
     stepToolStartIdx,
@@ -44,22 +55,6 @@ export function verifyToolStep({
    }: VerifyToolStepInput) {
   const stepHadError = traceRecorder.hadToolErrorSince(stepToolStartIdx);
   turnProgress.lastStepHadToolError = stepHadError;
-  const latestDigest = stuckDetector.getLastTestDigest();
-  const ranCleanVerifyThisStep =
-    !stepHadError &&
-    calls.some((c) => c.name === "run_verification" || c.name === "preview_web");
-  if (calls.some((c) => c.name === "write_file" || c.name === "edit_file")) {
-    turnProgress.lastVerificationClean = false;
-  } else if (
-    ranCleanVerifyThisStep ||
-    (!stepHadError && latestDigest !== null && latestDigest.failedCount === 0 && latestDigest.errorCount === 0)
-  ) {
-    turnProgress.lastVerificationClean = true;
-  }
-
-
-
-
   const readVerificationResults = () => {
     for (const c of calls) {
       let cTarget = "";
@@ -72,10 +67,6 @@ export function verifyToolStep({
         cTarget = "";
       }
       if (!isVerificationCommand(c.name, cTarget)) continue;
-      stepProgress.stepVerifyRan = true;
-      if (!stepProgress.stepVerifyFailed) {
-        stepProgress.stepVerifyTarget = cTarget;
-      }
       const matchingToolMsg = [...chatMessages]
         .reverse()
         .find((m) => m.role === "tool" && m.tool_call_id === c.id);
@@ -83,18 +74,21 @@ export function verifyToolStep({
         matchingToolMsg && typeof matchingToolMsg.content === "string"
           ? matchingToolMsg.content
           : "";
-      if (rawContent.startsWith("{")) {
-        try {
-          const obj = JSON.parse(rawContent) as Record<string, unknown>;
-          const ec = typeof obj.exitCode === "number" ? obj.exitCode : 0;
-          if (obj.ok === false || ec !== 0 || Boolean(obj.error)) {
-            stepProgress.stepVerifyFailed = true;
-            stepProgress.stepVerifyTarget = cTarget;
-            stepProgress.stepVerifyErrText = extractVerifyErrorWindow(obj);
-          }
-        } catch {
-          // Ignore non-JSON
+      if (!rawContent.startsWith("{")) continue;
+      try {
+        const obj = JSON.parse(rawContent) as Record<string, unknown>;
+        if (!didRunVerification(c.name, obj)) continue;
+        stepProgress.stepVerifyRan = true;
+        if (obj.status === "failed" || obj.ok === false ||
+            (typeof obj.exitCode === "number" && obj.exitCode !== 0) || Boolean(obj.error)) {
+          stepProgress.stepVerifyFailed = true;
+          stepProgress.stepVerifyTarget = cTarget;
+          stepProgress.stepVerifyErrText = extractVerifyErrorWindow(obj);
+        } else if (!stepProgress.stepVerifyFailed) {
+          stepProgress.stepVerifyTarget = cTarget;
         }
+      } catch {
+        // Ignore non-JSON tool results.
       }
     }
   };

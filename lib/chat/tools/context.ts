@@ -1,4 +1,15 @@
 import type { ChatRequestPayload } from "@/lib/chat/request-schema";
+import type { ProjectVerificationResult } from "@/lib/project-intel";
+
+type TurnVerification =
+  | { status: "pending" | "passed" | "failed" }
+  | { status: "skipped" | "unavailable"; reason: string };
+
+export function projectVerificationState(result: ProjectVerificationResult): TurnVerification {
+  return result.status === "skipped" || result.status === "unavailable"
+    ? { status: result.status, reason: result.output }
+    : { status: result.status };
+}
 
 export interface ToolTurnState {
   currentPlanSteps: import("@/lib/types").PlanStep[];
@@ -7,8 +18,7 @@ export interface ToolTurnState {
   currentLocalCwd: string;
   hadDeepResearch: boolean;
   modelUsed: string;
-  hadVerification: boolean;
-  lastVerificationFailed: boolean;
+  verification: TurnVerification;
   unrecoveredLoopBreaker: boolean;
   unrecoveredStuckDetector: boolean;
   unrecoveredTestStuckDetector: boolean;
@@ -110,12 +120,11 @@ export function createToolTurnState(modelUsed: string, currentLocalCwd: string):
     currentPlanSteps: [],
     hadDeepResearch: false,
     hadFileEdits: false,
-    hadVerification: false,
+    verification: { status: "pending" },
     consecutivePostEditTestFailures: 0,
     unrecoveredLoopBreaker: false,
     unrecoveredStuckDetector: false,
     unrecoveredTestStuckDetector: false,
-    lastVerificationFailed: false,
     tournamentEscalationSuggested: false,
     hadDesktopControl: false,
     hadMouseOrTypeAction: false,

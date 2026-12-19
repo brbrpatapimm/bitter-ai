@@ -3,7 +3,6 @@ export interface TurnRunProgress {
   emittedLiveUpdateCount: number;
   fallbackFrom: string | null;
   activePlanSnapshotForInterrupt: import("@/lib/types").PlanStep[];
-  autoVerifyTriggered: boolean;
   autoCriticTriggered: boolean;
   explorationCallsBeforeEdit: number;
   actionPacingStage: 0 | 1 | 2;
@@ -25,7 +24,6 @@ export interface TurnRunProgress {
   stickyWorkingModel: string | null;
   forceFreshAcpSessionNextStep: boolean;
   lastStepHadToolError: boolean;
-  lastVerificationClean: boolean;
   savedMsg: { id: string; conversation_id: string; role: string; content: string; tool_calls: unknown; model_used: string | null; created_at: string; } | null;
 }
 
@@ -49,7 +47,6 @@ export function createTurnRunProgress(pendingUserInsert: Promise<void> | null): 
     emittedLiveUpdateCount: 0,
     fallbackFrom: null,
     activePlanSnapshotForInterrupt: [],
-    autoVerifyTriggered: false,
     autoCriticTriggered: false,
     explorationCallsBeforeEdit: 0,
     actionPacingStage: 0,
@@ -71,7 +68,6 @@ export function createTurnRunProgress(pendingUserInsert: Promise<void> | null): 
     stickyWorkingModel: null,
     forceFreshAcpSessionNextStep: false,
     lastStepHadToolError: false,
-    lastVerificationClean: false,
     savedMsg: null,
   };
 }

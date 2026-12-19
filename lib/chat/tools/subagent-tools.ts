@@ -223,7 +223,7 @@ export async function handleSolveWithTournament(context: ToolExecutionContext): 
     });
     if (tourRes.appliedWinner) {
       toolTurn.hadFileEdits = true;
-      toolTurn.hadVerification = true;
+      toolTurn.verification = { status: "passed" };
       cleanPreviewCounts.clear();
       toolsUsed.push("solve_with_tournament");
     }
