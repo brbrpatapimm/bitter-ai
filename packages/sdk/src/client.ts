@@ -153,6 +153,7 @@ export class BitterHeadlessClient {
     let conversationId = opts.conversationId;
     let modelUsed: string | undefined;
     let text = "";
+    let receivedDone = false;
     const toolCalls: Array<Record<string, unknown>> = [];
     const proposals: Array<Record<string, unknown>> = [];
     const commands: Array<Record<string, unknown>> = [];
@@ -176,6 +177,7 @@ export class BitterHeadlessClient {
           typeof ev.data.message === "string" ? ev.data.message : JSON.stringify(ev.data);
         errors.push(msg);
       } else if (ev.event === "done") {
+        receivedDone = true;
         if (typeof ev.data.conversationId === "string") {
           conversationId = ev.data.conversationId;
         }
@@ -185,6 +187,9 @@ export class BitterHeadlessClient {
       }
     }
 
+    if (!receivedDone && errors.length === 0) {
+      errors.push("Chat stream ended before the done event.");
+    }
     const ok = errors.length === 0;
     return {
       ok,

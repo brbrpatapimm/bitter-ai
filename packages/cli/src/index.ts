@@ -152,6 +152,7 @@ async function executeHeadlessRun(
   let activeConvId = opts.conversationId;
   let modelUsed: string | undefined;
   let fullText = "";
+  let receivedDone = false;
   const toolCalls: Array<Record<string, unknown>> = [];
   const proposals: Array<Record<string, unknown>> = [];
   const commands: Array<Record<string, unknown>> = [];
@@ -195,6 +196,7 @@ async function executeHeadlessRun(
         process.stderr.write(`\nError: ${msg}\n`);
       }
     } else if (ev.event === "done") {
+      receivedDone = true;
       if (typeof ev.data.conversationId === "string") activeConvId = ev.data.conversationId;
       if (typeof ev.data.modelUsed === "string") modelUsed = ev.data.modelUsed;
     }
@@ -221,6 +223,11 @@ async function executeHeadlessRun(
     process.stdout.write("\n");
   }
 
+  if (!receivedDone && errors.length === 0) {
+    const message = "Chat stream ended before the done event.";
+    errors.push(message);
+    if (opts.format === "text") process.stderr.write(`Error: ${message}\n`);
+  }
   const ok = errors.length === 0;
   return {
     ok,

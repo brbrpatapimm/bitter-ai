@@ -18,7 +18,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/**/*.test.{ts,tsx}"],
-    exclude: ["node_modules", ".next", "packages", "src-tauri", ".agents"],
+    exclude: ["node_modules", ".next", "packages", "src-tauri", ".agents", "tests/core/**"],
     testTimeout: 20_000,
   },
 });

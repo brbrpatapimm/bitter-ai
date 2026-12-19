@@ -12,6 +12,7 @@ src-tauri/target
 src-tauri/resources
 tsconfig.tsbuildinfo
 graphify-out
+/test-results/
 .wingo-ui
 .DS_Store
 Thumbs.db

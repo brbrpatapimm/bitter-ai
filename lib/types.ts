@@ -439,6 +439,7 @@ export interface WorkflowRunData {
   currentStage: string | null;
   worktreePath: string | null;
   worktreeBranch: string | null;
+  targetBranch: string | null;
   changedFiles: string[];
   diffPreview: string | null;
   reviewSummary: string | null;

@@ -8,9 +8,11 @@ import { getBitterDataDir } from "@/lib/mcp-store";
 const MAX_SNAPSHOT_BYTES = 512 * 1024;
 const MAX_CHECKPOINTS_PER_WORKSPACE = 15;
 
-// Per-checkpoint async mutex prevents concurrent parallel tool edits from
-// racing on read-modify-write and losing rollback entries.
-const checkpointWriteLocks = new Map<string, Promise<unknown>>();
+// Serialize snapshot updates and rollback for each workspace across route handlers.
+const checkpointRuntime = globalThis as typeof globalThis & {
+  __bitterCheckpointLocks?: Map<string, Promise<unknown>>;
+};
+const checkpointWriteLocks = checkpointRuntime.__bitterCheckpointLocks ??= new Map();
 
 async function withCheckpointLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
   const prev = checkpointWriteLocks.get(lockKey) ?? Promise.resolve();
@@ -52,6 +54,14 @@ export interface CheckpointFileEntry {
   targetPath: string;
   existedBefore: boolean;
   previousContent: string | null;
+  capturedAt?: number;
+  lastCapturedAt?: number;
+}
+
+export interface CheckpointOwner {
+  conversationId: string;
+  userMessageId: string;
+  workspaceCwd?: string;
 }
 
 export interface WorkspaceCheckpoint {
@@ -60,6 +70,7 @@ export interface WorkspaceCheckpoint {
   createdAt: string;
   label: string;
   files: CheckpointFileEntry[];
+  owner?: CheckpointOwner;
 }
 
 export interface CheckpointSummary {
@@ -125,9 +136,10 @@ export async function ensureTurnCheckpoint(options: {
   checkpointId: string;
   cwd: string;
   label?: string;
+  owner?: CheckpointOwner;
   baseDataDir?: string;
 }): Promise<{ created: boolean; checkpointId: string }> {
-  const { checkpointId, cwd, label, baseDataDir } = options;
+  const { checkpointId, cwd, label, owner, baseDataDir } = options;
   if (!isValidCheckpointId(checkpointId)) {
     return { created: false, checkpointId };
   }
@@ -135,7 +147,7 @@ export async function ensureTurnCheckpoint(options: {
   await fs.mkdir(dir, { recursive: true });
   const cpFile = path.join(dir, `${checkpointId}.json`);
 
-  return withCheckpointLock(cpFile.toLowerCase(), async () => {
+  return withCheckpointLock(dir, async () => {
     try {
       await fs.access(cpFile);
       return { created: false, checkpointId };
@@ -146,6 +158,7 @@ export async function ensureTurnCheckpoint(options: {
         createdAt: new Date().toISOString(),
         label: label?.trim() || "Queued prompt checkpoint",
         files: [],
+        owner,
       };
       await writeFileAtomic(cpFile, JSON.stringify(initial, null, 2));
       await pruneOldCheckpoints(dir);
@@ -163,9 +176,10 @@ export async function recordFileCheckpointSnapshot(options: {
   cwd: string;
   targetPath: string;
   label?: string;
+  owner?: CheckpointOwner;
   baseDataDir?: string;
 }): Promise<{ recorded: boolean; reason?: string }> {
-  const { checkpointId, cwd, targetPath, label, baseDataDir } = options;
+  const { checkpointId, cwd, targetPath, label, owner, baseDataDir } = options;
   if (!isValidCheckpointId(checkpointId)) {
     return { recorded: false, reason: "invalid_checkpoint_id" };
   }
@@ -174,11 +188,14 @@ export async function recordFileCheckpointSnapshot(options: {
   if (!isPathWithinWorkspace(resolvedTarget, cwd)) {
     return { recorded: false, reason: "outside_workspace" };
   }
-  const dir = getWorkspaceCheckpointDir(cwd, baseDataDir);
+  const checkpointCwd = owner?.workspaceCwd && isPathWithinWorkspace(resolvedTarget, owner.workspaceCwd)
+    ? owner.workspaceCwd
+    : cwd;
+  const dir = getWorkspaceCheckpointDir(checkpointCwd, baseDataDir);
   await fs.mkdir(dir, { recursive: true });
   const cpFile = path.join(dir, `${checkpointId}.json`);
 
-  return withCheckpointLock(cpFile.toLowerCase(), async () => {
+  return withCheckpointLock(dir, async () => {
     let existingCheckpoint: WorkspaceCheckpoint | null = null;
     try {
       const raw = await fs.readFile(cpFile, "utf8");
@@ -187,11 +204,12 @@ export async function recordFileCheckpointSnapshot(options: {
       existingCheckpoint = null;
     }
 
-    if (
-      existingCheckpoint?.files.some(
-        (f) => path.resolve(f.targetPath).toLowerCase() === resolvedTarget.toLowerCase()
-      )
-    ) {
+    const existingEntry = existingCheckpoint?.files.find(
+      (f) => path.resolve(f.targetPath).toLowerCase() === resolvedTarget.toLowerCase()
+    );
+    if (existingCheckpoint && existingEntry) {
+      existingEntry.lastCapturedAt = performance.timeOrigin + performance.now();
+      await writeFileAtomic(cpFile, JSON.stringify(existingCheckpoint, null, 2));
       return { recorded: false, reason: "already_snapshotted" };
     }
 
@@ -208,23 +226,26 @@ export async function recordFileCheckpointSnapshot(options: {
       }
       previousContent = await fs.readFile(resolvedTarget, "utf8");
       existedBefore = true;
-    } catch {
-      existedBefore = false;
-      previousContent = null;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        return { recorded: false, reason: "unreadable_file" };
+      }
     }
 
     const updated: WorkspaceCheckpoint = existingCheckpoint ?? {
       id: checkpointId,
-      cwd: path.resolve(cwd),
+      cwd: path.resolve(checkpointCwd),
       createdAt: new Date().toISOString(),
       label: label?.trim() || "Auto snapshot before file modification",
       files: [],
+      owner,
     };
 
     updated.files.push({
       targetPath: resolvedTarget,
       existedBefore,
       previousContent,
+      capturedAt: performance.timeOrigin + performance.now(),
     });
 
     await writeFileAtomic(cpFile, JSON.stringify(updated, null, 2));
@@ -233,13 +254,10 @@ export async function recordFileCheckpointSnapshot(options: {
   });
 }
 
-/**
- * Lists up to the latest 15 checkpoints for a given workspace cwd, newest first.
- */
-export async function listWorkspaceCheckpoints(
+async function readWorkspaceCheckpoints(
   cwd: string,
   baseDataDir?: string
-): Promise<CheckpointSummary[]> {
+): Promise<WorkspaceCheckpoint[]> {
   const dir = getWorkspaceCheckpointDir(cwd, baseDataDir);
   try {
     const entries = await fs.readdir(dir, { withFileTypes: true });
@@ -250,7 +268,8 @@ export async function listWorkspaceCheckpoints(
       try {
         const raw = await fs.readFile(path.join(dir, entry.name), "utf8");
         const cp = JSON.parse(raw) as WorkspaceCheckpoint;
-        if (cp?.id && Array.isArray(cp.files) && cp.files.length > 0) {
+        if (typeof cp?.id === "string" && isValidCheckpointId(cp.id) && entry.name === `${cp.id}.json` &&
+            typeof cp.createdAt === "string" && Array.isArray(cp.files) && cp.files.length > 0) {
           parsed.push(cp);
         }
       } catch {
@@ -259,16 +278,112 @@ export async function listWorkspaceCheckpoints(
     }
 
     parsed.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    return parsed.slice(0, MAX_CHECKPOINTS_PER_WORKSPACE).map((cp) => ({
-      id: cp.id,
-      createdAt: cp.createdAt,
-      label: cp.label,
-      fileCount: cp.files.length,
-      files: cp.files.map((f) => f.targetPath),
-    }));
-  } catch {
-    return [];
+    return parsed;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
   }
+}
+
+/** Lists up to the latest 15 checkpoints for a workspace, newest first. */
+export async function listWorkspaceCheckpoints(
+  cwd: string,
+  baseDataDir?: string
+): Promise<CheckpointSummary[]> {
+  const checkpoints = await readWorkspaceCheckpoints(cwd, baseDataDir).catch(() => []);
+  return checkpoints.slice(0, MAX_CHECKPOINTS_PER_WORKSPACE).map((cp) => ({
+    id: cp.id,
+    createdAt: cp.createdAt,
+    label: cp.label,
+    fileCount: cp.files.length,
+    files: cp.files.map((f) => f.targetPath),
+  }));
+}
+
+interface ConversationRollbackScope {
+  cwd: string;
+  conversationId: string;
+  removedMessageIds: ReadonlySet<string>;
+  keptMessageIds: ReadonlySet<string>;
+  baseDataDir?: string;
+}
+
+export async function rollbackConversationCheckpoints(options: ConversationRollbackScope) {
+  const dir = getWorkspaceCheckpointDir(options.cwd, options.baseDataDir);
+  return withCheckpointLock(dir, () => rollbackConversationSnapshots(options));
+}
+
+async function rollbackConversationSnapshots(options: ConversationRollbackScope) {
+  const { cwd, conversationId, removedMessageIds, keptMessageIds, baseDataDir } = options;
+  const checkpoints = await readWorkspaceCheckpoints(cwd, baseDataDir);
+  const selected = checkpoints.filter((cp) =>
+    cp.owner?.conversationId === conversationId && removedMessageIds.has(cp.owner.userMessageId)
+  );
+  const selectedIds = new Set(selected.map((cp) => cp.id));
+  const pathKey = (target: string) => {
+    const resolved = path.resolve(target);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  const snapshots = checkpoints.flatMap((checkpoint) => checkpoint.files
+    .filter((entry) => typeof entry?.targetPath === "string")
+    .map((entry) => {
+      const capturedAt = selectedIds.has(checkpoint.id)
+        ? entry.capturedAt
+        : entry.lastCapturedAt ?? entry.capturedAt;
+      // Legacy checkpoints only recorded the time at which the checkpoint was opened.
+      // Their per-file ordering is unknown, so preserve overlapping files.
+      const time = typeof capturedAt === "number" && Number.isFinite(capturedAt)
+        ? capturedAt
+        : Number.POSITIVE_INFINITY;
+      return { checkpoint, entry, time };
+    }));
+  // Process newest snapshots first. An equally recent snapshot outside the rewind
+  // takes precedence, since its ordering relative to these edits is unknown.
+  snapshots.sort((a, b) =>
+    b.time - a.time ||
+    Number(selectedIds.has(a.checkpoint.id)) - Number(selectedIds.has(b.checkpoint.id))
+  );
+  const protectedPaths = new Set<string>();
+  const applied = new Set<string>();
+  const restored = new Map<string, string>();
+  const deleted = new Map<string, string>();
+  const skipped = new Map<string, string>();
+  for (const { checkpoint, entry } of snapshots) {
+    const key = pathKey(entry.targetPath);
+    if (!selectedIds.has(checkpoint.id)) {
+      if (checkpoint.owner?.conversationId !== conversationId ||
+          keptMessageIds.has(checkpoint.owner.userMessageId)) {
+        protectedPaths.add(key);
+      }
+      continue;
+    }
+    if (protectedPaths.has(key)) {
+      skipped.set(key, entry.targetPath);
+      continue;
+    }
+    const result = await restoreCheckpointFiles(cwd, checkpoint.id, [entry]);
+    if (result.skipped.length > 0) {
+      protectedPaths.add(key);
+      skipped.set(key, entry.targetPath);
+      continue;
+    }
+    if (result.restored.length > 0) {
+      deleted.delete(key);
+      restored.set(key, result.restored[0]);
+      applied.add(checkpoint.id);
+    } else if (result.deleted.length > 0) {
+      restored.delete(key);
+      deleted.set(key, result.deleted[0]);
+      applied.add(checkpoint.id);
+    }
+  }
+  return {
+    rolledBackCheckpoints: applied.size,
+    restoredFiles: Array.from(restored.values()),
+    deletedFiles: Array.from(deleted.values()),
+    skippedFiles: Array.from(skipped.values()),
+    matchedCheckpoints: selected.length,
+  };
 }
 
 /**
@@ -279,9 +394,14 @@ export async function rollbackToCheckpoint(options: {
   checkpointId?: string;
   baseDataDir?: string;
 }): Promise<RollbackResult> {
-  const { cwd, checkpointId, baseDataDir } = options;
-  const dir = getWorkspaceCheckpointDir(cwd, baseDataDir);
+  const dir = getWorkspaceCheckpointDir(options.cwd, options.baseDataDir);
+  return withCheckpointLock(dir, () => rollbackWorkspaceCheckpoint(dir, options));
+}
 
+async function rollbackWorkspaceCheckpoint(
+  dir: string,
+  { cwd, checkpointId, baseDataDir }: Parameters<typeof rollbackToCheckpoint>[0]
+): Promise<RollbackResult> {
   let targetId = checkpointId;
   if (!targetId) {
     const list = await listWorkspaceCheckpoints(cwd, baseDataDir);
@@ -307,22 +427,28 @@ export async function rollbackToCheckpoint(options: {
     throw new Error("Invalid checkpoint file format.");
   }
   const checkpoint = parsed as WorkspaceCheckpoint;
+  return restoreCheckpointFiles(cwd, checkpoint.id, checkpoint.files);
+}
 
+async function restoreCheckpointFiles(
+  cwd: string,
+  checkpointId: string,
+  files: CheckpointFileEntry[]
+): Promise<RollbackResult> {
   const restored: string[] = [];
   const deleted: string[] = [];
   const skipped: string[] = [];
 
-  for (const rawEntry of checkpoint.files) {
+  for (const rawEntry of files) {
     if (
       !rawEntry ||
       typeof rawEntry !== "object" ||
-      typeof rawEntry.targetPath !== "string" ||
-      typeof rawEntry.existedBefore !== "boolean"
+      typeof rawEntry.targetPath !== "string"
     ) {
       continue;
     }
     const target = path.resolve(rawEntry.targetPath);
-    if (!isPathWithinWorkspace(target, cwd)) {
+    if (typeof rawEntry.existedBefore !== "boolean" || !isPathWithinWorkspace(target, cwd)) {
       skipped.push(target);
       continue;
     }
@@ -351,7 +477,7 @@ export async function rollbackToCheckpoint(options: {
   }
 
   return {
-    checkpointId: checkpoint.id,
+    checkpointId,
     restored,
     deleted,
     skipped,

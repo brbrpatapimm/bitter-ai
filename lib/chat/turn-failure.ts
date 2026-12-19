@@ -1,0 +1,106 @@
+import { isRateLimitOrRetryableError } from "@/lib/llm";
+import { redactSecrets } from "@/lib/secret-mask";
+import { persistTurnTrace } from "@/lib/chat/turn-state";
+import { reflectAndLearnFromTurn } from "@/lib/self-learning";
+import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
+
+interface HandleFailedChatTurnInput {
+  request: Request;
+  persistPartialOnInterrupt: ReturnType<typeof import("./persist-partial-turn").createPartialPersistence>["persistPartialOnInterrupt"];
+  turnProgress: import("@/lib/chat/turn-progress").TurnRunProgress;
+  toolTurn: import("@/lib/chat/tools/context").ToolTurnState;
+  traceRecorder: import("@/lib/chat/turn-state").TurnTraceRecorder;
+  err: unknown;
+  knownSecrets: PreparedChatTurn["knownSecrets"];
+  send: import("@/lib/chat/sse-emitter").ChatSseEmitter;
+  activeConversationId: PreparedChatTurn["activeConversationId"];
+  agentPrefs: PreparedChatTurn["agentPrefs"];
+  message: PreparedChatTurn["message"];
+  isLocalMode: PreparedChatTurn["isLocalMode"];
+  localCwd: PreparedChatTurn["localCwd"];
+}
+
+export async function handleFailedChatTurn({
+    request,
+    persistPartialOnInterrupt,
+    turnProgress,
+    toolTurn,
+    traceRecorder,
+    err,
+    knownSecrets,
+    send,
+    activeConversationId,
+    agentPrefs,
+    message,
+    isLocalMode,
+    localCwd,
+   }: HandleFailedChatTurnInput) {
+  if (request.signal.aborted) {
+    await persistPartialOnInterrupt("Stopped by user.");
+    try {
+      if (turnProgress.fallbackFrom && turnProgress.fallbackFrom !== toolTurn.modelUsed) {
+        traceRecorder.recordFailover(turnProgress.fallbackFrom, toolTurn.modelUsed, "runtime_failover");
+      }
+      const abortedTrace = traceRecorder.finalize({
+        outcome: "aborted",
+        assistantChars: toolTurn.assistantText.length,
+        modelUsed: toolTurn.modelUsed,
+        errorSummary: "Aborted by client/user",
+      });
+      persistTurnTrace(abortedTrace);
+    } catch {
+      // Non-fatal trace failure
+    }
+  } else {
+    const info = isRateLimitOrRetryableError(err);
+    const safeDetail = redactSecrets(info.message, knownSecrets);
+    const shortMsg = info.rateLimited
+      ? /switch model/i.test(safeDetail)
+        ? safeDetail
+        : "Rate limited by active gateway. Switch model or wait a moment."
+      : `Gateway error: ${safeDetail}`;
+
+    const interruptReason = info.rateLimited
+      ? "Interrupted by rate limit."
+      : "Interrupted by gateway error.";
+    const savedPartial = await persistPartialOnInterrupt(interruptReason);
+    const partialSaved = Boolean(savedPartial);
+
+    if (savedPartial) {
+      send("partial_saved", {
+        conversationId: activeConversationId,
+        modelUsed: toolTurn.modelUsed,
+        fallbackFrom: turnProgress.fallbackFrom,
+        message: savedPartial,
+      });
+    }
+
+    send("error", {
+      message: shortMsg,
+      rateLimited: info.rateLimited,
+      partialSaved,
+    });
+
+    try {
+      if (turnProgress.fallbackFrom && turnProgress.fallbackFrom !== toolTurn.modelUsed) {
+        traceRecorder.recordFailover(turnProgress.fallbackFrom, toolTurn.modelUsed, "runtime_failover");
+      }
+      const errTrace = traceRecorder.finalize({
+        outcome: "error",
+        assistantChars: toolTurn.assistantText.length,
+        modelUsed: toolTurn.modelUsed,
+        errorSummary: shortMsg.slice(0, 260),
+      });
+      persistTurnTrace(errTrace);
+      if (agentPrefs.autoMemoryEnabled && message.trim()) {
+        reflectAndLearnFromTurn(errTrace, {
+          userMessage: message,
+          assistantReply: toolTurn.assistantText,
+          cwd: isLocalMode ? localCwd : undefined,
+        });
+      }
+    } catch {
+      // Non-fatal trace/learning failure
+    }
+  }
+}

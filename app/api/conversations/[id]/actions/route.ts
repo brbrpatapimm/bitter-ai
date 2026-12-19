@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveAuth } from "@/lib/auth";
-import { listWorkspaceCheckpoints, rollbackToCheckpoint } from "@/lib/checkpoints";
+import { rollbackConversationCheckpoints } from "@/lib/checkpoints";
 import { invalidateAcpSessionForConversation } from "@/lib/cli-provider-compat";
 import { fetchLiveModels, getClientForModel } from "@/lib/llm";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
@@ -143,12 +143,24 @@ export async function POST(
   // 1c. UNDO_TO_POINT (Antigravity-style rewind):
   // Deletes target message & everything after it, resets stateful ACP session so AI 100% forgets
   // rewound turns, returns target user prompt to restore into composer, and optionally rolls back
-  // local workspace file checkpoints recorded at or after that turn.
+  // local workspace file checkpoints for the removed turns.
   if (data.action === "undo_to_point") {
-    const idx = resolveMessageIndex(data.messageId, data.messageIndex, data.messageContent);
+    const isOptimistic = data.messageId.startsWith("local_");
+    // Identical prompts can appear more than once. Prefer a matching row at the
+    // client's position over a later duplicate when reconciling an optimistic ID.
+    const indexedMessage = isOptimistic && data.messageIndex !== undefined
+      ? msgList[data.messageIndex]
+      : undefined;
+    const hintedId = indexedMessage?.role === "user" && data.messageContent &&
+      indexedMessage.content?.slice(0, 4000).trim() === data.messageContent.trim()
+      ? indexedMessage.id
+      : data.messageId;
+    const idx = isOptimistic
+      ? resolveMessageIndex(hintedId, data.messageIndex, data.messageContent)
+      : resolveMessageIndex(data.messageId);
     if (idx < 0) {
       // Optimistic client-only message not persisted yet: still reset ACP session cleanly
-      if (data.messageId.startsWith("local_")) {
+      if (isOptimistic) {
         const acpSessionReset = await invalidateAcpSessionForConversation(id);
         return NextResponse.json({
           ok: true,
@@ -159,6 +171,8 @@ export async function POST(
           rolledBackCheckpoints: 0,
           restoredFiles: [],
           deletedFiles: [],
+          skippedFiles: [],
+          fileRollbackStatus: data.rollbackFiles ? "unavailable" : null,
         });
       }
       return NextResponse.json({ error: "Target message not found" }, { status: 404 });
@@ -192,32 +206,22 @@ export async function POST(
     truncateLocalSessionMessages(id, keptMsgs.length);
     const acpSessionReset = await invalidateAcpSessionForConversation(id);
 
-    let rolledBackCheckpoints = 0;
-    const restoredFilesSet = new Set<string>();
-    const deletedFilesSet = new Set<string>();
-
-    if (data.rollbackFiles && data.localCwd?.trim() && isLocalDesktopRuntime()) {
+    let fileRollback: Awaited<ReturnType<typeof rollbackConversationCheckpoints>> | undefined;
+    let fileRollbackStatus: "completed" | "partial" | "unavailable" | "failed" | null =
+      data.rollbackFiles ? "unavailable" : null;
+    const cwd = data.localCwd?.trim();
+    if (data.rollbackFiles && cwd && isLocalDesktopRuntime()) {
       try {
-        const cutoffMs = Date.parse(targetMsg.created_at) - 2_500;
-        const checkpoints = await listWorkspaceCheckpoints(data.localCwd.trim());
-        // Checkpoints are already sorted newest-first; unwind in reverse chronological order
-        const toUnwind = checkpoints.filter((cp) => {
-          const cpMs = Date.parse(cp.createdAt);
-          return Number.isFinite(cutoffMs) && Number.isFinite(cpMs) && cpMs >= cutoffMs;
+        fileRollback = await rollbackConversationCheckpoints({
+          cwd,
+          conversationId: id,
+          removedMessageIds: new Set(removedIds),
+          keptMessageIds: new Set(keptMsgs.map((message) => message.id)),
         });
-        for (const cp of toUnwind) {
-          const rb = await rollbackToCheckpoint({
-            cwd: data.localCwd.trim(),
-            checkpointId: cp.id,
-          });
-          if (rb) {
-            rolledBackCheckpoints += 1;
-            for (const f of rb.restored) restoredFilesSet.add(f);
-            for (const f of rb.deleted) deletedFilesSet.add(f);
-          }
-        }
+        if (fileRollback.skippedFiles.length > 0) fileRollbackStatus = "partial";
+        else if (fileRollback.matchedCheckpoints > 0) fileRollbackStatus = "completed";
       } catch {
-        // Non-fatal rollback error — chat rewind still succeeded
+        fileRollbackStatus = "failed";
       }
     }
 
@@ -227,9 +231,11 @@ export async function POST(
       removedCount: removedMsgs.length,
       restoredPrompt,
       acpSessionReset,
-      rolledBackCheckpoints,
-      restoredFiles: Array.from(restoredFilesSet),
-      deletedFiles: Array.from(deletedFilesSet),
+      rolledBackCheckpoints: fileRollback?.rolledBackCheckpoints ?? 0,
+      restoredFiles: fileRollback?.restoredFiles ?? [],
+      deletedFiles: fileRollback?.deletedFiles ?? [],
+      skippedFiles: fileRollback?.skippedFiles ?? [],
+      fileRollbackStatus,
     });
   }
 

@@ -8,10 +8,10 @@
 | **Phase 1** | Workflow engine (`lib/workflow-orchestrator.ts` → `lib/workflow/`) | **Done** | 2,148 phys / 1,959 log LOC decomposed into 22 cohesive modules + 24 log LOC facade (avg 105 log LOC/file, 0 lint warnings, 0 cycles, 21 Vitest tests) |
 | **Phase 2** | Settings & shared model selector (`components/app/settings-dialog.tsx`, `ModelSelector`) | **Done** | `settings-dialog.tsx` 2,811 → 199 phys / 2,647 → 183 log LOC into 22 modules under `components/app/settings/`; `ModelSelector` extracted from `chat-pane.tsx` (-290 log LOC) into 4 modules under `components/app/model-selector/`; avg 140 log LOC/file, 0 lint warnings, 0 new cycles, +9 React Testing Library tests (30/30 Vitest PASS) |
 | **Phase 3** | Providers & infrastructure (`providers-hub`, `browser-cdp`, `app-automation`, `code-graph`, LSP cycle) | **Done** | Broke `lsp-diagnostics <-> lsp-engine` cycle via `lib/lsp-types.ts` (**0 cycles repo-wide**); split `providers-hub` (3,158 → 60 log LOC, 19 modules), `browser-cdp` (2,951 → 44 log LOC, 17 modules), `app-automation` (2,910 → 27 log LOC, 18 modules), `code-graph` (1,589 → 13 log LOC, 8 modules); avg 184 log LOC/file, 0 lint warnings, +17 Vitest tests (47/47 PASS) |
-| **Phase 4** | Chat UI (`components/app/chat-pane.tsx`) | **Next** | Preserve memoization & 60fps streaming |
-| **Phase 5** | Workspace shell (`components/app/workspace-shell.tsx`) | Pending | Extract domain hooks without creating a replacement god hook |
-| **Phase 6** | Chat execution engine (`app/api/chat/route.ts`) | Pending | Highest-risk subsystem; extract typed tool registry & stream loop incrementally |
-| **Phase 7** | Verification & benchmark scripts (`verify-core.ts`, `eval-arena.ts`, `eval-swebench.ts`) | Pending | Migrate suites incrementally into `tests/` |
+| **Phase 4** | Chat UI (`components/app/chat-pane.tsx`) | **Done** | 103 logical lines in the shell and 29 modules under `components/app/chat/`. |
+| **Phase 5** | Workspace shell (`components/app/workspace-shell.tsx`) | **Done** | 229 logical lines in the shell and 40 modules under `components/app/shell/`. |
+| **Phase 6** | Chat execution engine (`app/api/chat/route.ts`) | **Done** | 30 logical lines in the route. Chat setup, model streaming, tool dispatch, guards, and persistence live under `lib/chat/`. |
+| **Phase 7** | Verification & benchmark scripts (`verify-core.ts`, `eval-arena.ts`, `eval-swebench.ts`) | **Done** | 71 core suites in Vitest and separate benchmark datasets, runners, and reporters. |
 
 ## Phase 0 Inventory Snapshot (Top Oversized Files)
 
@@ -61,7 +61,33 @@
 - **Characterization Tests Added (`tests/`):** Added 4 new suites (17 tests): `tests/providers/providers-hub.test.ts` (4), `tests/browser/browser-cdp.test.ts` (4), `tests/automation/app-automation.test.ts` (4), `tests/code-graph/code-graph.test.ts` (5). Total Vitest suite: **14 files, 47 tests**.
 - **Guardrails Expanded:** Added `lib/lsp-types.ts`, `lib/providers/**/*.ts`, `lib/browser/**/*.ts`, `lib/automation/**/*.ts`, `lib/code-graph/**/*.ts`, and all 4 facades to `eslint.config.mjs` (0 errors, 0 warnings).
 
-## Recommended Next Extraction (Phase 4)
-1. Decompose `components/app/chat-pane.tsx` (4,083 phys / 3,850 log LOC) into focused presentation subcomponents (`ChatHeader`, `MessageList`, `MessageBubble`, `ComposerInput`, `PromptQueueBar`, `AttachmentStrip`, `MinimapRail`) and dedicated hooks (`use-chat-scroll`, `use-prompt-queue-ui`, `use-composer-draft`).
-2. Strictly preserve `React.memo`, `useMemo` boundaries (`renderedMessages`, `staticMinimapState`), `content-visibility: auto`, and 60fps streaming/scroll invariants verified in `scripts/verify-core.ts` Suite 65.
-3. Add React Testing Library characterization tests in `tests/ui/` before and after each extraction.
+## Completed Extractions (Phase 4)
+
+- `ChatPane` composes the inbox, header, message feed, composer, and Ask AI and Undo overlays. `MessageList` memoizes the message rows and `MessageItem` delegates assistant content and actions to separate views.
+- Composer, attachment, autocomplete, selection, and scroll hooks own the state that drives each view. Core checks follow the extracted modules and verify the existing memoization and streaming/scroll invariants.
+- Vitest characterization covers quote rendering, slash commands, draft restoration on Undo, and queue controls. Playwright verifies that a queued prompt waits for the first stream's `done` event.
+- ESLint covers both the shell and its modules. The phase review compared the props, native JSX element counts, and literal `className` values with the baseline. The static import scan found no cycles across `app/`, `components/`, and `lib/`.
+
+## Completed Extractions (Phase 5)
+
+- Split workspace and conversation state, model and appearance preferences, shortcuts, updater, background activity, layout, and dialogs into domain modules. The shell is below its 280-logical-line target.
+- Split the chat request and SSE reader from event handling and run cleanup. The queue runner owns FIFO dispatch, pause and resume, and explicit send-now behavior.
+- Added hook tests for live keyboard remapping, input focus, listener cleanup, and queue transitions. The Playwright regression exercises the workspace route through streaming and automatic queue dispatch.
+- The review matched the workspace JSX elements and props and all 25 client SSE events with the baseline. The static import scan covered 414 modules across `app/`, `components/`, and `lib/` and found no cycles.
+- ESLint, TypeScript, 84 Vitest tests, 71 core suites, one Playwright scenario, 28 optimizer cases, and 15 initiative cases passed. The production build completed with compilation warnings and reported 602 kB of first-load JavaScript for `/app`.
+
+## Completed Extractions (Phase 6)
+
+- Extracted request validation, SSE framing, prompt assembly, and initial model routing. Split the step loop, candidate retries, first-token racing, stream consumption, tool handlers, verification, and conversation persistence.
+- The review matched 51 built-in tool dispatch names and all 160 SSE call sites across 26 event types with the baseline. The static import scan checked 497 modules across `app/`, `components/`, and `lib/` and found zero cycles.
+- Added route, schema, emitter, prompt, registry, and stream consumer tests. The stream tests cover abort handling, text rollback before tool calls, and assembly of split tool call arguments.
+- The route and extracted chat modules are covered by the incremental ESLint guardrails. The existing `tool-definitions.ts` catalog remains on the optional backlog.
+- ESLint, TypeScript, 97 Vitest tests, 71 core suites, one Playwright scenario, 28 optimizer cases, and 15 initiative cases passed. The production build completed with Next.js dynamic dependency warnings.
+
+## Completed Extractions (Phase 7)
+
+- Migrated all 71 core suites and their 1,331 assertions to `tests/core/`. `npm test` runs them through a dedicated Vitest config and accepts file or name filters. CI runs this command and the unit command independently.
+- Preserved the 90 deterministic Arena cases, one opt-in live Arena case, and six SWE-bench task definitions. Dataset modules, runners, and reporters have separate owners under `scripts/eval/`.
+- The CLI entrypoints are 18 physical lines for `verify-core.ts`, 44 for `eval-arena.ts`, and 103 for `eval-swebench.ts`. The review matched suite names, assertion expressions, and all 97 benchmark definitions with the baseline. The static scan found zero cycles across 651 TypeScript modules.
+- ESLint, 101 unit tests, 71 core suites, Playwright, 28 optimizer cases, and 15 initiative cases passed. The deterministic Arena passed 90/90 and the SWE-bench dry-run confirmed the expected pre-fix failures for all six fixtures.
+- TypeScript and the production build passed. The build generated 23 static pages and retained the existing Next.js dynamic dependency warnings.

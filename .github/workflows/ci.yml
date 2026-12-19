@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Lint, types, and tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            packages/cli/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Generate Next.js route types
+        run: npm exec -- next typegen
+
+      - name: Check TypeScript
+        run: npm exec -- tsc --noEmit
+
+      - name: Run Vitest
+        run: npm run test:unit
+
+      - name: Install CLI dependencies
+        run: npm --prefix packages/cli ci
+
+      - name: Build CLI for the core suite
+        run: npm run build:cli
+
+      - name: Run core suite
+        run: npm test
+
+      - name: Install Chromium for Playwright
+        run: npm exec -- playwright install chromium --only-shell
+
+      - name: Test chat streaming and Prompt Queue in Chromium
+        run: npm run test:e2e

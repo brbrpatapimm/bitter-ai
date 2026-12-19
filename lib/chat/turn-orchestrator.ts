@@ -1,0 +1,262 @@
+import { createToolTurnState } from "@/lib/chat/tools/context";
+import { createTurnRunProgress } from "@/lib/chat/turn-progress";
+import { runAgentSteps } from "@/lib/chat/agent-step-loop";
+import { handleFailedChatTurn } from "@/lib/chat/turn-failure";
+import { createLiveUpdateEmitter } from "@/lib/chat/live-update-emitter";
+import { createTurnTrace } from "@/lib/chat/turn-trace";
+import { createPartialPersistence } from "@/lib/chat/persist-partial-turn";
+import { createTurnPresentation } from "@/lib/chat/turn-presentation";
+import { tryDesktopFastTurn } from "@/lib/chat/desktop-fast-turn";
+import { prepareQueueTurn } from "@/lib/chat/prepare-queue-turn";
+import { runAutomaticResearch } from "@/lib/chat/automatic-research";
+import { launchAutomaticSubagents } from "@/lib/chat/automatic-subagents";
+import { compactOnRequest } from "@/lib/chat/manual-compaction";
+import { prepareFinalReply } from "@/lib/chat/final-reply";
+import { persistFinalReply } from "@/lib/chat/persist-final-turn";
+import { learnFromChatTurn } from "@/lib/chat/turn-learning";
+import { createChatSseEmitter } from "@/lib/chat/sse-emitter";
+import type OpenAI from "openai";
+import { getClientForModel } from "@/lib/llm";
+import { AdaptiveStrategyTracker } from "@/lib/agent-brain";
+import { FileTimeTracker } from "@/lib/code-intel";
+import { ComputerUseActionGuard } from "@/lib/mouse-control";
+import { resolveSubagentModelChain } from "@/lib/subagents";
+import { ToolLoopBreaker } from "@/lib/bitter-guards";
+import { buildFastSemanticSummarizer } from "@/lib/context-compactor";
+import { SemanticStuckDetector, VerifyRetryBudgetTracker } from "@/lib/swe-diagnostics";
+import { FileReadDedupCache, SerialToolBatchTracker } from "@/lib/efficiency-engine";
+import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
+
+export async function runChatTurn(
+  request: Request,
+  controller: ReadableStreamDefaultController<Uint8Array>,
+  prepared: PreparedChatTurn,
+) {
+  const { modelChain, activeConversationId, autoTriggeredSkills, localCwd, workspaceId, effectivePreset, autoDeepResearch, liveCatalog, isPlanMode, isLocalMode } = prepared;
+  const turnProgress = createTurnRunProgress(prepared.pendingUserInsert);
+  const send = createChatSseEmitter(controller, request.signal);
+
+  const { collectedToolItems, emitLiveUpdate } = createLiveUpdateEmitter({ ...prepared, turnProgress, send });
+  const toolTurn = createToolTurnState(modelChain[0] ?? "auto", localCwd);
+
+  const { traceRecorder } = createTurnTrace(prepared);
+
+  const { persistPartialOnInterrupt } = createPartialPersistence({ ...prepared, collectedToolItems, turnProgress, toolTurn });
+
+  send("meta", {
+    conversationId: activeConversationId,
+    workspaceId,
+    preset: effectivePreset,
+    model: toolTurn.modelUsed,
+  });
+
+  try {
+
+
+    // Committed Antigravity-style live step-checklist tracker:
+    // Strictly populated ONLY by explicit `update_plan` calls (or fixed-phase research pipelines).
+    // Never auto-appends reactive per-tool steps, "Drafting response", or status noise.
+
+
+    const { syncPlanToClient, usedSkillsMap, syncSkillsUsed } = createTurnPresentation({ ...prepared, toolTurn, turnProgress, send, collectedToolItems });
+
+    // Zero-LLM Direct Fast-Path: execute crystal-clear instant desktop/browser commands in <1-2s!
+    // If anything isn't verified or fails, seamlessly fall through to the Fast-Model LLM agent.
+    const tryDesktopFastTurnResult = await tryDesktopFastTurn({ ...prepared, toolTurn, send, collectedToolItems, turnProgress });
+    if (tryDesktopFastTurnResult === "return") return;
+
+    const strategyTracker = new AdaptiveStrategyTracker();
+    const toolsUsed: string[] = [];
+
+
+
+
+
+
+
+    const maxTotalWebCallsForTurn = autoDeepResearch ? 28 : 12;
+    const loopBreaker = new ToolLoopBreaker(3, 5, 4, 6, 8, 14, maxTotalWebCallsForTurn, 6);
+    const stuckDetector = new SemanticStuckDetector();
+    const computerUseGuard = new ComputerUseActionGuard();
+    const fileTimeTracker = new FileTimeTracker();
+    const { turnCheckpointId } = await prepareQueueTurn({ ...prepared, toolTurn });
+    const ACTION_GUARD_TOOLS = new Set([
+      "control_app",
+      "inspect_app_ui",
+      "capture_screenshot",
+      "write_file",
+      "edit_file",
+      "run_command",
+      "ask_user",
+      "deep_research",
+      "web_search",
+      "scrape_url",
+      "schedule_automation",
+      "run_verification",
+      "rollback_checkpoint",
+    ]);
+
+    // Auto Bitter Vane Search & Deep Research (strictly disabled in Local-Only Privacy Mode)
+    await runAutomaticResearch({
+            ...prepared,
+            request,
+            toolTurn,
+            syncPlanToClient,
+            send,
+            toolsUsed,
+            collectedToolItems,
+          });
+
+    // Fast non-CLI API model chain for parallel sub-agents (avoids blocking single-session CLI daemons)
+    const subagentModelChain = resolveSubagentModelChain(liveCatalog.models, modelChain);
+
+    // Pre-flight Auto-Spawn Sub-Agents (parallel read-only scouts for deep audits, perf debugging & multi-module tasks)
+    await launchAutomaticSubagents({
+            ...prepared,
+            request,
+            toolTurn,
+            subagentModelChain,
+            send,
+            turnCheckpointId,
+            collectedToolItems,
+            toolsUsed,
+          });
+
+    const PLAN_MODE_MAX_STEPS = 10;
+    const isUnlimitedCodingTurn = isLocalMode && !isPlanMode;
+    const MAX_AGENT_STEPS = isUnlimitedCodingTurn ? Number.POSITIVE_INFINITY : 24;
+    const MAX_TURN_WALL_CLOCK_MS = isUnlimitedCodingTurn
+      ? Number.POSITIVE_INFINITY
+      : 7 * 60_000;
+    const effectiveMaxSteps = isPlanMode ? PLAN_MODE_MAX_STEPS : MAX_AGENT_STEPS;
+    const turnLoopStartedAt = Date.now();
+
+    const loadedSkillSlugs = new Set<string>(
+      autoTriggeredSkills.map((s) => s.slug.toLowerCase())
+    );
+    const cleanPreviewCounts = new Map<string, number>();
+
+    const fastCompactModelId =
+      subagentModelChain.find((id) => !/^(antigravity|gemini-cli|claude-cli|codex-cli)::/i.test(id)) ||
+      "";
+    const fastSemanticSummarizer = fastCompactModelId
+      ? buildFastSemanticSummarizer({
+          modelId: fastCompactModelId,
+          getClient: getClientForModel,
+          signal: request.signal,
+          timeoutMs: 10_000,
+        })
+      : undefined;
+
+    const writeFileCountByPath = new Map<string, number>();
+    const serialBatchTracker = new SerialToolBatchTracker();
+    const fileReadDedupCache = new FileReadDedupCache();
+    const verifyRetryTracker = new VerifyRetryBudgetTracker(2, 6);
+    const loadedLazyMcpTools = new Map<string, OpenAI.Chat.Completions.ChatCompletionTool>();
+
+    const computeStepBudgetChars = () => {
+      const activeTargetModel = turnProgress.stickyWorkingModel || modelChain[0] || "";
+      const isHighContextAcpModel = /^antigravity::/i.test(activeTargetModel);
+      // High-context ACP models (200K-1M windows) keep warm server-side KV-cache up to ~105K tokens
+      // so long 20-40 step builds do NOT thrash compaction or reset sessions mid-turn.
+      return isHighContextAcpModel
+        ? 420_000
+        : isLocalMode
+          ? 96_000
+          : 44_000;
+    };
+
+    await compactOnRequest({
+            ...prepared,
+            computeStepBudgetChars,
+            fastSemanticSummarizer,
+            turnProgress,
+            traceRecorder,
+            send,
+            toolTurn,
+          });
+
+    const runAgentStepsResult = await runAgentSteps({
+                                        ...prepared,
+                                        request,
+                                        effectiveMaxSteps,
+                                        computeStepBudgetChars,
+                                        send,
+                                        turnProgress,
+                                        fastSemanticSummarizer,
+                                        fileReadDedupCache,
+                                        traceRecorder,
+                                        PLAN_MODE_MAX_STEPS,
+                                        collectedToolItems,
+                                        toolsUsed,
+                                        turnLoopStartedAt,
+                                        MAX_TURN_WALL_CLOCK_MS,
+                                        toolTurn,
+                                        loadedLazyMcpTools,
+                                        emitLiveUpdate,
+                                        computerUseGuard,
+                                        ACTION_GUARD_TOOLS,
+                                        loopBreaker,
+                                        syncPlanToClient,
+                                        cleanPreviewCounts,
+                                        fileTimeTracker,
+                                        turnCheckpointId,
+                                        strategyTracker,
+                                        writeFileCountByPath,
+                                        stuckDetector,
+                                        subagentModelChain,
+                                        loadedSkillSlugs,
+                                        usedSkillsMap,
+                                        syncSkillsUsed,
+                                        verifyRetryTracker,
+                                        serialBatchTracker,
+                                      });
+    if (runAgentStepsResult === "return") return;
+
+    // Finalize committed checklist cleanly without ever appending bogus steps:
+    // - Normal completion: mark remaining non-terminal steps `done` so nothing is stuck in `in_progress`.
+    // - Step-limit / timeout wrap-up (`exitedByLimit`): preserve already-`done`/`skipped`/`failed` steps and
+    //   demote unfinished `in_progress` steps back to `pending`.
+    prepareFinalReply({
+      ...prepared,
+      collectedToolItems,
+      toolTurn,
+      turnProgress,
+      syncPlanToClient,
+      send,
+      toolsUsed,
+    });
+
+    if (request.signal.aborted) {
+      await persistPartialOnInterrupt("Stopped by user.");
+      return;
+    }
+
+    // Auto-resolve any Google Vertex grounding / Bing / DDG redirect URLs in the final answer
+    // (skipped in Local-Only Privacy Mode or when present_plan card already owns the display).
+    const { finalContentText } = await persistFinalReply({
+                                         ...prepared,
+                                         toolTurn,
+                                         send,
+                                         collectedToolItems,
+                                         turnProgress,
+                                         turnCheckpointId,
+                                       });
+
+    // Closed-loop background trace persistence + self-learning reflection (runs AFTER SSE `done`, 0ms user delay)
+    learnFromChatTurn({ ...prepared, turnProgress, toolTurn, traceRecorder, finalContentText });
+  } catch (err) {
+    await handleFailedChatTurn({
+            ...prepared,
+            request,
+            persistPartialOnInterrupt,
+            turnProgress,
+            toolTurn,
+            traceRecorder,
+            err,
+            send,
+          });
+  } finally {
+    controller.close();
+  }
+}

@@ -15,6 +15,17 @@ import { removeWorkflowWorktree } from "@/lib/workflow/git/worktree";
 import { getWorkflowRuntimeState } from "@/lib/workflow/registry";
 import type { WorkflowActionResult } from "@/lib/workflow/types";
 
+async function getMergeBranchError(gitRoot: string, targetBranch: string | null): Promise<string | null> {
+  if (!targetBranch) {
+    return "This workflow has no recorded target branch. Merge its worktree branch manually or start a new workflow.";
+  }
+  const currentBranch = await runGit(gitRoot, ["symbolic-ref", "--quiet", "HEAD"]);
+  if (!currentBranch.ok || currentBranch.stdout !== targetBranch) {
+    return `Check out '${targetBranch.replace(/^refs\/heads\//, "")}' in the workspace before approving this merge.`;
+  }
+  return null;
+}
+
 export async function approveAndMergeWorkflowRun(
   runId: string,
   options?: { allowFromInternalAutoMerge?: boolean }
@@ -59,6 +70,9 @@ export async function approveAndMergeWorkflowRun(
       return { ok: false, message: "Workflow state changed before merge started.", run: freshRun };
     }
 
+    const branchError = await getMergeBranchError(gitRoot, freshRun.targetBranch);
+    if (branchError) return { ok: false, message: branchError, run: freshRun };
+
     // Protect user's pre-existing merge state in main repository
     const existingMergeHead = await runGit(gitRoot, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
     if (existingMergeHead.ok && existingMergeHead.stdout) {
@@ -96,6 +110,9 @@ export async function approveAndMergeWorkflowRun(
         run: freshRun,
       };
     }
+
+    const latestBranchError = await getMergeBranchError(gitRoot, freshRun.targetBranch);
+    if (latestBranchError) return { ok: false, message: latestBranchError, run: freshRun };
 
     const mergeRes = await runGit(gitRoot, [
       "-c",

@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { recordFileCheckpointSnapshot } from "@/lib/checkpoints";
+import { recordFileCheckpointSnapshot, type CheckpointOwner } from "@/lib/checkpoints";
 import { reindexFileInCodeGraph } from "@/lib/code-graph";
 import { scanProposedCodeQuality } from "@/lib/code-quality";
 import { evaluateLocalCommandPolicy } from "@/lib/command-policy";
@@ -98,6 +98,7 @@ export interface RunTournamentOptions {
   primaryModelChain: string[];
   signal: AbortSignal;
   checkpointId?: string;
+  checkpointOwner?: CheckpointOwner;
   maxStepsPerCandidate?: number;
   /** When true (default), runs a 3rd isolated Cross-Synthesis pass fusing both candidates' diffs & failure logs if no single candidate passes 100%. */
   enableCrossSynthesis?: boolean;
@@ -852,6 +853,7 @@ export async function runGitWorktreeTournament(
           const dest = path.join(gitTopLevel, rel);
           await recordFileCheckpointSnapshot({
             checkpointId: cpId,
+            owner: opts.checkpointOwner,
             cwd: opts.cwd,
             targetPath: dest,
             label: `Pre-tournament snapshot (${best.modelId})`,
@@ -869,6 +871,7 @@ export async function runGitWorktreeTournament(
           const dest = path.join(gitTopLevel, rel);
           await recordFileCheckpointSnapshot({
             checkpointId: cpId,
+            owner: opts.checkpointOwner,
             cwd: opts.cwd,
             targetPath: dest,
             label: `Pre-tournament delete snapshot (${best.modelId})`,

@@ -16,7 +16,11 @@ import {
 export async function createWorkflowWorktree(
   gitRoot: string,
   runId: string
-): Promise<{ ok: boolean; worktreePath?: string; branch?: string; error?: string }> {
+): Promise<{ ok: boolean; worktreePath?: string; branch?: string; targetBranch?: string; error?: string }> {
+  const target = await runGit(gitRoot, ["symbolic-ref", "--quiet", "HEAD"]);
+  if (!target.ok || !target.stdout.startsWith("refs/heads/")) {
+    return { ok: false, error: "Check out a local branch before starting a workflow." };
+  }
   ensureGitInfoExclude(gitRoot);
   const baseDir = path.join(gitRoot, ".bitter-worktrees");
   if (!fs.existsSync(baseDir)) {
@@ -25,14 +29,14 @@ export async function createWorkflowWorktree(
   const safeId = runId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24);
   const worktreePath = path.join(baseDir, safeId);
   const branch = `bitter-workflow/${safeId}`;
-  const addRes = await runGit(gitRoot, ["worktree", "add", "-b", branch, worktreePath, "HEAD"]);
+  const addRes = await runGit(gitRoot, ["worktree", "add", "-b", branch, worktreePath, target.stdout]);
   if (!addRes.ok) {
     return {
       ok: false,
       error: addRes.stderr || "Failed to create isolated workflow worktree",
     };
   }
-  return { ok: true, worktreePath, branch };
+  return { ok: true, worktreePath, branch, targetBranch: target.stdout };
 }
 
 export async function removeWorkflowWorktree(

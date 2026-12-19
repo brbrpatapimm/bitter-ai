@@ -90,7 +90,7 @@ components/app/settings/
 ```
 
 ## Testing & Architecture Guardrails
-- **Legacy Core Suite:** `npm test` (`scripts/verify-core.ts`, 71 suites).
+- **Core Vitest Suite:** `npm test` delegates through `scripts/verify-core.ts` to `vitest.core.config.mts` and discovers 71 domain suites in `tests/core/`. The core config runs files serially with isolated workers. The unit command independently discovers the remaining Vitest suites.
 - **Fast Unit & UI Suite:** `npm run test:unit` (`vitest.config.mts`, Node default + per-file `// @vitest-environment jsdom` with Vite 8 Oxc automatic JSX & `@testing-library/react`, `tests/**/*.test.{ts,tsx}`).
 - **Incremental ESLint Guardrails (`eslint.config.mjs`):** `max-lines` (300 logical LOC), `max-depth` (4), `max-params` (5), and `complexity` (20) enforced on all modularized domains (`lib/workflow/**/*.ts`, `components/app/model-selector/**/*.{ts,tsx}`, `components/app/settings/**/*.{ts,tsx}`, `components/app/settings-dialog.tsx`, `lib/lsp-types.ts`, `lib/providers/**/*.ts`, `lib/browser/**/*.ts`, `lib/automation/**/*.ts`, `lib/code-graph/**/*.ts`, plus all compatibility facades), expanded phase-by-phase with 0 errors and 0 warnings.
 
@@ -117,6 +117,35 @@ Decomposed `lib/code-graph.ts` (`1,763` phys / `1,589` log LOC) into `8` focused
 ### 8. LSP Shared Types (`lib/lsp-types.ts`) — *Completed in Phase 3*
 Extracted `DiagnosticItem` and `FileDiagnosticsResult` into `lib/lsp-types.ts` (`16` log LOC), breaking the last circular import in the repository (`lib/lsp-diagnostics.ts <-> lib/lsp-engine.ts`). **Total circular imports across codebase: `0`.**
 
+### 9. Chat UI (`components/app/chat/`) — *Completed in Phase 4*
+
+`ChatPane` is a 103-logical-line layout shell and retains its `ModelSelector` re-export. The inbox, header, composer, and message feed own their presentation. Memoized `MessageList` and `MessageItem` isolate message rendering from draft changes and stream deltas, while `LiveAssistantMessage` renders the current turn.
+
+`useChatScroll` owns the scroll handle, minimap state, and reveal handoff. `useChatComposer` coordinates draft input, attachments, slash and mention autocomplete, and Prompt Queue controls. The Vitest characterization suite and the Playwright streaming-and-queue scenario exercise the composed chat UI.
+
+### 10. Workspace Shell (`components/app/shell/`) — *Completed in Phase 5*
+
+`WorkspaceShell` composes the titlebar, settings, resizable panels, command palette, and boot screen. Workspace and conversation hooks own their state and mutations. Desktop integration, file and terminal actions, model preferences, update checks, keyboard shortcuts, and background activity each have a dedicated owner.
+
+- `use-chat-stream.ts` starts a run and delegates the request, SSE reader, event handling, and cleanup. Draft-to-conversation migration carries the stream and its queued prompts onto the server conversation ID.
+- `use-prompt-queue-runner.ts` owns prompt queue edits, desktop persistence, and dispatch. A turn must complete normally to dispatch the next FIFO item automatically. Manual resume and send-now actions use the same queue state.
+- `workspace-panels.tsx` retains deterministic panel IDs and keeps the workspace mounted while settings are open. The stream state and overview retain separate signatures for streaming conversation IDs and other conversations’ running subagents.
+
+### 11. Chat Execution Engine (`lib/chat/`) — *Completed in Phase 6*
+
+`app/api/chat/route.ts` authenticates the caller, validates the request, prepares the turn, and opens the SSE response. `prepare-chat-turn.ts` assembles the workspace, conversation, model selection, tools, static instructions, and dynamic user context. The workspace and conversation lookups retain their user scoping.
+
+- `turn-orchestrator.ts` owns the stream lifecycle, with per-step execution in `agent-step-loop.ts`. First-token racing, model retries, stream consumption, and tool-call assembly have dedicated modules.
+- `tools/registry.ts` dispatches built-in tools and active MCP bindings. `execute-step-tools.ts` checks tool authorization, privacy mode, and loop limits before invoking handlers. File editing and writing take their checkpoints before modifying files.
+- Turn guards, verification, partial and final persistence, and prompt queue outcomes run through the same turn lifecycle. `sse-emitter.ts` owns server event framing and skips writes after request cancellation.
+
+### 12. Verification and Benchmarks (`tests/core/` and `scripts/eval/`)
+
+Core regression suites live next to fixtures and source checks for their domains. Vitest resolves the test-only `server-only` stub through its config. The compatibility script forwards test filters and the process exit status.
+
+`scripts/eval-arena.ts` and `scripts/eval-swebench.ts` remain the CLI entrypoints. Benchmark case definitions and repository fixtures live under `scripts/eval/`. Runners execute the cases and collect results, and reporters calculate aggregate scores and write benchmark history. The six SWE-bench tasks retain independent Git fixtures and protected test file lists.
+
 ## Known Pre-Existing Technical Debt
-- **Circular Imports:** `0` across the entire repository.
-- **Remaining Oversized Legacy Files (>800 logical LOC):** `app/api/chat/route.ts` (7,941), `scripts/verify-core.ts` (6,848), `components/app/chat-pane.tsx` (3,850), `components/app/workspace-shell.tsx` (3,665), `scripts/eval-arena.ts` (3,262), `components/app/explore-pane.tsx` (2,749), `lib/web-tools.ts` (2,396), `components/app/providers-section.tsx` (2,237), `lib/cli-provider-compat.ts` (2,081). See `docs/REFACTORING_PROGRESS.md` for the phased migration roadmap.
+
+- The static import scan found zero cycles in `app/`, `components/`, and `lib/`.
+- The optional backlog includes `explore-pane.tsx`, `providers-section.tsx`, `web-tools.ts`, `cli-provider-compat.ts`, and the tool definition catalog.

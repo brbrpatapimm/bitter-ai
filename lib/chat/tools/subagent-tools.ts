@@ -1,0 +1,236 @@
+import { readTrimmedString } from "@/lib/chat/tools/arguments";
+import { MAX_PARALLEL_SUBAGENTS, resumeSubagentSession, runParallelSubagents, type SubagentPreset } from "@/lib/subagents";
+import { runGitWorktreeTournament } from "@/lib/tournament-solver";
+import type { SubagentGroupItem } from "@/lib/types";
+
+import type { ToolExecutionContext, ToolExecutionResult } from "./context";
+
+export async function handleSpawnSubagents(context: ToolExecutionContext): Promise<ToolExecutionResult> {
+  const {
+    args,
+    chatMessages,
+    call,
+    send,
+    subagentModelChain,
+    modelChain,
+    liveCatalog,
+    canUseLocalFs,
+    isPlanMode,
+    fileMap,
+    request,
+    turnCheckpointId,
+    checkpointOwner,
+    collectedToolItems,
+    pendingSystemNudges,
+    toolTurn,
+   } = context;
+  const rawTasks = Array.isArray(args.tasks) ? args.tasks : [];
+  const specs = rawTasks
+    .slice(0, MAX_PARALLEL_SUBAGENTS)
+    .map((t, idx) => {
+      const rec = (t && typeof t === "object" ? t : {}) as Record<string, unknown>;
+      const rawPreset = readTrimmedString(rec.preset);
+      const rawWorkspace =
+        rec.workspace === "worktree" ? ("worktree" as const) : ("inherit" as const);
+      return {
+        role: String(rec.role ?? `Sub-Agent ${idx + 1}`).trim(),
+        prompt: String(rec.prompt ?? "").trim(),
+        allowWrite: Boolean(rec.allow_write),
+        workspace: rawWorkspace,
+        ...(rawPreset ? { preset: rawPreset as SubagentPreset } : {}),
+      };
+    })
+    .filter((s) => s.prompt.length > 0);
+
+  if (specs.length === 0) {
+    chatMessages.push({
+      role: "tool",
+      tool_call_id: call.id,
+      content: JSON.stringify({ error: "No valid sub-agent tasks provided." }),
+    });
+  } else {
+    const groupId = `subgrp_${call.id}`;
+    send("tool_call", {
+      name: "spawn_subagents",
+      path: specs.map((s) => s.role).join(", "),
+      count: specs.length,
+    });
+
+    const results = await runParallelSubagents({
+      tasks: specs,
+      modelChain: subagentModelChain.length > 0 ? subagentModelChain : modelChain,
+      liveModels: liveCatalog.models,
+      smartModelChain: modelChain,
+      canUseLocalFs,
+      localCwd: toolTurn.currentLocalCwd,
+      allowMutations: !isPlanMode,
+      fileMap,
+      signal: request.signal,
+      checkpointId: turnCheckpointId,
+      checkpointOwner,
+      onGroupUpdate: (agents) => {
+        send("subagent_update", { id: groupId, agents });
+      },
+    });
+
+    const groupItem: SubagentGroupItem = {
+      id: groupId,
+      kind: "subagent_group",
+      agents: results,
+    };
+    collectedToolItems.push(groupItem);
+    send("subagent_update", { id: groupId, agents: results });
+
+    chatMessages.push({
+      role: "tool",
+      tool_call_id: call.id,
+      content: JSON.stringify({
+        completed: results.filter((r) => r.status === "done").length,
+        total: results.length,
+        reports: results.map((r) => ({
+          subagent_id: r.id,
+          role: r.role,
+          status: r.status,
+          steps: r.stepsCount,
+          summary: r.summary,
+        })),
+      }),
+    });
+    pendingSystemNudges.push(
+      "<subagent_synthesis_required>\nYou received completed reports from parallel sub-agents above (each includes a resumable `subagent_id` for `message_subagent`). Synthesize ALL their findings directly into the clearest concise format (direct prose/bullets, path:line evidence, recommendations — or a compact table only if genuinely clearer) in the user's language. Do NOT ignore their reports or reply with generic follow-up questions.\n</subagent_synthesis_required>"
+    );
+  }
+}
+
+export async function handleMessageSubagent(context: ToolExecutionContext): Promise<ToolExecutionResult> {
+  const {
+    args,
+    chatMessages,
+    call,
+    send,
+    fileMap,
+    request,
+    turnCheckpointId,
+    checkpointOwner,
+   } = context;
+  const subId = String(args.subagent_id ?? args.subagentId ?? "").trim();
+  const followMsg = String(args.message ?? "").trim();
+  if (!subId || !followMsg) {
+    chatMessages.push({
+      role: "tool",
+      tool_call_id: call.id,
+      content: JSON.stringify({ error: "Both subagent_id and message are required." }),
+    });
+  } else {
+    send("tool_call", {
+      name: "message_subagent",
+      path: subId,
+    });
+    const res = await resumeSubagentSession({
+      subagentId: subId,
+      message: followMsg,
+      fileMap,
+      signal: request.signal,
+      checkpointId: turnCheckpointId,
+      checkpointOwner,
+    });
+    chatMessages.push({
+      role: "tool",
+      tool_call_id: call.id,
+      content: JSON.stringify({
+        subagent_id: res.id,
+        role: res.role,
+        status: res.status,
+        steps: res.stepsCount,
+        summary: res.summary,
+        ...(res.error ? { error: res.error } : {}),
+      }),
+    });
+  }
+}
+
+export async function handleSolveWithTournament(context: ToolExecutionContext): Promise<ToolExecutionResult> {
+  const {
+    args,
+    canUseLocalFs,
+    isPlanMode,
+    chatMessages,
+    call,
+    send,
+    liveCatalog,
+    modelChain,
+    request,
+    turnCheckpointId,
+    checkpointOwner,
+    cleanPreviewCounts,
+    toolsUsed,
+    toolTurn,
+   } = context;
+  const problem = String(args.problem ?? "").trim();
+  const verifyCommand =
+    typeof args.verify_command === "string" && args.verify_command.trim()
+      ? args.verify_command.trim()
+      : undefined;
+  const candidatesCount =
+    typeof args.candidates === "number" ? args.candidates : 2;
+  const applyWinner = args.apply_winner !== false;
+
+  if (!canUseLocalFs || isPlanMode) {
+    chatMessages.push({
+      role: "tool",
+      tool_call_id: call.id,
+      content: JSON.stringify({
+        ok: false,
+        error: isPlanMode
+          ? "solve_with_tournament is disabled in Plan Mode."
+          : "solve_with_tournament requires local desktop Git repository mode.",
+      }),
+    });
+  } else if (!problem) {
+    chatMessages.push({
+      role: "tool",
+      tool_call_id: call.id,
+      content: JSON.stringify({
+        ok: false,
+        error: "Missing 'problem' description for tournament solver.",
+      }),
+    });
+  } else {
+    const groupId = `tourgrp_${call.id}`;
+    send("intelligence_event", {
+      kind: "tournament",
+      label: `Worktree Tournament (${Math.min(Math.max(Math.floor(candidatesCount), 2), 3)} models)`,
+      detail: verifyCommand || "auto verification",
+    });
+    send("tool_call", {
+      name: "solve_with_tournament",
+      path: `${Math.min(Math.max(Math.floor(candidatesCount), 2), 3)} isolated worktrees`,
+    });
+    const tourRes = await runGitWorktreeTournament({
+      cwd: toolTurn.currentLocalCwd,
+      problem,
+      verifyCommand,
+      candidatesCount,
+      applyWinner,
+      liveModels: liveCatalog.models,
+      primaryModelChain: modelChain,
+      signal: request.signal,
+      checkpointId: turnCheckpointId,
+      checkpointOwner,
+      onCandidateUpdate: (agents) => {
+        send("subagent_update", { id: groupId, agents });
+      },
+    });
+    if (tourRes.appliedWinner) {
+      toolTurn.hadFileEdits = true;
+      toolTurn.hadVerification = true;
+      cleanPreviewCounts.clear();
+      toolsUsed.push("solve_with_tournament");
+    }
+    chatMessages.push({
+      role: "tool",
+      tool_call_id: call.id,
+      content: JSON.stringify(tourRes),
+    });
+  }
+}

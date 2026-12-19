@@ -158,6 +158,7 @@ function openEngineeringDb(baseDataDir?: string): SqliteDatabaseLike | null {
       current_stage TEXT,
       worktree_path TEXT,
       worktree_branch TEXT,
+      target_branch TEXT,
       changed_files_json TEXT NOT NULL DEFAULT '[]',
       diff_preview TEXT,
       review_summary TEXT,
@@ -194,12 +195,15 @@ function openEngineeringDb(baseDataDir?: string): SqliteDatabaseLike | null {
       ON workflow_stage_runs(run_id, stage_index);
   `);
 
-  // Safe additive migration for existing SQLite databases created before v0.14.3
+  // Additive migrations for existing SQLite databases.
   try {
     const cols = db.prepare("PRAGMA table_info(workflow_runs)").all();
     const hasModelCol = cols.some((c) => String(c.name ?? "") === "model");
     if (!hasModelCol) {
       db.exec("ALTER TABLE workflow_runs ADD COLUMN model TEXT");
+    }
+    if (!cols.some((c) => c.name === "target_branch")) {
+      db.exec("ALTER TABLE workflow_runs ADD COLUMN target_branch TEXT");
     }
   } catch {
     // Ignore migration check error
@@ -358,6 +362,7 @@ function hydrateRunsWithStages(
       currentStage: typeof row.current_stage === "string" ? row.current_stage : null,
       worktreePath: typeof row.worktree_path === "string" ? row.worktree_path : null,
       worktreeBranch: typeof row.worktree_branch === "string" ? row.worktree_branch : null,
+      targetBranch: typeof row.target_branch === "string" ? row.target_branch : null,
       changedFiles: safeParseJson<string[]>(row.changed_files_json, []),
       diffPreview: typeof row.diff_preview === "string" ? row.diff_preview : null,
       reviewSummary: typeof row.review_summary === "string" ? row.review_summary : null,
@@ -719,6 +724,7 @@ export function updateWorkflowRun(
     currentStage: string | null;
     worktreePath: string | null;
     worktreeBranch: string | null;
+    targetBranch: string | null;
     changedFiles: string[];
     diffPreview: string | null;
     reviewSummary: string | null;
@@ -744,6 +750,7 @@ export function updateWorkflowRun(
          current_stage = ?,
          worktree_path = ?,
          worktree_branch = ?,
+         target_branch = ?,
          changed_files_json = ?,
          diff_preview = ?,
          review_summary = ?,
@@ -761,6 +768,7 @@ export function updateWorkflowRun(
     patch.currentStage !== undefined ? patch.currentStage : cur.currentStage,
     patch.worktreePath !== undefined ? patch.worktreePath : cur.worktreePath,
     patch.worktreeBranch !== undefined ? patch.worktreeBranch : cur.worktreeBranch,
+    patch.targetBranch !== undefined ? patch.targetBranch : cur.targetBranch,
     JSON.stringify(patch.changedFiles ?? cur.changedFiles),
     patch.diffPreview !== undefined
       ? patch.diffPreview?.slice(0, 24_000) ?? null

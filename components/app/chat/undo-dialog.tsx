@@ -1,0 +1,155 @@
+"use client";
+
+import * as React from "react";
+import { Loader2, RotateCcw, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import type { ChatPaneProps, UndoTarget } from "./chat-types";
+import type { ChatComposerState } from "./use-chat-composer";
+
+export function useChatUndo() {
+  const [undoTarget, setUndoTarget] = React.useState<UndoTarget | null>(null);
+  const [undoRollbackFiles, setUndoRollbackFiles] = React.useState(true);
+  const [undoBusy, setUndoBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!undoTarget || undoBusy) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setUndoTarget(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [undoTarget, undoBusy]);
+
+  return { undoTarget, setUndoTarget, undoRollbackFiles, setUndoRollbackFiles, undoBusy, setUndoBusy };
+}
+
+export function UndoDialog({ props, undo, draft }: {
+  props: Pick<ChatPaneProps, "isDesktop" | "localCwd" | "onUndoToPoint">;
+  undo: ReturnType<typeof useChatUndo>;
+  draft: Pick<ChatComposerState, "setInput" | "setCursorPos" | "composerRef">;
+}) {
+  const { isDesktop, localCwd, onUndoToPoint } = props;
+  const { undoTarget, setUndoTarget, undoRollbackFiles, setUndoRollbackFiles, undoBusy, setUndoBusy } = undo;
+  const { setInput, setCursorPos, composerRef } = draft;
+  if (!undoTarget) return null;
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+      onClick={() => {
+        if (!undoBusy) setUndoTarget(null);
+      }}
+    >
+      <div
+        className="w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <RotateCcw className="size-4 text-foreground" />
+            <h3 className="text-sm font-semibold text-foreground">
+              Undo to this point?
+            </h3>
+          </div>
+          <button
+            type="button"
+            disabled={undoBusy}
+            onClick={() => setUndoTarget(null)}
+            className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+
+        <p className="mt-2.5 text-xs leading-relaxed text-text-secondary">
+          {undoTarget.removedCount} pesan mulai dari titik ini ke bawah akan dihapus dan sesi
+          konteks AI akan di-reset bersih — AI tidak akan mengingat jawaban setelah titik ini.
+          Teks pertanyaanmu akan dikembalikan ke kotak input.
+        </p>
+
+        {undoTarget.content && (
+          <div className="mt-3 rounded-lg border border-border bg-background/70 px-3 py-2 text-xs text-foreground">
+            <p className="line-clamp-3 whitespace-pre-wrap break-words">
+              {undoTarget.content}
+            </p>
+          </div>
+        )}
+
+        {isDesktop && localCwd && undoTarget.editedFilesAfter > 0 && (
+          <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2.5 text-xs text-foreground">
+            <input
+              type="checkbox"
+              checked={undoRollbackFiles}
+              disabled={undoBusy}
+              onChange={(e) => setUndoRollbackFiles(e.target.checked)}
+              className="mt-0.5 accent-foreground"
+            />
+            <span className="leading-relaxed">
+              <span className="font-medium">Kembalikan perubahan file workspace</span>
+              <span className="block text-[11px] text-text-secondary">
+                Rollback checkpoint otomatis untuk {undoTarget.editedFilesAfter} editan file
+                setelah titik ini.
+              </span>
+            </span>
+          </label>
+        )}
+
+        <div className="mt-4 flex items-center justify-end gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={undoBusy}
+            onClick={() => setUndoTarget(null)}
+          >
+            Batal
+          </Button>
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            disabled={undoBusy}
+            onClick={async () => {
+              if (!onUndoToPoint || !undoTarget) return;
+              setUndoBusy(true);
+              try {
+                const res = await onUndoToPoint(
+                  undoTarget.messageId,
+                  undoRollbackFiles
+                );
+                if (res.ok) {
+                  const restored = res.restoredPrompt ?? undoTarget.content;
+                  setUndoTarget(null);
+                  if (restored) {
+                    setInput(restored);
+                    setCursorPos(restored.length);
+                    window.requestAnimationFrame(() => {
+                      const el = composerRef.current;
+                      if (el) {
+                        el.focus();
+                        el.setSelectionRange(restored.length, restored.length);
+                      }
+                    });
+                  }
+                }
+              } finally {
+                setUndoBusy(false);
+              }
+            }}
+          >
+            {undoBusy ? (
+              <>
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                Memproses...
+              </>
+            ) : (
+              <>
+                <RotateCcw className="mr-1.5 size-3.5" />
+                Undo to this point
+              </>
+            )}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}

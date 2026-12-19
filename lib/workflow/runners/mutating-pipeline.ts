@@ -43,7 +43,7 @@ async function ensureIsolatedWorktree(
       if (wt.ok) await removeWorkflowWorktree(gitRoot, wt.worktreePath, wt.branch);
       return null;
     }
-    if (!wt.ok || !wt.worktreePath || !wt.branch) {
+    if (!wt.ok || !wt.worktreePath || !wt.branch || !wt.targetBranch) {
       throw new Error(
         wt.error ||
           "Failed to create isolated Git worktree (ensure repository has at least one commit on HEAD)."
@@ -51,7 +51,7 @@ async function ensureIsolatedWorktree(
     }
     worktreePath = wt.worktreePath;
     worktreeBranch = wt.branch;
-    updateWorkflowRun(runId, { worktreePath, worktreeBranch });
+    updateWorkflowRun(runId, { worktreePath, worktreeBranch, targetBranch: wt.targetBranch });
   }
 
   return { worktreePath, worktreeBranch: worktreeBranch || "" };

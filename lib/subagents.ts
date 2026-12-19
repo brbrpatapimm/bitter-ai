@@ -29,7 +29,7 @@ import {
   normalizeToolCalls,
   sanitizeHistoryAssistantText,
 } from "@/lib/stream-guard";
-import { recordFileCheckpointSnapshot } from "@/lib/checkpoints";
+import { recordFileCheckpointSnapshot, type CheckpointOwner } from "@/lib/checkpoints";
 import {
   buildDependencyGraph,
   editLocalFileBatch,
@@ -449,6 +449,7 @@ interface RunSubagentOptions {
   fileMap: Map<string, string>;
   signal: AbortSignal;
   checkpointId?: string;
+  checkpointOwner?: CheckpointOwner;
   maxSteps?: number;
   perStepTimeoutMs?: number;
   maxTokens?: number;
@@ -1220,6 +1221,7 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
           onStepLabel?.(`Edit ${p.split(/[\\/]/).pop() || p}`);
           await recordFileCheckpointSnapshot({
             checkpointId: subCheckpointId,
+            owner: opts.checkpointOwner,
             cwd: localCwd,
             targetPath: resolveLocalPath(p, localCwd),
             label: `Sub-agent (${state.role}) snapshot`,
@@ -1310,6 +1312,7 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
             } else {
               await recordFileCheckpointSnapshot({
                 checkpointId: subCheckpointId,
+                owner: opts.checkpointOwner,
                 cwd: localCwd,
                 targetPath: resolvedTarget,
                 label: `Sub-agent (${state.role}) snapshot`,
@@ -1445,6 +1448,7 @@ export async function resumeSubagentSession(params: {
   fileMap: Map<string, string>;
   signal: AbortSignal;
   checkpointId?: string;
+  checkpointOwner?: CheckpointOwner;
   maxSteps?: number;
   perStepTimeoutMs?: number;
   onProgress?: (update: SubagentRunResult) => void;
@@ -1494,6 +1498,7 @@ export async function resumeSubagentSession(params: {
     fileMap: params.fileMap,
     signal: params.signal,
     checkpointId: params.checkpointId,
+    checkpointOwner: params.checkpointOwner,
     maxSteps: params.maxSteps ?? 6,
     perStepTimeoutMs: params.perStepTimeoutMs,
     reuseId: sess.id,
@@ -1728,6 +1733,7 @@ export async function runParallelSubagents(params: {
   fileMap: Map<string, string>;
   signal: AbortSignal;
   checkpointId?: string;
+  checkpointOwner?: CheckpointOwner;
   maxSteps?: number;
   perStepTimeoutMs?: number;
   maxConcurrency?: number;
@@ -1785,6 +1791,7 @@ export async function runParallelSubagents(params: {
         fileMap: params.fileMap,
         signal: params.signal,
         checkpointId: params.checkpointId,
+        checkpointOwner: params.checkpointOwner,
         maxSteps: params.maxSteps,
         perStepTimeoutMs: params.perStepTimeoutMs,
         onProgress: (update) => {

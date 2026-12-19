@@ -2,7 +2,14 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  closeEngineeringDb,
+  createWorkflowRun,
+  getWorkflowRun,
+  updateWorkflowRun,
+} from "@/lib/engineering-store";
+import { createWorkflowWorktree } from "@/lib/workflow/git/worktree";
 import {
   approveAndMergeWorkflowRun,
   convertAuditRunToTasks,
@@ -14,6 +21,12 @@ import {
 } from "@/lib/workflow-orchestrator";
 
 const tempDirs: string[] = [];
+let dataDir: string;
+
+vi.mock("@/lib/mcp-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/mcp-store")>()),
+  getBitterDataDir: () => dataDir,
+}));
 
 function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -21,7 +34,12 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
+beforeEach(() => {
+  dataDir = makeTempDir("bitter-wf-data-");
+});
+
 afterEach(() => {
+  closeEngineeringDb();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (!dir) continue;
@@ -64,6 +82,54 @@ describe("workflow orchestrator guards & real git worktree pruning", () => {
     expect((await approveAndMergeWorkflowRun(missingId)).ok).toBe(false);
     expect((await discardWorkflowRun(missingId)).ok).toBe(false);
     expect(convertAuditRunToTasks(missingId).ok).toBe(false);
+  });
+
+  it("retains the worktree on another branch and merges after switching back to its target", async () => {
+    const repoDir = makeTempDir("bitter-wf-merge-");
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    git("init", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@bitter.local");
+    git("commit", "--allow-empty", "-m", "initial");
+    const run = createWorkflowRun({
+      workspaceId: "workspace",
+      workspaceCwd: repoDir,
+      title: "Merge only to main",
+      prompt: "Add a file",
+    });
+    const worktree = await createWorkflowWorktree(repoDir, run.id);
+    expect(worktree).toMatchObject({ ok: true, targetBranch: "refs/heads/main" });
+    fs.writeFileSync(path.join(worktree.worktreePath!, "change.txt"), "workflow");
+    updateWorkflowRun(run.id, {
+      status: "awaiting_approval",
+      worktreePath: worktree.worktreePath,
+      worktreeBranch: worktree.branch,
+      targetBranch: worktree.targetBranch,
+    });
+    expect(getWorkflowRun(run.id)?.targetBranch).toBe("refs/heads/main");
+
+    git("switch", "-c", "feature");
+    const featureHead = git("rev-parse", "HEAD");
+    expect(await approveAndMergeWorkflowRun(run.id)).toMatchObject({
+      ok: false,
+      message: expect.stringContaining("'main'"),
+    });
+    expect(git("rev-parse", "HEAD")).toBe(featureHead);
+    expect(fs.existsSync(path.join(repoDir, "change.txt"))).toBe(false);
+    expect(fs.existsSync(worktree.worktreePath!)).toBe(true);
+    expect(getWorkflowRun(run.id)?.status).toBe("awaiting_approval");
+
+    git("switch", "main");
+    updateWorkflowRun(run.id, { targetBranch: null });
+    expect(await approveAndMergeWorkflowRun(run.id)).toMatchObject({
+      ok: false,
+      message: expect.stringContaining("no recorded target branch"),
+    });
+    updateWorkflowRun(run.id, { targetBranch: worktree.targetBranch });
+    expect(await approveAndMergeWorkflowRun(run.id)).toMatchObject({ ok: true });
+    expect(git("rev-parse", "feature")).toBe(featureHead);
+    expect(fs.readFileSync(path.join(repoDir, "change.txt"), "utf8")).toBe("workflow");
   });
 
   it("prunes orphaned bitter-workflow/* worktrees in a real Git repo without touching non-workflow branches", async () => {

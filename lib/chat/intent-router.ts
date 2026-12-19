@@ -101,61 +101,68 @@ export function classifyChatTurnIntent(input: ChatTurnIntentInput): ChatTurnInte
       content: String(r.content || ""),
     }));
 
-  const isExplicitControlSession = isControlDeviceAuthorized({
-    message,
-    history: chronologicalHistory,
-  });
+  const resolveDesktopIntent = () => {
+    const isExplicitControlSession = isControlDeviceAuthorized({
+      message,
+      history: chronologicalHistory,
+    });
 
-  const controlDeviceAuthorized = canUseLocalFs && !isPlanMode;
+    const controlDeviceAuthorized = canUseLocalFs && !isPlanMode;
 
-  const isDesktopControlTurn =
-    controlDeviceAuthorized &&
-    !hasImageAttachments &&
-    (controlCmd.invoked ||
-      isPureDesktopControlTurn(
-        controlCmd.instruction,
-        recentUserContextText,
-        hasAnyAttachments,
-        { previousTurnUsedDesktopTools }
-      ));
+    const isDesktopControlTurn =
+      controlDeviceAuthorized &&
+      !hasImageAttachments &&
+      (controlCmd.invoked ||
+        isPureDesktopControlTurn(
+          controlCmd.instruction,
+          recentUserContextText,
+          hasAnyAttachments,
+          { previousTurnUsedDesktopTools }
+        ));
 
-  const isActiveDesktopContext = isDesktopControlTurn || isExplicitControlSession;
+    const isActiveDesktopContext = isDesktopControlTurn || isExplicitControlSession;
 
-  const isVaneSearchTurn =
-    !isDesktopControlTurn &&
-    !controlCmd.invoked &&
-    !isPlanMode &&
-    !hasImageAttachments &&
-    isVaneSearchPrompt(message, hasAnyAttachments);
+    const isVaneSearchTurn =
+      !isDesktopControlTurn &&
+      !controlCmd.invoked &&
+      !isPlanMode &&
+      !hasImageAttachments &&
+      isVaneSearchPrompt(message, hasAnyAttachments);
 
-  const autoDeepResearch =
-    !isDesktopControlTurn &&
-    !controlCmd.invoked &&
-    !isPlanMode &&
-    !hasImageAttachments &&
-    (isVaneSearchTurn || isDeepResearchPrompt(message, hasAnyAttachments));
+    const autoDeepResearch =
+      !isDesktopControlTurn &&
+      !controlCmd.invoked &&
+      !isPlanMode &&
+      !hasImageAttachments &&
+      (isVaneSearchTurn || isDeepResearchPrompt(message, hasAnyAttachments));
 
-  const isDeepCoding = isDeepCodingTurn(message, canUseLocalFs, isDesktopControlTurn);
+    const isDeepCoding = isDeepCodingTurn(message, canUseLocalFs, isDesktopControlTurn);
 
-  // Do not let local coding prompts mentioning comparison operators ("perbandingan = != < >")
-  // or data tables get hijacked into web deep_research unless web/search/URL intent is explicit.
-  const hasExplicitWebResearchSignal =
-    /\b(web_search|deep_research|scrape_url|riset|research|internet|online|berita|news|terbaru|latest|sumber|source|citation|referensi|wikipedia|github\.com|https?:\/\/)\b/i.test(
-      message
-    );
-  const effectiveDeepResearch =
-    autoDeepResearch && (!isDeepCoding || hasExplicitWebResearchSignal);
+    // Do not let local coding prompts mentioning comparison operators ("perbandingan = != < >")
+    // or data tables get hijacked into web deep_research unless web/search/URL intent is explicit.
+    return { isExplicitControlSession, isDesktopControlTurn, isActiveDesktopContext, isVaneSearchTurn, autoDeepResearch, controlDeviceAuthorized, isDeepCoding };
+  };
+  const { isExplicitControlSession, isDesktopControlTurn, isActiveDesktopContext, isVaneSearchTurn, autoDeepResearch, controlDeviceAuthorized, isDeepCoding } = resolveDesktopIntent();
+  const classifyIntentMode = () => {
+    const hasExplicitWebResearchSignal =
+      /\b(web_search|deep_research|scrape_url|riset|research|internet|online|berita|news|terbaru|latest|sumber|source|citation|referensi|wikipedia|github\.com|https?:\/\/)\b/i.test(
+        message
+      );
+    const effectiveDeepResearch =
+      autoDeepResearch && (!isDeepCoding || hasExplicitWebResearchSignal);
 
-  const turnMode: ChatTurnMode = isPlanMode
-    ? "plan"
-    : isDesktopControlTurn
-      ? "desktop"
-      : effectiveDeepResearch
-        ? "research"
-        : isDeepCoding
-          ? "coding"
-          : "general";
-
+    const turnMode: ChatTurnMode = isPlanMode
+      ? "plan"
+      : isDesktopControlTurn
+        ? "desktop"
+        : effectiveDeepResearch
+          ? "research"
+          : isDeepCoding
+            ? "coding"
+            : "general";
+    return { hasExplicitWebResearchSignal, effectiveDeepResearch, turnMode };
+  };
+  const { hasExplicitWebResearchSignal, effectiveDeepResearch, turnMode } = classifyIntentMode();
   return {
     turnMode,
     controlCmd,
