@@ -1,0 +1,31 @@
+
+> bitter-ai@0.14.6 eval:initiative
+> npx tsx scripts/eval-initiative.ts
+
+
+=== Bitter AI — Initiative & High-IQ Harness Eval ===
+
+PASS [IQ-01] (Prompt Hygiene) Core system prompt stays lean (< 2,900 chars) to preserve reasoning attention
+PASS [IQ-02] (Prompt Hygiene) Zero stray /plan tokens or rigid /control-device lock contradictions in core prompt
+PASS [IQ-03] (Prompt Hygiene) ACP slash sanitizer neutralizes /plan & /goal while preserving URLs & paths
+PASS [REC-01] (Self-Healing) Tray app WM_CLOSE (Discord) injects PowerShell Stop-Process recovery hint
+PASS [REC-02] (Self-Healing) PowerShell Unix-syntax error ('&&' / grep) injects native PowerShell pivot hint
+PASS [REC-03] (Self-Healing) edit_file target mismatch injects read_file exact-match recovery hint
+PASS [REC-04] (Self-Healing) scrape_url failure injects site:<host> web_search pivot hint
+PASS [REC-05] (Self-Healing) Zero-result web_search injects query-broadening pivot hint
+PASS [AUTO-01] (PC Initiative) Plain 'tutup discord' auto-routes to desktop/CLI control without /control-device
+PASS [AUTO-02] (PC Initiative) Multi-clause Brave + YouTube song search & click resolves via <2s fast-path
+PASS [RES-01] (Research IQ) Bing base64url + DDG + Google redirects all unwrap cleanly to direct article URLs
+PASS [RES-02] (Research IQ) Quoted person query strips Indonesian filler and leads with exact quoted phrase
+PASS [RES-03] (Research IQ) Passive deferral ('Jika Anda mau, saya bisa mencari artikel aslinya...') triggers auto-follow-through
+PASS [STAB-01] (Stability) Stopped-turn resume checkpoint never hijacks a new topic, only resumes explicit 'lanjut'
+PASS [STAB-02] (Stability) Substantive reply + update_plan preserved (no wipe loop) & U9 domain pills format cleanly
+
+--- Scorecard by Pillar ---
+  Prompt Hygiene   3/3 (100%)
+  Self-Healing     5/5 (100%)
+  PC Initiative    2/2 (100%)
+  Research IQ      3/3 (100%)
+  Stability        2/2 (100%)
+
+OVERALL INITIATIVE & IQ SCORE: 15/15 (100%) · Core prompt size: 2640 chars

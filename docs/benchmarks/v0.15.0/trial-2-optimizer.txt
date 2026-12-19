@@ -1,0 +1,43 @@
+
+> bitter-ai@0.14.6 test:optimizer
+> npx tsx --conditions=react-server scripts/eval-token-optimizer.ts
+
+=== Bitter AI — Token Optimizer Real-World Profile Suite (28 cases) ===
+PASS [CAS-01] -> casual   | Greeting polos + MCP aktif
+PASS [CAS-02] -> casual   | 'apa itu DNS?' setelah thread coding (no context leak!)
+PASS [CAS-03] -> casual   | 'what is OAuth?' setelah thread coding
+PASS [CAS-04] -> casual   | 'bikin puisi' creative writing (not coding!)
+PASS [CAS-05] -> casual   | 'buatkan pantun' creative writing
+PASS [CAS-06] -> casual   | General concept comparison
+PASS [CAS-07] -> casual   | Short follow-up 'oke lanjut' after casual chat
+PASS [CAS-08] -> casual   | Math/logic question
+PASS [COD-01] -> coding   | 'fix the type error'
+PASS [COD-02] -> coding   | Specific file path edit
+PASS [COD-03] -> coding   | 'oke lanjut' after coding thread inherits coding
+PASS [COD-04] -> coding   | Short 'perbaiki itu' after coding thread
+PASS [COD-05] -> coding   | Run git/test workflow
+PASS [COD-06] -> coding   | UI/component design request
+PASS [COD-07] -> coding   | Plan mode active
+PASS [COD-08] -> coding   | Direct skill invocation
+PASS [COD-09] -> coding   | Non-image file attachment
+PASS [COD-10] -> coding   | MCP intent explicit
+PASS [RES-01] -> research | Live news search
+PASS [RES-02] -> research | URL scraping / reading
+PASS [RES-03] -> research | Image attachment reverse/visual lookup
+PASS [RES-04] -> research | Comparison / latest info
+PASS [RES-05] -> research | Auto deep research flag
+PASS [DSK-01] -> desktop  | Open desktop app
+PASS [DSK-02] -> desktop  | Close tray app
+PASS [DSK-03] -> desktop  | 'oke lanjut' after desktop session
+PASS [FUL-01] -> full     | Browser + CSS bugfix
+PASS [FUL-02] -> full     | Roblox + MCP rspy
+PASS [HYB-01] Hybrid strategy routes KV-cached/ACP -> static-kv-cache and stateless/free-pool -> pruned-stateless
+
+--- Real Schema Size by Profile (Stateless Pruning) ---
+  casual    | tools:  8/51 | chars:   4572 | saved: 86.1%
+  desktop   | tools:  9/51 | chars:   9462 | saved: 71.2%
+  research  | tools: 15/51 | chars:   8391 | saved: 74.4%
+  coding    | tools: 45/51 | chars:  24849 | saved: 24.3%
+  full      | tools: 51/51 | chars:  32824 | saved: 0.0%
+
+ALL 28/28 REAL-WORLD TOKEN OPTIMIZER CASES PASSED.

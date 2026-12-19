@@ -1,0 +1,96 @@
+{
+  "ref": "cf5f1a6",
+  "commit": "cf5f1a66762305223ab7c670af5200aec9290073",
+  "startedAtUtc": "2026-12-19T10:08:12.3427940Z",
+  "platform": {
+    "Caption": "Microsoft Windows 11 Enterprise LTSC",
+    "Version": "10.0.26200",
+    "BuildNumber": "26200"
+  },
+  "cpu": {
+    "Name": "AMD Ryzen 5 7535HS with Radeon Graphics        ",
+    "NumberOfCores": 6,
+    "NumberOfLogicalProcessors": 6
+  },
+  "memoryBytes": 25040252928,
+  "gpu": [
+    "MuMuPlayer Virtual Display Adapter",
+    "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "AMD Radeon(TM) Graphics"
+  ],
+  "node": "v26.13.1",
+  "npm": "11.20.0",
+  "mode": "deterministic fixtures",
+  "model": {
+    "id": null,
+    "note": "Fixture responses only; no model provider called.",
+    "version": null
+  },
+  "trials": 2,
+  "runs": [
+    {
+      "trial": 1,
+      "workload": "indexing",
+      "startedAtUtc": "2026-12-19T10:08:13.8451209Z",
+      "elapsedMs": 1680,
+      "exitCode": 0,
+      "rawOutput": "trial-1-indexing.txt"
+    },
+    {
+      "trial": 1,
+      "workload": "initiative",
+      "startedAtUtc": "2026-12-19T10:08:15.5457834Z",
+      "elapsedMs": 1265,
+      "exitCode": 0,
+      "rawOutput": "trial-1-initiative.txt"
+    },
+    {
+      "trial": 1,
+      "workload": "optimizer",
+      "startedAtUtc": "2026-12-19T10:08:16.8130275Z",
+      "elapsedMs": 871,
+      "exitCode": 0,
+      "rawOutput": "trial-1-optimizer.txt"
+    },
+    {
+      "trial": 1,
+      "workload": "streaming",
+      "startedAtUtc": "2026-12-19T10:08:17.6859019Z",
+      "elapsedMs": 29290,
+      "exitCode": 0,
+      "rawOutput": "trial-1-streaming.txt"
+    },
+    {
+      "trial": 2,
+      "workload": "indexing",
+      "startedAtUtc": "2026-12-19T10:08:46.9763756Z",
+      "elapsedMs": 1585,
+      "exitCode": 0,
+      "rawOutput": "trial-2-indexing.txt"
+    },
+    {
+      "trial": 2,
+      "workload": "initiative",
+      "startedAtUtc": "2026-12-19T10:08:48.5710776Z",
+      "elapsedMs": 991,
+      "exitCode": 0,
+      "rawOutput": "trial-2-initiative.txt"
+    },
+    {
+      "trial": 2,
+      "workload": "optimizer",
+      "startedAtUtc": "2026-12-19T10:08:49.5638841Z",
+      "elapsedMs": 805,
+      "exitCode": 0,
+      "rawOutput": "trial-2-optimizer.txt"
+    },
+    {
+      "trial": 2,
+      "workload": "streaming",
+      "startedAtUtc": "2026-12-19T10:08:50.3706646Z",
+      "elapsedMs": 25451,
+      "exitCode": 0,
+      "rawOutput": "trial-2-streaming.txt"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "startedAtUtc": "2026-12-19T10:10:00.6290000+00:00",
+  "serverReadyMs": 2943,
+  "pageLoadedMs": 3410,
+  "fixtureServerRssAtListenBytes": 38141952,
+  "window": {
+    "loadedAt": 1797675004039,
+    "before": true,
+    "toggled": false,
+    "restored": true,
+    "ok": true
+  },
+  "appExited": true,
+  "exitCode": 0,
+  "serverStopped": true
+}
