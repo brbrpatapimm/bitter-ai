@@ -1,13 +1,13 @@
 /**
  * Bitter AI — Local Mini SWE-bench Empirical Benchmark Harness
  *
- * Permanent, repeatable 6-task real-Git-repository bug-fixing & refactoring benchmark
+ * Permanent, repeatable 20-task real-Git-repository bug-fixing & refactoring benchmark
  * covering giant 250-file monorepos, async concurrency races, Python AST/closure regressions,
  * 8-caller cross-file API refactors, SQLi/cursor-pagination boundaries, and HTML/JS web apps.
  *
  * Modes:
  *   npm run eval:swebench -- --dry-run
- *     Generates all 6 Git repos in a temp workspace, verifies EVERY task starts FAILING
+ *     Generates all 20 Git repos in a temp workspace, verifies EVERY task starts FAILING
  *     (proving zero broken/pre-passing fixtures), and cleans up.
  *
  *   npm run eval:swebench -- --live [--only=SWE-01,SWE-04] [--model=antigravity::gemini-4-hydrogen-high] [--url=http://127.0.0.1:3000]
@@ -25,16 +25,63 @@ import { buildMiniSweBenchTasks } from "./eval/swebench-cases";
 import { readLocalAuthToken } from "./eval/swebench-live";
 import { reportSweBench } from "./eval/swebench-reporter";
 import { runSweBenchTask } from "./eval/swebench-run-task";
-import type { SweTaskEvalResult } from "./eval/swebench-types";
+import type { SweTaskEvalResult, SweTaskSpec } from "./eval/swebench-types";
 
 export { buildMiniSweBenchTasks } from "./eval/swebench-cases";
 export type { SweTaskEvalResult, SweTaskSpec } from "./eval/swebench-types";
+
+function parseRunOptions(args: string[]): { repeat: number; outputPath: string | undefined } {
+  const repeatArg = args.find((arg) => arg.startsWith("--repeat="))?.slice("--repeat=".length);
+  const repeat = repeatArg === undefined ? 1 : Number(repeatArg);
+  if (!Number.isInteger(repeat) || repeat < 1 || repeat > 20) {
+    throw new Error("--repeat must be an integer from 1 to 20.");
+  }
+  const outputPath = args.find((arg) => arg.startsWith("--output="))?.slice("--output=".length);
+  return { repeat, outputPath };
+}
+
+async function runTrials(options: {
+  tasks: SweTaskSpec[];
+  benchRoot: string;
+  isDryRun: boolean;
+  isLive: boolean;
+  modelPreset: string;
+  baseUrl: string;
+  timeoutMs: number;
+  token: string;
+  repeat: number;
+  outputPath: string | undefined;
+}): Promise<void> {
+  const { tasks, benchRoot, isDryRun, isLive, modelPreset, baseUrl, timeoutMs, token, repeat, outputPath } = options;
+  const startedAt = new Date().toISOString();
+  const trials: SweTaskEvalResult[][] = [];
+  for (let trial = 1; trial <= repeat; trial++) {
+    const results: SweTaskEvalResult[] = [];
+    const trialRoot = repeat === 1 ? benchRoot : path.join(benchRoot, `trial-${trial}`);
+    console.log(`Trial ${trial}/${repeat}`);
+    for (const task of tasks) {
+      results.push(await runSweBenchTask(task, { benchRoot: trialRoot, isDryRun, isLive, modelPreset, baseUrl, timeoutMs, token }));
+    }
+    trials.push(results);
+    if (!reportSweBench(results, isLive, modelPreset)) process.exitCode = 1;
+    if (outputPath) {
+      fs.writeFileSync(outputPath, JSON.stringify({
+        mode: isLive ? "live" : "dry-run",
+        modelPreset: isLive ? modelPreset : null,
+        startedAt: startedAt,
+        completedTrials: trials.length,
+        trials,
+      }, null, 2) + "\n", "utf8");
+    }
+  }
+}
 
 async function main() {
   const args = process.argv.slice(2);
   const isDryRun = args.includes("--dry-run") || !args.includes("--live");
   const isLive = args.includes("--live");
   const keepTmp = args.includes("--keep");
+  const { repeat, outputPath } = parseRunOptions(args);
   const onlyArg = args.find((a) => a.startsWith("--only="))?.slice("--only=".length);
   const onlyIds = onlyArg
     ? new Set(onlyArg.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean))
@@ -73,12 +120,8 @@ async function main() {
     token = readLocalAuthToken();
   }
 
-  const results: SweTaskEvalResult[] = [];
-
   try {
-    for (const task of tasks) {
-      results.push(await runSweBenchTask(task, { benchRoot, isDryRun, isLive, modelPreset, baseUrl, timeoutMs, token }));
-    }
+    await runTrials({ tasks, benchRoot, isDryRun, isLive, modelPreset, baseUrl, timeoutMs, token, repeat, outputPath });
   } finally {
     if (!keepTmp) {
       try {
@@ -89,7 +132,6 @@ async function main() {
     }
   }
 
-  if (!reportSweBench(results, isLive, modelPreset)) process.exitCode = 1;
 }
 
 const isDirectEntry =
