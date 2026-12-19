@@ -144,7 +144,7 @@ export async function persistFinalReply({
         awaitingApproval: hasAwaitingApproval,
         stuckDetected: effectiveStuckDetected,
         loopBreakerTriggered: effectiveLoopBreakerTriggered,
-        verificationFailed: toolTurn.lastVerificationFailed,
+        verificationFailed: toolTurn.verification.status === "failed",
       }),
       checkpointId: turnCheckpointId,
     };

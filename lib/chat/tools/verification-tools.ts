@@ -1,9 +1,9 @@
 import { isOneOf } from "@/lib/chat/tools/arguments";
-import { runProjectVerification } from "@/lib/project-intel";
+import { runProjectVerification, type ProjectVerificationResult } from "@/lib/project-intel";
 import { listWorkspaceCheckpoints, rollbackToCheckpoint } from "@/lib/checkpoints";
 import type { CommandRequest } from "@/lib/types";
 
-import type { ToolExecutionContext, ToolExecutionResult } from "./context";
+import { projectVerificationState, type ToolExecutionContext, type ToolExecutionResult } from "./context";
 
 export async function handleRunVerification(context: ToolExecutionContext): Promise<ToolExecutionResult> {
   const {
@@ -21,29 +21,33 @@ export async function handleRunVerification(context: ToolExecutionContext): Prom
     isOneOf(rawKind, ["typecheck", "lint", "test", "build"])
       ? rawKind
       : "auto";
-  const res = canUseLocalFs
+  const res: ProjectVerificationResult = canUseLocalFs
     ? await runProjectVerification(toolTurn.currentLocalCwd, kind)
-    : { ok: false, command: kind, exitCode: 1, output: "Requires local desktop mode" };
-  const verReq: CommandRequest = {
-    id: call.id,
-    kind: "run_command",
-    command: res.command || `verify:${kind}`,
-    allowed: true,
-    output: res.output,
-    exitCode: res.exitCode,
-    status: "executed",
-  };
-  collectedToolItems.push(verReq);
-  toolTurn.hadVerification = true;
-  toolTurn.lastVerificationFailed = res.exitCode !== 0;
-  if (res.exitCode === 0) {
-    toolTurn.unrecoveredLoopBreaker = false;
-    toolTurn.unrecoveredStuckDetector = false;
-    toolTurn.unrecoveredTestStuckDetector = false;
-  }
+    : { status: "unavailable", ok: false, command: "", exitCode: 1, output: "Requires local desktop mode" };
+  toolTurn.verification = projectVerificationState(res);
   toolsUsed.push("run_verification");
   send("tool_call", { name: "run_verification", path: res.command || kind });
-  send("command_request", { ...verReq, cwd: toolTurn.currentLocalCwd });
+
+  if (res.status === "passed" || res.status === "failed") {
+    const verReq: CommandRequest = {
+      id: call.id,
+      kind: "run_command",
+      command: res.command || `verify:${kind}`,
+      allowed: true,
+      output: res.output,
+      exitCode: res.exitCode,
+      status: "executed",
+    };
+    collectedToolItems.push(verReq);
+    send("command_request", { ...verReq, cwd: toolTurn.currentLocalCwd });
+    if (res.status === "passed") {
+      toolTurn.unrecoveredLoopBreaker = false;
+      toolTurn.unrecoveredStuckDetector = false;
+      toolTurn.unrecoveredTestStuckDetector = false;
+    }
+  } else {
+    send("status", { message: res.output });
+  }
   chatMessages.push({
     role: "tool",
     tool_call_id: call.id,
@@ -95,7 +99,9 @@ export async function handleRollbackCheckpoint(context: ToolExecutionContext): P
       checkpointId: requestedCpId,
     });
     toolsUsed.push("rollback_checkpoint");
-    toolTurn.hadVerification = true;
+    if (rb.restored.length > 0 || rb.deleted.length > 0) {
+      toolTurn.verification = { status: "pending" };
+    }
     chatMessages.push({
       role: "tool",
       tool_call_id: call.id,

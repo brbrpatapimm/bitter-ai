@@ -25,7 +25,6 @@ export interface TurnRunProgress {
   stickyWorkingModel: string | null;
   forceFreshAcpSessionNextStep: boolean;
   lastStepHadToolError: boolean;
-  lastVerificationClean: boolean;
   savedMsg: { id: string; conversation_id: string; role: string; content: string; tool_calls: unknown; model_used: string | null; created_at: string; } | null;
 }
 
@@ -71,7 +70,6 @@ export function createTurnRunProgress(pendingUserInsert: Promise<void> | null): 
     stickyWorkingModel: null,
     forceFreshAcpSessionNextStep: false,
     lastStepHadToolError: false,
-    lastVerificationClean: false,
     savedMsg: null,
   };
 }

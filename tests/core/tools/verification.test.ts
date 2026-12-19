@@ -25,6 +25,7 @@ test("auto-verify-and-self-talk: skips unrelated Python stack on .luau/.md edits
     const skipRes = await pi.runProjectVerification(tmpPyDir, "auto", {
       touchedPaths: ["C:\\AppData\\Local\\Real\\scripts\\MCP\\SimpleElegantUI.luau", path.join(tmpPyDir, "README.md")],
     });
+    assert.equal(skipRes.status, "skipped");
     assert.equal(skipRes.ok, true, `Auto-verify must skip unrelated Python stack on .luau/.md edits (got: ${skipRes.output})`);
     assert.ok(/no recognized package manager\/test runner/i.test(skipRes.output));
 
@@ -32,12 +33,14 @@ test("auto-verify-and-self-talk: skips unrelated Python stack on .luau/.md edits
     const goodPy = path.join(tmpPyDir, "app.py");
     fs.writeFileSync(goodPy, "def ok():\n    return 42\n", "utf8");
     const goodRes = await pi.runProjectVerification(tmpPyDir, "auto", { touchedPaths: [goodPy] });
+    assert.equal(goodRes.status, "passed");
     assert.equal(goodRes.ok, true, `Valid touched .py file must verify cleanly: ${goodRes.output}`);
     assert.ok(!goodRes.command.endsWith("py_compile ."), "Must NEVER run broken `python -m py_compile .` on a directory");
 
     const badPy = path.join(tmpPyDir, "broken.py");
     fs.writeFileSync(badPy, "def broken(:\n    pass\n", "utf8");
     const badRes = await pi.runProjectVerification(tmpPyDir, "auto", { touchedPaths: [badPy] });
+    assert.equal(badRes.status, "failed");
     assert.equal(badRes.ok, false, "Invalid touched .py file must still be caught");
   } finally {
     fs.rmSync(tmpPyDir, { recursive: true, force: true });
@@ -90,4 +93,20 @@ test("auto-verify-and-self-talk: skips unrelated Python stack on .luau/.md edits
   const ultraSlim = mf.compactToolItemsForDb(hugeItems, { maxTotalChars: 120_000, ultraSlim: true });
   assert.ok(ultraSlim.some((x) => x.kind === "write_file" && x.path === "C:\\TesTis\\index.html"), "ultraSlim fallback must still preserve Modified files path");
   assert.ok(!ultraSlim.some((x) => x.kind === "image_preview"), "ultraSlim fallback must drop all base64 previews");
+});
+
+test("a Node project with no checker does not count node availability as verification", async () => {
+  const { runProjectVerification } = await import("@/lib/project-intel");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bitter-verify-unavailable-"));
+  const manifest = path.join(dir, "package.json");
+  try {
+    fs.writeFileSync(manifest, '{"name":"no-verifier"}');
+    const result = await runProjectVerification(dir);
+    assert.equal(result.status, "unavailable");
+    assert.equal(result.ok, false);
+    assert.equal(result.command, "");
+  } finally {
+    fs.rmSync(manifest, { force: true });
+    fs.rmdirSync(dir);
+  }
 });

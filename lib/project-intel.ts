@@ -189,6 +189,16 @@ function isPathInsideDir(filePath: string, dirPath: string): boolean {
   return normFile === normDir || normFile.startsWith(`${normDir}${path.sep}`);
 }
 
+export type ProjectVerificationStatus = "passed" | "failed" | "skipped" | "unavailable";
+
+export interface ProjectVerificationResult {
+  status: ProjectVerificationStatus;
+  ok: boolean;
+  command: string;
+  exitCode: number;
+  output: string;
+}
+
 /**
  * Auto-detects and executes the workspace's typecheck, lint, test, or build command
  * for Bitter AI's autonomous self-correction loop (edit -> check -> fix -> verify).
@@ -199,12 +209,7 @@ export async function runProjectVerification(
   cwd: string,
   kind: "auto" | "typecheck" | "lint" | "test" | "build" = "auto",
   options?: { touchedPaths?: string[] }
-): Promise<{
-  ok: boolean;
-  command: string;
-  exitCode: number;
-  output: string;
-}> {
+): Promise<ProjectVerificationResult> {
   const stack = inspectWorkspaceStack(cwd);
   const root = stack.cwd;
   const pm = stack.packageManagers[0] || "npm";
@@ -234,20 +239,20 @@ export async function runProjectVerification(
     const tscCmd = "npx --no-install tsc --noEmit";
 
     if (kind === "typecheck") {
-      cmd = hasScript("typecheck") ? `${runPrefix} typecheck` : hasLocalTsc ? tscCmd : "node -v";
+      cmd = hasScript("typecheck") ? `${runPrefix} typecheck` : hasLocalTsc ? tscCmd : "";
     } else if (kind === "lint") {
-      cmd = hasScript("lint") ? `${runPrefix} lint` : hasLocalTsc ? tscCmd : "node -v";
+      cmd = hasScript("lint") ? `${runPrefix} lint` : hasLocalTsc ? tscCmd : "";
     } else if (kind === "test") {
-      cmd = hasScript("test") ? `${runPrefix} test` : hasLocalTsc ? tscCmd : "node -v";
+      cmd = hasScript("test") ? `${runPrefix} test` : hasLocalTsc ? tscCmd : "";
     } else if (kind === "build") {
-      cmd = hasScript("build") ? `${runPrefix} build` : hasLocalTsc ? tscCmd : "node -v";
+      cmd = hasScript("build") ? `${runPrefix} build` : hasLocalTsc ? tscCmd : "";
     } else {
       // auto: fastest high-signal verification chain
       const checks: string[] = [];
       if (hasLocalTsc && fs.existsSync(path.join(root, "tsconfig.json"))) checks.push(tscCmd);
       if (hasScript("lint")) checks.push(`${runPrefix} lint`);
       else if (hasScript("test")) checks.push(`${runPrefix} test`);
-      cmd = checks.length > 0 ? checks.join("; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ") : "node -v";
+      cmd = checks.length > 0 ? checks.join("; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ") : "";
     }
   } else if (
     stack.languages.includes("Rust") &&
@@ -275,14 +280,15 @@ export async function runProjectVerification(
     (!hasTouchedFilter || touchedMatchingStack("Go").length > 0)
   ) {
     cmd = kind === "build" ? "go build ./..." : "go test ./...";
-  } else if (hasTouchedFilter && touchedMatchingStack("StaticWeb").length === 0) {
+  } else if (hasTouchedFilter && Object.keys(STACK_VERIFIABLE_EXTS).every((stackKey) => touchedMatchingStack(stackKey).length === 0)) {
     return {
+      status: "skipped",
       ok: true,
       command: "",
       exitCode: 0,
       output: "No recognized package manager/test runner needed for touched non-project files.",
     };
-  } else {
+  } else if (!hasTouchedFilter || touchedMatchingStack("StaticWeb").length > 0) {
     // Support pure static HTML/CSS/JS workspaces gracefully (syntax check JS + structural check HTML)
     let htmlFiles: string[] = [];
     let jsFiles: string[] = [];
@@ -339,6 +345,7 @@ export async function runProjectVerification(
       }
 
       return {
+        status: errors.length === 0 ? "passed" : "failed",
         ok: errors.length === 0,
         command: "static-web-verify",
         exitCode: errors.length === 0 ? 0 : 1,
@@ -348,17 +355,20 @@ export async function runProjectVerification(
             : `Static web verification found ${errors.length} issue(s):\n- ${errors.join("\n- ")}`,
       };
     }
+  }
 
+  if (!cmd) {
     return {
+      status: "unavailable",
       ok: false,
       command: "",
       exitCode: 1,
       output: "No recognized package manager/test runner found in active directory. Use run_command with an explicit command.",
     };
   }
-
   const res = await executeLocalShellCommand(cmd, root);
   return {
+    status: res.exitCode === 0 ? "passed" : "failed",
     ok: res.exitCode === 0,
     command: cmd,
     exitCode: res.exitCode,
