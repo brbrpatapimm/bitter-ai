@@ -1,6 +1,6 @@
 import { resolveToolHandler } from "@/lib/chat/tools/registry";
 import { withToolRecovery } from "@/lib/harness-iq";
-import { PRIVACY_BLOCKED_WEB_TOOLS } from "@/lib/token-optimizer";
+import { isToolAllowedForTurn } from "./tool-access";
 import { resolveLocalPath } from "@/lib/local-fs";
 import { parseLenientJson } from "@/lib/stream-guard";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
@@ -96,10 +96,7 @@ export async function executeStepTools(context: ExecuteStepToolsInput) {
   const pendingSystemNudges: string[] = [];
   for (const call of calls) {
     if (request.signal.aborted) break;
-    if (
-      !allowedAgentToolNames.has(call.name) ||
-      (agentPrefs.localOnlyPrivacyMode && PRIVACY_BLOCKED_WEB_TOOLS.has(call.name))
-    ) {
+    if (!isToolAllowedForTurn(call.name, allowedAgentToolNames, agentPrefs.localOnlyPrivacyMode)) {
       toolStep.blockedCallsInStep += 1;
       chatMessages.push({
         role: "tool",
