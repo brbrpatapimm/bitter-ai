@@ -3,7 +3,7 @@
 ## v0.15.0 — Architecture, Reliability & Hardening
 
 - Measure net inserted and deleted lines in applied chat file edits and distinguish completed verification from skipped or unavailable verification.
-- Stop requested sandbox executions when the backend is unavailable and share tool permission checks between dispatch paths.
+- Stop requested sandbox executions when the backend is unavailable, keep WSL as an explicit host-access backend, and share tool permission checks between dispatch paths.
 - Narrow handler context dependencies, organize tool schemas by domain, and modularize the Tauri desktop runtime.
 - Require successful verification for workflow auto-merge and repeat automatic verification when a new edit follows a failed check.
 - Expand the repeatable Mini SWE-bench dataset to 100 synthetic scenarios with per-trial results and explicit limits on cross-scenario independence.
