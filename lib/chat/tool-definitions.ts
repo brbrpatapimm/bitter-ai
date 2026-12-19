@@ -1761,7 +1761,7 @@ export function buildAgentTools(
                 type: "string",
                 enum: ["local", "docker", "wsl", "auto"],
                 description:
-                  "Optional execution sandbox (default 'local'). Use 'docker' (isolated container, --network=none) or 'wsl' for untrusted repos or Linux-specific test suites.",
+                  "Execution backend (default 'local'). Docker restricts container networking by default and mounts the workspace read-write. WSL has host filesystem and network access; use it only for trusted commands. Auto requires Docker.",
               },
             },
             required: ["command"],
