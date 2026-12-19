@@ -123,14 +123,15 @@ test("64. v0.11.6 Full-Codebase Audit Hardening (Waves 1–3: SSRF Hex IPv6, Clo
   // 8. Structural verification of Waves 1–3 runtime & UI state guards
   const warmSrc = fs.readFileSync(path.resolve(root, "lib/warm-shell.ts"), "utf8");
   const cpSrc = fs.readFileSync(path.resolve(root, "lib/checkpoints.ts"), "utf8");
-  const rsSrc = fs.readFileSync(path.resolve(root, "src-tauri/src/main.rs"), "utf8");
+  const workspaceSrc = fs.readFileSync(path.resolve(root, "src-tauri/src/workspace.rs"), "utf8");
+  const processSrc = fs.readFileSync(path.resolve(root, "src-tauri/src/process.rs"), "utf8");
   const autoSrc = fs.readFileSync(path.resolve(root, "lib/automations-store.ts"), "utf8");
   const shellSrc = fs.readFileSync(path.resolve(root, "components/app/shell/finish-chat-stream.ts"), "utf8");
   const chatSrc = fs.readFileSync(path.resolve(root, "components/app/chat-pane.tsx"), "utf8");
   const flowSrc = fs.readFileSync(path.resolve(root, "components/app/visual-flow-canvas.tsx"), "utf8");
   assert.ok(warmSrc.includes("tailBuf") && warmSrc.includes("$Error.Clear()") && warmSrc.includes("$env:TEMP"));
   assert.ok(cpSrc.includes("withCheckpointLock") && cpSrc.includes("writeFileAtomic"));
-  assert.ok(rsSrc.includes("is_char_boundary") && rsSrc.includes("ErrorKind::AddrInUse"));
+  assert.ok(workspaceSrc.includes("is_char_boundary") && processSrc.includes("ErrorKind::AddrInUse"));
   assert.ok(autoSrc.includes("getClientForModel") && autoSrc.includes("item.lastRunAt || item.createdAt"));
   const streamSrc = fs.readFileSync(path.resolve(root, "components/app/shell/use-chat-stream.ts"), "utf8");
   assert.ok(shellSrc.includes("supersededByNewRun") && streamSrc.includes("lastPromptByConvRef"));
