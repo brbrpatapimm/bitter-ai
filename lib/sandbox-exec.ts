@@ -22,7 +22,7 @@ export interface SandboxedExecResult {
   output: string;
   exitCode: number;
   cwd: string;
-  backendUsed: "local" | "docker" | "wsl";
+  backendUsed: "local" | "docker" | "wsl" | "unavailable";
 }
 
 const CAP_CACHE_TTL_MS = 60_000;
@@ -217,7 +217,7 @@ export async function executeSandboxedCommand(
   if (useDocker) {
     if (!caps.dockerAvailable) {
       return {
-        output: "Requested Docker sandbox, but Docker daemon is not running or not installed. Falling back or retry with sandbox='local'.",
+        output: "Requested Docker sandbox, but Docker daemon is not running or not installed.",
         exitCode: 127,
         cwd,
         backendUsed: "docker",
@@ -249,6 +249,10 @@ export async function executeSandboxedCommand(
     return { ...res, cwd, backendUsed: "wsl" };
   }
 
-  const fallback = await executeLocalShellCommand(command, cwd, { timeoutMs, signal });
-  return { ...fallback, backendUsed: "local" };
+  return {
+    output: "No sandbox backend is available. The command was not executed.",
+    exitCode: 127,
+    cwd,
+    backendUsed: "unavailable",
+  };
 }

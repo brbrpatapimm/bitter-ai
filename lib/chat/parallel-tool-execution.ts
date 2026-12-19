@@ -4,7 +4,7 @@ import { scheduleWebSearch, scheduleScrapeUrl, scheduleGenerateImage, scheduleMc
 import { scheduleReadFile, scheduleListFiles, scheduleSearchCode, scheduleFindSymbol, scheduleGetDependencyGraph } from "./parallel-file-tasks";
 import { scheduleRepoMap, scheduleFindCallers, scheduleReadSymbol, scheduleLspQuery, scheduleSemanticCodeSearch, scheduleGitInspect, scheduleLspDiagnostics } from "./parallel-intel-tasks";
 import { collectSafeLeadingParallelCalls, runBoundedParallel } from "@/lib/chat/parallel-tools";
-import { PRIVACY_BLOCKED_WEB_TOOLS } from "@/lib/token-optimizer";
+import { isToolAllowedForTurn } from "./tool-access";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
 
 const parallelHandlers = new Map<string, { local: boolean; run: ParallelToolHandler }>([
@@ -49,11 +49,7 @@ export async function preExecuteParallelTools({
   const results = createParallelToolResults();
 
   const safeParallelCalls = collectSafeLeadingParallelCalls(
-    calls.filter(
-      (c) =>
-        allowedAgentToolNames.has(c.name) &&
-        (!agentPrefs.localOnlyPrivacyMode || !PRIVACY_BLOCKED_WEB_TOOLS.has(c.name))
-    ),
+    calls.filter((call) => isToolAllowedForTurn(call.name, allowedAgentToolNames, agentPrefs.localOnlyPrivacyMode)),
     {
       isReadOnlyMcpTool: (name) =>
         mcpBindingMap.has(name) && READONLY_MCP_TOOL_RE.test(name),
