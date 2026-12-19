@@ -1,0 +1,13 @@
+{
+  "baselineCommit": "a1c5cb34155d9f60077926175b77168227cc086a",
+  "candidateCommit": "cf5f1a66762305223ab7c670af5200aec9290073",
+  "baselineBinarySha256": "7e94e51c621a035794de30330797e5dac81d8520617f1413e1b7d7d9d528e923",
+  "candidateBinarySha256": "f1d9db55723ca6c4ab1d029ef4deea80714ab09ed72e9b2d6618dd1d858a1829",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+  "command": "cargo build --release --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol",
+  "buildOverride": "Unique Tauri identifier for each checkout, bundle resources disabled",
+  "provider": null,
+  "modelVersion": null,
+  "fixture": "Ephemeral localhost Node server starts with the desktop binary. The page requests workspace mode, toggles maximize twice, then closes the window."
+}

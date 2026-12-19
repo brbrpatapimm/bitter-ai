@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "totalFiles": 705,
+  "totalSymbols": 3613,
+  "totalEdges": 2245,
+  "totalCallRefs": 22418,
+  "indexedNow": 705,
+  "removedNow": 0,
+  "durationMs": 1489,
+  "usedGitDiscovery": true,
+  "truncated": false
+}
