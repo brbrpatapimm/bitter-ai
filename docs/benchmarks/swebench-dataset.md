@@ -1,8 +1,23 @@
 # Mini SWE-bench task set
 
-The benchmark contains 20 isolated Git repositories. SWE-01–06 cover a large monorepo, concurrency, Python, multi-file refactoring, SQL and pagination, and frontend state. SWE-07–20 cover pagination, deduplication, dates, defaults, immutable sorting, role matching, configuration parsing, retry, cache recovery, URL encoding, settings, HTML escaping, bounded concurrency, and input validation.
+The benchmark contains 100 isolated Git repositories across seven categories.
 
-Each task starts from a broken repository and has a protected test file. A live run passes only if Bitter reports a successful turn, the independent test command succeeds, and the protected test file is unchanged.
+| Category | Tasks |
+| --- | ---: |
+| Bug fixing | 20 |
+| Feature implementation | 20 |
+| Refactoring | 15 |
+| Test writing | 10 |
+| Cross-file changes | 15 |
+| Failure recovery | 10 |
+| Long-context reasoning | 10 |
+
+SWE-01–06 cover a large monorepo, concurrency, Python, cross-file API changes, SQL, and frontend state. SWE-07–20 and BUG-19–20 cover focused bug fixes. FEATURE-01–20 add small features. UT-01–10 ask the agent to write tests that pass correct code and reject several mutants. RECOVERY-01–09 cover retries, fallback, rollback, resumption, and related error handling.
+
+REFACTOR-01–15, CROSS-01–14, and CONTEXT-01–10 reuse the functional contracts from the feature set with different structural requirements or project context. Their scores are correlated and should not be interpreted as independent product-level tasks. The context cases contain synthetic historical notes and one current requirement. The recovery cases test code written to handle failures in fixtures. Live interruption and session recovery require separate end-to-end tests.
+
+The coding tasks begin failing. Each task protects its evaluator and reference inputs. A live run passes only when Bitter reports a successful turn, the independent test command succeeds, and protected files are unchanged. These are synthetic fixtures and do not replace review of real project tasks.
+
 
 Run all fixture checks without a model:
 

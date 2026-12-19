@@ -38,13 +38,23 @@ it("records failed Arena cases and continues collecting results", async () => {
   }
 });
 
-it("builds all 20 SWE-bench tasks with independent test specifications", () => {
+it("builds 100 distinct tasks across the requested categories", () => {
   const tasks = buildMiniSweBenchTasks();
   const anotherRun = buildMiniSweBenchTasks();
+  const counts = new Map<string, number>();
+  for (const task of tasks) counts.set(task.category, (counts.get(task.category) ?? 0) + 1);
 
-  expect(tasks.map(({ id }) => id.slice(0, 6))).toEqual([
-    ...Array.from({ length: 20 }, (_, index) => `SWE-${String(index + 1).padStart(2, "0")}`),
-  ]);
+  expect(tasks).toHaveLength(100);
+  expect(new Set(tasks.map((task) => task.id)).size).toBe(100);
+  expect(Object.fromEntries(counts)).toEqual({
+    "Bug fixing": 20,
+    "Feature implementation": 20,
+    "Refactoring": 15,
+    "Test writing": 10,
+    "Cross-file changes": 15,
+    "Failure recovery": 10,
+    "Long-context reasoning": 10,
+  });
   for (const [index, task] of tasks.entries()) {
     expect(task.protectedTestFiles.length).toBeGreaterThan(0);
     expect(task.testCommand).toEqual(anotherRun[index].testCommand);

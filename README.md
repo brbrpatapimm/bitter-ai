@@ -114,7 +114,7 @@ Bitter AI ships with deterministic local verification harnesses covering core un
 | Rust Host Check | `cargo check --manifest-path src-tauri/Cargo.toml` | `0` errors |
 | Core Unit Suite | `npm test` | **42/42 passing** |
 | Arena Hardening Eval | `npm run eval:arena` | **90/90 (100%)** |
-| Local Mini SWE-bench | `npm run eval:swebench -- --dry-run` | **20 fixtures** |
+| Local Mini SWE-bench | `npm run eval:swebench -- --dry-run` | **100 fixtures** |
 | Initiative & IQ Harness | `npm run eval:initiative` | **15/15 (100%)** |
 
 ---
