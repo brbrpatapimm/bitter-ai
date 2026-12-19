@@ -5,7 +5,13 @@ import { resolveLazyMcpToolSchemas } from "@/lib/token-optimizer";
 
 import type { ToolExecutionContext, ToolExecutionResult } from "./context";
 
-export function handleLoadMcpTools(context: ToolExecutionContext): ToolExecutionResult {
+export function handleLoadMcpTools(
+  context: Pick<
+    ToolExecutionContext,
+    | "activeMcpBindings" | "args" | "call" | "chatMessages" | "loadedLazyMcpTools"
+    | "mcpBindingMap" | "send" | "toolsUsed"
+  >,
+): ToolExecutionResult {
   const {
     args,
     activeMcpBindings,
@@ -48,7 +54,12 @@ export function handleLoadMcpTools(context: ToolExecutionContext): ToolExecution
   });
 }
 
-export async function handleMcpTool(context: ToolExecutionContext): Promise<ToolExecutionResult> {
+export async function handleMcpTool(
+  context: Pick<
+    ToolExecutionContext,
+    "args" | "call" | "chatMessages" | "mcpBindingMap" | "preExecutedMcp" | "send"
+  >,
+): Promise<ToolExecutionResult> {
   const {
     mcpBindingMap,
     call,
@@ -82,7 +93,7 @@ export async function handleMcpTool(context: ToolExecutionContext): Promise<Tool
   });
 }
 
-export function handleUnknownTool(context: ToolExecutionContext): ToolExecutionResult {
+export function handleUnknownTool(context: Pick<ToolExecutionContext, "call" | "chatMessages">): ToolExecutionResult {
   const { chatMessages, call } = context;
   chatMessages.push({
     role: "tool",

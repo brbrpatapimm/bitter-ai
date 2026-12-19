@@ -7,7 +7,13 @@ import { collectUncompactedToolCallIds } from "@/lib/efficiency-engine";
 
 import type { ToolExecutionContext, ToolExecutionResult } from "./context";
 
-export function handleListFiles(context: ToolExecutionContext): ToolExecutionResult {
+export function handleListFiles(
+  context: Pick<
+    ToolExecutionContext,
+    | "args" | "call" | "canUseLocalFs" | "chatMessages" | "fileMap" | "preExecutedListFiles"
+    | "send" | "toolTurn"
+  >,
+): ToolExecutionResult {
   const {
     canUseLocalFs,
     args,
@@ -49,7 +55,13 @@ export function handleListFiles(context: ToolExecutionContext): ToolExecutionRes
   }
 }
 
-export function handleReadFile(context: ToolExecutionContext): ToolExecutionResult {
+export function handleReadFile(
+  context: Pick<
+    ToolExecutionContext,
+    | "args" | "call" | "canUseLocalFs" | "chatMessages" | "fileMap" | "fileReadDedupCache"
+    | "fileTimeTracker" | "preExecutedReadFile" | "send" | "step" | "toolTurn"
+  >,
+): ToolExecutionResult {
   const {
     args,
     chatMessages,
@@ -157,7 +169,13 @@ export function handleReadFile(context: ToolExecutionContext): ToolExecutionResu
   });
 }
 
-export function handleSearchCode(context: ToolExecutionContext): ToolExecutionResult {
+export function handleSearchCode(
+  context: Pick<
+    ToolExecutionContext,
+    | "args" | "call" | "canUseLocalFs" | "chatMessages" | "fileMap" | "preExecutedSearchCode"
+    | "send" | "toolTurn"
+  >,
+): ToolExecutionResult {
   const {
     args,
     canUseLocalFs,
