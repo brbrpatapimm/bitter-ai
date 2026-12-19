@@ -41,7 +41,7 @@ test("test-writing fixtures reject an empty suite and accept tests that catch ea
       expect(fs.readFileSync(path.join(repo, "src/task.mjs"), "utf8")).toBe(source);
     }
   } finally {
-    fs.rmSync(root, { recursive: true, force: true }, 30000);
+    fs.rmSync(root, { recursive: true, force: true });
   }
 }, 30000);
 

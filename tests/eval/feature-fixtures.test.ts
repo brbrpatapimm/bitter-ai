@@ -42,6 +42,6 @@ test("each feature fixture fails for the missing feature and accepts a correct i
       expect(result.passed, task.id + ": " + result.output).toBe(true);
     });
   } finally {
-    fs.rmSync(root, { recursive: true, force: true }, 30000);
+    fs.rmSync(root, { recursive: true, force: true });
   }
 }, 30000);
