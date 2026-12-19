@@ -24,7 +24,7 @@ export function checkAgentHubWiring() {
   const deckSrc = fs.readFileSync(path.resolve(root, "components/app/agent-hub-deck.tsx"), "utf8");
   const revSrc = fs.readFileSync(path.resolve(root, "components/app/agent-hub-review.tsx"), "utf8");
   const chatRouteSrc = readChatSource("tools/registry.ts", "tools/workspace-tools.ts");
-  const toolDefsSrc = fs.readFileSync(path.resolve(root, "lib/chat/tool-definitions.ts"), "utf8");
+  const toolDefsSrc = fs.readFileSync(path.resolve(root, "lib/chat/definitions/agents.ts"), "utf8");
 
   assert.ok(
     engApiSrc.includes("resolveAuth(request)") &&
