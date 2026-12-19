@@ -10,7 +10,7 @@ test("v0.11.7-antigravity-steps: committed plan normalization, zero bogus auto-s
     "@/lib/stream-guard"
   )) as typeof import("@/lib/stream-guard");
   const routeSrc = readChatSource("turn-orchestrator.ts", "turn-presentation.ts", "tools/plan-tools.ts", "agent-step-loop.ts");
-  const toolDefsSrc = fs.readFileSync(path.resolve(root, "lib/chat/tool-definitions.ts"), "utf8");
+  const toolDefsSrc = fs.readFileSync(path.resolve(root, "lib/chat/definitions/planning.ts"), "utf8");
   const planCardSrc = fs.readFileSync(path.resolve(root, "components/app/agent-plan-card.tsx"), "utf8");
 
   // 1. normalizeCommittedPlanSteps strips robotic prefixes, supports skipped, and deduplicates consecutive repeats
