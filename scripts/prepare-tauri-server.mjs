@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { buildDesktopPublicEnv } from "./desktop-public-env.mjs";
 
 const root = process.cwd();
 const standaloneDir = path.join(root, ".next", "standalone");
@@ -33,9 +34,14 @@ if (fs.existsSync(publicSrc)) {
   fs.cpSync(publicSrc, path.join(targetDir, "public"), { recursive: true });
 }
 
-// Copy .env.local if present so bundled desktop server has Supabase/FreeLLMAPI env
+// Include only public configuration in the distributable desktop bundle.
+for (const entry of fs.readdirSync(targetDir, { withFileTypes: true })) {
+  if ((entry.isFile() || entry.isSymbolicLink()) && (entry.name === ".env" || entry.name.startsWith(".env."))) {
+    fs.rmSync(path.join(targetDir, entry.name), { force: true });
+  }
+}
 if (fs.existsSync(envLocalSrc)) {
-  fs.copyFileSync(envLocalSrc, path.join(targetDir, ".env.local"));
+  fs.writeFileSync(path.join(targetDir, ".env.local"), buildDesktopPublicEnv(fs.readFileSync(envLocalSrc, "utf8")));
 }
 
 // Bundle node.exe on Windows so Bitter AI.exe runs even without global Node installed

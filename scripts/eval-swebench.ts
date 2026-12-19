@@ -1,13 +1,13 @@
 /**
  * Bitter AI — Local Mini SWE-bench Empirical Benchmark Harness
  *
- * Permanent, repeatable 20-task real-Git-repository bug-fixing & refactoring benchmark
+ * Permanent, repeatable 100-task real-Git-repository bug-fixing & refactoring benchmark
  * covering giant 250-file monorepos, async concurrency races, Python AST/closure regressions,
  * 8-caller cross-file API refactors, SQLi/cursor-pagination boundaries, and HTML/JS web apps.
  *
  * Modes:
  *   npm run eval:swebench -- --dry-run
- *     Generates all 20 Git repos in a temp workspace, verifies EVERY task starts FAILING
+ *     Generates all 100 Git repos in a temp workspace, verifies EVERY task starts FAILING
  *     (proving zero broken/pre-passing fixtures), and cleans up.
  *
  *   npm run eval:swebench -- --live [--only=SWE-01,SWE-04] [--model=antigravity::gemini-4-hydrogen-high] [--url=http://127.0.0.1:3000]

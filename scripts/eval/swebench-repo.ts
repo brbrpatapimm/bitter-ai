@@ -51,7 +51,7 @@ export function inspectGitDiff(repoDir: string): {
   linesDeleted: number;
 } {
   try {
-    const raw = execFileSync("git", ["diff", "--numstat"], {
+    const raw = execFileSync("git", ["diff", "HEAD", "--numstat"], {
       cwd: repoDir,
       encoding: "utf8",
       windowsHide: true,
@@ -68,6 +68,14 @@ export function inspectGitDiff(repoDir: string): {
       if (!Number.isNaN(add)) linesAdded += add;
       if (!Number.isNaN(del)) linesDeleted += del;
       changedFiles.push(parts[2].replace(/\\/g, "/"));
+    }
+    const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "-z"], {
+      cwd: repoDir,
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    for (const filename of untracked.split("\0")) {
+      if (filename) changedFiles.push(filename.replace(/\\/g, "/"));
     }
     return { changedFiles, linesAdded, linesDeleted };
   } catch {

@@ -112,13 +112,13 @@ Bitter AI ships with deterministic local verification harnesses covering core un
 | :--- | :--- | :--- |
 | TypeScript & Lint | `npx tsc --noEmit && npm run lint` | `0` errors / `0` issues |
 | Rust Host Check | `cargo check --manifest-path src-tauri/Cargo.toml` | `0` errors |
-| Core Unit Suite | `npm test` | **42/42 passing** |
+| Core Unit Suite | `npm test` | Executed in CI on push and pull request |
 | Arena Hardening Eval | `npm run eval:arena` | **90/90 (100%)** |
-| Local Mini SWE-bench | `npm run eval:swebench -- --dry-run` | **20 fixtures** |
+| Local Mini SWE-bench | `npm run eval:swebench -- --dry-run` | **100 fixtures** |
 | Initiative & IQ Harness | `npm run eval:initiative` | **15/15 (100%)** |
 
 ---
 
 ## Release History
 
-See [CHANGELOG.md](./CHANGELOG.md) for the complete version-by-version breakdown from `v0.1.0` through `v0.4.2`.
+See [CHANGELOG.md](./CHANGELOG.md) for release notes and the available historical entries.
