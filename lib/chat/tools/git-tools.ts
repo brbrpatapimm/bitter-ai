@@ -4,7 +4,13 @@ import type { CommandRequest } from "@/lib/types";
 
 import type { ToolExecutionContext, ToolExecutionResult } from "./context";
 
-export async function handleGitInspect(context: ToolExecutionContext): Promise<ToolExecutionResult> {
+export async function handleGitInspect(
+  context: Pick<
+    ToolExecutionContext,
+    | "args" | "call" | "canUseLocalFs" | "chatMessages" | "preExecutedGitInspect" | "send"
+    | "toolTurn"
+  >,
+): Promise<ToolExecutionResult> {
   const {
     args,
     canUseLocalFs,
@@ -35,7 +41,13 @@ export async function handleGitInspect(context: ToolExecutionContext): Promise<T
   });
 }
 
-export async function handleGitAction(context: ToolExecutionContext): Promise<ToolExecutionResult> {
+export async function handleGitAction(
+  context: Pick<
+    ToolExecutionContext,
+    | "args" | "call" | "canUseLocalFs" | "chatMessages" | "collectedToolItems" | "send"
+    | "toolTurn"
+  >,
+): Promise<ToolExecutionResult> {
   const {
     args,
     canUseLocalFs,
