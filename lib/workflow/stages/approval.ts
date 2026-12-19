@@ -31,7 +31,7 @@ export async function finalizeApprovalGateStage(
   const canAutoMerge =
     run.autonomy === "full_auto" &&
     params.reviewSucceeded &&
-    params.verifyStatus !== "failed" &&
+    params.verifyStatus === "passed" &&
     !hasBlockingReviewFindings(params.latestFindings);
 
   upsertWorkflowStageRun({

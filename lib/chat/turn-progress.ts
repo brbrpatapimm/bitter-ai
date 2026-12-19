@@ -3,7 +3,6 @@ export interface TurnRunProgress {
   emittedLiveUpdateCount: number;
   fallbackFrom: string | null;
   activePlanSnapshotForInterrupt: import("@/lib/types").PlanStep[];
-  autoVerifyTriggered: boolean;
   autoCriticTriggered: boolean;
   explorationCallsBeforeEdit: number;
   actionPacingStage: 0 | 1 | 2;
@@ -48,7 +47,6 @@ export function createTurnRunProgress(pendingUserInsert: Promise<void> | null): 
     emittedLiveUpdateCount: 0,
     fallbackFrom: null,
     activePlanSnapshotForInterrupt: [],
-    autoVerifyTriggered: false,
     autoCriticTriggered: false,
     explorationCallsBeforeEdit: 0,
     actionPacingStage: 0,

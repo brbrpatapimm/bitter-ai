@@ -104,3 +104,22 @@ test("records a failed command and requests repair", async () => {
   expect(runAdversarialDiffCritic).not.toHaveBeenCalled();
   expect(input.send).toHaveBeenCalledWith("command_request", expect.objectContaining({ status: "executed", exitCode: 1 }));
 });
+
+test("automatically rechecks a new edit after failed verification", async () => {
+  vi.mocked(runProjectVerification)
+    .mockResolvedValueOnce({
+      status: "failed", ok: false, command: "npm test", exitCode: 1, output: "failed",
+    })
+    .mockResolvedValueOnce({
+      status: "passed", ok: true, command: "npm test", exitCode: 0, output: "passed",
+    });
+  const input = runInput([proposal("app.ts", "old", "first")]);
+  await expect(verifyBeforeFinalReply(input)).resolves.toBe("continue");
+  expect(input.toolTurn.verification.status).toBe("failed");
+
+  input.toolTurn.verification = { status: "pending" };
+  input.collectedToolItems.push(proposal("app.ts", "first", "fixed"));
+  await verifyBeforeFinalReply(input);
+  expect(runProjectVerification).toHaveBeenCalledTimes(2);
+  expect(input.toolTurn.verification.status).toBe("passed");
+});
