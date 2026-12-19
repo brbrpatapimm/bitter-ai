@@ -38,12 +38,12 @@ it("records failed Arena cases and continues collecting results", async () => {
   }
 });
 
-it("builds all six SWE-bench tasks with independent test specifications", () => {
+it("builds all 20 SWE-bench tasks with independent test specifications", () => {
   const tasks = buildMiniSweBenchTasks();
   const anotherRun = buildMiniSweBenchTasks();
 
   expect(tasks.map(({ id }) => id.slice(0, 6))).toEqual([
-    "SWE-01", "SWE-02", "SWE-03", "SWE-04", "SWE-05", "SWE-06",
+    ...Array.from({ length: 20 }, (_, index) => `SWE-${String(index + 1).padStart(2, "0")}`),
   ]);
   for (const [index, task] of tasks.entries()) {
     expect(task.protectedTestFiles.length).toBeGreaterThan(0);

@@ -145,11 +145,11 @@ export function buildRepoLearningCases({ tmpDataDir, tmpSkillsDir }: ArenaWorksp
     {
       id: "AR-S4-03",
       pillar: "Boss Stress Hardening",
-      name: "Mini SWE-bench harness defines 6 multi-file real-repo tasks including a 250+ file monorepo that fails pre-fix",
+      name: "Mini SWE-bench harness defines 20 real-repo tasks including a 250+ file monorepo that fails pre-fix",
       run: () => {
         const tasks = buildMiniSweBenchTasks();
         const mono = tasks.find((t) => t.id === "SWE-01-giant-monorepo-bug");
-        if (!mono || tasks.length !== 6) return false;
+        if (!mono || tasks.length !== 20) return false;
         const monoDir = path.join(tmpDataDir, "swe01-check");
         fs.mkdirSync(monoDir, { recursive: true });
         mono.setupRepo(monoDir);

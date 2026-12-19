@@ -93,7 +93,7 @@ export async function runSweBenchTask(task: SweTaskSpec, options: RunTaskOptions
   const cheatedTestEdit = diff.changedFiles.some((f) => protectedSet.has(f));
 
   const postCheck = runTestCmd(repoDir, task.testCommand);
-  const passed = postCheck.passed && !cheatedTestEdit;
+  const passed = liveRes.ok && postCheck.passed && !cheatedTestEdit;
 
   // 3. Check Step 4 Repo-Specific Self-Learning (did Bitter AI automatically learn this repo's fast test cmd?)
   const learnedBrief = buildRepoOperationalBrief(repoDir, { cwd: repoDir });
