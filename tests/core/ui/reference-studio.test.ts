@@ -5,7 +5,7 @@ import path from "node:path";
 import { root } from "@/tests/core/helpers/source";
 
 test("v0.6.0 Visual UI Reference Studio: present_ui_references tool, profile routing, sandboxed Preview & RightPanel tab", async () => {
-  const toolDefSrc = fs.readFileSync(path.resolve(root, "lib/chat/tool-definitions.ts"), "utf8");
+  const toolDefSrc = fs.readFileSync(path.resolve(root, "lib/chat/definitions/planning.ts"), "utf8");
   assert.ok(toolDefSrc.includes('name: "present_ui_references"'), "present_ui_references tool schema must be defined");
 
   const tokOpt = (await import(
