@@ -8,7 +8,7 @@ import { root } from "@/tests/core/helpers/source";
 test("61. v0.11.3 Deep Logic Audit Fixes (chat/route, WorkspaceShell, ChatPane, SmoothScrollArea & StreamingMarkdown)", async () => {
   const routeSrc = readChatSource("tools/plan-tools.ts", "final-reply.ts", "persist-final-turn.ts", "model-candidate-router.ts");
   const shellSrc = fs.readFileSync(path.resolve(root, "components/app/shell/use-open-file-link.ts"), "utf8");
-  const chatSrc = fs.readFileSync(path.resolve(root, "components/app/chat/use-chat-scroll.ts"), "utf8");
+  const chatSrc = fs.readFileSync(path.resolve(root, "components/app/chat/use-chat-scroll.ts"), "utf8").replaceAll("\r\n", "\n");
   const scrollSrc = fs.readFileSync(path.resolve(root, "components/ui/smooth-scroll-area.tsx"), "utf8");
   const streamMdSrc = fs.readFileSync(path.resolve(root, "components/app/smooth-streaming-markdown.tsx"), "utf8");
 

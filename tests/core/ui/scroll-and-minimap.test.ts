@@ -35,7 +35,7 @@ test("63. v0.11.5 Always-On 60fps Lenis Scroll (Reduced-Motion Exempt), Minimap 
   );
 
   // 5. web-preview CDP fetches, providers-hub OAuth fetches & code-graph SQLite LRU cap
-  const webPrevSrc = fs.readFileSync(path.resolve(root, "lib/web-preview.ts"), "utf8");
+  const webPrevSrc = fs.readFileSync(path.resolve(root, "lib/web-preview.ts"), "utf8").replaceAll("\r\n", "\n");
   const hubSrc = [
     "lib/providers/oauth-copilot.ts",
     "lib/providers/oauth-browser.ts",
