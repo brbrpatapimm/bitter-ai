@@ -158,6 +158,7 @@ export async function handleWriteFile(context: ToolExecutionContext): Promise<To
     if (!writeError) {
       cleanPreviewCounts.clear();
       toolTurn.hadFileEdits = true;
+      toolTurn.verification = { status: "pending" };
       toolsUsed.push("write_file");
       if (canUseLocalFs) {
         fileTimeTracker.recordWrite(finalPath);

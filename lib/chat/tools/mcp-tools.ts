@@ -56,7 +56,6 @@ export async function handleMcpTool(context: ToolExecutionContext): Promise<Tool
     args,
     send,
     chatMessages,
-    toolTurn,
    } = context;
   const binding = mcpBindingMap.get(call.name)!;
   const mcpRes =
@@ -67,15 +66,6 @@ export async function handleMcpTool(context: ToolExecutionContext): Promise<Tool
       args,
       binding.tool.inputSchema
     ));
-  if (
-    mcpRes.ok &&
-    toolTurn.hadFileEdits &&
-    /(?:check[-_ ]?script|live[-_ ]?reload|execute[-_ ]?file)$/i.test(
-      binding.tool.name
-    )
-  ) {
-    toolTurn.hadVerification = true;
-  }
   send("tool_call", {
     name: "mcp_tool",
     path: `${binding.server.name} / ${binding.tool.name}`,

@@ -150,6 +150,7 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
       };
       collectedToolItems.push(proposal);
       toolTurn.hadFileEdits = true;
+      toolTurn.verification = { status: "pending" };
       toolsUsed.push("edit_file");
       send("tool_call", { name: "edit_file", path: editRes.resolvedPath });
       send("proposal", proposal);

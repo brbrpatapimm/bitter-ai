@@ -11,6 +11,7 @@ interface CreateModelRequestBuilderInput {
   effectiveEffort: import("@/lib/types").EffortLevel;
   step: number;
   turnProgress: import("@/lib/chat/turn-progress").TurnRunProgress;
+  toolTurn: import("@/lib/chat/tools/context").ToolTurnState;
   isActiveDesktopContext: boolean;
   loadedLazyMcpTools: Map<string, import("openai/resources/chat/completions/completions").ChatCompletionTool>;
   agentTools: import("openai/resources/chat/completions/completions").ChatCompletionTool[];
@@ -28,6 +29,7 @@ export function createModelRequestBuilder({
   effectiveEffort,
   step,
   turnProgress,
+  toolTurn,
   isActiveDesktopContext,
   loadedLazyMcpTools,
   agentTools,
@@ -53,7 +55,7 @@ export function createModelRequestBuilder({
         baseEffort: effectiveEffort,
         stepIndex: step,
         hadRecentError: turnProgress.lastStepHadToolError,
-        verificationPassedCleanly: turnProgress.lastVerificationClean,
+        verificationPassedCleanly: toolTurn.verification.status === "passed",
         isActiveDesktopContext,
       });
       const mappedEffort = mapEffortToReasoningParam(adaptiveEffort);

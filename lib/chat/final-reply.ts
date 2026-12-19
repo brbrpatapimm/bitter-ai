@@ -111,7 +111,7 @@ export function prepareFinalReply({
     toolsUsed,
     hadDeepResearch: toolTurn.hadDeepResearch,
     hadFileEdits: toolTurn.hadFileEdits,
-    hadVerification: toolTurn.hadVerification,
+    hadVerification: toolTurn.verification.status === "passed",
     hadDesktopControl: toolTurn.hadDesktopControl,
     lastDesktopAction: toolTurn.lastDesktopAction,
     hasAskUser: collectedToolItems.some((i) => i.kind === "ask_user"),

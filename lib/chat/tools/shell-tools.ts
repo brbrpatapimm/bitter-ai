@@ -166,14 +166,13 @@ export async function handleRunCommand(context: ToolExecutionContext): Promise<T
           }
         }
         if (exitCode === 0) {
-          toolTurn.hadVerification = true;
-          toolTurn.lastVerificationFailed = false;
+          toolTurn.verification = { status: "passed" };
           toolTurn.unrecoveredLoopBreaker = false;
           toolTurn.unrecoveredStuckDetector = false;
           toolTurn.unrecoveredTestStuckDetector = false;
           toolTurn.consecutivePostEditTestFailures = 0;
         } else {
-          toolTurn.lastVerificationFailed = true;
+          toolTurn.verification = { status: "failed" };
           const suggestEscalationAfterFailure = () => {
             if (toolTurn.hadFileEdits) {
               toolTurn.consecutivePostEditTestFailures += 1;
