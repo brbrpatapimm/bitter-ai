@@ -35,7 +35,11 @@ if (fs.existsSync(publicSrc)) {
 }
 
 // Include only public configuration in the distributable desktop bundle.
-fs.rmSync(path.join(targetDir, ".env.local"), { force: true });
+for (const entry of fs.readdirSync(targetDir, { withFileTypes: true })) {
+  if ((entry.isFile() || entry.isSymbolicLink()) && (entry.name === ".env" || entry.name.startsWith(".env."))) {
+    fs.rmSync(path.join(targetDir, entry.name), { force: true });
+  }
+}
 if (fs.existsSync(envLocalSrc)) {
   fs.writeFileSync(path.join(targetDir, ".env.local"), buildDesktopPublicEnv(fs.readFileSync(envLocalSrc, "utf8")));
 }
