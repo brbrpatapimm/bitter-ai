@@ -44,7 +44,7 @@ export async function verifyBeforeFinalReply({
   const runAutomaticVerification = async () => {
     if (
       calls.length > 0 || !toolTurn.hadFileEdits ||
-      toolTurn.verification.status !== "pending" || turnProgress.autoVerifyTriggered
+      toolTurn.verification.status !== "pending"
     ) return;
 
     if (isPlanMode || !canUseLocalFs) {
@@ -56,7 +56,6 @@ export async function verifyBeforeFinalReply({
       return;
     }
 
-    turnProgress.autoVerifyTriggered = true;
     const touchedPaths = collectedToolItems
       .filter((t): t is FileProposal => t.kind === "write_file" && t.status === "applied")
       .map((t) => t.path);
