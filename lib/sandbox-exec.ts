@@ -189,8 +189,8 @@ function runDirectExec(
  * Executes a shell command in the requested sandbox backend:
  *  - `local`: Native sanitized Windows PowerShell runner (default)
  *  - `docker`: Ephemeral hardened container (`--network=none`, 1GB RAM, 2 CPU, 256 PIDs)
- *  - `wsl`: Isolated WSL2 Linux shell mounted at `/mnt/<drive>/...`
- *  - `auto`: Prefers Docker if daemon is running, else WSL2 if available, else local sanitized runner
+ *  - `wsl`: WSL2 Linux shell with host filesystem and network access
+ *  - `auto`: Docker when available; fail if no isolated backend is available
  */
 export async function executeSandboxedCommand(
   command: string,
@@ -233,7 +233,7 @@ export async function executeSandboxedCommand(
     return { ...res, cwd, backendUsed: "docker" };
   }
 
-  const useWsl = mode === "wsl" || (mode === "auto" && caps.wslAvailable);
+  const useWsl = mode === "wsl";
   if (useWsl) {
     if (!caps.wslAvailable) {
       return {
