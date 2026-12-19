@@ -37,3 +37,23 @@ test("the container uses the workspace mount with networking disabled by default
   expect(args.filter((arg) => arg === "-v")).toHaveLength(1);
   expect(args[args.indexOf("-v") + 1]).toBe(`${cwd}:/workspace`);
 });
+
+test.skipIf(process.platform !== "win32")("auto does not treat WSL as an isolated fallback", async () => {
+  const childProcess = await import("node:child_process");
+  const { detectSandboxCapabilities } = await import("@/lib/sandbox-exec");
+  const probe = vi.mocked(childProcess.execFileSync);
+  probe.mockImplementation((command) => {
+    if (command === "wsl") return "installed" as never;
+    throw new Error("Docker unavailable");
+  });
+  try {
+    expect(detectSandboxCapabilities(true).wslAvailable).toBe(true);
+    const result = await executeSandboxedCommand("node --version", process.cwd(), { sandbox: "auto" });
+    expect(result.backendUsed).toBe("unavailable");
+    expect(result.exitCode).toBe(127);
+    expect(executeLocalShellCommand).not.toHaveBeenCalled();
+  } finally {
+    probe.mockImplementation(() => { throw new Error("Sandbox unavailable"); });
+    detectSandboxCapabilities(true);
+  }
+});
