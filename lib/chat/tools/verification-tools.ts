@@ -5,7 +5,13 @@ import type { CommandRequest } from "@/lib/types";
 
 import { projectVerificationState, type ToolExecutionContext, type ToolExecutionResult } from "./context";
 
-export async function handleRunVerification(context: ToolExecutionContext): Promise<ToolExecutionResult> {
+export async function handleRunVerification(
+  context: Pick<
+    ToolExecutionContext,
+    | "args" | "call" | "canUseLocalFs" | "chatMessages" | "collectedToolItems" | "send"
+    | "toolTurn" | "toolsUsed"
+  >,
+): Promise<ToolExecutionResult> {
   const {
     args,
     canUseLocalFs,
@@ -55,7 +61,12 @@ export async function handleRunVerification(context: ToolExecutionContext): Prom
   });
 }
 
-export async function handleListCheckpoints(context: ToolExecutionContext): Promise<ToolExecutionResult> {
+export async function handleListCheckpoints(
+  context: Pick<
+    ToolExecutionContext,
+    "call" | "canUseLocalFs" | "chatMessages" | "send" | "toolTurn"
+  >,
+): Promise<ToolExecutionResult> {
   const { send, canUseLocalFs, chatMessages, call, toolTurn } = context;
   send("tool_call", { name: "list_checkpoints", path: toolTurn.currentLocalCwd });
   const checkpoints = canUseLocalFs
@@ -72,7 +83,12 @@ export async function handleListCheckpoints(context: ToolExecutionContext): Prom
   });
 }
 
-export async function handleRollbackCheckpoint(context: ToolExecutionContext): Promise<ToolExecutionResult> {
+export async function handleRollbackCheckpoint(
+  context: Pick<
+    ToolExecutionContext,
+    "args" | "call" | "canUseLocalFs" | "chatMessages" | "send" | "toolTurn" | "toolsUsed"
+  >,
+): Promise<ToolExecutionResult> {
   const {
     args,
     send,
