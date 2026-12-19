@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — v0.15.0 · Architecture, Reliability & Hardening
+
+- Measure net inserted and deleted lines in applied chat file edits and distinguish completed verification from skipped or unavailable verification.
+- Stop requested sandbox executions when the backend is unavailable and share tool permission checks between dispatch paths.
+- Narrow handler context dependencies, organize tool schemas by domain, and modularize the Tauri desktop runtime.
+
+## v0.14.6 — Architecture refactoring and verification
+
+- Modularized ChatPane, WorkspaceShell, chat orchestration, and verification tooling.
+- Added lint, TypeScript, Vitest, core regression, and Chromium streaming checks to GitHub Actions.
+- Scoped Undo checkpoints to the selected turn and clarified incomplete SDK and CLI chat streams.
+
+
 ## v0.4.2 — Cloudflare Security Audit Hardening Release
 
 - **Eliminated PowerShell Unicode-Quote Command Injection (`app/api/auth/desktop/route.ts`, `app/api/local/folder/route.ts`, `src-tauri/src/main.rs`)**: Replaced all PowerShell `-Command` string interpolation with out-of-band environment variables (`BITTER_AUTH_URL`, `BITTER_PICKER_DIR`, `BITTER_EXT_URL`), enforced strict canonical `URL` & local-directory checks, rejected Windows UNC network paths (`\\host\share`), and added `--` argument terminators on macOS/Linux.

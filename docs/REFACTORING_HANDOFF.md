@@ -9,9 +9,9 @@
 
 - **Workspace:** `c:\Users\Administrator\Downloads\FreeLLM - Software - Bitter`
 - **GitHub Repo:** `https://github.com/brbrpatapimm/bitter-ai` (`origin/main`)
-- **Latest Commit & Release:** `6a421ee` — **`v0.14.5`** (sudah di-push, dirilis di GitHub Release, dan terinstall lokal di Windows).
+- **Rilis publik terakhir:** [`v0.14.6`](https://github.com/brbrpatapimm/bitter-ai/releases/tag/v0.14.6) pada commit `a1c5cb3`. Kandidat v0.15.0 dicatat di [hasil benchmark dan validasi](./benchmarks/v0.15.0-comparison.md).
 - **Stack:** Next.js 15 (App Router) · React 19 · TypeScript (`strict`) · Tauri v2 (Rust) · SQLite WAL (`node:sqlite`) · Vitest 5 (`@testing-library/react` + `jsdom`) · ESLint 9.
-- **Metrik Codebase Saat Ini (`v0.14.5`):**
+- **Metrik historis Phase 0–3 (`v0.14.5`):**
   - Total tracked source files: **360**
   - Files > 300 logical LOC: **97** | > 500: **52** | > 800: **31**
   - **Circular imports repo-wide: `0`**
@@ -244,7 +244,7 @@ File-file >1.500 logical LOC yang tersisa di luar Phase 4–7:
 3. `lib/web-tools.ts` (`2,396` log LOC) → `lib/web/*`
 4. `lib/cli-provider-compat.ts` (`2,146` log LOC) → `lib/cli-providers/*` (ACP daemon, Codex Desktop exec, Claude/Gemini CLI adapters)
 5. `components/ui/tool-call-timeline.tsx` (`1,894` log LOC)
-6. `lib/chat/tool-definitions.ts` (`1,809` log LOC) → `lib/chat/definitions/*`
+6. `lib/chat/tool-definitions.ts` telah dipisah ke `lib/chat/definitions/*` pada kandidat v0.15.0.
 7. `lib/subagents.ts` (`1,639` log LOC) → `lib/subagents/*`
 8. `components/app/gateways-section.tsx` (`1,610` log LOC)
 9. `components/ui/markdown.tsx` (`1,600` log LOC)
@@ -272,7 +272,7 @@ Write-Output "GATES: LINT=$e1 TSC=$e2 UNIT=$e3 CORE=$e4 OPT=$e5 INIT=$e6 BUILD=$
 Gunakan script ringan Node untuk memastikan `CIRCULAR_CYCLES: 0` di semua `app/`, `components/`, dan `lib/` (DFS 3-warna pada `import ... from "@/..."` dan relative imports).
 
 ### Perintah Release Desktop (Hanya Jika User Meminta Secara Eksplisit)
-1. Bump versi sinkron di 3 file: `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`.
+1. Sinkronkan versi di `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, dan entri `bitter-ai` di `src-tauri/Cargo.lock`.
 2. Build installer: `npm run tauri:build` → menghasilkan `src-tauri/target/release/bundle/nsis/Bitter AI_<ver>_x64-setup.exe`.
 3. Commit + tag `v<ver>` + push `origin main` + `origin v<ver>` (PASTIKAN `.agents/skills/*` tidak ikut ter-stage!).
 4. Publish: `gh release create v<ver> "src-tauri\target\release\bundle\nsis\Bitter AI_<ver>_x64-setup.exe" --title "..." --notes-file ...`

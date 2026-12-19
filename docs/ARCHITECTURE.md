@@ -145,6 +145,14 @@ Core regression suites live next to fixtures and source checks for their domains
 
 `scripts/eval-arena.ts` and `scripts/eval-swebench.ts` remain the CLI entrypoints. Benchmark case definitions and repository fixtures live under `scripts/eval/`. Runners execute the cases and collect results, and reporters calculate aggregate scores and write benchmark history. The six SWE-bench tasks retain independent Git fixtures and protected test file lists.
 
+### 13. Tool contracts and native runtime in v0.15.0
+
+- `lib/chat/tool-definitions.ts` assembles the catalog and filters by mode. `lib/chat/definitions/` owns schemas grouped by domain. Git, file-read, MCP, and verification handlers declare the context fields they consume.
+- `lib/chat/tool-access.ts` applies the turn allowlist and local-only policy for pre-execution and regular dispatch. A requested sandbox requires an available backend.
+- `lib/chat/verification-gate.ts` checks applied turn diffs and gates agent review on completed verification. The internal status distinguishes pending, passed, failed, skipped, and unavailable.
+- `src-tauri/src/window.rs` owns window and splash behavior. `process.rs` owns process and readiness helpers. `workspace.rs` owns local workspace commands. `main.rs` registers commands and coordinates startup and shutdown.
+- The AI engine continues to run through the Next.js integration. An independent engine remains conditional on an additional runtime consumer.
+
 ## Known Pre-Existing Technical Debt
 
 - The static import scan found zero cycles in `app/`, `components/`, and `lib/`.
