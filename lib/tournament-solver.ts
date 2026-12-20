@@ -2,9 +2,13 @@ import "server-only";
 
 export type {
   ModelFamily,
+  TournamentVerifyStatus,
+  TournamentCandidateStatus,
   TournamentModelPick,
   TournamentScoreInput,
   TournamentCandidateResult,
+  TournamentApplyConflict,
+  PostApplyVerificationResult,
   TournamentSolveResult,
   TournamentCandidateRunner,
   RunTournamentOptions,
@@ -13,5 +17,6 @@ export {
   classifyModelFamily,
   selectDiverseTournamentModels,
   scoreTournamentCandidate,
+  evaluateCandidateEligibility,
 } from "./tournament/types";
 export { runGitWorktreeTournament } from "./tournament/runner";

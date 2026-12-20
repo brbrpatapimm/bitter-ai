@@ -7,6 +7,9 @@ import type { SubagentRunResult } from "@/lib/types";
 export type ModelFamily =
   | "gemini" | "claude" | "openai" | "deepseek" | "qwen" | "llama" | "mistral" | "other";
 
+export type TournamentVerifyStatus = "passed" | "failed" | "skipped" | "unavailable";
+export type TournamentCandidateStatus = "done" | "failed" | "cancelled";
+
 export interface TournamentModelPick {
   modelId: string;
   family: ModelFamily;
@@ -23,17 +26,54 @@ export interface TournamentScoreInput {
   durationMs: number;
 }
 
+export interface WorkspaceFileFingerprint {
+  existed: boolean;
+  hash: string | null;
+  sizeBytes: number;
+  isBinary: boolean;
+  isSymlink: boolean;
+}
+
+export interface WorkspaceStartManifest {
+  headOid: string;
+  indexStageHash: string;
+  dirtyTrackedPatch: string;
+  startOverlay: Map<string, WorkspaceFileFingerprint>;
+  startContents: Map<string, Buffer>;
+  untrackedContents: Map<string, Buffer>;
+  trackedDirtyPaths: Set<string>;
+}
+
+export interface TournamentApplyConflict {
+  path: string;
+  reason: string;
+}
+
+export interface PostApplyVerificationResult {
+  ran: boolean;
+  passed: boolean;
+  status: TournamentVerifyStatus;
+  exitCode: number;
+  outputTail: string;
+}
+
 export interface TournamentCandidateResult {
   candidateIndex: number;
   modelId: string;
   family: ModelFamily;
   strategyLabel: string;
-  status: "done" | "failed";
+  status: TournamentCandidateStatus;
+  baselineOk: boolean;
+  verifyStatus: TournamentVerifyStatus;
   verifyPassed: boolean;
   verifyExitCode: number;
   verifyOutputTail: string;
+  eligible: boolean;
+  rejectionReasons: string[];
   changedFiles: string[];
   deletedFiles: string[];
+  renamedFiles?: Array<{ from: string; to: string }>;
+  artifactFiles?: string[];
   diffInsertions: number;
   diffDeletions: number;
   diffLines: number;
@@ -48,7 +88,15 @@ export interface TournamentCandidateResult {
 export interface TournamentSolveResult {
   ok: boolean;
   appliedWinner: boolean;
+  previewOnly?: boolean;
+  cancelled?: boolean;
   synthesizedWinner?: boolean;
+  applyConflict?: boolean;
+  conflictFiles?: TournamentApplyConflict[];
+  partialApply?: boolean;
+  rolledBackFiles?: string[];
+  failedApplyFiles?: string[];
+  postApplyVerification?: PostApplyVerificationResult;
   winnerIndex: number | null;
   winnerModel: string | null;
   winnerReason: string;
@@ -66,12 +114,13 @@ export type TournamentCandidateRunner = (ctx: {
   gitTopLevel: string;
   taskPrompt: string;
   signal: AbortSignal;
-}) => Promise<{ status: "done" | "failed"; summary: string; modelUsed?: string; error?: string }>;
+}) => Promise<{ status: TournamentCandidateStatus; summary: string; modelUsed?: string; error?: string }>;
 
 export interface RunTournamentOptions {
   cwd: string;
   problem: string;
   verifyCommand?: string;
+  verifyTimeoutMs?: number;
   candidatesCount?: number;
   applyWinner?: boolean;
   liveModels: AvailableModel[];
@@ -89,6 +138,8 @@ export interface RunTournamentOptions {
 export interface WorktreeDelta {
   changedFiles: string[];
   deletedFiles: string[];
+  renamedFiles?: Array<{ from: string; to: string }>;
+  artifactFiles?: string[];
   diffInsertions: number;
   diffDeletions: number;
   diffLines: number;
@@ -185,4 +236,29 @@ export function scoreTournamentCandidate(m: TournamentScoreInput): number {
   score -= Math.min(100, Math.max(0, m.changedFilesCount - 1) * 8);
   score -= Math.min(50, Math.round(Math.max(0, m.durationMs) / 4_000));
   return score;
+}
+
+export function evaluateCandidateEligibility(input: {
+  baselineOk: boolean;
+  status: TournamentCandidateStatus;
+  verifyStatus: TournamentVerifyStatus;
+  verifyPassed: boolean;
+  changedFilesCount: number;
+  deletedFilesCount: number;
+  artifactFilesCount: number;
+}): { eligible: boolean; rejectionReasons: string[] } {
+  const reasons: string[] = [];
+  if (!input.baselineOk) reasons.push("baseline_replication_failed");
+  if (input.status === "cancelled") reasons.push("cancelled");
+  else if (input.status !== "done") reasons.push("execution_failed");
+
+  const relevantCount = input.changedFilesCount + input.deletedFilesCount;
+  if (relevantCount === 0) {
+    reasons.push(input.artifactFilesCount > 0 ? "only_test_or_build_artifacts" : "no_relevant_delta");
+  }
+  if (input.verifyStatus === "unavailable") reasons.push("verification_unavailable");
+  else if (input.verifyStatus === "skipped") reasons.push("verification_skipped");
+  else if (!input.verifyPassed || input.verifyStatus !== "passed") reasons.push("verification_failed");
+
+  return { eligible: reasons.length === 0, rejectionReasons: reasons };
 }

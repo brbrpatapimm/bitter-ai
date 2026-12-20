@@ -1,30 +1,78 @@
 import "server-only";
+import fs from "node:fs";
 import path from "node:path";
 import { evaluateLocalCommandPolicy } from "@/lib/command-policy";
 import type {
+  PostApplyVerificationResult,
   RunTournamentOptions,
+  TournamentApplyConflict,
   TournamentCandidateResult,
   TournamentModelPick,
   TournamentSolveResult,
   WorktreeDelta,
 } from "./types";
-import { runGitSync } from "./worktree";
+import { runGitSync } from "./baseline";
+
+import { evaluateCandidateEligibility } from "./types";
+
+export function makeBaselineFailedCandidate(
+  idx: number,
+  pick: TournamentModelPick,
+  error: string
+): TournamentCandidateResult {
+  const elig = evaluateCandidateEligibility({
+    baselineOk: false, status: "failed", verifyStatus: "skipped", verifyPassed: false,
+    changedFilesCount: 0, deletedFilesCount: 0, artifactFilesCount: 0,
+  });
+  return {
+    candidateIndex: idx, modelId: pick.modelId, family: pick.family, strategyLabel: pick.strategyLabel,
+    status: "failed", baselineOk: false, verifyStatus: "skipped", verifyPassed: false,
+    verifyExitCode: 1, verifyOutputTail: "", eligible: elig.eligible, rejectionReasons: elig.rejectionReasons,
+    changedFiles: [], deletedFiles: [], renamedFiles: [], artifactFiles: [],
+    diffInsertions: 0, diffDeletions: 0, diffLines: 0, diagnosticErrors: 0, qualityWarnings: 0,
+    durationMs: 0, score: -2_000, summary: `Baseline replication failed: ${error}`, error,
+  };
+}
+
+export function formatCandidateSnapshotSummary(cand: TournamentCandidateResult, prefix?: string): string {
+  const tag = prefix ? "SYNTHESIS " : "";
+  if (cand.eligible) {
+    return `${tag}ELIGIBLE PASS (score=${cand.score}, files=${cand.changedFiles.length + cand.deletedFiles.length}, diff=${cand.diffLines}L, diagErr=${cand.diagnosticErrors})`;
+  }
+  return `${tag}REJECTED [${cand.rejectionReasons.join(", ")}] (status=${cand.status}, verify=${cand.verifyStatus}, files=${cand.changedFiles.length + cand.deletedFiles.length})`;
+}
 
 export function makeTournamentErrorResult(
   startedAt: number,
   winnerReason: string,
-  error: string
+  error: string,
+  extra?: Partial<TournamentSolveResult>
 ): TournamentSolveResult {
   return {
     ok: false, appliedWinner: false, winnerIndex: null, winnerModel: null,
     winnerReason, appliedFiles: [], candidates: [], durationMs: Date.now() - startedAt, error,
+    ...extra,
   };
+}
+
+function safeRealpath(p: string): string {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
 }
 
 export function validateTournamentPreconditions(
   opts: RunTournamentOptions,
   startedAt: number
-): { ok: true; gitTopLevel: string } | { ok: false; result: TournamentSolveResult } {
+): { ok: true; gitTopLevel: string; relSubdir: string } | { ok: false; result: TournamentSolveResult } {
+  if (opts.signal.aborted) {
+    return {
+      ok: false,
+      result: makeTournamentErrorResult(startedAt, "Tournament cancelled before start.", "Aborted by caller signal.", { cancelled: true }),
+    };
+  }
   const rootCheck = runGitSync(["rev-parse", "--show-toplevel"], opts.cwd);
   if (!rootCheck.ok || !rootCheck.stdout.trim()) {
     return {
@@ -32,7 +80,11 @@ export function validateTournamentPreconditions(
       result: makeTournamentErrorResult(startedAt, "Workspace is not a Git repository.", "Git-Worktree Tournament requires a Git repository (`git init` first)."),
     };
   }
-  const gitTopLevel = path.resolve(rootCheck.stdout.trim());
+  const realTop = safeRealpath(rootCheck.stdout.trim());
+  const realCwd = safeRealpath(opts.cwd);
+  const relSubdir = path.relative(realTop, realCwd);
+  // Preserve caller's cwd spelling when caller is at repo root (avoids Windows 8.3 short-path mismatch with checkpoints).
+  const gitTopLevel = relSubdir === "" ? path.resolve(opts.cwd) : realTop;
   if (!runGitSync(["rev-parse", "--verify", "HEAD"], gitTopLevel).ok) {
     return {
       ok: false,
@@ -48,7 +100,7 @@ export function validateTournamentPreconditions(
       };
     }
   }
-  return { ok: true, gitTopLevel };
+  return { ok: true, gitTopLevel, relSubdir };
 }
 
 export function resolveWorktreeCwd(wtRoot: string, relSubdir: string): string {
@@ -97,40 +149,107 @@ export function buildSynthesisPrompt(
   ].join("\n");
 }
 
-export function formatTournamentOutcome(params: {
+function buildComparativeHint(candidateResults: TournamentCandidateResult[]): string | undefined {
+  if (candidateResults.length < 2) return undefined;
+  return [
+    "Cross-family tournament comparative breakdown (rejected candidates and reasons):",
+    ...candidateResults.map((c) => {
+      const files = c.changedFiles.slice(0, 6).join(", ") || "(no relevant edits)";
+      const reasons = c.rejectionReasons.join(", ") || "none";
+      const errTail = (c.verifyOutputTail || c.error || "failed").replace(/\s+/g, " ").slice(0, 180);
+      return `- Candidate #${c.candidateIndex + 1} (${c.modelId} [${c.family}] · ${c.strategyLabel}): status=${c.status}, verify=${c.verifyStatus}, rejected=[${reasons}], files=[${files}], tail="${errTail}"`;
+    }),
+  ].join("\n");
+}
+
+interface FormatOutcomeParams {
   hasVerifiedWinner: boolean;
   synthesizedWinner: boolean;
+  previewOnly: boolean;
+  cancelled: boolean;
   best: TournamentCandidateResult | null;
   appliedFiles: string[];
   candidateResults: TournamentCandidateResult[];
   startedAt: number;
-}): TournamentSolveResult {
-  const { hasVerifiedWinner, synthesizedWinner, best, appliedFiles, candidateResults, startedAt } = params;
-  const winnerReason = hasVerifiedWinner && best
-    ? `${synthesizedWinner ? "Cross-Family Synthesis" : `Candidate #${best.candidateIndex + 1}`} (${best.modelId} · ${best.strategyLabel}) won with score ${best.score} (verify PASS, ${best.diagnosticErrors} diag errors, ${best.changedFiles.length} file(s), ${best.diffLines} diff lines).`
-    : "No candidate produced a verified passing patch; main workspace left untouched.";
+  applyConflict?: boolean;
+  conflictFiles?: TournamentApplyConflict[];
+  partialApply?: boolean;
+  rolledBackFiles?: string[];
+  failedApplyFiles?: string[];
+  postApplyVerification?: PostApplyVerificationResult;
+  applyError?: string;
+}
 
-  const comparativeSynthesisHint = !hasVerifiedWinner && candidateResults.length >= 2
-    ? [
-        "Cross-family tournament comparative breakdown (combine the valid fixes and address remaining failures):",
-        ...candidateResults.map((c) => {
-          const files = c.changedFiles.slice(0, 6).join(", ") || "(no edits)";
-          const errTail = (c.verifyOutputTail || c.error || "failed").replace(/\s+/g, " ").slice(0, 220);
-          return `- Candidate #${c.candidateIndex + 1} (${c.modelId} [${c.family}] · ${c.strategyLabel}): files=[${files}], diagErr=${c.diagnosticErrors}, exit=${c.verifyExitCode}, tail="${errTail}"`;
-        }),
-      ].join("\n")
-    : undefined;
-
+function formatAppliedWinnerOutcome(params: FormatOutcomeParams, best: TournamentCandidateResult): TournamentSolveResult {
+  const { synthesizedWinner, appliedFiles, candidateResults, startedAt, postApplyVerification } = params;
+  const synthTag = synthesizedWinner ? { synthesizedWinner: true as const } : {};
+  const winnerLabel = synthesizedWinner ? "Cross-Family Synthesis" : `Candidate #${best.candidateIndex + 1}`;
+  if (params.applyConflict) {
+    return {
+      ok: false, appliedWinner: false, applyConflict: true, conflictFiles: params.conflictFiles, ...synthTag,
+      winnerIndex: best.candidateIndex, winnerModel: best.modelId,
+      winnerReason: `Apply blocked: workspace file(s) changed during tournament (${(params.conflictFiles ?? []).map((c) => c.path).join(", ")}); user edits preserved.`,
+      appliedFiles: [], candidates: candidateResults, durationMs: Date.now() - startedAt, error: params.applyError,
+    };
+  }
+  if (params.partialApply) {
+    return {
+      ok: false, appliedWinner: false, partialApply: true,
+      rolledBackFiles: params.rolledBackFiles, failedApplyFiles: params.failedApplyFiles, ...synthTag,
+      winnerIndex: best.candidateIndex, winnerModel: best.modelId,
+      winnerReason: `Apply failed mid-way on ${(params.failedApplyFiles ?? []).join(", ")}; rolled back ${(params.rolledBackFiles ?? []).length} file(s).`,
+      appliedFiles, candidates: candidateResults, durationMs: Date.now() - startedAt, error: params.applyError,
+    };
+  }
+  if (postApplyVerification && !postApplyVerification.passed) {
+    return {
+      ok: false, appliedWinner: appliedFiles.length > 0, postApplyVerification, ...synthTag,
+      winnerIndex: best.candidateIndex, winnerModel: best.modelId,
+      winnerReason: `Patch applied (${appliedFiles.length} file(s)) but post-apply verification in main workspace failed (exit=${postApplyVerification.exitCode}).`,
+      appliedFiles, candidates: candidateResults, durationMs: Date.now() - startedAt,
+      error: postApplyVerification.outputTail || "Post-apply verification failed.",
+    };
+  }
   return {
-    ok: hasVerifiedWinner,
-    appliedWinner: appliedFiles.length > 0,
-    ...(synthesizedWinner ? { synthesizedWinner: true } : {}),
-    winnerIndex: hasVerifiedWinner && best ? best.candidateIndex : null,
-    winnerModel: hasVerifiedWinner && best ? best.modelId : null,
-    winnerReason,
-    appliedFiles,
-    candidates: candidateResults,
-    ...(comparativeSynthesisHint ? { comparativeSynthesisHint } : {}),
-    durationMs: Date.now() - startedAt,
+    ok: true, appliedWinner: appliedFiles.length > 0, ...synthTag,
+    ...(postApplyVerification ? { postApplyVerification } : {}),
+    winnerIndex: best.candidateIndex, winnerModel: best.modelId,
+    winnerReason: `${winnerLabel} (${best.modelId} · ${best.strategyLabel}) won with score ${best.score} (verify PASS, ${best.diagnosticErrors} diag errors, ${best.changedFiles.length} file(s), ${best.diffLines} diff lines).`,
+    appliedFiles, candidates: candidateResults, durationMs: Date.now() - startedAt,
   };
+}
+
+export function formatTournamentOutcome(params: FormatOutcomeParams): TournamentSolveResult {
+  const { hasVerifiedWinner, synthesizedWinner, previewOnly, cancelled, best, candidateResults, startedAt } = params;
+  if (cancelled) {
+    return {
+      ok: false, appliedWinner: false, cancelled: true, winnerIndex: null, winnerModel: null,
+      winnerReason: "Tournament cancelled before completion; main workspace left untouched.",
+      appliedFiles: [], candidates: candidateResults, durationMs: Date.now() - startedAt,
+      error: "Aborted by caller signal.",
+    };
+  }
+  if (!hasVerifiedWinner || !best) {
+    const reasonsSummary = candidateResults
+      .map((c) => `#${c.candidateIndex + 1}: ${c.rejectionReasons.join("+") || "ineligible"}`)
+      .join("; ");
+    return {
+      ok: false, appliedWinner: false, winnerIndex: null, winnerModel: null,
+      winnerReason: `No eligible verified winner (${reasonsSummary || "no candidates"}); main workspace left untouched.`,
+      appliedFiles: [], candidates: candidateResults,
+      comparativeSynthesisHint: buildComparativeHint(candidateResults),
+      durationMs: Date.now() - startedAt,
+    };
+  }
+  if (previewOnly) {
+    const label = synthesizedWinner ? "Cross-Family Synthesis" : `Candidate #${best.candidateIndex + 1}`;
+    return {
+      ok: true, appliedWinner: false, previewOnly: true,
+      ...(synthesizedWinner ? { synthesizedWinner: true } : {}),
+      winnerIndex: best.candidateIndex, winnerModel: best.modelId,
+      winnerReason: `Preview only — winning patch from ${label} (${best.modelId}) was NOT applied to the main workspace (score ${best.score}, ${best.changedFiles.length + best.deletedFiles.length} file(s)).`,
+      appliedFiles: [], candidates: candidateResults, durationMs: Date.now() - startedAt,
+    };
+  }
+  return formatAppliedWinnerOutcome(params, best);
 }

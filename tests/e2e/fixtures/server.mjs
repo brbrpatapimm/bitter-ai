@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import http from "node:http";
 import {
   appOrigin,
@@ -25,6 +26,9 @@ let firstResponse;
 let conversationsStore = [];
 let messagesStore = [];
 const deleteLog = [];
+const llmLog = [];
+let lastTournamentToolResult = null;
+let mockTournamentMode = "all_fail";
 
 function json(response, body, status = 200) {
   response.writeHead(status, { "Content-Type": "application/json" });
@@ -39,6 +43,10 @@ async function readJsonBody(request) {
 
 function sendEvent(response, name, data) {
   response.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+function sendOpenAiChunk(response, payload) {
+  response.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
 
 function finishTurn(response, turn, content) {
@@ -81,6 +89,133 @@ async function streamChat(request, response) {
   const content = "Queued response completed.";
   sendEvent(response, "delta", { text: content });
   finishTurn(response, requests.length, content);
+}
+
+async function handleMockOpenAiCompletions(request, response) {
+  const body = await readJsonBody(request);
+  const msgs = Array.isArray(body.messages) ? body.messages : [];
+  const allText = msgs.map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? ""))).join("\n");
+  const isCandidate = allText.includes("[TOURNAMENT CANDIDATE #") || allText.includes("[TOURNAMENT CROSS-FAMILY SYNTHESIS]");
+  const toolMsgs = msgs.filter((m) => m.role === "tool");
+  const lastTool = toolMsgs[toolMsgs.length - 1];
+  llmLog.push({ model: body.model, isCandidate, toolCount: toolMsgs.length, stream: Boolean(body.stream) });
+
+  if (isCandidate && mockTournamentMode === "all_fail") {
+    return json(response, { error: { message: "Simulated candidate failure in fixture", type: "server_error" } }, 500);
+  }
+
+  let parsedTool = null;
+  if (lastTool && typeof lastTool.content === "string") {
+    try {
+      parsedTool = JSON.parse(lastTool.content);
+      if (parsedTool && Array.isArray(parsedTool.candidates)) {
+        lastTournamentToolResult = parsedTool;
+      }
+    } catch {
+      // Ignore non-JSON tool message
+    }
+  }
+
+  const shouldCallTournament = !isCandidate && !lastTool && allText.includes("TOURNAMENT_E2E_RUN");
+  const replyText = parsedTool
+    ? `Tournament completed: ok=${String(parsedTool.ok)} winnerIndex=${String(parsedTool.winnerIndex)} appliedWinner=${String(parsedTool.appliedWinner)}. ${String(parsedTool.winnerReason || "")}`
+    : "Fixture local model reply.";
+
+  if (!body.stream) {
+    if (shouldCallTournament) {
+      return json(response, {
+        id: "chatcmpl-fixture-tool",
+        object: "chat.completion",
+        created: Math.floor(Date.now() / 1000),
+        model: body.model || "gemini-fixture",
+        choices: [{
+          index: 0,
+          message: {
+            role: "assistant",
+            content: null,
+            tool_calls: [{
+              id: "call_tour_e2e_1",
+              type: "function",
+              function: {
+                name: "solve_with_tournament",
+                arguments: JSON.stringify({
+                  problem: "Fix note.txt without claiming existing user diff",
+                  verify_command: "node --test",
+                  candidates: 2,
+                  apply_winner: false,
+                }),
+              },
+            }],
+          },
+          finish_reason: "tool_calls",
+        }],
+      });
+    }
+    return json(response, {
+      id: "chatcmpl-fixture-done",
+      object: "chat.completion",
+      created: Math.floor(Date.now() / 1000),
+      model: body.model || "gemini-fixture",
+      choices: [{ index: 0, message: { role: "assistant", content: replyText }, finish_reason: "stop" }],
+    });
+  }
+
+  response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+  const created = Math.floor(Date.now() / 1000);
+  const model = body.model || "gemini-fixture";
+  if (shouldCallTournament) {
+    sendOpenAiChunk(response, {
+      id: "chatcmpl-fixture-tool",
+      object: "chat.completion.chunk",
+      created,
+      model,
+      choices: [{
+        index: 0,
+        delta: {
+          role: "assistant",
+          tool_calls: [{
+            index: 0,
+            id: "call_tour_e2e_1",
+            type: "function",
+            function: {
+              name: "solve_with_tournament",
+              arguments: JSON.stringify({
+                problem: "Fix note.txt without claiming existing user diff",
+                verify_command: "node --test",
+                candidates: 2,
+                apply_winner: false,
+              }),
+            },
+          }],
+        },
+        finish_reason: null,
+      }],
+    });
+    sendOpenAiChunk(response, {
+      id: "chatcmpl-fixture-tool",
+      object: "chat.completion.chunk",
+      created,
+      model,
+      choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+    });
+  } else {
+    sendOpenAiChunk(response, {
+      id: "chatcmpl-fixture-done",
+      object: "chat.completion.chunk",
+      created,
+      model,
+      choices: [{ index: 0, delta: { role: "assistant", content: replyText }, finish_reason: null }],
+    });
+    sendOpenAiChunk(response, {
+      id: "chatcmpl-fixture-done",
+      object: "chat.completion.chunk",
+      created,
+      model,
+      choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+    });
+  }
+  response.write("data: [DONE]\n\n");
+  response.end();
 }
 
 function matchesFilter(row, key, expr) {
@@ -141,7 +276,13 @@ async function handleConversationsTable(request, response, searchParams) {
   }
   if (request.method === "POST") {
     const payload = await readJsonBody(request);
-    const items = Array.isArray(payload) ? payload : [payload];
+    const items = (Array.isArray(payload) ? payload : [payload]).map((c) => ({
+      id: c.id || crypto.randomUUID(),
+      created_at: c.created_at || new Date().toISOString(),
+      updated_at: c.updated_at || new Date().toISOString(),
+      model_preset: c.model_preset || "balanced",
+      ...c,
+    }));
     conversationsStore.push(...items);
     return sendPostgrestRows(request, response, items);
   }
@@ -167,7 +308,14 @@ async function handleMessagesTable(request, response, searchParams) {
   }
   if (request.method === "POST") {
     const payload = await readJsonBody(request);
-    const items = Array.isArray(payload) ? payload : [payload];
+    const now = Date.now();
+    const items = (Array.isArray(payload) ? payload : [payload]).map((m, idx) => ({
+      id: m.id || crypto.randomUUID(),
+      tool_calls: null,
+      model_used: null,
+      created_at: m.created_at || new Date(now + idx).toISOString(),
+      ...m,
+    }));
     messagesStore.push(...items);
     return sendPostgrestRows(request, response, items);
   }
@@ -190,12 +338,22 @@ async function handleRequest(request, response) {
   switch (pathname) {
     case "/health":
       return json(response, { ok: true });
+    case "/v1/models":
+      return json(response, {
+        data: [
+          { id: "gemini-fixture", name: "Fixture Gemini", context_window: 128000, supports_tools: true, available: true },
+          { id: "claude-fixture", name: "Fixture Claude", context_window: 128000, supports_tools: true, available: true },
+        ],
+      });
+    case "/v1/chat/completions":
+      return handleMockOpenAiCompletions(request, response);
     case "/auth/v1/user":
       return json(response, user);
     case "/rest/v1/workspaces":
       return sendPostgrestRows(request, response, filterRows([workspace], searchParams));
     case "/rest/v1/profiles":
     case "/rest/v1/files":
+    case "/rest/v1/cli_tokens":
       return sendPostgrestRows(request, response, []);
     case "/rest/v1/conversations":
       return handleConversationsTable(request, response, searchParams);
@@ -206,18 +364,26 @@ async function handleRequest(request, response) {
       conversationsStore = Array.isArray(body.conversations) ? body.conversations : [];
       messagesStore = Array.isArray(body.messages) ? body.messages : [];
       deleteLog.length = 0;
+      llmLog.length = 0;
+      lastTournamentToolResult = null;
+      if (typeof body.mockTournamentMode === "string") mockTournamentMode = body.mockTournamentMode;
       return json(response, { ok: true });
     }
     case "/test/reset":
       conversationsStore = [];
       messagesStore = [];
       deleteLog.length = 0;
+      llmLog.length = 0;
+      lastTournamentToolResult = null;
+      mockTournamentMode = "all_fail";
       return json(response, { ok: true });
     case "/test/state":
       return json(response, {
         conversations: conversationsStore,
         messages: messagesStore,
         deleteLog,
+        llmLog,
+        lastTournamentToolResult,
       });
     case "/chat":
       if (request.method === "POST") return streamChat(request, response);
