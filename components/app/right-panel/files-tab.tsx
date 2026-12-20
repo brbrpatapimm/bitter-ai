@@ -21,6 +21,15 @@ import { CodeEditorPane, type EditorSelectionContext } from "@/components/app/mo
 import { useKeybindLabels } from "@/lib/use-keybinds";
 import type { WorkspaceFileData } from "@/lib/types";
 
+const WIDE_SPLIT_MIN_PX = 620;
+
+function splitFilePath(filePath: string): { name: string; dir: string } {
+  const normalized = filePath.replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf("/");
+  if (idx === -1) return { name: normalized, dir: "" };
+  return { name: normalized.slice(idx + 1), dir: normalized.slice(0, idx) };
+}
+
 interface RightPanelFilesBarProps {
   showTree: boolean;
   onToggleTree: () => void;
@@ -50,22 +59,33 @@ export function RightPanelFilesBar({
 }: RightPanelFilesBarProps) {
   const { saveLabel, getLabel } = useKeybindLabels();
   const focusLabel = getLabel("focusInput");
+  const fileLabel = selectedFile ? splitFilePath(selectedFile.path).name : null;
+
   return (
-    <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-border/60 bg-secondary/20 px-2.5">
-      <div className="flex min-w-0 items-center gap-1">
-        <Button
+    <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-foreground/[0.06] px-3">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <button
           type="button"
-          variant={showTree ? "secondary" : "ghost"}
-          size="icon-xs"
           aria-label="Toggle explorer"
-          title="Toggle explorer"
+          title={showTree ? "Hide file list" : "Browse files"}
           onClick={onToggleTree}
+          className={cn(
+            "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs transition-colors focus-visible:outline-none",
+            showTree
+              ? "bg-foreground/[0.08] font-medium text-foreground"
+              : "text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+          )}
         >
           <FolderTree className="size-3.5" />
-        </Button>
-        {selectedFile && (
-          <span className="truncate font-mono text-[11px] text-muted-foreground" title={selectedFile.path}>
-            {selectedFile.path}
+          <span>Explorer</span>
+        </button>
+
+        {fileLabel && (
+          <span
+            className="truncate font-mono text-xs text-muted-foreground"
+            title={selectedFile?.path}
+          >
+            {fileLabel}
           </span>
         )}
       </div>
@@ -87,25 +107,30 @@ export function RightPanelFilesBar({
             <span>Ask AI</span>
             <span className="font-mono text-[10px] text-muted-foreground">
               L{editorSelection.startLine}
-              {editorSelection.endLine !== editorSelection.startLine ? `-${editorSelection.endLine}` : ""}
+              {editorSelection.endLine !== editorSelection.startLine
+                ? `-${editorSelection.endLine}`
+                : ""}
             </span>
           </Button>
         )}
-        <Button
+        <button
           type="button"
-          variant={aiAutocompleteEnabled ? "secondary" : "ghost"}
-          size="xs"
           title={
             aiAutocompleteEnabled
               ? "AI Tab Autocomplete enabled — click to disable"
               : "AI Tab Autocomplete disabled — click to enable"
           }
           onClick={onToggleAutocomplete}
-          className="gap-1 px-2 text-[11px]"
+          className={cn(
+            "inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] transition-colors focus-visible:outline-none",
+            aiAutocompleteEnabled
+              ? "bg-foreground/[0.07] text-foreground"
+              : "text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+          )}
         >
           <Sparkles className="size-3" />
-          <span className="hidden xl:inline">Tab AI</span>
-        </Button>
+          <span className="hidden sm:inline">Tab AI</span>
+        </button>
         {isDirty && (
           <Button type="button" size="xs" onClick={onSave} disabled={saving}>
             <Save className="size-3" />
@@ -116,16 +141,15 @@ export function RightPanelFilesBar({
           </Button>
         )}
         {onRefreshFiles && (
-          <Button
+          <button
             type="button"
-            variant="ghost"
-            size="icon-xs"
             aria-label="Refresh files"
             title="Refresh files"
             onClick={onRefreshFiles}
+            className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none"
           >
             <RefreshCw className="size-3.5" />
-          </Button>
+          </button>
         )}
       </div>
     </div>
@@ -135,6 +159,7 @@ export function RightPanelFilesBar({
 interface RightPanelFilesTabProps {
   showTree: boolean;
   onShowTree: () => void;
+  onHideTree?: () => void;
   files: WorkspaceFileData[];
   selectedFile: WorkspaceFileData | null;
   draftContent: string;
@@ -151,6 +176,7 @@ interface RightPanelFilesTabProps {
 export function RightPanelFilesTab({
   showTree,
   onShowTree,
+  onHideTree,
   files,
   selectedFile,
   draftContent,
@@ -163,98 +189,139 @@ export function RightPanelFilesTab({
   onSelectionContextChange,
   onAskAiSelection,
 }: RightPanelFilesTabProps) {
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const [panelWidth, setPanelWidth] = React.useState(0);
   const [newFilePath, setNewFilePath] = React.useState("");
   const [fileQuery, setFileQuery] = React.useState("");
   const [addingFile, setAddingFile] = React.useState(false);
+
+  React.useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    setPanelWidth(el.clientWidth);
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? el.clientWidth;
+      setPanelWidth(width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const isWideSplit = panelWidth >= WIDE_SPLIT_MIN_PX;
 
   const filteredFiles = React.useMemo(() => {
     const q = fileQuery.trim().toLowerCase();
     return q ? files.filter((f) => f.path.toLowerCase().includes(q)) : files;
   }, [files, fileQuery]);
 
+  const handleChooseFile = (filePath: string) => {
+    onSelectFile(filePath);
+    if (!isWideSplit) {
+      onHideTree?.();
+    }
+  };
+
   const handleCreateFile = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = newFilePath.trim();
     if (!cleaned) return;
     await onSaveFile(cleaned, "");
-    onSelectFile(cleaned);
+    handleChooseFile(cleaned);
     setNewFilePath("");
     setAddingFile(false);
   };
 
+  const showEditorPane = isWideSplit || !showTree;
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden sm:flex-row">
+    <div ref={containerRef} className="flex min-h-0 flex-1 overflow-hidden">
       {showTree && (
-        <div className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden border-b border-border/60 bg-sidebar/30 sm:w-44 sm:border-r sm:border-b-0">
-          <div className="flex h-8 shrink-0 items-center justify-between px-2.5">
-            <span className="text-[11px] font-medium text-muted-foreground">Explorer</span>
-            <Button
+        <div
+          className={cn(
+            "flex min-h-0 flex-col overflow-hidden",
+            isWideSplit
+              ? "w-60 shrink-0 border-r border-foreground/[0.06]"
+              : "w-full flex-1"
+          )}
+        >
+          <div className="flex h-9 shrink-0 items-center justify-between px-3.5">
+            <span className="text-[11px] font-medium text-muted-foreground">
+              Files ({filteredFiles.length})
+            </span>
+            <button
               type="button"
-              variant="ghost"
-              size="icon-xs"
               aria-label="New file"
               title="New file"
               onClick={() => setAddingFile((v) => !v)}
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none"
             >
               <FilePlus2 className="size-3.5" />
-            </Button>
+            </button>
           </div>
 
           {addingFile && (
-            <form onSubmit={handleCreateFile} className="px-2 pb-2">
+            <form onSubmit={handleCreateFile} className="px-3 pb-2">
               <Input
                 autoFocus
                 value={newFilePath}
                 onChange={(e) => setNewFilePath(e.target.value)}
                 placeholder="src/helper.ts"
-                className="h-7 font-mono text-xs"
+                className="h-8 font-mono text-xs"
               />
             </form>
           )}
 
           {files.length > 5 && !addingFile && (
-            <div className="px-2 pb-1.5">
+            <div className="px-3 pb-2">
               <div className="relative">
-                <Search className="pointer-events-none absolute top-1/2 left-2 size-3 -translate-y-1/2 text-muted-foreground/70" />
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground/70" />
                 <input
                   type="text"
                   value={fileQuery}
                   onChange={(e) => setFileQuery(e.target.value)}
                   placeholder="Filter files…"
-                  className="h-7 w-full rounded-md border border-border/70 bg-background/70 pr-2 pl-6 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus:border-ring focus:outline-none"
+                  className="h-8 w-full rounded-lg border border-foreground/[0.08] bg-background/60 pr-2.5 pl-8 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-foreground/20 focus:outline-none"
                 />
               </div>
             </div>
           )}
 
-          <div className="max-h-36 flex-1 overflow-x-hidden overflow-y-auto px-1.5 pb-2 sm:max-h-none">
+          <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-2 pb-3">
             <div className="space-y-0.5">
               {filteredFiles.map((file) => {
                 const active = selectedFile?.path === file.path;
+                const { name, dir } = splitFilePath(file.path);
                 return (
                   <div
                     key={file.id}
                     className={cn(
-                      "group flex h-7 min-w-0 items-center justify-between gap-1 rounded-md px-2 text-xs transition-colors duration-150",
+                      "group flex min-w-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs transition-colors",
                       active
-                        ? "bg-secondary font-medium text-foreground"
-                        : "text-text-secondary hover:bg-secondary/50 hover:text-foreground"
+                        ? "bg-foreground/[0.08] text-foreground"
+                        : "text-foreground/85 hover:bg-foreground/[0.05] hover:text-foreground"
                     )}
                   >
                     <button
                       type="button"
-                      onClick={() => onSelectFile(file.path)}
+                      onClick={() => handleChooseFile(file.path)}
                       title={file.path}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:outline-none"
                     >
-                      <FileText className="size-3 shrink-0 stroke-[1.6] text-muted-foreground" />
-                      <span className="truncate font-mono text-[11px]">{file.path}</span>
+                      <FileText className="size-3.5 shrink-0 stroke-[1.6] text-muted-foreground" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-mono text-xs">{name}</div>
+                        {dir && (
+                          <div className="truncate font-mono text-[10.5px] text-muted-foreground/75">
+                            {dir}
+                          </div>
+                        )}
+                      </div>
                     </button>
                     <button
                       type="button"
                       aria-label={`Delete ${file.path}`}
                       onClick={() => onDeleteFile(file.path)}
-                      className="hidden shrink-0 p-0.5 text-muted-foreground hover:text-destructive group-hover:inline-flex"
+                      className="hidden shrink-0 rounded p-1 text-muted-foreground hover:bg-destructive/15 hover:text-destructive group-hover:inline-flex"
                     >
                       <Trash2 className="size-3 stroke-[1.5]" />
                     </button>
@@ -262,7 +329,7 @@ export function RightPanelFilesTab({
                 );
               })}
               {filteredFiles.length === 0 && (
-                <div className="px-2 py-3 text-center text-[11px] text-muted-foreground">
+                <div className="px-3 py-6 text-center text-xs text-muted-foreground">
                   No matching files
                 </div>
               )}
@@ -271,36 +338,40 @@ export function RightPanelFilesTab({
         </div>
       )}
 
-      <div className="min-h-[240px] min-w-0 flex-1 overflow-hidden">
-        {selectedFile ? (
-          <CodeEditorPane
-            path={selectedFile.path}
-            value={draftContent}
-            onChange={onDraftChange}
-            onSave={onSave}
-            aiAutocompleteEnabled={aiAutocompleteEnabled}
-            onSelectionContextChange={onSelectionContextChange}
-            onAskAiSelection={onAskAiSelection}
-          />
-        ) : (
-          <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
-            <FileCode2 className="size-6 text-muted-foreground/50" />
-            <div className="text-xs text-muted-foreground">Select a file or create a new one</div>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => {
-                onShowTree();
-                setAddingFile(true);
-              }}
-            >
-              <FilePlus2 className="size-3.5" />
-              <span>New file</span>
-            </Button>
-          </div>
-        )}
-      </div>
+      {showEditorPane && (
+        <div className="min-h-[240px] min-w-0 flex-1 overflow-hidden">
+          {selectedFile ? (
+            <CodeEditorPane
+              path={selectedFile.path}
+              value={draftContent}
+              onChange={onDraftChange}
+              onSave={onSave}
+              aiAutocompleteEnabled={aiAutocompleteEnabled}
+              onSelectionContextChange={onSelectionContextChange}
+              onAskAiSelection={onAskAiSelection}
+            />
+          ) : (
+            <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+              <FileCode2 className="size-6 text-muted-foreground/50" />
+              <div className="text-xs text-muted-foreground">
+                Select a file from Explorer or create a new one
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => {
+                  onShowTree();
+                  setAddingFile(true);
+                }}
+              >
+                <FilePlus2 className="size-3.5" />
+                <span>New file</span>
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

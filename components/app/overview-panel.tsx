@@ -13,10 +13,7 @@ import {
   type OverviewUploadItem,
   type WorkspaceHealthSnapshot,
 } from "./overview/types";
-import {
-  OverviewGitChanges,
-  OverviewWorkspaceHeader,
-} from "./overview/workspace-header";
+import { OverviewGitChanges } from "./overview/workspace-header";
 import {
   OverviewContextDocsSection,
   OverviewNavSection,
@@ -64,7 +61,6 @@ export function OverviewPanel({
   onStopStreaming,
 }: OverviewPanelProps) {
   const [health, setHealth] = React.useState<WorkspaceHealthSnapshot | null>(null);
-  const [loadingHealth, setLoadingHealth] = React.useState(false);
   const [intel, setIntel] = React.useState<IntelligenceSnapshot | null>(null);
   const [deletingRuleId, setDeletingRuleId] = React.useState<string | null>(null);
   const [trimmingRam, setTrimmingRam] = React.useState(false);
@@ -89,7 +85,6 @@ export function OverviewPanel({
       setHealth(null);
       return;
     }
-    setLoadingHealth(true);
     try {
       const res = await fetch(`/api/local/workspace-health?cwd=${encodeURIComponent(localCwd)}`, {
         cache: "no-store",
@@ -97,8 +92,6 @@ export function OverviewPanel({
       setHealth(res.ok ? ((await res.json()) as WorkspaceHealthSnapshot) : null);
     } catch {
       setHealth(null);
-    } finally {
-      setLoadingHealth(false);
     }
   }, [localCwd]);
 
@@ -162,8 +155,8 @@ export function OverviewPanel({
     (docsSnapshot?.globalDocs.length ?? 0);
 
   return (
-    <div className="h-full min-h-0 w-full flex-1 overflow-x-hidden overflow-y-auto bg-background">
-      <div className="divide-y divide-border/35">
+    <div className="h-full min-h-0 w-full flex-1 overflow-x-hidden overflow-y-auto">
+      <div className="divide-y divide-foreground/[0.06]">
         <OverviewNavSection
           pendingProposalsCount={pendingProposalsCount}
           modifiedFilesCount={modifiedFiles.length}
@@ -178,19 +171,15 @@ export function OverviewPanel({
           onOpenPreview={onOpenPreview}
         />
 
-        <OverviewWorkspaceHeader
-          health={health}
-          localCwd={localCwd}
-          loadingHealth={loadingHealth}
-          onRefreshHealth={() => void fetchHealth()}
-          onQuickPrompt={onQuickPrompt}
-        />
-
         {activity && (
           <OverviewActivitySection
             activity={activity}
-            onOpenDiff={onOpenDiff}
-            onOpenFiles={onOpenFiles}
+            compact
+            onQuickVerify={
+              onQuickPrompt
+                ? () => onQuickPrompt("Verify the workspace and run the relevant checks or tests.")
+                : undefined
+            }
             onStopStreaming={onStopStreaming}
           />
         )}

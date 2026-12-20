@@ -5,7 +5,51 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { OverviewPanel } from "@/components/app/overview-panel";
 import { RightPanelHeader } from "@/components/app/right-panel/tab-bar";
 import { DocsPanel } from "@/components/app/docs-panel";
+import { RightPanelFilesTab } from "@/components/app/right-panel/files-tab";
+import { TerminalPanel } from "@/components/app/terminal-panel";
 import type { DocsSnapshot } from "@/lib/session-docs-types";
+import type { OverviewActivitySummary } from "@/components/app/overview-panel";
+
+const terminalMockState: { onData: ((data: string) => void) | null } = {
+  onData: null,
+};
+const writtenChunks: string[] = [];
+
+vi.mock("next-themes", () => ({
+  useTheme: () => ({ resolvedTheme: "dark" }),
+}));
+
+vi.mock("@/components/app/monaco-panel", () => ({
+  CodeEditorPane: ({ path }: { path: string }) => (
+    <div data-testid="mock-monaco">{path}</div>
+  ),
+}));
+
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class MockTerminal {
+    loadAddon() {}
+    open() {}
+    focus() {}
+    clear() {}
+    dispose() {}
+    write(chunk: string) {
+      writtenChunks.push(chunk);
+    }
+    writeln(chunk: string) {
+      writtenChunks.push(`${chunk}\n`);
+    }
+    onData(cb: (data: string) => void) {
+      terminalMockState.onData = cb;
+      return { dispose: () => {} };
+    }
+  },
+}));
+
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class MockFitAddon {
+    fit() {}
+  },
+}));
 
 afterEach(() => {
   cleanup();
@@ -210,5 +254,124 @@ describe("Unified Obsidian Hairline Right Panel & Docs UI", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Scratchpad" }));
     expect(onSubTabChange).toHaveBeenCalledWith("scratchpad");
+  });
+
+  it("renders Quiet Floating Sheet compact Activity without Unavailable spam or duplicate buttons", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ ok: false }),
+      })
+    );
+    const activity: OverviewActivitySummary = {
+      status: "completed_unverified",
+      statusLabel: "Unverified",
+      headline: "2 file change(s) applied.",
+      appliedFiles: 2,
+      pendingFiles: 0,
+      skippedFiles: 0,
+      stepsCompleted: 1,
+      verificationState: "skipped",
+      verificationDetail: "Verification unverified: 0 tests executed",
+      modelActual: "gemini-4",
+      fallbackFrom: null,
+      tokenUsageLabel: "Unavailable",
+      costLabel: "Unavailable",
+      durationLabel: "Unavailable",
+      hasConflict: false,
+    };
+
+    render(
+      <OverviewPanel
+        modifiedFiles={[]}
+        uploads={[]}
+        skillsUsed={[]}
+        subagents={[]}
+        activity={activity}
+        docsSnapshot={makeDocsSnapshot(1)}
+        onQuickPrompt={vi.fn()}
+        onOpenDiff={vi.fn()}
+        onOpenFiles={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onOpenDocs={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByText("Unavailable")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Review diff" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "View files" })).toBeNull();
+    expect(screen.getByText(/0 tests executed/i)).toBeTruthy();
+
+    // Expanding Activity reveals full telemetry on demand
+    fireEvent.click(screen.getByRole("button", { name: /2 file change\(s\) applied/i }));
+    expect(screen.getAllByText("Unavailable").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("switches Files tab cleanly from full-width Explorer to full-width Monaco when narrow", () => {
+    const onSelectFile = vi.fn();
+    const onHideTree = vi.fn();
+    const files = [
+      {
+        id: "1",
+        workspace_id: "ws-1",
+        path: "src/components/header.tsx",
+        storage_path: "ws-1/src/components/header.tsx",
+        content: "export const A = 1;",
+        updated_at: "2026-01-01",
+      },
+    ];
+
+    render(
+      <RightPanelFilesTab
+        showTree={true}
+        onShowTree={vi.fn()}
+        onHideTree={onHideTree}
+        files={files}
+        selectedFile={files[0]}
+        draftContent={files[0].content}
+        onDraftChange={vi.fn()}
+        onSelectFile={onSelectFile}
+        onSaveFile={vi.fn().mockResolvedValue(undefined)}
+        onDeleteFile={vi.fn().mockResolvedValue(undefined)}
+        onSave={vi.fn()}
+        aiAutocompleteEnabled={true}
+        onSelectionContextChange={vi.fn()}
+      />
+    );
+
+    // Narrow panel shows Explorer full-width (Monaco hidden until file chosen)
+    expect(screen.queryByTestId("mock-monaco")).toBeNull();
+    fireEvent.click(screen.getByTitle("src/components/header.tsx"));
+    expect(onSelectFile).toHaveBeenCalledWith("src/components/header.tsx");
+    expect(onHideTree).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports direct typing inside TerminalPanel without a legacy bottom form input", async () => {
+    terminalMockState.onData = null;
+    writtenChunks.length = 0;
+    const onRunCommand = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <TerminalPanel
+        entries={[]}
+        onRunCommand={onRunCommand}
+        onClear={vi.fn()}
+        running={false}
+        isDesktop={true}
+        terminalMode="local"
+        localCwd="C:\\Users\\Demo\\project"
+      />
+    );
+
+    // Wait for async xterm dynamic import
+    await vi.waitFor(() => expect(terminalMockState.onData).not.toBeNull());
+    expect(screen.queryByRole("textbox")).toBeNull();
+
+    // Type "git status" directly into xterm and press Enter
+    const onData = terminalMockState.onData as ((data: string) => void) | null;
+    onData?.("git status");
+    onData?.("\r");
+    expect(onRunCommand).toHaveBeenCalledWith("git status");
   });
 });

@@ -16,6 +16,8 @@ import type { SkillUsedEntry } from "@/lib/types";
 import { formatStatusMeta, type OverviewModifiedFile, type OverviewSubagentItem } from "./types";
 
 const SKILLS_LIMIT = 6;
+const COUNT_PILL_CLASS =
+  "rounded-full bg-foreground/[0.07] px-1.5 py-px font-mono text-[10px] tabular-nums text-muted-foreground";
 
 function SubagentStatusIcon({ status }: { status: OverviewSubagentItem["status"] }) {
   if (status === "running") return <Loader2 className="size-3.5 animate-spin text-foreground" />;
@@ -34,16 +36,14 @@ export function OverviewSubagentsSection({ subagents }: { subagents: OverviewSub
   return (
     <section className="px-4 py-3.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
             <TablerSubtaskIcon className="size-3.5" />
             <span>Sub-agents</span>
           </span>
-          <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground/75">
-            {subagents.length}
-          </span>
+          <span className={COUNT_PILL_CLASS}>{subagents.length}</span>
           {runningCount > 0 && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-secondary/70 px-1.5 py-0.2 text-[10px] font-medium text-foreground">
+            <span className="inline-flex items-center gap-1 rounded-full bg-foreground/[0.08] px-1.5 py-px text-[10px] font-medium text-foreground">
               <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />
               <span>{runningCount} live</span>
             </span>
@@ -53,7 +53,7 @@ export function OverviewSubagentsSection({ subagents }: { subagents: OverviewSub
           <button
             type="button"
             onClick={() => setShowAll((v) => !v)}
-            className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border/80"
+            className="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none"
           >
             {showAll ? "Show less" : `See all (${subagents.length})`}
           </button>
@@ -71,7 +71,7 @@ export function OverviewSubagentsSection({ subagents }: { subagents: OverviewSub
                 <button
                   type="button"
                   onClick={() => setExpanded((prev) => ({ ...prev, [agent.id]: !prev[agent.id] }))}
-                  className="flex w-full min-w-0 items-start gap-2 rounded-lg px-2 py-1.5 -mx-2 text-left transition-colors hover:bg-secondary/50 active:bg-secondary/75 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border/80"
+                  className="flex w-full min-w-0 items-start gap-2 rounded-lg px-2 py-1.5 -mx-2 text-left transition-colors hover:bg-foreground/[0.06] active:bg-foreground/[0.09] focus-visible:outline-none"
                 >
                   <span className="mt-0.5 shrink-0">
                     <SubagentStatusIcon status={agent.status} />
@@ -96,7 +96,7 @@ export function OverviewSubagentsSection({ subagents }: { subagents: OverviewSub
                 </button>
 
                 {isOpen && (
-                  <div className="mt-1 space-y-1.5 rounded-lg border border-border/50 bg-secondary/20 px-2.5 py-2 text-[11px]">
+                  <div className="mt-1 space-y-1.5 rounded-lg border border-foreground/[0.06] bg-background/60 px-2.5 py-2 text-[11px]">
                     <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
                       <span>Status: {agent.status}</span>
                       {agent.stepsCount > 0 && (
@@ -112,7 +112,7 @@ export function OverviewSubagentsSection({ subagents }: { subagents: OverviewSub
                     {agent.summary && (
                       <div
                         className={cn(
-                          "max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md border border-border/60 bg-background/70 p-2 text-[11px] leading-relaxed",
+                          "max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md border border-foreground/[0.06] bg-background/70 p-2 text-[11px] leading-relaxed",
                           agent.status === "failed" ? "text-destructive" : "text-muted-foreground"
                         )}
                       >
@@ -142,17 +142,15 @@ export function OverviewModifiedFilesSection({
   return (
     <section className="px-4 py-3.5">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] font-medium text-muted-foreground">Modified files</span>
-          <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground/75">
-            {modifiedFiles.length}
-          </span>
+        <div className="flex items-center gap-1.5">
+          <span className="text-[11px] font-medium text-muted-foreground">Modified Files</span>
+          <span className={COUNT_PILL_CLASS}>{modifiedFiles.length}</span>
         </div>
         {modifiedFiles.length > 2 && (
           <button
             type="button"
             onClick={() => setShowAll((v) => !v)}
-            className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border/80"
+            className="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none"
           >
             {showAll ? "Show less" : `See all (${modifiedFiles.length})`}
           </button>
@@ -169,7 +167,7 @@ export function OverviewModifiedFilesSection({
                 type="button"
                 onClick={() => onSelectModifiedFile?.(file.path)}
                 title={file.path}
-                className="group flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 -mx-2 text-left transition-colors hover:bg-secondary/50 active:bg-secondary/75 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border/80"
+                className="group flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 -mx-2 text-left transition-colors hover:bg-foreground/[0.06] active:bg-foreground/[0.09] focus-visible:outline-none"
               >
                 <FileCode2 className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
                 <div className="min-w-0 flex-1 overflow-hidden">
@@ -201,20 +199,18 @@ export function OverviewSkillsSection({ skillsUsed }: { skillsUsed: SkillUsedEnt
   return (
     <section className="px-4 py-3.5">
       <div className="mb-2 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
             <Sparkles className="size-3" />
-            Active skills
+            Active Skills
           </span>
-          <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground/75">
-            {skillsUsed.length}
-          </span>
+          <span className={COUNT_PILL_CLASS}>{skillsUsed.length}</span>
         </div>
         {skillsUsed.length > SKILLS_LIMIT && (
           <button
             type="button"
             onClick={() => setShowAll((v) => !v)}
-            className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border/80"
+            className="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none"
           >
             {showAll ? "Show less" : `See all (${skillsUsed.length})`}
           </button>
@@ -224,7 +220,7 @@ export function OverviewSkillsSection({ skillsUsed }: { skillsUsed: SkillUsedEnt
         {visible.map((skill) => (
           <span
             key={skill.slug}
-            className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border/50 bg-secondary/35 px-2 py-0.5 text-[11px] text-foreground/90"
+            className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-foreground/[0.05] px-2 py-0.5 text-[11px] text-foreground/90"
             title={skill.sourceLabel || skill.slug}
           >
             <span className="truncate font-medium">{skill.name}</span>
