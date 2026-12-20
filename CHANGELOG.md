@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.15.1 — Modular Architecture & Zero-Warning Codebase
+
+- Decomposed all remaining monolithic modules (>500 logical LOC) across `app/`, `components/`, `lib/`, and `packages/cli/src/` into cohesive, focused submodules.
+- Preserved existing public APIs and imports through thin compatibility facades with zero circular dependencies across 805 source files.
+- Registered all modularized domain boundaries in `eslint.config.mjs` and resolved all remaining lint warnings (0 errors, 0 warnings).
+- Updated source-inspection regression tests to track modularized submodule paths while keeping every assertion intact.
+- Renamed legacy `codex/*` branches to clean, descriptive branch names and merged PR #10 into `main` with full CI passing (lint, typegen, TypeScript, Vitest, CLI build, core suite, and Playwright Chromium E2E).
+
+
 ## v0.15.0 — Architecture, Reliability & Hardening
 
 - Measure net inserted and deleted lines in applied chat file edits and distinguish completed verification from skipped or unavailable verification.
