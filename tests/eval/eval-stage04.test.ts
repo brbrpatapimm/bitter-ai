@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -325,6 +326,63 @@ describe("Stage 04 — Evaluation Harness & Reporting (04.01–04.09)", () => {
       }).shouldStop
     ).toBe(true);
 
+    // E2 & E3: exact cost/token budget exhaustion and unreadable telemetry stop in non-pilot mode too
+    expect(
+      evaluateLiveStopCondition({
+        modelRequested: "p::a",
+        modelUsed: "p::a",
+        allowFallback: false,
+        spentCostUsd: 0.1 + 0.2 + 0.7,
+        costBudgetUsd: 1,
+        spentTokens: 0,
+        tokenBudget: null,
+        pilotOnly: false,
+        costReadable: true,
+      }).shouldStop
+    ).toBe(true);
+
+    expect(
+      evaluateLiveStopCondition({
+        modelRequested: "p::a",
+        modelUsed: "p::a",
+        allowFallback: false,
+        spentCostUsd: 0,
+        costBudgetUsd: null,
+        spentTokens: 500,
+        tokenBudget: 500,
+        pilotOnly: false,
+        tokensReadable: true,
+      }).shouldStop
+    ).toBe(true);
+
+    expect(
+      evaluateLiveStopCondition({
+        modelRequested: "p::a",
+        modelUsed: "p::a",
+        allowFallback: false,
+        spentCostUsd: 0,
+        costBudgetUsd: 1,
+        spentTokens: 0,
+        tokenBudget: null,
+        pilotOnly: false,
+        costReadable: false,
+      }).shouldStop
+    ).toBe(true);
+
+    expect(
+      evaluateLiveStopCondition({
+        modelRequested: "p::a",
+        modelUsed: "p::a",
+        allowFallback: false,
+        spentCostUsd: 0,
+        costBudgetUsd: null,
+        spentTokens: 0,
+        tokenBudget: 500,
+        pilotOnly: false,
+        tokensReadable: false,
+      }).shouldStop
+    ).toBe(true);
+
     // Mocked /api/chat SSE with turnOutcome=failed + secret in error string
     const secret = "sk-testsecret9988776655";
     const fetchStub = vi.fn(async () =>
@@ -499,4 +557,56 @@ describe("Stage 04 — Evaluation Harness & Reporting (04.01–04.09)", () => {
     expect(mismatch.comparable).toBe(false);
     expect(mismatch.reasons.some((r) => r.includes("Cannot mix modes"))).toBe(true);
   });
+
+  it("E1: rejected resume leaves JSON, JSONL, and Markdown untouched across task, repeat, budget, and runId mismatches", () => {
+    const dir = makeTmp("bitter-s04-e1-");
+    const output = path.join(dir, "run.json");
+    const ckpt = checkpointPathForOutput(output);
+    const md = path.join(dir, "run.md");
+    const runCli = (extraArgs: string[]) =>
+      spawnSync(
+        process.execPath,
+        [
+          "--conditions=react-server",
+          "--import",
+          "tsx",
+          "scripts/eval-swebench.ts",
+          "--dry-run",
+          `--output=${output}`,
+          `--report-md=${md}`,
+          ...extraArgs,
+        ],
+        {
+          encoding: "utf8",
+          windowsHide: true,
+          env: { ...process.env, BITTER_DATA_DIR: path.join(dir, "data") },
+          timeout: 60_000,
+        }
+      );
+
+    const first = runCli(["--only=SWE-07", "--run-id=run-a"]);
+    expect(first.status, first.stderr).toBe(0);
+    const beforeJson = fs.readFileSync(output, "utf8");
+    const beforeJsonl = fs.readFileSync(ckpt, "utf8");
+    const beforeMd = fs.readFileSync(md, "utf8");
+
+    for (const args of [
+      ["--only=SWE-08", "--resume", "--run-id=run-a"],
+      ["--only=SWE-07", "--resume", "--repeat=2", "--run-id=run-a"],
+      ["--only=SWE-07", "--resume", "--max-cost-usd=5", "--run-id=run-a"],
+      ["--only=SWE-07", "--resume", "--run-id=run-b"],
+    ]) {
+      const bad = runCli(args);
+      expect(bad.status, `${args.join(" ")}: ${bad.stdout}`).toBe(1);
+      expect(fs.readFileSync(output, "utf8")).toBe(beforeJson);
+      expect(fs.readFileSync(ckpt, "utf8")).toBe(beforeJsonl);
+      expect(fs.readFileSync(md, "utf8")).toBe(beforeMd);
+    }
+
+    // Valid resume remains idempotent
+    const same = runCli(["--only=SWE-07", "--resume", "--run-id=run-a"]);
+    expect(same.status, same.stderr).toBe(0);
+    const parsed = JSON.parse(fs.readFileSync(output, "utf8")) as { results: SweTaskEvalResult[] };
+    expect(parsed.results.map((r) => r.id)).toEqual(["SWE-07"]);
+  }, 120_000);
 });

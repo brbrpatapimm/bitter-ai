@@ -68,23 +68,29 @@ export function loadCheckpointedResults(checkpointFile: string): {
   results: SweTaskEvalResult[];
   duplicateDropped: number;
   corruptedLines: number;
+  mismatchedRunLines: number;
 } {
   if (!fs.existsSync(checkpointFile)) {
-    return { manifest: null, results: [], duplicateDropped: 0, corruptedLines: 0 };
+    return { manifest: null, results: [], duplicateDropped: 0, corruptedLines: 0, mismatchedRunLines: 0 };
   }
   const lines = fs.readFileSync(checkpointFile, "utf8").split(/\r?\n/).filter(Boolean);
   let manifest: EvalManifest | null = null;
   const rawResults: SweTaskEvalResult[] = [];
   let corruptedLines = 0;
+  let mismatchedRunLines = 0;
 
   for (const line of lines) {
     try {
       const parsed = JSON.parse(line) as
         | { type: "manifest"; manifest: EvalManifest }
-        | { type: "result"; result: SweTaskEvalResult };
+        | { type: "result"; runId?: string; result: SweTaskEvalResult };
       if (parsed.type === "manifest" && parsed.manifest) {
         manifest = parsed.manifest;
       } else if (parsed.type === "result" && parsed.result && parsed.result.id) {
+        if (manifest && parsed.runId && parsed.runId !== manifest.runId) {
+          mismatchedRunLines += 1;
+          continue;
+        }
         rawResults.push(parsed.result);
       }
     } catch {
@@ -99,6 +105,7 @@ export function loadCheckpointedResults(checkpointFile: string): {
     results: deduped.unique,
     duplicateDropped: deduped.duplicateDropped,
     corruptedLines,
+    mismatchedRunLines,
   };
 }
 

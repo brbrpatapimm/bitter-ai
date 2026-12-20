@@ -27,6 +27,7 @@ import {
 } from "./eval/swebench-live";
 import {
   buildEvalManifest,
+  compareEvalManifests,
   filterTasksByOnlyArg,
   validateSyntheticDataset,
 } from "./eval/swebench-manifest";
@@ -37,10 +38,26 @@ import {
 } from "./eval/swebench-metrics";
 import { reportSweBench } from "./eval/swebench-reporter";
 import { runSweBenchTask } from "./eval/swebench-run-task";
-import type { SweTaskEvalResult, SweTaskSpec } from "./eval/swebench-types";
+import type { EvalManifest, SweTaskEvalResult, SweTaskSpec } from "./eval/swebench-types";
 
 export { buildMiniSweBenchTasks } from "./eval/swebench-cases";
 export type { SweTaskEvalResult, SweTaskSpec } from "./eval/swebench-types";
+
+function assertResumeCompatible(existingManifest: EvalManifest, currentManifest: EvalManifest, requestedRunId?: string): void {
+  const diff = compareEvalManifests(existingManifest, currentManifest);
+  const reasons = diff.differences
+    .filter((d) => d.severity === "breaking" || d.field === "repeat" || d.field === "commitSha")
+    .map((d) => `${d.field}: ${JSON.stringify(d.baseline)} != ${JSON.stringify(d.candidate)}`);
+  if (existingManifest.pilotOnly !== currentManifest.pilotOnly) {
+    reasons.push(`pilotOnly: ${existingManifest.pilotOnly} != ${currentManifest.pilotOnly}`);
+  }
+  if (requestedRunId && existingManifest.runId !== requestedRunId) {
+    reasons.push(`runId: ${existingManifest.runId} != ${requestedRunId}`);
+  }
+  if (reasons.length > 0) {
+    throw new Error(`Resume rejected due to incompatible checkpoint manifest (${reasons.join("; ")}).`);
+  }
+}
 
 function restoreCheckpointState(checkpointFile: string | undefined, resume: boolean) {
   const completedMap = new Map<string, SweTaskEvalResult>();
@@ -54,7 +71,24 @@ function restoreCheckpointState(checkpointFile: string | undefined, resume: bool
   }
   if (existing.duplicateDropped > 0) warnings.push(`Dropped ${existing.duplicateDropped} duplicate checkpoint entries.`);
   if (existing.corruptedLines > 0) warnings.push(`Skipped ${existing.corruptedLines} truncated checkpoint lines.`);
+  if (existing.mismatchedRunLines > 0) warnings.push(`Skipped ${existing.mismatchedRunLines} mismatched runId checkpoint lines.`);
   return { existing, completedMap, allResults, warnings };
+}
+
+function checkLiveGuard(params: {
+  modelRequested: string;
+  modelUsed: string;
+  allowFallback: boolean;
+  spentCostUsd: number;
+  costBudgetUsd: number | null;
+  spentTokens: number;
+  tokenBudget: number | null;
+  pilotOnly: boolean;
+  costReadable: boolean;
+  tokensReadable: boolean;
+  httpStatus?: number;
+}) {
+  return evaluateLiveStopCondition(params);
 }
 
 async function runTrials(options: {
@@ -82,42 +116,73 @@ async function runTrials(options: {
   const checkpointFile = outputPath ? checkpointPathForOutput(outputPath) : undefined;
   const { existing, completedMap, allResults, warnings } = restoreCheckpointState(checkpointFile, options.resume);
 
-  const manifest =
-    existing?.manifest ??
-    buildEvalManifest({
-      runId: options.runId,
-      mode: isLive ? "live" : "dry-run",
-      sourceGroup: "synthetic",
-      tasks,
-      timeoutMs,
-      repeat,
-      modelRequested: isLive ? modelPreset : null,
-      allowFallback: options.allowFallback,
-      costBudgetUsd: options.costBudgetUsd,
-      tokenBudget: options.tokenBudget,
-      pilotOnly: options.pilotOnly,
-      liveApproved: isLive && options.allowLive,
-    });
+  const currentManifest = buildEvalManifest({
+    runId: options.runId,
+    mode: isLive ? "live" : "dry-run",
+    sourceGroup: "synthetic",
+    tasks,
+    timeoutMs,
+    repeat,
+    modelRequested: isLive ? modelPreset : null,
+    allowFallback: options.allowFallback,
+    costBudgetUsd: options.costBudgetUsd,
+    tokenBudget: options.tokenBudget,
+    pilotOnly: options.pilotOnly,
+    liveApproved: isLive && options.allowLive,
+  });
+
+  if (existing?.manifest) {
+    assertResumeCompatible(existing.manifest, currentManifest, options.runId);
+  }
+  const manifest = existing?.manifest ?? currentManifest;
 
   if (options.manifestOut) writeFileAtomic(options.manifestOut, `${JSON.stringify(manifest, null, 2)}\n`);
   if (checkpointFile) writeManifestCheckpoint(checkpointFile, manifest);
 
   let spentCostUsd = allResults.reduce((acc, r) => acc + (r.cost?.amount ?? 0), 0);
   let spentTokens = allResults.reduce((acc, r) => acc + (computeEffectiveTotalTokens(r.tokens) ?? 0), 0);
+  let allPriorCostReadable = allResults.every((r) => typeof r.cost?.amount === "number");
+  let allPriorTokensReadable = allResults.every((r) => computeEffectiveTotalTokens(r.tokens) !== null);
   let stoppedEarly = false;
+
+  const allTasksLeftInTrial = (trial: number, taskIdx: number) =>
+    trial < repeat || taskIdx < tasks.length - 1;
 
   for (let trial = 1; trial <= repeat && !stoppedEarly; trial++) {
     const trialResults: SweTaskEvalResult[] = [];
     const trialRoot = repeat === 1 ? benchRoot : path.join(benchRoot, `trial-${trial}`);
     console.log(`Trial ${trial}/${repeat}`);
 
-    for (const task of tasks) {
+    for (let taskIdx = 0; taskIdx < tasks.length; taskIdx++) {
+      const task = tasks[taskIdx];
       const key = resultAttemptKey({ id: task.id, trial });
       const cached = completedMap.get(key);
       if (cached) {
         console.log(`SKIP [${task.id}] (trial ${trial}) restored from checkpoint`);
         trialResults.push(cached);
         continue;
+      }
+
+      if (isLive) {
+        const preStop = checkLiveGuard({
+          modelRequested: modelPreset,
+          modelUsed: modelPreset,
+          allowFallback: options.allowFallback,
+          spentCostUsd,
+          costBudgetUsd: options.costBudgetUsd,
+          spentTokens,
+          tokenBudget: options.tokenBudget,
+          pilotOnly: options.pilotOnly,
+          costReadable: allPriorCostReadable,
+          tokensReadable: allPriorTokensReadable,
+        });
+        if (preStop.shouldStop) {
+          warnings.push(preStop.reason ?? "Live run stopped before task by budget guard.");
+          console.error(`STOP: ${preStop.reason}`);
+          stoppedEarly = true;
+          process.exitCode = 1;
+          break;
+        }
       }
 
       const res = await runSweBenchTask(task, {
@@ -138,9 +203,14 @@ async function runTrials(options: {
       if (checkpointFile) appendTaskCheckpoint(checkpointFile, manifest, res);
 
       if (isLive) {
+        const costReadable = typeof res.cost?.amount === "number";
+        const tokensUsed = computeEffectiveTotalTokens(res.tokens);
+        const tokensReadable = tokensUsed !== null;
+        allPriorCostReadable = allPriorCostReadable && costReadable;
+        allPriorTokensReadable = allPriorTokensReadable && tokensReadable;
         spentCostUsd += res.cost?.amount ?? 0;
-        spentTokens += computeEffectiveTotalTokens(res.tokens) ?? 0;
-        const stop = evaluateLiveStopCondition({
+        spentTokens += tokensUsed ?? 0;
+        const stop = checkLiveGuard({
           httpStatus: res.failureKind === "auth" ? 401 : undefined,
           modelRequested: modelPreset,
           modelUsed: res.modelUsed,
@@ -150,13 +220,25 @@ async function runTrials(options: {
           spentTokens,
           tokenBudget: options.tokenBudget,
           pilotOnly: options.pilotOnly,
-          costReadable: typeof res.cost?.amount === "number",
+          costReadable,
+          tokensReadable,
         });
         if (stop.shouldStop) {
           warnings.push(stop.reason ?? "Live run stopped by safety guard.");
           console.error(`STOP: ${stop.reason}`);
           stoppedEarly = true;
-          process.exitCode = 1;
+          const overCost = options.costBudgetUsd !== null && spentCostUsd > options.costBudgetUsd + 1e-12;
+          const overTokens = options.tokenBudget !== null && spentTokens > options.tokenBudget;
+          const hasHardFailure =
+            res.failureKind === "auth" ||
+            stop.failureKind === "auth" ||
+            stop.failureKind === "model_drift" ||
+            overCost ||
+            overTokens ||
+            (options.costBudgetUsd !== null && !costReadable) ||
+            (options.tokenBudget !== null && !tokensReadable) ||
+            allTasksLeftInTrial(trial, taskIdx);
+          if (hasHardFailure) process.exitCode = 1;
           break;
         }
       }

@@ -81,7 +81,10 @@ export interface LiveStopEvaluationInput {
   tokenBudget: number | null;
   pilotOnly?: boolean;
   costReadable?: boolean;
+  tokensReadable?: boolean;
 }
+
+const COST_EPSILON = 1e-12;
 
 export function evaluateLiveStopCondition(input: LiveStopEvaluationInput): {
   shouldStop: boolean;
@@ -102,25 +105,32 @@ export function evaluateLiveStopCondition(input: LiveStopEvaluationInput): {
       reason: `Unapproved model change: requested ${input.modelRequested}, got ${input.modelUsed}.`,
     };
   }
-  if (input.costBudgetUsd !== null && input.spentCostUsd > input.costBudgetUsd) {
+  if (input.costBudgetUsd !== null && input.costReadable === false) {
     return {
       shouldStop: true,
       failureKind: "budget",
-      reason: `Cost budget exceeded: ${input.spentCostUsd.toFixed(4)} > ${input.costBudgetUsd.toFixed(4)} USD.`,
+      reason: "Budget stop: cost telemetry is unavailable while a cost budget is enforced.",
     };
   }
-  if (input.tokenBudget !== null && input.spentTokens > input.tokenBudget) {
+  if (input.costBudgetUsd !== null && input.spentCostUsd + COST_EPSILON >= input.costBudgetUsd) {
     return {
       shouldStop: true,
       failureKind: "budget",
-      reason: `Token budget exceeded: ${input.spentTokens} > ${input.tokenBudget}.`,
+      reason: `Cost budget reached: ${input.spentCostUsd.toFixed(4)} >= ${input.costBudgetUsd.toFixed(4)} USD.`,
     };
   }
-  if (input.pilotOnly && input.costBudgetUsd !== null && input.costReadable === false) {
+  if (input.tokenBudget !== null && input.tokensReadable === false) {
     return {
       shouldStop: true,
       failureKind: "budget",
-      reason: "Pilot stop: cost telemetry is unreadable while a cost budget is enforced.",
+      reason: "Budget stop: token telemetry is unavailable while a token budget is enforced.",
+    };
+  }
+  if (input.tokenBudget !== null && input.spentTokens >= input.tokenBudget) {
+    return {
+      shouldStop: true,
+      failureKind: "budget",
+      reason: `Token budget reached: ${input.spentTokens} >= ${input.tokenBudget}.`,
     };
   }
   return { shouldStop: false };
