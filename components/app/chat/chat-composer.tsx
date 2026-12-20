@@ -12,6 +12,7 @@ import type { ChatComposerState } from "./use-chat-composer";
 import { ComposerAttachments } from "./composer-attachments";
 import { ComposerInput } from "./composer-input";
 import { ComposerControls } from "./composer-controls";
+import { OnboardingChecklist } from "./onboarding-checklist";
 
 const START_GHOST_ACTIONS = [
   {
@@ -182,6 +183,10 @@ export function ChatComposer({ props, draft, isEmptyStartState, isStreamingThisC
               );
             })}
           </motion.div>
+        )}
+
+        {isEmptyStartState && (
+          <OnboardingChecklist onInsertPrompt={handleSelectGhostAction} />
         )}
       </div>
     </div>

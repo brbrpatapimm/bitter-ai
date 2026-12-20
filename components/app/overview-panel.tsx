@@ -6,6 +6,7 @@ import {
   type IntelligenceSnapshot,
   type LiveContextStats,
   type LiveIntelligenceEvent,
+  type OverviewActivitySummary,
   type OverviewModifiedFile,
   type OverviewPanelProps,
   type OverviewSubagentItem,
@@ -22,10 +23,12 @@ import {
   OverviewSkillsSection,
   OverviewSubagentsSection,
 } from "./overview/subagents-and-files";
+import { OverviewActivitySection } from "./overview/activity-section";
 import { OverviewIntelligenceSection } from "./overview/intelligence-section";
 
 export { buildPathDisplay };
 export type {
+  OverviewActivitySummary,
   OverviewModifiedFile,
   OverviewUploadItem,
   OverviewSubagentItem,
@@ -37,6 +40,7 @@ export function OverviewPanel({
   modifiedFiles,
   skillsUsed,
   subagents = [],
+  activity = null,
   localCwd,
   workspaceId,
   liveContextStats = null,
@@ -44,6 +48,8 @@ export function OverviewPanel({
   onSelectModifiedFile,
   onQuickPrompt,
   onOpenFiles,
+  onOpenDiff,
+  onStopStreaming,
   onInsertPrompt,
 }: OverviewPanelProps) {
   const [health, setHealth] = React.useState<WorkspaceHealthSnapshot | null>(null);
@@ -143,6 +149,14 @@ export function OverviewPanel({
           onInsertPrompt={onInsertPrompt}
           onOpenFiles={onOpenFiles}
         />
+        {activity && (
+          <OverviewActivitySection
+            activity={activity}
+            onOpenDiff={onOpenDiff}
+            onOpenFiles={onOpenFiles}
+            onStopStreaming={onStopStreaming}
+          />
+        )}
         <OverviewSubagentsSection subagents={subagents} />
         <OverviewModifiedFilesSection modifiedFiles={modifiedFiles} onSelectModifiedFile={onSelectModifiedFile} />
         <OverviewSkillsSection skillsUsed={skillsUsed} />

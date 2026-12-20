@@ -99,11 +99,42 @@ export interface IntelligenceSnapshot {
   };
 }
 
+export type ActivityStatusKind =
+  | "idle"
+  | "running"
+  | "stopping"
+  | "verified"
+  | "completed_unverified"
+  | "partial"
+  | "blocked"
+  | "failed"
+  | "cancelled"
+  | "no_changes";
+
+export interface OverviewActivitySummary {
+  status: ActivityStatusKind;
+  statusLabel: string;
+  headline: string;
+  appliedFiles: number;
+  pendingFiles: number;
+  skippedFiles: number;
+  stepsCompleted: number;
+  verificationState: "passed" | "failed" | "skipped" | "not_run";
+  verificationDetail: string;
+  modelActual: string;
+  fallbackFrom: string | null;
+  tokenUsageLabel: string;
+  costLabel: string;
+  durationLabel: string;
+  hasConflict: boolean;
+}
+
 export interface OverviewPanelProps {
   modifiedFiles: OverviewModifiedFile[];
   uploads: OverviewUploadItem[];
   skillsUsed: SkillUsedEntry[];
   subagents?: OverviewSubagentItem[];
+  activity?: OverviewActivitySummary | null;
   localCwd?: string | null;
   workspaceId?: string;
   liveContextStats?: LiveContextStats | null;
@@ -111,6 +142,8 @@ export interface OverviewPanelProps {
   onSelectModifiedFile?: (filePath: string) => void;
   onQuickPrompt?: (prompt: string) => void;
   onOpenFiles?: () => void;
+  onOpenDiff?: () => void;
+  onStopStreaming?: () => void;
   onInsertPrompt?: (prompt: string) => void;
 }
 

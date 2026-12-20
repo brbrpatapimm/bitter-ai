@@ -3,6 +3,7 @@ import type { TerminalEntry } from "@/components/app/terminal-panel";
 import type {
   LiveContextStats,
   LiveIntelligenceEvent,
+  OverviewActivitySummary,
   OverviewModifiedFile,
   OverviewSubagentItem,
   OverviewUploadItem,
@@ -53,9 +54,11 @@ export interface RightPanelProps {
   overviewUploads?: OverviewUploadItem[];
   overviewSkillsUsed?: SkillUsedEntry[];
   overviewSubagents?: OverviewSubagentItem[];
+  overviewActivity?: OverviewActivitySummary | null;
   liveContextStats?: LiveContextStats | null;
   liveIntelligenceEvents?: LiveIntelligenceEvent[];
   onSelectOverviewFile?: (filePath: string) => void;
+  onStopStreaming?: () => void;
   onQuickPrompt?: (prompt: string) => void;
   onInsertPrompt?: (prompt: string) => void;
   activeUiReference?: UiReferenceShowcaseItem | null;
