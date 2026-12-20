@@ -1,6 +1,6 @@
 # Bitter AI — Architecture Overview
 
-Bitter AI is a local-first Windows desktop AI coding agent built on **Next.js 15 (App Router)**, **React 19**, **TypeScript (strict)**, **Tauri v2 (Rust)**, **SQLite WAL (`node:sqlite`)**, and an embedded **FreeLLMAPI** + **Antigravity ACP / CLI** multi-provider gateway.
+Bitter AI is a Windows desktop AI coding agent built on **Next.js 15 (App Router)**, **React 19**, **TypeScript (strict)**, **Tauri v2 (Rust)**, **SQLite WAL (`node:sqlite`)**, and a multi-provider gateway supporting **FreeLLMAPI**, **Antigravity ACP / CLI**, cloud APIs, and custom OpenAI-compatible endpoints.
 
 ## Architectural Style
 Modular monolith organized by feature/domain boundaries:

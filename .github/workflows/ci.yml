@@ -56,3 +56,68 @@ jobs:
 
       - name: Test chat streaming and Prompt Queue in Chromium
         run: npm run test:e2e
+
+  build:
+    name: Production web and SDK builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder-anon-key
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build TypeScript SDK
+        run: npm run build:sdk
+
+      - name: Build production Next.js bundle
+        run: npm run build
+
+  rust-check:
+    name: Desktop Rust check
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            src-tauri/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Prepare empty resource placeholders for check
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path src-tauri/resources/server, src-tauri/resources/freellmapi | Out-Null
+          Set-Content -Path src-tauri/resources/server/.keep -Value "" -NoNewline
+          Set-Content -Path src-tauri/resources/freellmapi/.keep -Value "" -NoNewline
+
+      - name: Check Tauri Rust crate
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml
