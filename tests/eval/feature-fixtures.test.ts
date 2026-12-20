@@ -28,20 +28,28 @@ const references = [
   "export const mask=s=>'*'.repeat(Math.max(0,s.length-4))+s.slice(-4);",
 ];
 
-test("each feature fixture fails for the missing feature and accepts a correct implementation", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bitter-feature-fixture-"));
-  try {
-    createFeatureTasks().forEach((task, index) => {
+const featureCases = createFeatureTasks().map((task, index) => ({
+  id: task.id,
+  task,
+  reference: references[index],
+}));
+
+test.each(featureCases)(
+  "feature fixture $id fails before implementation and passes with reference fix",
+  ({ task, reference }) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), `bitter-feat-${task.id}-`));
+    try {
       const repo = path.join(root, task.id);
       task.setupRepo(repo);
       const initial = runTestCmd(repo, task.testCommand);
       expect(initial.passed, task.id).toBe(false);
       expect(initial.output, task.id).toContain("not implemented");
-      fs.writeFileSync(path.join(repo, "src/task.mjs"), references[index] + "\n");
+      fs.writeFileSync(path.join(repo, "src/task.mjs"), reference + "\n");
       const result = runTestCmd(repo, task.testCommand);
-      expect(result.passed, task.id + ": " + result.output).toBe(true);
-    });
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}, 30000);
+      expect(result.passed, `${task.id}: ${result.output}`).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+  15_000
+);

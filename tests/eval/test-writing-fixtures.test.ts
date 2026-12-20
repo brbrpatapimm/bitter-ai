@@ -19,10 +19,16 @@ const cases: Record<string, string> = {
   "UT-10": "assert.equal(f({timeout:0}),0);assert.equal(f({timeout:30}),30);assert.equal(f({}),1000);",
 };
 
-test("test-writing fixtures reject an empty suite and accept tests that catch each mutant", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bitter-test-writing-"));
-  try {
-    for (const task of createTestWritingTasks()) {
+const testWritingCases = createTestWritingTasks().map((task) => ({
+  id: task.id,
+  task,
+}));
+
+test.each(testWritingCases)(
+  "test-writing fixture $id rejects empty suite and accepts tests catching each mutant",
+  ({ task }) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), `bitter-ut-${task.id}-`));
+    try {
       const repo = path.join(root, task.id);
       task.setupRepo(repo);
       expect(runTestCmd(repo, task.testCommand).passed, task.id).toBe(false);
@@ -31,30 +37,31 @@ test("test-writing fixtures reject an empty suite and accept tests that catch ea
       if (!name) throw new Error(`Missing exported function in ${task.id}`);
       const testFile = path.join(repo, "tests/task.test.mjs");
       fs.mkdirSync(path.dirname(testFile), { recursive: true });
-      fs.writeFileSync(testFile, [
-        'import {test} from "node:test";',
-        'import assert from "node:assert/strict";',
-        `import { ${name} as f } from "../src/task.mjs";`,
-        `test("contract",()=>{${cases[task.id]}});`,
-      ].join("\n"));
+      fs.writeFileSync(
+        testFile,
+        [
+          'import {test} from "node:test";',
+          'import assert from "node:assert/strict";',
+          `import { ${name} as f } from "../src/task.mjs";`,
+          `test("contract",()=>{${cases[task.id]}});`,
+        ].join("\n")
+      );
       expect(runTestCmd(repo, task.testCommand).passed, task.id).toBe(true);
       expect(fs.readFileSync(path.join(repo, "src/task.mjs"), "utf8")).toBe(source);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}, 30000);
+  },
+  15_000
+);
 
-test("diff inspection detects staged and untracked benchmark files", () => {
+test("diff inspection detects staged and untracked benchmark files", ({ onTestFinished }) => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "bitter-diff-check-"));
-  try {
-    fs.writeFileSync(path.join(repo, "protected.txt"), "before");
-    initGitRepo(repo);
-    fs.writeFileSync(path.join(repo, "protected.txt"), "after");
-    execFileSync("git", ["add", "protected.txt"], { cwd: repo });
-    fs.writeFileSync(path.join(repo, "new.txt"), "new");
-    expect(inspectGitDiff(repo).changedFiles.sort()).toEqual(["new.txt", "protected.txt"]);
-  } finally {
-    fs.rmSync(repo, { recursive: true, force: true });
-  }
+  onTestFinished(() => fs.rmSync(repo, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(repo, "protected.txt"), "before");
+  initGitRepo(repo);
+  fs.writeFileSync(path.join(repo, "protected.txt"), "after");
+  execFileSync("git", ["add", "protected.txt"], { cwd: repo });
+  fs.writeFileSync(path.join(repo, "new.txt"), "new");
+  expect(inspectGitDiff(repo).changedFiles.sort()).toEqual(["new.txt", "protected.txt"]);
 });
