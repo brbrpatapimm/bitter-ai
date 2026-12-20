@@ -50,7 +50,49 @@ const TASK_DONE_RE = /\b(?:completed|finished|resolved|selesai|sudah selesai|don
 const FAILED_TEST_RE = /\b(?:FAIL|AssertionError|exitCode["']?\s*[:=]\s*[1-9]|failed)\b/i;
 const LANGUAGE_CORRECTION_RE = /\b(?:english|indonesian|bahasa inggris|bahasa indonesia|reply in|jawab pakai)\b/i;
 const CARRIED_FACT_LINE_RE = /^-\s*\[(constraint|correction|decision|open_task|failed_test)\]\s*(.+)$/;
-const FILE_TOKEN_RE = /\b[a-zA-Z0-9_.-]+\.[a-zA-Z0-9]{1,8}\b/g;
+const QUOTED_PATH_RE = /[`"']([^`"'\n]+\.[a-zA-Z0-9]{1,10})[`"']/g;
+const VERB_SPACED_PATH_RE =
+  /\b(?:edit|ubah|sentuh|touch|modify|larangan(?:\s+pada)?|restriction(?:\s+on)?)\s+((?:\.?[\\/])?(?:[a-zA-Z0-9_.-]+(?:[ \t][a-zA-Z0-9_.-]+)*[\\/])+[a-zA-Z0-9_.-]+(?:[ \t][a-zA-Z0-9_.-]+)*\.[a-zA-Z0-9]{1,10})/gi;
+const UNQUOTED_PATH_RE =
+  /(?<![a-zA-Z0-9_./\\-])(?:\.?[\\/])?(?:[a-zA-Z0-9_.-]+[\\/])*[a-zA-Z0-9_.-]+\.[a-zA-Z0-9]{1,10}(?![a-zA-Z0-9_/\\-])(?!\.[a-zA-Z0-9])/g;
+
+export function normalizeWorkspaceRelativePath(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/^\/+/, "")
+    .replace(/[.,;:!?]+$/, "")
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
+export function extractFileTargets(text: string): string[] {
+  const targets = new Set<string>();
+  const add = (raw: string) => {
+    const norm = normalizeWorkspaceRelativePath(raw);
+    if (norm && /\.[a-z0-9]{1,10}$/.test(norm)) targets.add(norm);
+  };
+
+  for (const m of text.matchAll(QUOTED_PATH_RE)) add(m[1]);
+  for (const m of text.matchAll(VERB_SPACED_PATH_RE)) add(m[1]);
+  // Only add unquoted tokens not already covered as a suffix of a spaced/quoted path
+  const spacedOrQuoted = Array.from(targets);
+  for (const m of text.matchAll(UNQUOTED_PATH_RE)) {
+    const norm = normalizeWorkspaceRelativePath(m[0]);
+    if (!norm) continue;
+    const subsumed = spacedOrQuoted.some(
+      (existing) => existing !== norm && (existing.endsWith(`/${norm}`) || existing.endsWith(` ${norm}`))
+    );
+    if (!subsumed) add(norm);
+  }
+  return Array.from(targets);
+}
+
+function getPathBasename(normalizedPath: string): string {
+  const idx = normalizedPath.lastIndexOf("/");
+  return idx >= 0 ? normalizedPath.slice(idx + 1) : normalizedPath;
+}
 
 function extractMsgText(content: ChatCompressionMessage["content"]): string {
   if (typeof content === "string") return content;
@@ -95,14 +137,56 @@ function pushUniqueFact(facts: MustKeepFact[], entry: MustKeepFact): void {
   if (!duplicate) facts.push(entry);
 }
 
+function findConstraintTargetsToLift(
+  activeConstraints: MustKeepFact[],
+  liftedTarget: string
+): MustKeepFact[] {
+  const withTargets = activeConstraints.map((fact) => ({
+    fact,
+    targets: extractFileTargets(fact.text),
+  }));
+
+  // Exact workspace-relative path match always takes priority
+  const exactMatches = withTargets
+    .filter((item) => item.targets.includes(liftedTarget))
+    .map((item) => item.fact);
+
+  // If caller provided a qualified path (contains '/'), NEVER fall back to basename matching
+  if (liftedTarget.includes("/")) {
+    return exactMatches;
+  }
+
+  // Bare filename (no '/'): check all constraints whose basename equals liftedTarget
+  const basenameMatches = withTargets
+    .filter((item) => item.targets.some((t) => getPathBasename(t) === liftedTarget))
+    .map((item) => item.fact);
+
+  // Ambiguous bare filename matching multiple distinct protected paths -> keep ALL protected
+  const distinctMatchedPaths = new Set(
+    withTargets.flatMap((item) => item.targets.filter((t) => getPathBasename(t) === liftedTarget))
+  );
+  if (distinctMatchedPaths.size > 1) {
+    return [];
+  }
+  if (exactMatches.length > 0) return exactMatches;
+  return basenameMatches.length === 1 ? basenameMatches : [];
+}
+
 function applySupersessionRules(facts: MustKeepFact[], rawText: string, turnIndex: number): void {
   if (LIFT_CONSTRAINT_RE.test(rawText)) {
-    const mentionedFiles = new Set((rawText.match(FILE_TOKEN_RE) ?? []).map((f) => f.toLowerCase()));
-    for (const f of facts) {
-      if (f.kind !== "constraint" || f.superseded) continue;
-      if (mentionedFiles.size === 0 || [...mentionedFiles].some((file) => f.text.toLowerCase().includes(file))) {
+    const liftedTargets = extractFileTargets(rawText);
+    const activeConstraints = facts.filter((f) => f.kind === "constraint" && !f.superseded);
+    if (liftedTargets.length === 0) {
+      for (const f of activeConstraints) {
         f.superseded = true;
         f.supersededByTurn = turnIndex;
+      }
+    } else {
+      for (const target of liftedTargets) {
+        for (const matched of findConstraintTargetsToLift(activeConstraints, target)) {
+          matched.superseded = true;
+          matched.supersededByTurn = turnIndex;
+        }
       }
     }
   }
@@ -205,7 +289,12 @@ export function formatMustKeepBlock(facts: MustKeepFact[]): string {
   ];
   const lines: string[] = [];
   for (const kind of priorityOrder) {
-    const items = active.filter((f) => f.kind === kind).slice(-6);
+    // Never drop active constraints, corrections, or open tasks.
+    const kindItems = active.filter((f) => f.kind === kind);
+    const items =
+      kind === "constraint" || kind === "correction" || kind === "open_task"
+        ? kindItems
+        : kindItems.slice(-8);
     for (const item of items) {
       lines.push(`- [${item.kind}] ${item.text}`);
     }
