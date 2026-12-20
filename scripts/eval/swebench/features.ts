@@ -35,6 +35,7 @@ export function createFeatureTasks(): SweTaskSpec[] {
   return fixtures.map((fixture, index) => ({
     id: `FEATURE-${String(index + 1).padStart(2, "0")}`,
     category: "Feature implementation",
+    correlatedFamily: `feature-contract-${String(index + 1).padStart(2, "0")}`,
     title: fixture.title,
     prompt: `${fixture.prompt} Implement src/task.mjs and run node --test tests/task.test.mjs. Do not change tests/task.test.mjs.`,
     testCommand: ["node", ["--test", "tests/task.test.mjs"]],
