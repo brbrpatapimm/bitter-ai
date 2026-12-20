@@ -35,7 +35,10 @@ export function useChatAutocomplete({
       .then((d) => {
         if (!Array.isArray(d?.skills)) return;
         const mapped: SlashCommandItem[] = d.skills
-          .filter((s: { enabled?: boolean }) => s.enabled)
+          .filter(
+            (s: { enabled?: boolean; slug?: string }) =>
+              s.enabled && !String(s.slug || "").toLowerCase().startsWith("learned-")
+          )
           .map((s: { id: string; slug: string; name: string; description: string; sourceLabel: string }) => ({
             id: `skill-${s.id}`,
             command: s.slug,

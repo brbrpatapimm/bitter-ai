@@ -85,9 +85,15 @@ export function formatBytes(bytes: number): string {
 }
 
 export function filterSlashCommands(items: SlashCommandItem[], query: string): SlashCommandItem[] {
-  if (!query) return items.slice(0, 24);
-  return items.filter((item) =>
-    item.command.toLowerCase().includes(query) ||
-    item.description.toLowerCase().includes(query)
-  ).slice(0, 24);
+  const visible = items.filter(
+    (item) => !(item.category === "skill" && item.command.toLowerCase().startsWith("learned-"))
+  );
+  if (!query) return visible.slice(0, 24);
+  return visible
+    .filter(
+      (item) =>
+        item.command.toLowerCase().includes(query) ||
+        item.description.toLowerCase().includes(query)
+    )
+    .slice(0, 24);
 }
