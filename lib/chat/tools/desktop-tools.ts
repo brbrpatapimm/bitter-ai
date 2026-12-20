@@ -85,7 +85,25 @@ export async function handleInspectAppUi(context: ToolExecutionContext): Promise
 }
 
 export async function handleGetScreenActivity(context: ToolExecutionContext): Promise<ToolExecutionResult> {
-  const { send, chatMessages, call } = context;
+  const { controlDeviceAuthorized, send, chatMessages, call } = context;
+  const state = getMonitorSnapshotState();
+  if (!controlDeviceAuthorized && !state.settings.enabled) {
+    send("tool_call", {
+      name: "get_screen_activity",
+      path: "Locked (screen monitor disabled)",
+    });
+    chatMessages.push({
+      role: "tool",
+      tool_call_id: call.id,
+      content: JSON.stringify({
+        ok: false,
+        blocked: true,
+        error:
+          "Screen activity access is disabled unless Screen Monitor is enabled or /control-device is authorized.",
+      }),
+    });
+    return;
+  }
   send("tool_call", {
     name: "get_screen_activity",
     path: "Active Windows",
@@ -94,7 +112,6 @@ export async function handleGetScreenActivity(context: ToolExecutionContext): Pr
     includeScreenshot: false,
     recordInHistory: true,
   });
-  const state = getMonitorSnapshotState();
   chatMessages.push({
     role: "tool",
     tool_call_id: call.id,
