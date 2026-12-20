@@ -2,6 +2,7 @@ import {
   totalConversationChars,
   type ChatCompressionMessage,
 } from "@/lib/bitter-guards";
+import { redactSecrets } from "@/lib/secret-mask";
 import {
   type DeadEndEntry,
   type MicroCompactResult,
@@ -31,7 +32,7 @@ function parseToolFailure(
             : typeof parsed.output === "string"
               ? parsed.output.slice(-220)
               : `exitCode=${String(parsed.exitCode ?? "error")}`;
-        return { target, reason: errRaw.replace(/\s+/g, " ").trim().slice(0, 180) };
+        return { target: redactSecrets(target), reason: redactSecrets(errRaw).replace(/\s+/g, " ").trim().slice(0, 180) };
       }
     } catch {
       // Non-JSON payload
@@ -80,7 +81,7 @@ function tryMicroCompactRunCommand(content: string, target: string): string | nu
       parsed.blocked !== true &&
       parsed.executed !== false;
     if (!isCleanSuccess) return null;
-    const outStr = typeof parsed.output === "string" ? parsed.output : "";
+    const outStr = typeof parsed.output === "string" ? redactSecrets(parsed.output) : "";
     const head = outStr.slice(0, 220).replace(/\s+/g, " ").trim();
     const tail = outStr.length > 480 ? outStr.slice(-220).replace(/\s+/g, " ").trim() : "";
     const snippet = tail ? `head: ${head} ... tail: ${tail}` : `output: ${head}`;
