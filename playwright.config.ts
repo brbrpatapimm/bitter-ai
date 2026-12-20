@@ -30,6 +30,8 @@ export default defineConfig({
         NEXT_FONT_GOOGLE_MOCKED_RESPONSES: path.resolve("tests/e2e/fixtures/fonts.cjs"),
         BITTER_LOCAL_MODE: "1",
         BITTER_DATA_DIR: e2eDataDir,
+        FREELLMAPI_BASE_URL: `${fixtureOrigin}/v1`,
+        FREELLMAPI_API_KEY: "bitter-playwright-local-key",
       },
     },
   ],

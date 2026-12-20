@@ -206,6 +206,7 @@ export async function handleSolveWithTournament(context: ToolExecutionContext): 
       name: "solve_with_tournament",
       path: `${Math.min(Math.max(Math.floor(candidatesCount), 2), 3)} isolated worktrees`,
     });
+    let latestAgents: SubagentGroupItem["agents"] = [];
     const tourRes = await runGitWorktreeTournament({
       cwd: toolTurn.currentLocalCwd,
       problem,
@@ -218,12 +219,40 @@ export async function handleSolveWithTournament(context: ToolExecutionContext): 
       checkpointId: turnCheckpointId,
       checkpointOwner,
       onCandidateUpdate: (agents) => {
+        latestAgents = agents;
         send("subagent_update", { id: groupId, agents });
       },
     });
-    if (tourRes.appliedWinner) {
+    const finalAgents: SubagentGroupItem["agents"] = latestAgents.length > 0
+      ? latestAgents
+      : tourRes.candidates.map((c) => ({
+          id: `${groupId}_${c.candidateIndex}`,
+          role: `Candidate ${c.candidateIndex + 1} (${c.family}: ${c.modelId.split("::").pop() || c.modelId})`,
+          prompt: problem.slice(0, 240),
+          status: c.eligible ? "done" : "failed",
+          stepsCount: 0,
+          durationMs: c.durationMs,
+          summary: c.eligible
+            ? `ELIGIBLE PASS (score=${c.score}, files=${c.changedFiles.length + c.deletedFiles.length})`
+            : `REJECTED [${c.rejectionReasons.join(", ") || "ineligible"}] · ${c.summary || tourRes.winnerReason}`,
+        }));
+    if (finalAgents.length > 0) {
+      const groupItem: SubagentGroupItem = {
+        id: groupId,
+        kind: "subagent_group",
+        agents: finalAgents,
+      };
+      context.collectedToolItems.push(groupItem);
+      send("subagent_update", { id: groupId, agents: finalAgents });
+    }
+    if (tourRes.appliedWinner && tourRes.ok && tourRes.postApplyVerification?.passed !== false) {
       toolTurn.hadFileEdits = true;
       toolTurn.verification = { status: "passed" };
+      cleanPreviewCounts.clear();
+      toolsUsed.push("solve_with_tournament");
+    } else if (tourRes.appliedWinner) {
+      toolTurn.hadFileEdits = true;
+      toolTurn.verification = { status: "failed" };
       cleanPreviewCounts.clear();
       toolsUsed.push("solve_with_tournament");
     }
