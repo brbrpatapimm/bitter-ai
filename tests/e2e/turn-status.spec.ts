@@ -204,4 +204,163 @@ test.describe("Stage 03 — Real Browser Turn Outcome, Stop & 429 Flows (03.01, 
     expect(state.llmLog.length).toBeLessThanOrEqual(8);
     expect(externalRequests).toEqual([]);
   });
+
+  test("U1: Activity panel shows unverified for zero-test and stale verification turns across reload", async ({ page, request }) => {
+    test.setTimeout(90_000);
+    const localDir = createWorkspaceDir("bitter-e2e-u1-");
+    const zeroConvId = crypto.randomUUID();
+    const staleConvId = crypto.randomUUID();
+
+    const seedRes = await request.post(`${fixtureOrigin}/test/seed`, {
+      data: {
+        mockLlmScenario: "question_ok",
+        conversations: [
+          {
+            id: zeroConvId,
+            user_id: userId,
+            workspace_id: workspaceId,
+            title: "U1 Zero Tests Activity",
+            model_preset: "gemini-fixture",
+            created_at: TIMESTAMP,
+            updated_at: TIMESTAMP,
+          },
+          {
+            id: staleConvId,
+            user_id: userId,
+            workspace_id: workspaceId,
+            title: "U1 Stale Check Activity",
+            model_preset: "gemini-fixture",
+            created_at: TIMESTAMP,
+            updated_at: TIMESTAMP,
+          },
+        ],
+        messages: [
+          {
+            id: crypto.randomUUID(),
+            conversation_id: zeroConvId,
+            role: "user",
+            content: "Run tests",
+            tool_calls: null,
+            model_used: null,
+            created_at: TIMESTAMP,
+          },
+          {
+            id: crypto.randomUUID(),
+            conversation_id: zeroConvId,
+            role: "assistant",
+            content: "Verification ran with zero tests.",
+            model_used: "gemini-fixture",
+            created_at: TIMESTAMP,
+            tool_calls: [
+              {
+                id: "cmd-zero",
+                kind: "run_command",
+                command: "npm run test:unit",
+                status: "executed",
+                allowed: true,
+                exitCode: 0,
+              },
+              {
+                id: "out-zero",
+                kind: "turn_outcome",
+                status: "completed_unverified",
+                taskKind: "verify",
+                normal: true,
+                queueAction: "continue",
+                pauseReason: null,
+                summary: "Verification unverified: 0 tests executed",
+                verification: {
+                  status: "skipped",
+                  command: "npm run test:unit",
+                  ranAt: TIMESTAMP,
+                  kind: "test",
+                  exitCode: 0,
+                  zeroTestsDetected: true,
+                },
+              },
+            ],
+          },
+          {
+            id: crypto.randomUUID(),
+            conversation_id: staleConvId,
+            role: "user",
+            content: "Edit after check",
+            tool_calls: null,
+            model_used: null,
+            created_at: TIMESTAMP,
+          },
+          {
+            id: crypto.randomUUID(),
+            conversation_id: staleConvId,
+            role: "assistant",
+            content: "Applied an edit after running checks.",
+            model_used: "gemini-fixture",
+            created_at: TIMESTAMP,
+            tool_calls: [
+              {
+                id: "cmd-stale",
+                kind: "run_command",
+                command: "npm run test:unit",
+                status: "executed",
+                allowed: true,
+                exitCode: 0,
+              },
+              {
+                id: "write-after",
+                kind: "write_file",
+                path: "sample.txt",
+                proposedContent: "updated\n",
+                originalContent: "initial-content\n",
+                status: "applied",
+              },
+              {
+                id: "out-stale",
+                kind: "turn_outcome",
+                status: "completed_unverified",
+                taskKind: "edit",
+                normal: true,
+                queueAction: "continue",
+                pauseReason: null,
+                summary: "1 file(s) modified (unverified: verification stale)",
+                verification: {
+                  status: "passed",
+                  command: "npm run test:unit",
+                  ranAt: TIMESTAMP,
+                  kind: "test",
+                  exitCode: 0,
+                  stale: true,
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(seedRes.ok()).toBe(true);
+
+    const { externalRequests } = await setupBrowserSession(page, localDir);
+    await openSeededConversation(page, zeroConvId, "U1 Zero Tests Activity");
+
+    const activity = page.locator('section[aria-label="Agent activity"]');
+    await expect(activity).toBeVisible({ timeout: 20_000 });
+    await expect(activity.locator('[data-activity-status="completed_unverified"]')).toBeVisible();
+    await expect(activity.locator('[data-verification-state="skipped"]')).toBeVisible();
+    await expect(activity).toContainText(/0 tests executed/i);
+    await expect(activity).not.toContainText(/Checks passed/i);
+
+    // Switch to stale verification conversation
+    await page.getByText("U1 Stale Check Activity").first().click();
+    await expect(activity.locator('[data-activity-status="completed_unverified"]')).toBeVisible({ timeout: 15_000 });
+    await expect(activity.locator('[data-verification-state="skipped"]')).toBeVisible();
+    await expect(activity).toContainText(/stale/i);
+    await expect(activity).not.toContainText(/Checks passed/i);
+
+    // Reload and confirm stale verification still never shows Checks passed
+    await page.reload();
+    await page.getByText("U1 Stale Check Activity").first().click();
+    await expect(activity.locator('[data-verification-state="skipped"]')).toBeVisible({ timeout: 20_000 });
+    await expect(activity).toContainText(/stale/i);
+    await expect(activity).not.toContainText(/Checks passed/i);
+    expect(externalRequests).toEqual([]);
+  });
 });
