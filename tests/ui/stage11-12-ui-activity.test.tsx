@@ -205,7 +205,7 @@ describe("Stage 12 — Honest Agent Activity Summary & Panel", () => {
       />
     );
 
-    const stopBtn = screen.getByRole("button", { name: /Stopping\.\.\./i }) as HTMLButtonElement;
+    const stopBtn = screen.getByRole("button", { name: "Stopping active run" }) as HTMLButtonElement;
     expect(stopBtn.disabled).toBe(true);
     fireEvent.click(stopBtn);
     expect(onStop).not.toHaveBeenCalled();

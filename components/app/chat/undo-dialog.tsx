@@ -63,13 +63,13 @@ export function UndoDialog({ props, undo, draft }: {
       .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
       .then(({ ok, data }) => {
         if (!ok || !data?.ok) {
-          setPreviewError(data?.error || "Failed to load rollback preview");
+          setPreviewError(data?.error || "Gagal memuat pratinjau");
           return;
         }
         setPreview(data as UndoPreviewPayload);
       })
       .catch((err) => {
-        if (err?.name !== "AbortError") setPreviewError("Failed to load rollback preview");
+        if (err?.name !== "AbortError") setPreviewError("Gagal memuat pratinjau");
       })
       .finally(() => setPreviewLoading(false));
     return () => controller.abort();
@@ -99,7 +99,7 @@ export function UndoDialog({ props, undo, draft }: {
           })
         : await onUndoToPoint(undoTarget.messageId, rollbackFilesFlag);
       if (res.requiresFreshPreview) {
-        setPreviewError("File or message scope changed since preview. Refresh preview to continue.");
+        setPreviewError("Cakupan file atau pesan berubah sejak pratinjau. Muat ulang pratinjau terlebih dahulu.");
         setPreview(null);
         return;
       }
@@ -148,9 +148,9 @@ export function UndoDialog({ props, undo, draft }: {
         </div>
 
         <p className="mt-2.5 text-xs leading-relaxed text-text-secondary">
-          {undoTarget.removedCount} message{undoTarget.removedCount === 1 ? "" : "s"} from this point
-          onward will be removed and the AI session context will reset — the agent will not remember
-          replies after this point. Your prompt will be restored to the input box.
+          {undoTarget.removedCount} pesan mulai dari titik ini ke bawah akan dihapus dan sesi
+          konteks AI akan di-reset bersih — AI tidak akan mengingat jawaban setelah titik ini.
+          Teks pertanyaanmu akan dikembalikan ke kotak input.
         </p>
 
         {undoTarget.content && (
@@ -170,10 +170,10 @@ export function UndoDialog({ props, undo, draft }: {
                 className="mt-0.5 accent-foreground"
               />
               <span className="leading-relaxed">
-                <span className="font-medium">Restore workspace file changes</span>
+                <span className="font-medium">Kembalikan perubahan file workspace</span>
                 <span className="block text-[11px] text-text-secondary">
-                  Roll back automatic checkpoints for {undoTarget.editedFilesAfter} edited{" "}
-                  {undoTarget.editedFilesAfter === 1 ? "file" : "files"} after this point.
+                  Rollback checkpoint otomatis untuk {undoTarget.editedFilesAfter} editan file
+                  setelah titik ini.
                 </span>
               </span>
             </label>
@@ -197,7 +197,7 @@ export function UndoDialog({ props, undo, draft }: {
 
         <div className="mt-4 flex items-center justify-end gap-2">
           <Button type="button" variant="ghost" size="sm" disabled={undoBusy} onClick={() => setUndoTarget(null)}>
-            Cancel
+            Batal
           </Button>
           <Button
             type="button"
@@ -209,7 +209,7 @@ export function UndoDialog({ props, undo, draft }: {
             {undoBusy ? (
               <>
                 <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                Processing...
+                Memproses...
               </>
             ) : (
               <>

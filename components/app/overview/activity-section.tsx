@@ -153,6 +153,7 @@ export function OverviewActivitySection({
             type="button"
             variant="destructive"
             size="xs"
+            aria-label={isStopping ? "Stopping active run" : "Abort active run"}
             disabled={isStopping}
             onClick={onStopStreaming}
             className="h-7 gap-1 px-2 text-[11px]"
