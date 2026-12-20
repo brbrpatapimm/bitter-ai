@@ -378,6 +378,63 @@ export function deleteMemoriesByWorkspaceScope(
   }
 }
 
+export function deleteMemoriesByWorkspaceScopeConfirmed(params: {
+  scope: string;
+  expectedActiveCount: number;
+  baseDataDir?: string;
+  nowMs?: number;
+}): {
+  ok: boolean;
+  mismatch: boolean;
+  actualActiveCount: number;
+  deletedActiveCount: number;
+  purgedRows: number;
+} {
+  const cleanScope = (params.scope || "").trim();
+  if (!cleanScope || cleanScope === "global") {
+    return { ok: false, mismatch: false, actualActiveCount: 0, deletedActiveCount: 0, purgedRows: 0 };
+  }
+  const db = openMemoryIndexDb(params.baseDataDir);
+  if (!db) {
+    return { ok: false, mismatch: false, actualActiveCount: 0, deletedActiveCount: 0, purgedRows: 0 };
+  }
+  const now = params.nowMs ?? Date.now();
+  db.exec("BEGIN IMMEDIATE;");
+  try {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM episodic_memories
+         WHERE scope = ? AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)`
+      )
+      .get(cleanScope, now);
+    const actualActiveCount = Number(row?.cnt ?? 0);
+    if (actualActiveCount !== params.expectedActiveCount) {
+      db.exec("ROLLBACK;");
+      return {
+        ok: false,
+        mismatch: true,
+        actualActiveCount,
+        deletedActiveCount: 0,
+        purgedRows: 0,
+      };
+    }
+    const res = db
+      .prepare(`DELETE FROM episodic_memories WHERE scope = ?`)
+      .run(cleanScope) as { changes?: number };
+    db.exec("COMMIT;");
+    return {
+      ok: true,
+      mismatch: false,
+      actualActiveCount,
+      deletedActiveCount: actualActiveCount,
+      purgedRows: Number(res?.changes ?? 0),
+    };
+  } catch {
+    try { db.exec("ROLLBACK;"); } catch { /* ignore */ }
+    return { ok: false, mismatch: false, actualActiveCount: 0, deletedActiveCount: 0, purgedRows: 0 };
+  }
+}
+
 export function correctEpisodicMemory(params: {
   id: number;
   scope: string;
@@ -445,49 +502,141 @@ export function correctEpisodicMemory(params: {
   return { ok: true, action: "superseded", id: Number(res.lastInsertRowid), supersededId: existing.id };
 }
 
+export function countScopedActiveMemories(
+  scope: string,
+  options?: { baseDataDir?: string; nowMs?: number }
+): number {
+  const cleanScope = (scope || "").trim();
+  if (!cleanScope) return 0;
+  const db = openMemoryIndexDb(options?.baseDataDir);
+  if (!db) return 0;
+  const now = options?.nowMs ?? Date.now();
+  try {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM episodic_memories
+         WHERE scope = ?
+           AND status = 'active'
+           AND (expires_at IS NULL OR expires_at > ?)`
+      )
+      .get(cleanScope, now);
+    return Number(row?.cnt ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
+function mapRedactedScopedRow(
+  row: Record<string, unknown>,
+  cleanScope: string
+): EpisodicMemoryRecord {
+  const rec = mapEpisodicRow(row);
+  return {
+    ...rec,
+    title: redactSecrets(rec.title),
+    content: redactSecrets(rec.content),
+    recallReason: buildRecallReason(rec, cleanScope),
+  };
+}
+
 export function listScopedEpisodicMemories(
   scope: string,
-  options?: { limit?: number; baseDataDir?: string; nowMs?: number }
+  options?: { limit?: number; offset?: number; baseDataDir?: string; nowMs?: number }
 ): EpisodicMemoryRecord[] {
   const cleanScope = (scope || "").trim();
   if (!cleanScope) return [];
   const db = openMemoryIndexDb(options?.baseDataDir);
   if (!db) return [];
-  const limit = Math.min(Math.max(options?.limit ?? 100, 1), 250);
   const now = options?.nowMs ?? Date.now();
+  const hasLimit = typeof options?.limit === "number" && Number.isFinite(options.limit);
+  const offset = Math.max(0, Math.floor(options?.offset ?? 0));
   try {
-    return db
-      .prepare(
-        `SELECT * FROM episodic_memories
-         WHERE scope = ?
-           AND status = 'active'
-           AND (expires_at IS NULL OR expires_at > ?)
-         ORDER BY last_used_at DESC, id DESC
-         LIMIT ?`
-      )
-      .all(cleanScope, now, limit)
-      .map(mapEpisodicRow)
-      .map((rec) => ({
-        ...rec,
-        title: redactSecrets(rec.title),
-        content: redactSecrets(rec.content),
-        recallReason: buildRecallReason(rec, cleanScope),
-      }));
+    const rows = hasLimit
+      ? db
+          .prepare(
+            `SELECT * FROM episodic_memories
+             WHERE scope = ?
+               AND status = 'active'
+               AND (expires_at IS NULL OR expires_at > ?)
+             ORDER BY last_used_at DESC, id DESC
+             LIMIT ? OFFSET ?`
+          )
+          .all(cleanScope, now, Math.max(1, Math.floor(options!.limit!)), offset)
+      : db
+          .prepare(
+            `SELECT * FROM episodic_memories
+             WHERE scope = ?
+               AND status = 'active'
+               AND (expires_at IS NULL OR expires_at > ?)
+             ORDER BY last_used_at DESC, id DESC`
+          )
+          .all(cleanScope, now);
+    return rows.map((row) => mapRedactedScopedRow(row, cleanScope));
   } catch {
     return [];
   }
 }
 
+export function listScopedEpisodicMemoriesPage(
+  scope: string,
+  options?: { limit?: number; offset?: number; baseDataDir?: string; nowMs?: number }
+): {
+  items: EpisodicMemoryRecord[];
+  totalCount: number;
+  hasMore: boolean;
+  limit: number;
+  offset: number;
+} {
+  const limit = Math.max(1, Math.floor(options?.limit ?? 100));
+  const offset = Math.max(0, Math.floor(options?.offset ?? 0));
+  const totalCount = countScopedActiveMemories(scope, options);
+  const items = listScopedEpisodicMemories(scope, { ...options, limit, offset });
+  return {
+    items,
+    totalCount,
+    hasMore: offset + items.length < totalCount,
+    limit,
+    offset,
+  };
+}
+
 export function exportScopedMemories(
   scope: string,
   baseDataDir?: string,
-  options?: { nowMs?: number }
+  options?: { nowMs?: number; pageSize?: number }
 ): EpisodicMemoryRecord[] {
-  return listScopedEpisodicMemories(scope, {
-    limit: 250,
-    baseDataDir,
-    nowMs: options?.nowMs,
-  });
+  const cleanScope = (scope || "").trim();
+  if (!cleanScope) return [];
+  const db = openMemoryIndexDb(baseDataDir);
+  if (!db) return [];
+  const pageSize = Math.max(1, Math.floor(options?.pageSize ?? 200));
+  const now = options?.nowMs ?? Date.now();
+  const all: EpisodicMemoryRecord[] = [];
+  let lastId = 0;
+  try {
+    const stmt = db.prepare(
+      `SELECT * FROM episodic_memories
+       WHERE scope = ?
+         AND status = 'active'
+         AND (expires_at IS NULL OR expires_at > ?)
+         AND id > ?
+       ORDER BY id ASC
+       LIMIT ?`
+    );
+    for (;;) {
+      const batch = stmt.all(cleanScope, now, lastId, pageSize);
+      if (batch.length === 0) break;
+      for (const row of batch) {
+        const mapped = mapRedactedScopedRow(row, cleanScope);
+        all.push(mapped);
+        lastId = mapped.id;
+      }
+      if (batch.length < pageSize) break;
+    }
+    return all;
+  } catch {
+    return [];
+  }
 }
 
 export function invalidateStaleCodeFacts(params: {

@@ -160,4 +160,48 @@ describe("EpisodicMemorySection UI", () => {
       });
     });
   });
+
+  it("shows true totalCount separately from paginated slice and requires totalCount for wipe confirmation", async () => {
+    const onWipeWorkspace = vi.fn(async () => true);
+
+    render(
+      <EpisodicMemorySection
+        activeWorkspace={{ id: "ws-alpha", name: "Project Alpha" }}
+        scopeType="workspace"
+        items={SAMPLE_ITEMS}
+        totalCount={101}
+        saving={false}
+        deletionNotice={DEFAULT_DELETION_NOTICE}
+        onChangeScopeType={vi.fn()}
+        onAdd={vi.fn(async () => true)}
+        onCorrect={vi.fn(async () => true)}
+        onDelete={vi.fn(async () => true)}
+        onExport={vi.fn(async () => {})}
+        onWipeWorkspace={onWipeWorkspace}
+      />
+    );
+
+    expect(screen.getByText(/101 active items \(showing 2\)/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Clear workspace/i }));
+    const confirmButton = screen.getByRole("button", { name: "Confirm clear workspace" }) as HTMLButtonElement;
+    fireEvent.change(screen.getByLabelText("Confirm project name"), {
+      target: { value: "Project Alpha" },
+    });
+
+    // Page length (2) is rejected; full active count (101) enables confirmation
+    fireEvent.change(screen.getByLabelText("Confirm item count"), { target: { value: "2" } });
+    expect(confirmButton.disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("Confirm item count"), { target: { value: "101" } });
+    expect(confirmButton.disabled).toBe(false);
+    fireEvent.click(confirmButton);
+
+    await waitFor(() => {
+      expect(onWipeWorkspace).toHaveBeenCalledWith({
+        confirmWorkspaceName: "Project Alpha",
+        expectedCount: 101,
+      });
+    });
+  });
 });

@@ -4,10 +4,10 @@ import type { AuthContext } from "@/lib/auth";
 import {
   MEMORY_DELETION_SCOPE_NOTICE,
   correctEpisodicMemory,
-  deleteMemoriesByWorkspaceScope,
+  deleteMemoriesByWorkspaceScopeConfirmed,
   deleteScopedMemoryById,
   exportScopedMemories,
-  listScopedEpisodicMemories,
+  listScopedEpisodicMemoriesPage,
   rebuildMemoryFtsIndex,
   upsertEpisodicMemory,
   type EpisodicMemoryCategory,
@@ -125,14 +125,18 @@ export async function handleEpisodicControlPost(
   }
 
   switch (payload.action) {
-    case "episodic_list":
+    case "episodic_list": {
+      const page = listScopedEpisodicMemoriesPage(resolved.scope, { limit: 100, offset: 0 });
       return NextResponse.json({
         ok: true,
         scope: resolved.scope,
         workspaceName: resolved.workspaceName ?? null,
-        items: listScopedEpisodicMemories(resolved.scope),
+        items: page.items,
+        totalCount: page.totalCount,
+        hasMore: page.hasMore,
         deletionNotice: MEMORY_DELETION_SCOPE_NOTICE,
       });
+    }
 
     case "episodic_add": {
       const res = upsertEpisodicMemory({
@@ -152,12 +156,15 @@ export async function handleEpisodicControlPost(
           { status: 400 }
         );
       }
+      const page = listScopedEpisodicMemoriesPage(resolved.scope, { limit: 100, offset: 0 });
       return NextResponse.json({
         ok: true,
         id: res.id,
         actionResult: res.action,
         scope: resolved.scope,
-        items: listScopedEpisodicMemories(resolved.scope),
+        items: page.items,
+        totalCount: page.totalCount,
+        hasMore: page.hasMore,
       });
     }
 
@@ -176,12 +183,15 @@ export async function handleEpisodicControlPost(
           { status }
         );
       }
+      const page = listScopedEpisodicMemoriesPage(resolved.scope, { limit: 100, offset: 0 });
       return NextResponse.json({
         ok: true,
         id: res.id,
         supersededId: res.supersededId,
         scope: resolved.scope,
-        items: listScopedEpisodicMemories(resolved.scope),
+        items: page.items,
+        totalCount: page.totalCount,
+        hasMore: page.hasMore,
       });
     }
 
@@ -194,11 +204,14 @@ export async function handleEpisodicControlPost(
         );
       }
       rebuildMemoryFtsIndex();
+      const page = listScopedEpisodicMemoriesPage(resolved.scope, { limit: 100, offset: 0 });
       return NextResponse.json({
         ok: true,
         deleted: true,
         scope: resolved.scope,
-        items: listScopedEpisodicMemories(resolved.scope),
+        items: page.items,
+        totalCount: page.totalCount,
+        hasMore: page.hasMore,
         deletionNotice: MEMORY_DELETION_SCOPE_NOTICE,
       });
     }
@@ -238,19 +251,20 @@ async function handleWorkspaceWipe(
     );
   }
 
-  const activeItems = listScopedEpisodicMemories(resolved.scope, { limit: 250 });
-  if (payload.expectedCount !== activeItems.length) {
+  const wiped = deleteMemoriesByWorkspaceScopeConfirmed({
+    scope: resolved.scope,
+    expectedActiveCount: payload.expectedCount,
+  });
+  if (wiped.mismatch) {
     return NextResponse.json(
       {
         ok: false,
-        error: `Confirmation item count mismatch: expected ${activeItems.length}, received ${payload.expectedCount}.`,
-        actualCount: activeItems.length,
+        error: `Confirmation item count mismatch: expected ${wiped.actualActiveCount}, received ${payload.expectedCount}.`,
+        actualCount: wiped.actualActiveCount,
       },
       { status: 400 }
     );
   }
-
-  const wiped = deleteMemoriesByWorkspaceScope(resolved.scope);
   if (!wiped.ok) {
     return NextResponse.json(
       { ok: false, error: "Failed to clear workspace memories." },
@@ -263,8 +277,10 @@ async function handleWorkspaceWipe(
     scope: resolved.scope,
     workspaceId: resolved.workspaceId,
     workspaceName: expectedName,
-    deletedCount: activeItems.length,
-    purgedRows: wiped.deletedCount,
+    actualCount: wiped.actualActiveCount,
+    deletedCount: wiped.deletedActiveCount,
+    purgedRows: wiped.purgedRows,
+    totalCount: 0,
     items: [],
     deletionNotice: MEMORY_DELETION_SCOPE_NOTICE,
   });

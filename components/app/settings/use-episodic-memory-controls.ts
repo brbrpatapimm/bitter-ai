@@ -10,7 +10,9 @@ export function useEpisodicMemoryControls(activeWorkspace?: ActiveWorkspaceRef |
     activeWorkspace?.id ? "workspace" : "global"
   );
   const [workspaceItems, setWorkspaceItems] = React.useState<EpisodicMemoryItem[]>([]);
+  const [workspaceTotalCount, setWorkspaceTotalCount] = React.useState<number>(0);
   const [globalItems, setGlobalItems] = React.useState<EpisodicMemoryItem[]>([]);
+  const [globalTotalCount, setGlobalTotalCount] = React.useState<number>(0);
   const [deletionNotice, setDeletionNotice] = React.useState<string>(DEFAULT_DELETION_NOTICE);
   const [saving, setSaving] = React.useState(false);
 
@@ -20,10 +22,18 @@ export function useEpisodicMemoryControls(activeWorkspace?: ActiveWorkspaceRef |
 
   const hydrateFromMemoryResponse = React.useCallback((d: Record<string, unknown>) => {
     if (Array.isArray(d.episodicMemories)) {
-      setWorkspaceItems(d.episodicMemories as EpisodicMemoryItem[]);
+      const wsList = d.episodicMemories as EpisodicMemoryItem[];
+      setWorkspaceItems(wsList);
+      setWorkspaceTotalCount(
+        typeof d.episodicTotalCount === "number" ? d.episodicTotalCount : wsList.length
+      );
     }
     if (Array.isArray(d.globalEpisodicMemories)) {
-      setGlobalItems(d.globalEpisodicMemories as EpisodicMemoryItem[]);
+      const gList = d.globalEpisodicMemories as EpisodicMemoryItem[];
+      setGlobalItems(gList);
+      setGlobalTotalCount(
+        typeof d.globalEpisodicTotalCount === "number" ? d.globalEpisodicTotalCount : gList.length
+      );
     }
     if (typeof d.deletionNotice === "string" && d.deletionNotice.trim()) {
       setDeletionNotice(d.deletionNotice);
@@ -31,9 +41,15 @@ export function useEpisodicMemoryControls(activeWorkspace?: ActiveWorkspaceRef |
   }, []);
 
   const applyScopedItems = React.useCallback(
-    (targetScope: "global" | "workspace", items: EpisodicMemoryItem[]) => {
-      if (targetScope === "workspace") setWorkspaceItems(items);
-      else setGlobalItems(items);
+    (targetScope: "global" | "workspace", items: EpisodicMemoryItem[], totalCount?: number) => {
+      const nextTotal = typeof totalCount === "number" ? totalCount : items.length;
+      if (targetScope === "workspace") {
+        setWorkspaceItems(items);
+        setWorkspaceTotalCount(nextTotal);
+      } else {
+        setGlobalItems(items);
+        setGlobalTotalCount(nextTotal);
+      }
     },
     []
   );
@@ -66,7 +82,9 @@ export function useEpisodicMemoryControls(activeWorkspace?: ActiveWorkspaceRef |
           toast.error(data?.error || "Failed to save memory");
           return false;
         }
-        if (Array.isArray(data.items)) applyScopedItems(input.scopeType, data.items);
+        if (Array.isArray(data.items)) {
+          applyScopedItems(input.scopeType, data.items, data.totalCount);
+        }
         toast.success("Memory saved");
         return true;
       } finally {
@@ -102,7 +120,9 @@ export function useEpisodicMemoryControls(activeWorkspace?: ActiveWorkspaceRef |
           toast.error(data?.error || "Failed to update memory");
           return false;
         }
-        if (Array.isArray(data.items)) applyScopedItems(input.scopeType, data.items);
+        if (Array.isArray(data.items)) {
+          applyScopedItems(input.scopeType, data.items, data.totalCount);
+        }
         toast.success("Memory corrected");
         return true;
       } finally {
@@ -131,7 +151,9 @@ export function useEpisodicMemoryControls(activeWorkspace?: ActiveWorkspaceRef |
           toast.error(data?.error || "Failed to delete memory");
           return false;
         }
-        if (Array.isArray(data.items)) applyScopedItems(input.scopeType, data.items);
+        if (Array.isArray(data.items)) {
+          applyScopedItems(input.scopeType, data.items, data.totalCount);
+        }
         if (typeof data.deletionNotice === "string") setDeletionNotice(data.deletionNotice);
         toast.success("Memory forgotten");
         return true;
@@ -195,10 +217,14 @@ export function useEpisodicMemoryControls(activeWorkspace?: ActiveWorkspaceRef |
         });
         const data = await res.json().catch(() => null);
         if (!res.ok || !data?.ok) {
+          if (typeof data?.actualCount === "number") {
+            setWorkspaceTotalCount(data.actualCount);
+          }
           toast.error(data?.error || "Failed to clear workspace memories");
           return false;
         }
         setWorkspaceItems([]);
+        setWorkspaceTotalCount(0);
         if (typeof data.deletionNotice === "string") setDeletionNotice(data.deletionNotice);
         toast.success(`Cleared ${Number(data.deletedCount ?? 0)} workspace memories`);
         return true;
@@ -210,11 +236,13 @@ export function useEpisodicMemoryControls(activeWorkspace?: ActiveWorkspaceRef |
   );
 
   const items = scopeType === "workspace" ? workspaceItems : globalItems;
+  const totalCount = scopeType === "workspace" ? workspaceTotalCount : globalTotalCount;
 
   return {
     scopeType,
     setScopeType,
     items,
+    totalCount,
     deletionNotice,
     saving,
     hydrateFromMemoryResponse,
