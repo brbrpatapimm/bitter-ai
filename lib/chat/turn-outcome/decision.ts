@@ -218,7 +218,7 @@ function evaluateCompletionOutcome(
   if (meta.taskKind === "edit" && applied === 0) {
     return evaluateNoChangesOutcome(signals, meta);
   }
-  if ((applied > 0 || (meta.taskKind === "verify" && verification)) && !isFreshVerificationPass(verification)) {
+  if ((applied > 0 || meta.taskKind === "verify") && !isFreshVerificationPass(verification)) {
     const reason = describeUnverifiedReason(verification);
     return makeOutcome(meta, {
       status: "completed_unverified", normal: true, queueAction: "continue",
