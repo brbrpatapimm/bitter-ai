@@ -1,6 +1,7 @@
 import { buildBitterMemoryPromptBlock } from "@/lib/bitter-memory";
 import { buildPlanModeDirective } from "@/lib/plan-mode";
 import { buildEpisodicMemoryPromptBlock } from "@/lib/memory-index";
+import { canonicalWorkspaceEpisodicScope } from "@/lib/memory/workspace-identity";
 import { buildAutoMemoryPromptBlock, buildEffortAndStylePromptBlock, loadProjectInstructions } from "@/lib/agent-context";
 import { buildRelevantHabitsPromptBlock } from "@/lib/habits-engine";
 import { buildTieredProjectDocsContext } from "@/lib/project-docs-index";
@@ -62,12 +63,15 @@ export function loadTurnContextBlocks({
       : { promptBlock: "", activeCount: 0, candidateCount: 0 };
   const dynamicSessionStateBlock =
     isLocalMode && conversationId ? buildDynamicSessionStateBlock(conversationId) : "";
-  const workspaceMemoryScope = workspaceId || localCwd || "global";
+  const rawWorkspaceScope = (workspaceId || localCwd || "").trim();
+  const workspaceMemoryScope = rawWorkspaceScope
+    ? canonicalWorkspaceEpisodicScope(rawWorkspaceScope)
+    : "global";
   const autoMemoryBlock = buildAutoMemoryPromptBlock(workspaceId || localCwd);
   const bitterMemoryBlock = buildBitterMemoryPromptBlock();
   const episodicMemoryRecall =
     agentPrefs.autoMemoryEnabled && message.trim()
-      ? buildEpisodicMemoryPromptBlock(message, workspaceMemoryScope)
+      ? buildEpisodicMemoryPromptBlock(message, workspaceMemoryScope, undefined, isLocalMode ? localCwd : undefined)
       : { block: "", count: 0 };
   const effortAndStyleBlock = buildEffortAndStylePromptBlock(effectiveEffort, agentPrefs);
   const planModeBlock = isPlanMode

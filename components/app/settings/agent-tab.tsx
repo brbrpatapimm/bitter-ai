@@ -6,10 +6,44 @@ import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardRow, CardSectionHeading, CardTitle } from "@/components/ui/card";
 import { springs } from "@/lib/motion";
+import { EpisodicMemorySection } from "./episodic-memory-section";
 import { HabitsSection } from "./habits-section";
 import { SearchApiKeysCard } from "./search-api-keys-card";
 import { SettingsSwitch } from "./settings-switch";
-import type { HabitItem, SearchKeyProvider, SearchKeyStatus } from "./settings-types";
+import type {
+  ActiveWorkspaceRef,
+  EpisodicMemoryItem,
+  HabitItem,
+  SearchKeyProvider,
+  SearchKeyStatus,
+} from "./settings-types";
+
+interface EpisodicControlsProps {
+  scopeType: "global" | "workspace";
+  items: EpisodicMemoryItem[];
+  deletionNotice: string;
+  saving: boolean;
+  setScopeType: (scopeType: "global" | "workspace") => void;
+  handleAdd: (input: {
+    scopeType: "global" | "workspace";
+    category: "preference" | "fact" | "episode";
+    memoryKind: "preference" | "fact" | "hypothesis";
+    title: string;
+    content: string;
+  }) => Promise<boolean>;
+  handleCorrect: (input: {
+    scopeType: "global" | "workspace";
+    id: number;
+    newContent: string;
+    newTitle?: string;
+  }) => Promise<boolean>;
+  handleDelete: (input: { scopeType: "global" | "workspace"; id: number }) => Promise<boolean>;
+  handleExport: (scopeType: "global" | "workspace") => Promise<void>;
+  handleWipeWorkspace: (input: {
+    confirmWorkspaceName: string;
+    expectedCount: number;
+  }) => Promise<boolean>;
+}
 
 interface AgentTabProps {
   activeTraitCount: number;
@@ -23,6 +57,8 @@ interface AgentTabProps {
   searchKeys: SearchKeyStatus[];
   searchKeyDrafts: Record<string, string>;
   savingSearchKey: string | null;
+  activeWorkspace?: ActiveWorkspaceRef | null;
+  episodic?: EpisodicControlsProps;
   onOpenPersonalization: () => void;
   onToggleAutoSubagents: () => void;
   onToggleAutoMemory: () => void;
@@ -47,6 +83,8 @@ export function AgentTab({
   searchKeys,
   searchKeyDrafts,
   savingSearchKey,
+  activeWorkspace,
+  episodic,
   onOpenPersonalization,
   onToggleAutoSubagents,
   onToggleAutoMemory,
@@ -147,6 +185,22 @@ export function AgentTab({
                 onHabitAction={onHabitAction}
               />
             </div>
+          )}
+
+          {episodic && (
+            <EpisodicMemorySection
+              activeWorkspace={activeWorkspace}
+              scopeType={episodic.scopeType}
+              items={episodic.items}
+              saving={episodic.saving}
+              deletionNotice={episodic.deletionNotice}
+              onChangeScopeType={episodic.setScopeType}
+              onAdd={episodic.handleAdd}
+              onCorrect={episodic.handleCorrect}
+              onDelete={episodic.handleDelete}
+              onExport={episodic.handleExport}
+              onWipeWorkspace={episodic.handleWipeWorkspace}
+            />
           )}
         </div>
       </Card>

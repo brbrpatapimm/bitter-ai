@@ -12,10 +12,16 @@ export type EpisodicMemoryCategory =
   | "decision"
   | "episode";
 
+export type EpisodicMemoryKind = "preference" | "fact" | "hypothesis";
+
+export type EpisodicMemorySource = "user_confirmed" | "code_verified" | "inferred";
+
 export interface EpisodicMemoryRecord {
   id: number;
   scope: string;
   category: EpisodicMemoryCategory;
+  memoryKind: EpisodicMemoryKind;
+  sourceKind: EpisodicMemorySource;
   topicKey: string;
   title: string;
   content: string;
@@ -26,7 +32,12 @@ export interface EpisodicMemoryRecord {
   sourceTurnId: string | null;
   createdAt: number;
   lastUsedAt: number;
+  confirmedAt: number | null;
+  expiresAt: number | null;
+  filePath: string | null;
+  fileHash: string | null;
   score?: number;
+  recallReason?: string;
 }
 
 export interface SkillTelemetryRecord {
@@ -121,6 +132,8 @@ const MEMORY_SCHEMA_SQL = `
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     scope TEXT NOT NULL,
     category TEXT NOT NULL,
+    memory_kind TEXT NOT NULL DEFAULT 'fact',
+    source_kind TEXT NOT NULL DEFAULT 'inferred',
     topic_key TEXT NOT NULL,
     title TEXT NOT NULL,
     content TEXT NOT NULL,
@@ -130,7 +143,11 @@ const MEMORY_SCHEMA_SQL = `
     supersedes_id INTEGER,
     source_turn_id TEXT,
     created_at INTEGER NOT NULL,
-    last_used_at INTEGER NOT NULL
+    last_used_at INTEGER NOT NULL,
+    confirmed_at INTEGER,
+    expires_at INTEGER,
+    file_path TEXT,
+    file_hash TEXT
   );
 
   CREATE INDEX IF NOT EXISTS idx_ep_mem_scope_status
@@ -199,6 +216,33 @@ function getDbPath(baseDataDir?: string): string {
   return path.join(dir, "index.db");
 }
 
+const EPISODIC_MIGRATION_COLUMNS: Array<{ name: string; ddl: string }> = [
+  { name: "memory_kind", ddl: "TEXT NOT NULL DEFAULT 'fact'" },
+  { name: "source_kind", ddl: "TEXT NOT NULL DEFAULT 'inferred'" },
+  { name: "confirmed_at", ddl: "INTEGER" },
+  { name: "expires_at", ddl: "INTEGER" },
+  { name: "file_path", ddl: "TEXT" },
+  { name: "file_hash", ddl: "TEXT" },
+];
+
+function ensureEpisodicColumns(db: SqliteDatabaseLike): void {
+  const existingCols = new Set(
+    db
+      .prepare("PRAGMA table_info(episodic_memories)")
+      .all()
+      .map((row) => String(row.name || ""))
+  );
+  for (const col of EPISODIC_MIGRATION_COLUMNS) {
+    if (!existingCols.has(col.name)) {
+      db.exec(`ALTER TABLE episodic_memories ADD COLUMN ${col.name} ${col.ddl}`);
+    }
+  }
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_ep_mem_file_scope
+     ON episodic_memories (scope, file_path, status)`
+  );
+}
+
 export function openMemoryIndexDb(baseDataDir?: string): SqliteDatabaseLike | null {
   const sqlite = loadNodeSqlite();
   if (!sqlite) return null;
@@ -209,6 +253,7 @@ export function openMemoryIndexDb(baseDataDir?: string): SqliteDatabaseLike | nu
 
   const db = new sqlite.DatabaseSync(dbPath);
   db.exec(MEMORY_SCHEMA_SQL);
+  ensureEpisodicColumns(db);
   pool.set(dbPath, db);
   return db;
 }
@@ -256,11 +301,30 @@ export function buildFtsQuery(rawQuery: string): string {
   return tokens.map((t) => `"${t.replace(/"/g, "")}"*`).join(" OR ");
 }
 
+export function inferDefaultMemoryKind(category: EpisodicMemoryCategory): EpisodicMemoryKind {
+  if (category === "preference") return "preference";
+  if (category === "episode") return "hypothesis";
+  return "fact";
+}
+
+function normalizeMemoryKind(raw: unknown, category: EpisodicMemoryCategory): EpisodicMemoryKind {
+  if (raw === "preference" || raw === "fact" || raw === "hypothesis") return raw;
+  return inferDefaultMemoryKind(category);
+}
+
+function normalizeMemorySource(raw: unknown): EpisodicMemorySource {
+  if (raw === "user_confirmed" || raw === "code_verified" || raw === "inferred") return raw;
+  return "inferred";
+}
+
 export function mapEpisodicRow(r: Record<string, unknown>): EpisodicMemoryRecord {
+  const category = String(r.category || "fact") as EpisodicMemoryCategory;
   return {
     id: Number(r.id),
     scope: String(r.scope || "global"),
-    category: String(r.category || "fact") as EpisodicMemoryCategory,
+    category,
+    memoryKind: normalizeMemoryKind(r.memory_kind, category),
+    sourceKind: normalizeMemorySource(r.source_kind),
     topicKey: String(r.topic_key || ""),
     title: String(r.title || ""),
     content: String(r.content || ""),
@@ -271,5 +335,9 @@ export function mapEpisodicRow(r: Record<string, unknown>): EpisodicMemoryRecord
     sourceTurnId: r.source_turn_id == null ? null : String(r.source_turn_id),
     createdAt: Number(r.created_at ?? 0),
     lastUsedAt: Number(r.last_used_at ?? 0),
+    confirmedAt: r.confirmed_at == null ? null : Number(r.confirmed_at),
+    expiresAt: r.expires_at == null ? null : Number(r.expires_at),
+    filePath: r.file_path == null ? null : String(r.file_path),
+    fileHash: r.file_hash == null ? null : String(r.file_hash),
   };
 }

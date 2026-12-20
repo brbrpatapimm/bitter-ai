@@ -13,7 +13,13 @@ import {
   normalizePersonalizationConfig,
   togglePersonalizationTrait,
 } from "@/lib/personalization";
-import type { HabitItem, SearchKeyProvider, SearchKeyStatus } from "./settings-types";
+import type {
+  ActiveWorkspaceRef,
+  HabitItem,
+  SearchKeyProvider,
+  SearchKeyStatus,
+} from "./settings-types";
+import { useEpisodicMemoryControls } from "./use-episodic-memory-controls";
 
 export interface AgentPrefsPatch {
   autoMemoryEnabled?: boolean;
@@ -24,7 +30,7 @@ export interface AgentPrefsPatch {
   personalization?: PersonalizationConfig;
 }
 
-export function useAgentMemorySettings(open: boolean) {
+export function useAgentMemorySettings(open: boolean, activeWorkspace?: ActiveWorkspaceRef | null) {
   const [defaultEffort, setDefaultEffort] = React.useState<EffortLevel>("high");
   const [personalization, setPersonalization] = React.useState<PersonalizationConfig>(() => ({
     ...DEFAULT_PERSONALIZATION,
@@ -41,11 +47,16 @@ export function useAgentMemorySettings(open: boolean) {
   const [searchKeys, setSearchKeys] = React.useState<SearchKeyStatus[]>([]);
   const [searchKeyDrafts, setSearchKeyDrafts] = React.useState<Record<string, string>>({});
   const [savingSearchKey, setSavingSearchKey] = React.useState<string | null>(null);
+  const episodic = useEpisodicMemoryControls(activeWorkspace);
+  const { hydrateFromMemoryResponse } = episodic;
 
   React.useEffect(() => {
     if (!open) return;
 
-    fetch("/api/memory", { cache: "no-store" })
+    const memoryUrl = activeWorkspace?.id
+      ? `/api/memory?workspaceId=${encodeURIComponent(activeWorkspace.id)}`
+      : "/api/memory";
+    fetch(memoryUrl, { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (!d) return;
@@ -67,6 +78,7 @@ export function useAgentMemorySettings(open: boolean) {
         if (typeof d.globalMemory === "string") setGlobalMemoryDraft(d.globalMemory);
         if (typeof d.habitsMarkdown === "string") setHabitsDraft(d.habitsMarkdown);
         if (Array.isArray(d.habits)) setHabitsList(d.habits);
+        hydrateFromMemoryResponse(d);
       })
       .catch(() => {});
 
@@ -76,7 +88,7 @@ export function useAgentMemorySettings(open: boolean) {
         if (d && Array.isArray(d.keys)) setSearchKeys(d.keys);
       })
       .catch(() => {});
-  }, [open]);
+  }, [open, activeWorkspace?.id, hydrateFromMemoryResponse]);
 
   const updateAgentPrefs = React.useCallback(
     async (patch: AgentPrefsPatch, opts?: { silent?: boolean }) => {
@@ -246,5 +258,6 @@ export function useAgentMemorySettings(open: boolean) {
     handleSaveHabits,
     handleHabitAction,
     handleSaveSearchKey,
+    episodic,
   };
 }

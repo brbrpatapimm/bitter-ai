@@ -1,23 +1,48 @@
 import "server-only";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { scanMemorySafety } from "@/lib/bitter-memory";
 import { redactSecrets } from "@/lib/secret-mask";
 import {
   type EpisodicMemoryCategory,
+  type EpisodicMemoryKind,
   type EpisodicMemoryRecord,
+  type EpisodicMemorySource,
   buildFtsQuery,
   mapEpisodicRow,
   normalizeMemoryTopicKey,
   openMemoryIndexDb,
 } from "@/lib/memory/db";
+import {
+  MEMORY_DELETION_SCOPE_NOTICE,
+  MEMORY_TTL_MS,
+  buildRecallReason,
+  computeMemoryExpiry,
+  formatPromptMemoryTag,
+  normalizeMemoryFilePath,
+  resolveMemoryKind,
+  resolveMemorySource,
+} from "@/lib/memory/episodic-provenance";
+
+export { MEMORY_DELETION_SCOPE_NOTICE, MEMORY_TTL_MS };
 
 export interface UpsertEpisodicMemoryInput {
   scope?: string;
   category: EpisodicMemoryCategory;
+  memoryKind?: EpisodicMemoryKind;
+  sourceKind?: EpisodicMemorySource;
   topicKey?: string;
   title: string;
   content: string;
   confidence?: number;
   sourceTurnId?: string;
+  confirmedAt?: number | null;
+  ttlMs?: number | null;
+  expiresAt?: number | null;
+  filePath?: string | null;
+  fileHash?: string | null;
+  nowMs?: number;
   baseDataDir?: string;
 }
 
@@ -74,11 +99,26 @@ export function upsertEpisodicMemory(
     return { ok: false, action: "unavailable", reason: "node:sqlite unavailable" };
   }
 
-  const scope = (input.scope || "global").trim() || "global";
+  if (typeof input.scope === "string" && !input.scope.trim()) {
+    return { ok: false, action: "rejected", reason: "Workspace scope cannot be empty." };
+  }
+
+  const scope = (input.scope || "global").trim();
   const category = input.category;
+  const memoryKind = resolveMemoryKind(category, input.memoryKind);
+  const sourceKind = resolveMemorySource(input.sourceKind);
   const topicKey = normalizeMemoryTopicKey(input.topicKey || title);
   const confidence = Math.min(1, Math.max(0.1, input.confidence ?? 0.8));
-  const now = Date.now();
+  const now = input.nowMs ?? Date.now();
+  const confirmedAt = sourceKind === "user_confirmed" ? (input.confirmedAt ?? now) : null;
+  const expiresAt = computeMemoryExpiry({
+    memoryKind,
+    nowMs: now,
+    ttlMs: input.ttlMs,
+    expiresAt: input.expiresAt,
+  });
+  const filePath = normalizeMemoryFilePath(input.filePath);
+  const fileHash = (input.fileHash || "").trim() || null;
 
   const existingRows = db
     .prepare(
@@ -95,11 +135,21 @@ export function upsertEpisodicMemory(
   );
   if (exact) {
     const nextConfidence = Math.min(1, Math.max(exact.confidence, confidence) + 0.03);
+    const nextSource = sourceKind === "user_confirmed" ? "user_confirmed" : exact.sourceKind;
+    const nextConfirmedAt =
+      sourceKind === "user_confirmed" ? (confirmedAt ?? now) : exact.confirmedAt;
     db.prepare(
       `UPDATE episodic_memories
-       SET hit_count = hit_count + 1, confidence = ?, last_used_at = ?
+       SET hit_count = hit_count + 1,
+           confidence = ?,
+           last_used_at = ?,
+           source_kind = ?,
+           confirmed_at = ?,
+           expires_at = ?,
+           file_path = COALESCE(?, file_path),
+           file_hash = COALESCE(?, file_hash)
        WHERE id = ?`
-    ).run(nextConfidence, now, exact.id);
+    ).run(nextConfidence, now, nextSource, nextConfirmedAt, expiresAt, filePath, fileHash, exact.id);
     return { ok: true, action: "reinforced", id: exact.id };
   }
 
@@ -113,12 +163,12 @@ export function upsertEpisodicMemory(
   const res = db
     .prepare(
       `INSERT INTO episodic_memories
-        (scope, category, topic_key, title, content, confidence, hit_count, status, supersedes_id, source_turn_id, created_at, last_used_at)
-       VALUES (?, ?, ?, ?, ?, ?, 1, 'active', ?, ?, ?, ?)`
+        (scope, category, memory_kind, source_kind, topic_key, title, content, confidence, hit_count, status, supersedes_id, source_turn_id, created_at, last_used_at, confirmed_at, expires_at, file_path, file_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'active', ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
-      scope, category, topicKey, title, content, confidence,
-      supersededId ?? null, input.sourceTurnId ?? null, now, now
+      scope, category, memoryKind, sourceKind, topicKey, title, content, confidence,
+      supersededId ?? null, input.sourceTurnId ?? null, now, now, confirmedAt, expiresAt, filePath, fileHash
     );
 
   archiveOldEpisodesIfNeeded(db);
@@ -131,13 +181,36 @@ export function upsertEpisodicMemory(
   };
 }
 
+function isCodeFactStaleOnDisk(
+  rec: EpisodicMemoryRecord,
+  workspaceRoot?: string
+): boolean {
+  if (!workspaceRoot || !rec.filePath || !rec.fileHash) return false;
+  const rootResolved = path.resolve(workspaceRoot);
+  const fullPath = path.resolve(rootResolved, rec.filePath);
+  const rel = path.relative(rootResolved, fullPath);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) return false;
+  try {
+    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+      return true;
+    }
+    const bytes = fs.readFileSync(fullPath);
+    const currentHash = crypto.createHash("sha256").update(bytes).digest("hex");
+    return currentHash !== rec.fileHash;
+  } catch {
+    return false;
+  }
+}
+
 export function recallRelevantMemories(
   query: string,
   options?: {
     workspaceScope?: string;
+    workspaceRoot?: string;
     limit?: number;
     baseDataDir?: string;
     touchHits?: boolean;
+    nowMs?: number;
   }
 ): EpisodicMemoryRecord[] {
   const db = openMemoryIndexDb(options?.baseDataDir);
@@ -148,7 +221,7 @@ export function recallRelevantMemories(
   if (!ftsQuery) return [];
 
   const wsScope = options?.workspaceScope?.trim() || "";
-  const now = Date.now();
+  const now = options?.nowMs ?? Date.now();
 
   let rows: Array<Record<string, unknown>> = [];
   try {
@@ -159,33 +232,55 @@ export function recallRelevantMemories(
          JOIN episodic_memories m ON m.id = f.rowid
          WHERE episodic_memories_fts MATCH ?
            AND m.status = 'active'
+           AND (m.expires_at IS NULL OR m.expires_at > ?)
            AND (m.scope = 'global' OR m.scope = ?)
          ORDER BY bm25_rank ASC
          LIMIT ?`
       )
-      .all(ftsQuery, wsScope || "global", limit * 3);
+      .all(ftsQuery, now, wsScope || "global", limit * 3);
   } catch {
     return [];
   }
 
   if (rows.length === 0) return [];
 
-  const scored = rows.map((r) => {
+  const staleIds: number[] = [];
+  const scored: EpisodicMemoryRecord[] = [];
+  for (const r of rows) {
     const rec = mapEpisodicRow(r);
+    if (isCodeFactStaleOnDisk(rec, options?.workspaceRoot)) {
+      staleIds.push(rec.id);
+      continue;
+    }
     const bm25Norm = Math.min(1, Math.abs(Number(r.bm25_rank ?? 0)) / 10);
     const ageDays = Math.max(0, (now - rec.lastUsedAt) / (1000 * 60 * 60 * 24));
     const recencyBoost = 1 / (1 + ageDays / 14);
     const scopeBoost = wsScope && rec.scope === wsScope ? 1 : 0.4;
     const categoryBoost = rec.category === "preference" || rec.category === "pitfall" ? 0.12 : 0;
+    const trustBoost =
+      rec.sourceKind === "user_confirmed" ? 0.08 : rec.memoryKind === "hypothesis" ? -0.06 : 0;
     const score =
-      bm25Norm * 0.5 + rec.confidence * 0.22 + recencyBoost * 0.16 + scopeBoost * 0.12 + categoryBoost;
-    return { ...rec, score };
-  });
+      bm25Norm * 0.5 +
+      rec.confidence * 0.22 +
+      recencyBoost * 0.16 +
+      scopeBoost * 0.12 +
+      categoryBoost +
+      trustBoost;
+    scored.push({ ...rec, score, recallReason: buildRecallReason(rec, wsScope) });
+  }
+
+  if (staleIds.length > 0) {
+    const supersedeStmt = db.prepare(`UPDATE episodic_memories SET status = 'superseded' WHERE id = ?`);
+    for (const staleId of staleIds) supersedeStmt.run(staleId);
+  }
+
+  if (scored.length === 0) return [];
 
   scored.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
   const top = scored.slice(0, limit);
 
   if (options?.touchHits !== false && top.length > 0) {
+    // Reading never updates confirmed_at; it only records hit count and last_used_at.
     const stmt = db.prepare(
       `UPDATE episodic_memories SET hit_count = hit_count + 1, last_used_at = ? WHERE id = ?`
     );
@@ -286,6 +381,10 @@ export function correctEpisodicMemory(params: {
   scope: string;
   newContent: string;
   newTitle?: string;
+  newMemoryKind?: EpisodicMemoryKind;
+  filePath?: string | null;
+  fileHash?: string | null;
+  nowMs?: number;
   baseDataDir?: string;
 }): UpsertEpisodicMemoryResult {
   const cleanScope = (params.scope || "").trim();
@@ -293,8 +392,9 @@ export function correctEpisodicMemory(params: {
   if (!cleanScope || !content) {
     return { ok: false, action: "rejected", reason: "Scope and replacement content are required." };
   }
-  const safety = scanMemorySafety(`${params.newTitle ?? ""}\n${content}`);
-  if (!safety.safe || redactSecrets(content) !== content) {
+  const combined = `${params.newTitle ?? ""}\n${content}`;
+  const safety = scanMemorySafety(combined);
+  if (!safety.safe || redactSecrets(combined) !== combined) {
     return { ok: false, action: "rejected", reason: "Sensitive or unsafe content rejected." };
   }
   const db = openMemoryIndexDb(params.baseDataDir);
@@ -307,18 +407,26 @@ export function correctEpisodicMemory(params: {
     return { ok: false, action: "rejected", reason: "Memory entry not found in the specified scope." };
   }
   const existing = mapEpisodicRow(existingRow);
-  const now = Date.now();
+  const now = params.nowMs ?? Date.now();
+  const nextKind = params.newMemoryKind ?? existing.memoryKind;
+  const nextExpiresAt = computeMemoryExpiry({ memoryKind: nextKind, nowMs: now });
+  const nextFilePath =
+    params.filePath !== undefined ? normalizeMemoryFilePath(params.filePath) : existing.filePath;
+  const nextFileHash =
+    params.fileHash !== undefined ? (params.fileHash || "").trim() || null : existing.fileHash;
+
   db.prepare(`UPDATE episodic_memories SET status = 'superseded', last_used_at = ? WHERE id = ?`).run(now, existing.id);
   const nextTitle = (params.newTitle || existing.title).trim().slice(0, 140);
   const res = db
     .prepare(
       `INSERT INTO episodic_memories
-        (scope, category, topic_key, title, content, confidence, hit_count, status, supersedes_id, source_turn_id, created_at, last_used_at)
-       VALUES (?, ?, ?, ?, ?, ?, 1, 'active', ?, ?, ?, ?)`
+        (scope, category, memory_kind, source_kind, topic_key, title, content, confidence, hit_count, status, supersedes_id, source_turn_id, created_at, last_used_at, confirmed_at, expires_at, file_path, file_hash)
+       VALUES (?, ?, ?, 'user_confirmed', ?, ?, ?, ?, 1, 'active', ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       existing.scope,
       existing.category,
+      nextKind,
       existing.topicKey,
       nextTitle,
       content,
@@ -326,38 +434,110 @@ export function correctEpisodicMemory(params: {
       existing.id,
       existing.sourceTurnId,
       now,
-      now
+      now,
+      now,
+      nextExpiresAt,
+      nextFilePath,
+      nextFileHash
     );
   return { ok: true, action: "superseded", id: Number(res.lastInsertRowid), supersededId: existing.id };
 }
 
-export function exportScopedMemories(scope: string, baseDataDir?: string): EpisodicMemoryRecord[] {
+export function listScopedEpisodicMemories(
+  scope: string,
+  options?: { limit?: number; baseDataDir?: string; nowMs?: number }
+): EpisodicMemoryRecord[] {
   const cleanScope = (scope || "").trim();
   if (!cleanScope) return [];
-  const db = openMemoryIndexDb(baseDataDir);
+  const db = openMemoryIndexDb(options?.baseDataDir);
   if (!db) return [];
+  const limit = Math.min(Math.max(options?.limit ?? 100, 1), 250);
+  const now = options?.nowMs ?? Date.now();
   try {
     return db
-      .prepare(`SELECT * FROM episodic_memories WHERE scope = ? AND status = 'active' ORDER BY last_used_at DESC`)
-      .all(cleanScope)
+      .prepare(
+        `SELECT * FROM episodic_memories
+         WHERE scope = ?
+           AND status = 'active'
+           AND (expires_at IS NULL OR expires_at > ?)
+         ORDER BY last_used_at DESC, id DESC
+         LIMIT ?`
+      )
+      .all(cleanScope, now, limit)
       .map(mapEpisodicRow)
       .map((rec) => ({
         ...rec,
         title: redactSecrets(rec.title),
         content: redactSecrets(rec.content),
+        recallReason: buildRecallReason(rec, cleanScope),
       }));
   } catch {
     return [];
   }
 }
 
+export function exportScopedMemories(
+  scope: string,
+  baseDataDir?: string,
+  options?: { nowMs?: number }
+): EpisodicMemoryRecord[] {
+  return listScopedEpisodicMemories(scope, {
+    limit: 250,
+    baseDataDir,
+    nowMs: options?.nowMs,
+  });
+}
+
+export function invalidateStaleCodeFacts(params: {
+  scope: string;
+  filePath: string;
+  currentFileHash: string;
+  baseDataDir?: string;
+}): number {
+  const cleanScope = (params.scope || "").trim();
+  const cleanPath = normalizeMemoryFilePath(params.filePath);
+  const cleanHash = (params.currentFileHash || "").trim();
+  if (!cleanScope || !cleanPath || !cleanHash) return 0;
+  const db = openMemoryIndexDb(params.baseDataDir);
+  if (!db) return 0;
+  try {
+    const res = db
+      .prepare(
+        `UPDATE episodic_memories
+         SET status = 'superseded'
+         WHERE scope = ?
+           AND file_path = ?
+           AND status = 'active'
+           AND file_hash IS NOT NULL
+           AND file_hash != ?`
+      )
+      .run(cleanScope, cleanPath, cleanHash) as { changes?: number };
+    return Number(res?.changes ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
+export function rebuildMemoryFtsIndex(baseDataDir?: string): boolean {
+  const db = openMemoryIndexDb(baseDataDir);
+  if (!db) return false;
+  try {
+    db.exec(`INSERT INTO episodic_memories_fts(episodic_memories_fts) VALUES('rebuild')`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function buildEpisodicMemoryPromptBlock(
   query: string,
   workspaceScope?: string,
-  baseDataDir?: string
+  baseDataDir?: string,
+  workspaceRoot?: string
 ): { block: string; count: number } {
   const recalled = recallRelevantMemories(query, {
     workspaceScope,
+    workspaceRoot,
     limit: 5,
     baseDataDir,
     touchHits: true,
@@ -367,9 +547,9 @@ export function buildEpisodicMemoryPromptBlock(
   const lines: string[] = [];
   let totalChars = 0;
   for (const m of recalled) {
-    const scopeTag = m.scope === "global" ? "global" : "workspace";
-    const line = `- [${m.category}/${scopeTag}] ${m.title}: ${m.content.replace(/\s+/g, " ").trim().slice(0, 260)}`;
-    if (totalChars + line.length > 1500) break;
+    const tag = formatPromptMemoryTag(m);
+    const line = `- [${tag}] ${m.title}: ${m.content.replace(/\s+/g, " ").trim().slice(0, 240)}`;
+    if (totalChars + line.length > 1450) break;
     lines.push(line);
     totalChars += line.length;
   }
@@ -378,7 +558,7 @@ export function buildEpisodicMemoryPromptBlock(
   return {
     block: [
       "<recalled_episodic_memory>",
-      "Verified relevant memories recalled from prior sessions (apply preferences/pitfalls automatically):",
+      "Recalled memories from prior sessions (apply confirmed preferences; verify project facts and hypotheses against current code):",
       ...lines,
       "</recalled_episodic_memory>",
     ].join("\n"),

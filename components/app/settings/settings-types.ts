@@ -72,6 +72,25 @@ export interface HabitItem {
   status: "confirmed" | "candidate";
 }
 
+export interface EpisodicMemoryItem {
+  id: number;
+  scope: string;
+  category: "preference" | "fact" | "pitfall" | "workflow" | "decision" | "episode";
+  memoryKind: "preference" | "fact" | "hypothesis";
+  sourceKind: "user_confirmed" | "code_verified" | "inferred";
+  title: string;
+  content: string;
+  confirmedAt: number | null;
+  expiresAt: number | null;
+  filePath: string | null;
+  recallReason?: string;
+}
+
+export interface ActiveWorkspaceRef {
+  id: string;
+  name: string;
+}
+
 export type SearchKeyProvider = "tavily" | "brave" | "serpapi" | "tineye";
 
 export interface SearchKeyStatus {
@@ -94,6 +113,7 @@ export interface SettingsDialogProps {
   openCustomProviderSignal?: number;
   profile: ProfileData;
   models: AvailableModel[];
+  activeWorkspace?: ActiveWorkspaceRef | null;
   onProfileChange: (next: ProfileData) => void;
   onMonitorSettingsChange?: (settings: MonitorSettingsState) => void;
   onDefaultEffortChange?: (effort: EffortLevel) => void;

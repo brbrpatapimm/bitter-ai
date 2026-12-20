@@ -35,6 +35,15 @@ export function normalizeWorkspaceIdentity(workspaceKey: string): WorkspaceIdent
   };
 }
 
+export function canonicalWorkspaceEpisodicScope(workspaceKey: string): string {
+  const clean = workspaceKey.trim();
+  if (!clean) {
+    throw new Error("Workspace key is required for canonical episodic scope.");
+  }
+  if (clean === "global") return "global";
+  return `ws:${normalizeWorkspaceIdentity(clean).stableId}`;
+}
+
 export function legacyDisplaySlug(workspaceKey: string): string {
   return (
     workspaceKey

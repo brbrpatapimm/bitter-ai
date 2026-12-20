@@ -19,7 +19,15 @@ import {
 } from "@/lib/habits-engine";
 import { discoverWorkspaceContextDocs } from "@/lib/project-docs-index";
 import { readSessionStateDoc } from "@/lib/session-state-doc";
-import { getMemoryAndSkillStats } from "@/lib/memory-index";
+import {
+  MEMORY_DELETION_SCOPE_NOTICE,
+  getMemoryAndSkillStats,
+  listScopedEpisodicMemories,
+} from "@/lib/memory-index";
+import {
+  handleEpisodicControlPost,
+  resolveOwnedMemoryScope,
+} from "@/lib/memory/episodic-control";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,6 +54,17 @@ const personalizationPatchSchema = z.object({
   liveUpdate: z.enum(["off", "brief", "detailed"]).optional(),
   customInstructions: z.string().max(4000).optional(),
 });
+
+const episodicScopeTypeSchema = z.enum(["global", "workspace"]);
+const episodicCategorySchema = z.enum([
+  "preference",
+  "fact",
+  "pitfall",
+  "workflow",
+  "decision",
+  "episode",
+]);
+const episodicKindSchema = z.enum(["preference", "fact", "hypothesis"]);
 
 const postSchema = z.discriminatedUnion("action", [
   z.object({
@@ -84,6 +103,48 @@ const postSchema = z.discriminatedUnion("action", [
     action: z.literal("delete_habit"),
     id: z.string().trim().min(1).max(40),
   }),
+  z.object({
+    action: z.literal("episodic_list"),
+    scopeType: episodicScopeTypeSchema,
+    workspaceId: z.string().trim().max(128).optional(),
+  }),
+  z.object({
+    action: z.literal("episodic_add"),
+    scopeType: episodicScopeTypeSchema,
+    workspaceId: z.string().trim().max(128).optional(),
+    category: episodicCategorySchema,
+    memoryKind: episodicKindSchema.optional(),
+    title: z.string().trim().min(1).max(140),
+    content: z.string().trim().min(1).max(1200),
+    filePath: z.string().trim().max(260).optional(),
+    fileHash: z.string().trim().max(128).optional(),
+  }),
+  z.object({
+    action: z.literal("episodic_correct"),
+    scopeType: episodicScopeTypeSchema,
+    workspaceId: z.string().trim().max(128).optional(),
+    id: z.number().int().positive(),
+    newContent: z.string().trim().min(1).max(1200),
+    newTitle: z.string().trim().min(1).max(140).optional(),
+    newMemoryKind: episodicKindSchema.optional(),
+  }),
+  z.object({
+    action: z.literal("episodic_delete"),
+    scopeType: episodicScopeTypeSchema,
+    workspaceId: z.string().trim().max(128).optional(),
+    id: z.number().int().positive(),
+  }),
+  z.object({
+    action: z.literal("episodic_export"),
+    scopeType: episodicScopeTypeSchema,
+    workspaceId: z.string().trim().max(128).optional(),
+  }),
+  z.object({
+    action: z.literal("episodic_wipe_workspace"),
+    workspaceId: z.string().trim().min(1).max(128),
+    confirmWorkspaceName: z.string().trim().min(1).max(120),
+    expectedCount: z.number().int().min(0),
+  }),
 ]);
 
 export async function GET(request: Request) {
@@ -98,11 +159,23 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const cwd = searchParams.get("cwd") || undefined;
   const conversationId = searchParams.get("conversationId") || undefined;
-  const workspaceKey = searchParams.get("workspaceId") || cwd || "default";
+  const requestedWorkspaceId = searchParams.get("workspaceId")?.trim() || undefined;
 
+  let workspaceScope = "";
+  let workspaceName = "";
+  if (requestedWorkspaceId) {
+    const owned = await resolveOwnedMemoryScope(auth, "workspace", requestedWorkspaceId);
+    if (!owned.ok) {
+      return NextResponse.json({ error: owned.error }, { status: owned.status });
+    }
+    workspaceScope = owned.scope;
+    workspaceName = owned.workspaceName ?? "";
+  }
+
+  const workspaceKey = requestedWorkspaceId || cwd || "";
   const preferences = readAgentPreferences();
   const globalMemory = readMemoryContent("global");
-  const workspaceMemory = readMemoryContent("workspace", workspaceKey);
+  const workspaceMemory = workspaceKey ? readMemoryContent("workspace", workspaceKey) : "";
   const { files: instructionFiles } = loadProjectInstructions(cwd);
   const projectDocs = discoverWorkspaceContextDocs(cwd).map((d) => ({
     kind: d.kind,
@@ -114,17 +187,24 @@ export async function GET(request: Request) {
   const habitsMarkdown = readGlobalHabitsMarkdown();
   const sessionDoc = conversationId ? readSessionStateDoc(conversationId) : "";
   const episodicStats = getMemoryAndSkillStats();
+  const episodicMemories = workspaceScope ? listScopedEpisodicMemories(workspaceScope) : [];
+  const globalEpisodicMemories = listScopedEpisodicMemories("global");
 
   return NextResponse.json({
     preferences,
     globalMemory,
     workspaceMemory,
+    workspaceScope,
+    workspaceName,
     instructionFiles,
     projectDocs,
     habits,
     habitsMarkdown,
     sessionDoc,
     episodicStats,
+    episodicMemories,
+    globalEpisodicMemories,
+    deletionNotice: MEMORY_DELETION_SCOPE_NOTICE,
   });
 }
 
@@ -225,6 +305,17 @@ export async function POST(request: Request) {
       habits: listGlobalHabits(),
       habitsMarkdown: readGlobalHabitsMarkdown(),
     });
+  }
+
+  if (
+    parsed.data.action === "episodic_list" ||
+    parsed.data.action === "episodic_add" ||
+    parsed.data.action === "episodic_correct" ||
+    parsed.data.action === "episodic_delete" ||
+    parsed.data.action === "episodic_export" ||
+    parsed.data.action === "episodic_wipe_workspace"
+  ) {
+    return handleEpisodicControlPost(auth, parsed.data);
   }
 
   const writeRes = writeMemoryContentChecked(
