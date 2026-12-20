@@ -20,8 +20,19 @@ export function checkAgentHubWiring() {
     .join("\n");
   const metricsSrc = fs.readFileSync(path.resolve(root, "lib/engineering-metrics.ts"), "utf8");
   const sidebarSrc = fs.readFileSync(path.resolve(root, "components/app/sidebar.tsx"), "utf8");
-  const agentsPaneSrc = fs.readFileSync(path.resolve(root, "components/app/agents-pane.tsx"), "utf8");
-  const deckSrc = fs.readFileSync(path.resolve(root, "components/app/agent-hub-deck.tsx"), "utf8");
+  const agentsPaneFiles = [
+    "components/app/agents-pane.tsx",
+    "components/app/agents/use-agents-hub.ts",
+    "components/app/agents/hub-header.tsx",
+    "components/app/agents/hub-overview.tsx",
+  ];
+  const agentsPaneSrc = agentsPaneFiles
+    .map((rel) => fs.readFileSync(path.resolve(root, rel), "utf8"))
+    .join("\n");
+  const deckSrc =
+    fs.readFileSync(path.resolve(root, "components/app/agent-hub-deck.tsx"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.resolve(root, "components/app/agents/deck-helpers.tsx"), "utf8");
   const revSrc = fs.readFileSync(path.resolve(root, "components/app/agent-hub-review.tsx"), "utf8");
   const chatRouteSrc = readChatSource("tools/registry.ts", "tools/workspace-tools.ts");
   const toolDefsSrc = fs.readFileSync(path.resolve(root, "lib/chat/definitions/agents.ts"), "utf8");

@@ -5,7 +5,10 @@ import path from "node:path";
 import { root } from "@/tests/core/helpers/source";
 
 test("light-mode-and-top-right-titlebar: ThemeToggle persists appearance, WorkspaceShell boot hydrate once, no drag-region steal", async () => {
-  const appStoreSrc = fs.readFileSync(path.resolve(root, "lib/appearance-store.ts"), "utf8");
+  const appStoreSrc =
+    fs.readFileSync(path.resolve(root, "lib/appearance-store.ts"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.resolve(root, "lib/appearance/apply.ts"), "utf8");
   const themeToggleSrc = fs.readFileSync(path.resolve(root, "components/theme-toggle.tsx"), "utf8");
   const shellSrc = fs.readFileSync(path.resolve(root, "components/app/workspace-shell.tsx"), "utf8");
   const titlebarSrc = fs.readFileSync(path.resolve(root, "components/app/shell/titlebar.tsx"), "utf8");

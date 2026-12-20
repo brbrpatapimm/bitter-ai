@@ -1,369 +1,31 @@
 "use client";
 
 import * as React from "react";
-import { useRouter, useSearchParams } from "next/navigation";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
 import { AnimatePresence, motion } from "motion/react";
 import useMeasure from "react-use-measure";
 import { Github, Loader2 } from "lucide-react";
-import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { createClient } from "@/lib/supabase/client";
-import { invokeTauri, isTauriDesktop, windowSetMode } from "@/lib/tauri";
 import { presets, press, springs } from "@/lib/motion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
-
-const authSchema = z.object({
-  email: z.string().email("Please enter a valid email address"),
-  password: z.string().min(6, "Password must be at least 6 characters"),
-});
-
-type AuthValues = z.infer<typeof authSchema>;
-
-function extractErrorMessage(err: unknown, fallback: string): string {
-  if (typeof err === "string" && err.trim()) return err;
-  if (err instanceof Error && err.message.trim()) return err.message;
-  return fallback;
-}
+import { openExternalAuthUrl, useAuthFlow } from "@/components/auth/use-auth-flow";
 
 export function AuthForm() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
-  const nextPath = searchParams.get("next") || "/app";
-  const authError = searchParams.get("error");
-  const queryErrorCode = searchParams.get("error_code");
-  const isVerified = searchParams.get("verified") === "1";
-
-  const [mode, setMode] = React.useState<"login" | "signup">("login");
-  const [oauthLoading, setOauthLoading] = React.useState<"google" | "github" | null>(null);
-  const [notice, setNotice] = React.useState<{
-    tone: "info" | "error";
-    text: string;
-    canResend?: boolean;
-    canCancelOAuth?: boolean;
-    oauthUrl?: string;
-  } | null>(null);
-  const [resending, setResending] = React.useState(false);
-  const pollTimerRef = React.useRef<ReturnType<typeof setInterval> | null>(null);
-
-  React.useEffect(() => {
-    windowSetMode("auth");
-    return () => {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-    };
-  }, []);
-
-  function stopDesktopPoll() {
-    if (pollTimerRef.current) {
-      clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-    setOauthLoading(null);
-  }
-
-  const form = useForm<AuthValues>({
-    resolver: zodResolver(authSchema),
-    defaultValues: { email: "", password: "" },
-  });
-
-  React.useEffect(() => {
-    const hashParams = new URLSearchParams(
-      typeof window !== "undefined" ? window.location.hash.replace(/^#/, "") : ""
-    );
-    const hashErrorCode = hashParams.get("error_code");
-    const effectiveCode = queryErrorCode || hashErrorCode;
-
-    if (isVerified) {
-      setMode("login");
-      setNotice({
-        tone: "info",
-        text: "Your email is verified. Sign in with your email and password.",
-      });
-    } else if (effectiveCode === "otp_expired" || effectiveCode === "access_denied") {
-      setMode("login");
-      setNotice({
-        tone: "info",
-        text: "The verification link has expired. If your account is already active, sign in with your email and password.",
-        canResend: true,
-      });
-    } else if (authError) {
-      setNotice({
-        tone: "error",
-        text: "Authentication failed. Please try signing in again.",
-      });
-    }
-
-    if (
-      typeof window !== "undefined" &&
-      (window.location.hash.includes("error") || authError || queryErrorCode || isVerified)
-    ) {
-      const cleanUrl =
-        nextPath && nextPath !== "/app"
-          ? `/login?next=${encodeURIComponent(nextPath)}`
-          : "/login";
-      window.history.replaceState(null, "", cleanUrl);
-    }
-  }, [authError, queryErrorCode, isVerified, nextPath]);
-
-  async function isProviderEnabled(provider: "google" | "github"): Promise<boolean> {
-    try {
-      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-      const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-      if (!url || !anonKey) return true;
-      const res = await fetch(`${url}/auth/v1/settings`, {
-        headers: { apikey: anonKey },
-        cache: "no-store",
-      });
-      if (!res.ok) return true;
-      const json = (await res.json()) as {
-        external?: Record<string, boolean>;
-      };
-      if (json.external && typeof json.external[provider] === "boolean") {
-        return json.external[provider];
-      }
-      return true;
-    } catch {
-      return true;
-    }
-  }
-
-  async function handleResendConfirmation() {
-    const email = form.getValues("email").trim();
-    if (!email) {
-      toast.error("Please enter your email address first");
-      return;
-    }
-    setResending(true);
-    try {
-      const supabase = createClient();
-      const { error } = await supabase.auth.resend({
-        type: "signup",
-        email,
-        options: {
-          emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
-        },
-      });
-      if (error) {
-        toast.error(error.message);
-      } else {
-        toast.success("Verification email sent");
-      }
-    } finally {
-      setResending(false);
-    }
-  }
-
-  async function openExternalAuthUrl(url: string): Promise<boolean> {
-    // 1. Primary: Tauri native command
-    try {
-      await invokeTauri("open_desktop_auth", { url });
-      return true;
-    } catch {
-      // Fall through to embedded local server launcher
-    }
-
-    // 2. Secondary: Local embedded Next.js server launcher
-    try {
-      const res = await fetch("/api/auth/desktop", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "open", url }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { opened?: boolean };
-        if (data.opened) return true;
-      }
-    } catch {
-      // Fall through to window.open
-    }
-
-    // 3. Final fallback
-    const popup = window.open(url, "_blank", "noopener,noreferrer");
-    return Boolean(popup);
-  }
-
-  async function onSubmit(values: AuthValues) {
-    setNotice(null);
-    const supabase = createClient();
-
-    if (mode === "login") {
-      const { error } = await supabase.auth.signInWithPassword(values);
-      if (error) {
-        const lower = error.message.toLowerCase();
-        if (lower.includes("email not confirmed")) {
-          setNotice({
-            tone: "error",
-            text: "Your email is not verified yet. Check your inbox or resend the verification link.",
-            canResend: true,
-          });
-        } else if (lower.includes("invalid login credentials")) {
-          setNotice({
-            tone: "error",
-            text: "Invalid email or password",
-          });
-        } else {
-          toast.error(error.message);
-        }
-        return;
-      }
-      void windowSetMode("workspace");
-      router.push(nextPath.startsWith("/") ? nextPath : "/app");
-      router.refresh();
-      return;
-    }
-
-    const { data, error } = await supabase.auth.signUp({
-      email: values.email,
-      password: values.password,
-      options: {
-        emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
-      },
-    });
-
-    if (error) {
-      toast.error(error.message);
-      return;
-    }
-
-    if (data.session) {
-      void windowSetMode("workspace");
-      router.push("/app");
-      router.refresh();
-    } else if (data.user && data.user.identities && data.user.identities.length === 0) {
-      setMode("login");
-      setNotice({
-        tone: "info",
-        text: "This email is already registered. Please sign in.",
-      });
-    } else {
-      setMode("login");
-      setNotice({
-        tone: "info",
-        text: "Check your inbox to verify your email, then sign in with your email and password.",
-        canResend: true,
-      });
-    }
-  }
-
-  async function handleOAuth(provider: "google" | "github") {
-    setOauthLoading(provider);
-    setNotice(null);
-
-    const enabled = await isProviderEnabled(provider);
-    if (!enabled) {
-      const label = provider === "google" ? "Google" : "GitHub";
-      setNotice({
-        tone: "info",
-        text: `${label} sign-in is not enabled in Supabase Dashboard. Use email and password or enable the ${label} provider.`,
-      });
-      toast.error(`${label} provider is not enabled`);
-      setOauthLoading(null);
-      return;
-    }
-
-    if (isTauriDesktop()) {
-      try {
-        const res = await fetch("/api/auth/desktop", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ provider }),
-        });
-        if (!res.ok) throw new Error("Failed to start browser sign-in");
-        const { id, startUrl } = (await res.json()) as {
-          id: string;
-          startUrl: string;
-        };
-
-        const opened = await openExternalAuthUrl(startUrl);
-        if (!opened) {
-          throw new Error("Could not open your system browser");
-        }
-
-        const label = provider === "google" ? "Google" : "GitHub";
-        setNotice({
-          tone: "info",
-          text: `Browser opened. Choose your ${label} account to sign in to Bitter AI automatically.`,
-          canCancelOAuth: true,
-          oauthUrl: startUrl,
-        });
-
-        const startedAt = Date.now();
-        pollTimerRef.current = setInterval(async () => {
-          if (Date.now() - startedAt > 5 * 60 * 1000) {
-            stopDesktopPoll();
-            setNotice({
-              tone: "error",
-              text: "Sign-in timed out. Please try again.",
-            });
-            return;
-          }
-          try {
-            const pollRes = await fetch(
-              `/api/auth/desktop?id=${encodeURIComponent(id)}`,
-              { cache: "no-store" }
-            );
-            if (!pollRes.ok) return;
-            const data = (await pollRes.json()) as {
-              status: "pending" | "ready" | "error" | "expired";
-              access_token?: string;
-              refresh_token?: string;
-              error?: string;
-            };
-
-            if (data.status === "ready" && data.access_token && data.refresh_token) {
-              stopDesktopPoll();
-              const supabase = createClient();
-              const { error } = await supabase.auth.setSession({
-                access_token: data.access_token,
-                refresh_token: data.refresh_token,
-              });
-              if (error) {
-                toast.error(error.message);
-                return;
-              }
-              await invokeTauri("focus_main_window").catch(() => {});
-              void windowSetMode("workspace");
-              router.push(nextPath.startsWith("/") ? nextPath : "/app");
-              router.refresh();
-            } else if (data.status === "error" || data.status === "expired") {
-              stopDesktopPoll();
-              setNotice({
-                tone: "error",
-                text: data.error || "Sign-in was canceled or failed",
-              });
-            }
-          } catch {
-            // Keep polling on transient error
-          }
-        }, 1000);
-        return;
-      } catch (err) {
-        stopDesktopPoll();
-        toast.error(extractErrorMessage(err, "Failed to open browser"));
-        return;
-      }
-    }
-
-    const supabase = createClient();
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider,
-      options: {
-        redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
-        queryParams:
-          provider === "google" ? { prompt: "select_account" } : undefined,
-      },
-    });
-
-    if (error) {
-      toast.error(error.message);
-      setOauthLoading(null);
-    }
-  }
+  const {
+    form,
+    mode,
+    setMode,
+    oauthLoading,
+    notice,
+    setNotice,
+    resending,
+    stopDesktopPoll,
+    handleResendConfirmation,
+    onSubmit,
+    handleOAuth,
+  } = useAuthFlow();
 
   const isSubmitting = form.formState.isSubmitting;
   const [cardMeasureRef, cardBounds] = useMeasure({ offsetSize: true });
@@ -381,7 +43,6 @@ export function AuthForm() {
         className="overflow-hidden"
       >
         <div ref={cardMeasureRef} className="p-6">
-          {/* Sliding Auth Mode Switch with Wingo springs.snappy */}
           <div className="grid h-9 w-full grid-cols-2 rounded-lg border border-border bg-muted/70 p-0.5 dark:bg-background">
             {(
               [
@@ -401,9 +62,7 @@ export function AuthForm() {
                   }}
                   className={cn(
                     "relative flex items-center justify-center rounded-md text-[13px] transition-colors duration-150 select-none",
-                    active
-                      ? "font-medium text-foreground"
-                      : "text-muted-foreground hover:text-foreground"
+                    active ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
                   )}
                 >
                   {active && (
@@ -469,13 +128,7 @@ export function AuthForm() {
                 >
                   <p>{notice.text}</p>
                   {notice.canResend && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={resending}
-                      onClick={handleResendConfirmation}
-                    >
+                    <Button type="button" variant="outline" size="xs" disabled={resending} onClick={handleResendConfirmation}>
                       {resending ? "Sending..." : "Resend verification email"}
                     </Button>
                   )}
@@ -487,9 +140,7 @@ export function AuthForm() {
                           variant="outline"
                           size="xs"
                           onClick={() => {
-                            if (notice.oauthUrl) {
-                              openExternalAuthUrl(notice.oauthUrl).catch(() => {});
-                            }
+                            if (notice.oauthUrl) openExternalAuthUrl(notice.oauthUrl).catch(() => {});
                           }}
                         >
                           Reopen browser
@@ -523,13 +174,7 @@ export function AuthForm() {
                 <Label htmlFor="email" className="text-xs font-normal text-text-secondary">
                   Email
                 </Label>
-                <Input
-                  id="email"
-                  type="email"
-                  autoComplete="email"
-                  placeholder="name@domain.com"
-                  {...form.register("email")}
-                />
+                <Input id="email" type="email" autoComplete="email" placeholder="name@domain.com" {...form.register("email")} />
                 <AnimatePresence initial={false}>
                   {form.formState.errors.email && (
                     <motion.p {...presets.fade} className="text-xs text-destructive">

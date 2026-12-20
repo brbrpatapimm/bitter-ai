@@ -40,7 +40,10 @@ test("58. v0.11.0 Quiet Sub-Agent/Vane UI, Overview Caps, Table Scroll, Clickabl
   // 3. UI checks: Quiet Monolith Strip, Quiet Signal Card, Overview max-2 + See all + no Captures & uploads, Table wrapper, Clickable file links & Mist Periwinkle/Soft Champagne
   const saSrc = fs.readFileSync(path.resolve(root, "components/app/subagent-group-card.tsx"), "utf8");
   const vaneSrc = fs.readFileSync(path.resolve(root, "components/app/research-sources-card.tsx"), "utf8");
-  const overviewSrc = fs.readFileSync(path.resolve(root, "components/app/overview-panel.tsx"), "utf8");
+  const overviewSrc = [
+    "components/app/overview-panel.tsx",
+    "components/app/overview/subagents-and-files.tsx",
+  ].map((rel) => fs.readFileSync(path.resolve(root, rel), "utf8")).join("\n");
   const chatSrc = [
     "components/app/chat/use-chat-markdown.tsx",
     "components/app/chat/chat-code-block.tsx",

@@ -5,7 +5,7 @@ import path from "node:path";
 import { root } from "@/tests/core/helpers/source";
 
 test("v0.4.10 concise personality: no reflexive table habit, judgment-driven table usage & lean core prompt", async () => {
-  const skillsSrc = fs.readFileSync(path.resolve(root, "lib/skills-store.ts"), "utf8");
+  const skillsSrc = fs.readFileSync(path.resolve(root, "lib/skills/builtins.ts"), "utf8");
   assert.ok(!skillsSrc.includes("1 compact table + short bullets"), "bitter-concise must NOT force a default table on every Q&A");
   assert.ok(skillsSrc.includes("Decide by your own judgment"), "bitter-concise must defer table usage to Bitter AI's own judgment");
 

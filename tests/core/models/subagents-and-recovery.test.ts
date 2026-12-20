@@ -60,7 +60,13 @@ test("v0.13.2-subagents-and-harness-iq: dynamic 1-8 sub-agents, timeout vs abort
   );
 
   const routeSrc = readChatSource("automatic-subagents.ts", "tools/subagent-tools.ts", "tools/edit-file-tool.ts", "tools/fs-read-tools.ts", "verify-tool-step.ts");
-  const subSrc = fs.readFileSync(path.resolve(root, "lib/subagents.ts"), "utf8");
+  const subSrc = [
+    "lib/subagents/runner.ts",
+    "lib/subagents/parallel.ts",
+    "lib/subagents/model-caller.ts",
+  ]
+    .map((rel) => fs.readFileSync(path.resolve(root, rel), "utf8"))
+    .join("\n");
   const toolDefsSrc = fs.readFileSync(path.resolve(root, "lib/chat/definitions/agents.ts"), "utf8");
   assert.ok(routeSrc.includes("rawTasks\n                .slice(0, MAX_PARALLEL_SUBAGENTS)") || routeSrc.includes("slice(0, MAX_PARALLEL_SUBAGENTS)"));
   assert.ok(routeSrc.includes("Pre-flight scout timed out after 60s") && !routeSrc.includes('autoSubPlan.reason !== "explicit_parallel"'));

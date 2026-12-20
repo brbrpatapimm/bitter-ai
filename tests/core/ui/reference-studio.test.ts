@@ -40,6 +40,9 @@ test("v0.6.0 Visual UI Reference Studio: present_ui_references tool, profile rou
   assert.ok(previewSrc.includes("TablerCategoryIcon"), "Chat card must use official Tabler category icon");
   assert.ok(previewSrc.includes("Pilih Ini") && previewSrc.includes("Revisi"), "Preview panel must support 1-click Pick & Revise");
 
-  const rightPanelSrc = fs.readFileSync(path.resolve(root, "components/app/right-panel.tsx"), "utf8");
+  const rightPanelSrc =
+    fs.readFileSync(path.resolve(root, "components/app/right-panel.tsx"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.resolve(root, "components/app/right-panel/tab-bar.tsx"), "utf8");
   assert.ok(rightPanelSrc.includes('id: "preview"') && rightPanelSrc.includes("UiReferencePreviewPanel"), "RightPanel must expose Side-by-Side Preview tab");
 });
