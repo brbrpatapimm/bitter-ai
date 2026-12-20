@@ -159,6 +159,7 @@ export function WorkspaceShell({
           model={model}
           presentation={presentation}
           ambient={ambient}
+          workspace={workspace}
         />
       )}
       <WorkspacePanels

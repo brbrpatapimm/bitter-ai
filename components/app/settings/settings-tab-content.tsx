@@ -13,7 +13,7 @@ import { KeybindsTab } from "./keybinds-tab";
 import { ModelTab } from "./model-tab";
 import { MonitorTab } from "./monitor-tab";
 import { PersonalizationTab } from "./personalization-tab";
-import type { CanonicalSettingsTab } from "./settings-types";
+import type { ActiveWorkspaceRef, CanonicalSettingsTab } from "./settings-types";
 import { TokensTab } from "./tokens-tab";
 import type { useAgentMemorySettings } from "./use-agent-memory-settings";
 import type { useAppearanceSettings } from "./use-appearance-settings";
@@ -27,6 +27,7 @@ interface SettingsTabContentProps {
   sidebarSearch: string;
   profile: ProfileData;
   models: AvailableModel[];
+  activeWorkspace?: ActiveWorkspaceRef | null;
   openCustomFormSignal: number;
   appearanceState: ReturnType<typeof useAppearanceSettings>;
   agentState: ReturnType<typeof useAgentMemorySettings>;
@@ -47,6 +48,7 @@ export function SettingsTabContent({
   sidebarSearch,
   profile,
   models,
+  activeWorkspace,
   openCustomFormSignal,
   appearanceState,
   agentState,
@@ -105,6 +107,8 @@ export function SettingsTabContent({
           searchKeys={agentState.searchKeys}
           searchKeyDrafts={agentState.searchKeyDrafts}
           savingSearchKey={agentState.savingSearchKey}
+          activeWorkspace={activeWorkspace}
+          episodic={agentState.episodic}
           onOpenPersonalization={() => onSelectTab("personalization")}
           onToggleAutoSubagents={() => {
             const next = !agentState.autoSubagentsEnabled;

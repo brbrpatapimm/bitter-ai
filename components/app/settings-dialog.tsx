@@ -34,6 +34,7 @@ export function SettingsDialog({
   openCustomProviderSignal,
   profile,
   models,
+  activeWorkspace,
   onProfileChange,
   onMonitorSettingsChange,
   onDefaultEffortChange,
@@ -50,7 +51,7 @@ export function SettingsDialog({
   const keybindsState = useKeybindsSettings(open);
   const tokensState = useTokensSettings(open);
   const monitorState = useMonitorSettings(open, onMonitorSettingsChange);
-  const agentState = useAgentMemorySettings(open);
+  const agentState = useAgentMemorySettings(open, activeWorkspace);
   const gatewayState = useGatewaySettings(open, onModelsUpdated);
   const settingsMainScrollRef = useSettingsSmoothScroll(open, activeTab);
 
@@ -170,6 +171,7 @@ export function SettingsDialog({
             sidebarSearch={sidebarSearch}
             profile={profile}
             models={models}
+            activeWorkspace={activeWorkspace}
             openCustomFormSignal={(openCustomProviderSignal ?? 0) + internalCustomSignal}
             appearanceState={appearanceState}
             agentState={agentState}
