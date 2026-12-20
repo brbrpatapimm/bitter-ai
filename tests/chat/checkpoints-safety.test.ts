@@ -22,6 +22,7 @@ import { writeFileAtomicBuffer } from "@/lib/local-fs/atomic-write";
 import { handleEditFile } from "@/lib/chat/tools/edit-file-tool";
 import { handleWriteFile } from "@/lib/chat/tools/write-file-tool";
 import { executeSubagentToolCall } from "@/lib/subagents/tool-executor";
+import { applyWinningWorktreeDelta } from "@/lib/tournament/worktree";
 import { FileTimeTracker } from "@/lib/code-intel/file-time";
 import { FileReadDedupCache } from "@/lib/efficiency-engine";
 import type { ToolExecutionContext } from "@/lib/chat/tools/context";
@@ -415,5 +416,169 @@ describe("Stage 01 — checkpoint safety matrix", () => {
     const rb = await rollbackToCheckpoint({ cwd, baseDataDir, checkpointId: "cp_fail" });
     expect(rb.unchangedFiles).toEqual([safeFile]);
     expect(fs.readFileSync(safeFile, "utf8")).toBe("KEEP");
+  });
+
+  it("R1 sibling paths: edit_file, write_file, and tournament detect post-write external edit and do not claim success", async () => {
+    const owner = { conversationId: "c-r1", userMessageId: "m-r1" };
+    const editTarget = path.join(cwd, "edit-r1.ts");
+    const writeTarget = path.join(cwd, "write-r1.ts");
+    const tourneyTarget = path.join(cwd, "tourney-r1.ts");
+    fs.writeFileSync(editTarget, "export const v = 1;\n");
+
+    const origRename = fs.renameSync;
+    const fired = new Set<string>();
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      origRename(from, to);
+      const dest = String(to);
+      if ((dest === editTarget || dest === writeTarget || dest === tourneyTarget) && !fired.has(dest)) {
+        fired.add(dest);
+        fs.writeFileSync(dest, "EXTERNAL_MANUAL_EDIT");
+      }
+    });
+
+    const tracker = new FileTimeTracker();
+    tracker.recordRead(editTarget);
+    const editCall = createToolContext({
+      checkpointId: "cp_r1_edit",
+      owner,
+      fileTimeTracker: tracker,
+      args: { path: editTarget, target: "v = 1", replacement: "v = 2" },
+    });
+    await handleEditFile(editCall.ctx);
+    const editPayload = JSON.parse(String(editCall.chatMessages[0]?.content));
+    expect(editPayload.applied).toBe(false);
+    expect(editPayload.conflict).toBe(true);
+
+    const writeCall = createToolContext({
+      checkpointId: "cp_r1_write",
+      owner,
+      args: { path: writeTarget, content: "agent-write" },
+    });
+    await handleWriteFile(writeCall.ctx);
+    const writePayload = JSON.parse(String(writeCall.chatMessages[0]?.content));
+    expect(writePayload.applied).toBe(false);
+
+    const applied = await applyWinningWorktreeDelta({
+      winnerDelta: {
+        changedFiles: ["tourney-r1.ts"],
+        deletedFiles: [],
+        diffInsertions: 1,
+        diffDeletions: 0,
+        diffLines: 1,
+        diffText: "",
+        fileContents: new Map([["tourney-r1.ts", Buffer.from("tournament-write")]]),
+      },
+      winnerModelId: "test-model",
+      gitTopLevel: cwd,
+      cwd,
+      checkpointId: "cp_r1_tourney",
+      checkpointOwner: owner,
+    });
+    spy.mockRestore();
+    expect(fired.size).toBe(3);
+    expect(applied).toEqual([]);
+
+    const rb = await rollbackConversationCheckpoints({
+      cwd, baseDataDir, conversationId: owner.conversationId,
+      removedMessageIds: new Set([owner.userMessageId]), keptMessageIds: new Set(),
+    });
+    expect(rb.restoredFiles).toEqual([]);
+    expect(rb.deletedFiles).toEqual([]);
+    expect(fs.readFileSync(editTarget, "utf8")).toBe("EXTERNAL_MANUAL_EDIT");
+    expect(fs.readFileSync(writeTarget, "utf8")).toBe("EXTERNAL_MANUAL_EDIT");
+    expect(fs.readFileSync(tourneyTarget, "utf8")).toBe("EXTERNAL_MANUAL_EDIT");
+  });
+
+  it("R2 sibling path: force-restore aborts and preserves manual edit saved after conflict backup", async () => {
+    const file = path.join(cwd, "force-race.txt");
+    fs.writeFileSync(file, "ORIGINAL");
+    const owner = { conversationId: "c-r2f", userMessageId: "m-r2f" };
+    await recordFileCheckpointSnapshot({ cwd, baseDataDir, checkpointId: "cp_r2f", owner, targetPath: file });
+    fs.writeFileSync(file, "AGENT");
+    await completeFileCheckpointSnapshot({ cwd, baseDataDir, checkpointId: "cp_r2f", owner, targetPath: file, expectedAfterContent: "AGENT" });
+    fs.writeFileSync(file, "MANUAL_1");
+
+    const open = fsp.open;
+    let raced = false;
+    const spy = vi.spyOn(fsp, "open").mockImplementation(async (p, flags, mode) => {
+      const h = await open(p, flags, mode);
+      if (!raced && path.dirname(String(p)) === cwd && String(p).includes(".bitter-tmp-")) {
+        raced = true;
+        fs.writeFileSync(file, "MANUAL_2_NEWEST");
+      }
+      return h;
+    });
+    const rb = await rollbackConversationCheckpoints({
+      cwd, baseDataDir, conversationId: owner.conversationId,
+      removedMessageIds: new Set([owner.userMessageId]), keptMessageIds: new Set(),
+      forcePaths: [file],
+    });
+    spy.mockRestore();
+    expect(raced).toBe(true);
+    expect(rb.restoredFiles).toEqual([]);
+    expect(rb.conflictFiles).toEqual([file]);
+    expect(fs.readFileSync(file, "utf8")).toBe("MANUAL_2_NEWEST");
+    expect(fs.readdirSync(cwd).filter((n) => n.includes(".bitter-tmp-"))).toEqual([]);
+  });
+
+  it("R3 multi-turn planner: multiple edits on existing file, mid-chain conflict, and single-turn undo agree between preview and apply", async () => {
+    const existing = path.join(cwd, "multi-existing.txt");
+    fs.writeFileSync(existing, "v0");
+    for (const [id, next] of [["m1", "v1"], ["m2", "v2"], ["m3", "v3"]] as const) {
+      const owner = { conversationId: "c-r3a", userMessageId: id };
+      await recordFileCheckpointSnapshot({ cwd, baseDataDir, checkpointId: `cp_${id}`, owner, targetPath: existing });
+      fs.writeFileSync(existing, next);
+      await completeFileCheckpointSnapshot({ cwd, baseDataDir, checkpointId: `cp_${id}`, owner, targetPath: existing, expectedAfterContent: next });
+    }
+    const prevAll = await previewConversationRollback({
+      cwd, baseDataDir, conversationId: "c-r3a",
+      removedMessageIds: new Set(["m1", "m2", "m3"]), keptMessageIds: new Set(),
+    });
+    expect(prevAll.entries[0]?.category).toBe("restore");
+    expect(prevAll.entries[0]?.diffPreview).toContain("-v3");
+    expect(prevAll.entries[0]?.diffPreview).toContain("+v0");
+
+    // Single-turn undo of m3 only -> restores v2
+    const prevOne = await previewConversationRollback({
+      cwd, baseDataDir, conversationId: "c-r3a",
+      removedMessageIds: new Set(["m3"]), keptMessageIds: new Set(["m1", "m2"]),
+    });
+    expect(prevOne.entries[0]?.category).toBe("restore");
+    expect(prevOne.entries[0]?.diffPreview).toContain("+v2");
+    const rbOne = await rollbackConversationCheckpoints({
+      cwd, baseDataDir, conversationId: "c-r3a",
+      removedMessageIds: new Set(["m3"]), keptMessageIds: new Set(["m1", "m2"]),
+      previewHashes: prevOne.previewHashes, previewScope: prevOne.previewScope,
+    });
+    expect(rbOne.restoredFiles).toEqual([existing]);
+    expect(fs.readFileSync(existing, "utf8")).toBe("v2");
+
+    // Mid-chain conflict: t1 (a0 -> a1), manual edit (a1 -> a1_manual), t2 (a1_manual -> a2)
+    const mid = path.join(cwd, "mid-conflict.txt");
+    fs.writeFileSync(mid, "a0");
+    await recordFileCheckpointSnapshot({ cwd, baseDataDir, checkpointId: "cp_t1", owner: { conversationId: "c-r3b", userMessageId: "t1" }, targetPath: mid });
+    fs.writeFileSync(mid, "a1");
+    await completeFileCheckpointSnapshot({ cwd, baseDataDir, checkpointId: "cp_t1", owner: { conversationId: "c-r3b", userMessageId: "t1" }, targetPath: mid, expectedAfterContent: "a1" });
+    fs.writeFileSync(mid, "a1_manual");
+    await recordFileCheckpointSnapshot({ cwd, baseDataDir, checkpointId: "cp_t2", owner: { conversationId: "c-r3b", userMessageId: "t2" }, targetPath: mid });
+    fs.writeFileSync(mid, "a2");
+    await completeFileCheckpointSnapshot({ cwd, baseDataDir, checkpointId: "cp_t2", owner: { conversationId: "c-r3b", userMessageId: "t2" }, targetPath: mid, expectedAfterContent: "a2" });
+
+    const prevMid = await previewConversationRollback({
+      cwd, baseDataDir, conversationId: "c-r3b",
+      removedMessageIds: new Set(["t1", "t2"]), keptMessageIds: new Set(),
+    });
+    expect(prevMid.entries[0]?.category).toBe("restore");
+    expect(prevMid.entries[0]?.partialConflict).toBe(true);
+    expect(prevMid.entries[0]?.diffPreview).toContain("+a1_manual");
+    const rbMid = await rollbackConversationCheckpoints({
+      cwd, baseDataDir, conversationId: "c-r3b",
+      removedMessageIds: new Set(["t1", "t2"]), keptMessageIds: new Set(),
+      previewHashes: prevMid.previewHashes, previewScope: prevMid.previewScope,
+    });
+    expect(rbMid.status).toBe("partial");
+    expect(rbMid.restoredFiles).toEqual([mid]);
+    expect(rbMid.conflictFiles).toEqual([mid]);
+    expect(fs.readFileSync(mid, "utf8")).toBe("a1_manual");
   });
 });

@@ -16,6 +16,42 @@ import type { FileProposal } from "@/lib/types";
 
 import type { ToolExecutionContext, ToolExecutionResult } from "./context";
 
+async function writeLocalCheckedFile(params: {
+  finalPath: string;
+  proposedContent: string;
+  cwd: string;
+  checkpointId: string;
+  owner: ToolExecutionContext["checkpointOwner"];
+}): Promise<{ finalPath: string; error: string | null }> {
+  const { finalPath, proposedContent, cwd, checkpointId, owner } = params;
+  const op = fs.existsSync(finalPath) ? "edit" : "create";
+  const snapshot = await recordFileCheckpointSnapshot({
+    checkpointId, owner, cwd, targetPath: finalPath, operation: op,
+    expectedAfterContent: proposedContent, label: "Auto snapshot before write_file",
+  });
+  if (!snapshot.recorded && !(snapshot.reason === "already_snapshotted" && snapshot.backupValid !== false)) {
+    return { finalPath, error: `Blocked write because a recoverable checkpoint snapshot could not be recorded (${snapshot.reason ?? "unknown"}).` };
+  }
+  try {
+    const writtenPath = writeLocalFile(finalPath, proposedContent, cwd);
+    const completion = await completeFileCheckpointSnapshot({
+      checkpointId, owner, cwd, targetPath: writtenPath, operation: op,
+      operationId: snapshot.operationId, expectedAfterContent: proposedContent,
+    });
+    if (!completion.completed) {
+      return {
+        finalPath: writtenPath,
+        error: `File was modified externally after write (${completion.reason ?? "checkpoint_conflict"}); preserved external version as conflict.`,
+      };
+    }
+    return { finalPath: writtenPath, error: null };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Gagal menulis file lokal";
+    await markFileCheckpointFailed({ checkpointId, owner, cwd, targetPath: finalPath, operationId: snapshot.operationId, reason: msg });
+    return { finalPath, error: msg };
+  }
+}
+
 export async function handleWriteFile(context: ToolExecutionContext): Promise<ToolExecutionResult> {
   const {
     args,
@@ -103,39 +139,13 @@ export async function handleWriteFile(context: ToolExecutionContext): Promise<To
               fullRewriteCheck.reason ??
               "Use edit_file for surgical edits to existing large files.";
           } else {
-            const op = fs.existsSync(finalPath) ? "edit" : "create";
-            const snapshot = await recordFileCheckpointSnapshot({
-              checkpointId: turnCheckpointId,
-              owner: checkpointOwner,
-              cwd: toolTurn.currentLocalCwd,
-              targetPath: finalPath,
-              operation: op,
-              label: "Auto snapshot before write_file",
+            const writeRes = await writeLocalCheckedFile({
+              finalPath, proposedContent, cwd: toolTurn.currentLocalCwd,
+              checkpointId: turnCheckpointId, owner: checkpointOwner,
             });
-            if (!snapshot.recorded && !(snapshot.reason === "already_snapshotted" && snapshot.backupValid !== false)) {
-              writeError = `Blocked write because a recoverable checkpoint snapshot could not be recorded (${snapshot.reason ?? "unknown"}).`;
-            } else {
-              try {
-                finalPath = writeLocalFile(finalPath, proposedContent, toolTurn.currentLocalCwd);
-                await completeFileCheckpointSnapshot({
-                  checkpointId: turnCheckpointId,
-                  owner: checkpointOwner,
-                  cwd: toolTurn.currentLocalCwd,
-                  targetPath: finalPath,
-                  operation: op,
-                });
-                writeFileCountByPath.set(normWriteKey, priorWritesToPath + 1);
-              } catch (err) {
-                writeError = err instanceof Error ? err.message : "Gagal menulis file lokal";
-                await markFileCheckpointFailed({
-                  checkpointId: turnCheckpointId,
-                  owner: checkpointOwner,
-                  cwd: toolTurn.currentLocalCwd,
-                  targetPath: finalPath,
-                  reason: writeError,
-                });
-              }
-            }
+            finalPath = writeRes.finalPath;
+            writeError = writeRes.error;
+            if (!writeError) writeFileCountByPath.set(normWriteKey, priorWritesToPath + 1);
           }
         }
       };

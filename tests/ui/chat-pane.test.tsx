@@ -175,6 +175,44 @@ describe("ChatPane behavior", () => {
     expect(onUndoToPoint).toHaveBeenCalledExactlyOnceWith(msg.id, false);
   });
 
+  it("blocks file rollback when undo_preview fails and offers retry or chat-only Undo", async () => {
+    const messages: MessageData[] = [
+      {
+        id: "user-message",
+        conversation_id: conversation.id,
+        role: "user",
+        content: "Edit file",
+        tool_calls: null,
+        model_used: null,
+        created_at: timestamp,
+      },
+      {
+        id: "assistant-message",
+        conversation_id: conversation.id,
+        role: "assistant",
+        content: "Done",
+        tool_calls: [{ id: "p1", kind: "write_file", path: "/ws/note.txt", originalContent: "", proposedContent: "x", status: "applied" }],
+        model_used: null,
+        created_at: timestamp,
+      },
+    ];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: false, error: "Preview failed" }), { status: 500 })
+    );
+    const onUndoToPoint = vi.fn(async () => ({ ok: true, restoredPrompt: "Edit file" }));
+    renderChatPane({ messages, isDesktop: true, localCwd: "C:/ws", onUndoToPoint });
+    fireEvent.click(screen.getByRole("button", { name: "Undo to this point" }));
+
+    await waitFor(() => expect(screen.getByText(/Pratinjau tidak tersedia/)).toBeTruthy());
+    const confirm = screen.getAllByRole("button", { name: "Undo to this point" }).at(-1)! as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "Muat ulang pratinjau" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo chat saja" }));
+    await waitFor(() => expect(onUndoToPoint).toHaveBeenCalledExactlyOnceWith("user-message", false));
+    fetchSpy.mockRestore();
+  });
+
   it("renders both messages and expands an Ask AI quote without markdown prefixes", () => {
     const messages: MessageData[] = [
       {

@@ -81,14 +81,16 @@ function buildUndoRequestBody(params: {
   options?: UndoApplyOptions;
 }) {
   const { messageId, messageIndex, messageContent, rollbackFiles, localCwd, options } = params;
+  const resolvedIndex = options?.messageIndex !== undefined ? options.messageIndex : messageIndex;
   return {
     action: "undo_to_point",
     messageId,
-    messageIndex: messageIndex >= 0 ? messageIndex : undefined,
+    messageIndex: resolvedIndex >= 0 ? resolvedIndex : undefined,
     messageContent,
     rollbackFiles,
     localCwd,
     ...(options?.previewHashes ? { previewHashes: options.previewHashes } : {}),
+    ...(options?.previewScope ? { previewScope: options.previewScope } : {}),
     ...(options?.forcePaths?.length ? { forcePaths: options.forcePaths } : {}),
     ...(options?.allowLegacy ? { allowLegacy: true } : {}),
   };
@@ -110,15 +112,15 @@ export function useConversationUndo({ conversation, stream, desktop, workspace, 
     messageId: string,
     rollbackFiles: boolean,
     options?: UndoApplyOptions
-  ): Promise<{ ok: boolean; restoredPrompt?: string }> => {
+  ): Promise<{ ok: boolean; restoredPrompt?: string; requiresFreshPreview?: boolean }> => {
     if (!activeConversationId) {
       toast.error("No active conversation to undo");
       return { ok: false };
     }
     if (abortByConvRef.current.has(activeConversationId)) handleStopStreaming();
     const toastId = toast.loading("Mengembalikan percakapan & reset konteks AI...");
-    const messageIndex = messages.findIndex((m) => m.id === messageId);
-    const messageContent = messageIndex >= 0 ? messages[messageIndex].content?.slice(0, 4000) : undefined;
+    const messageIndex = options?.messageIndex !== undefined ? options.messageIndex : messages.findIndex((m) => m.id === messageId);
+    const messageContent = messageIndex >= 0 ? messages[messageIndex]?.content?.slice(0, 4000) : undefined;
     try {
       const res = await fetch(`/api/conversations/${activeConversationId}/actions`, {
         method: "POST",
@@ -130,7 +132,7 @@ export function useConversationUndo({ conversation, stream, desktop, workspace, 
       const data = await res.json();
       if (!res.ok || !data.ok) {
         toast.error(data.error || "Gagal undo percakapan", { id: toastId });
-        return { ok: false };
+        return { ok: false, requiresFreshPreview: Boolean(data?.requiresFreshPreview) };
       }
       setMessages(Array.isArray(data.messages) ? data.messages : []);
       setChatError(null);

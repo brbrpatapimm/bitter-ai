@@ -19,6 +19,7 @@ export {
   type RollbackFileCategory,
   type RollbackPreviewEntry,
   type RollbackPreviewResult,
+  type RollbackPreviewScope,
   type RollbackResult,
   type RollbackSkipDetail,
   type RollbackStatus,
@@ -40,5 +41,6 @@ export {
   previewConversationRollback,
   rollbackConversationCheckpoints,
   rollbackToCheckpoint,
+  validateRollbackPreviewScope,
   type ConversationRollbackScope,
 } from "./checkpoints/rollback";

@@ -58,7 +58,7 @@ export interface ChatPaneProps {
     messageId: string,
     rollbackFiles: boolean,
     options?: UndoApplyOptions
-  ) => Promise<{ ok: boolean; restoredPrompt?: string }>;
+  ) => Promise<{ ok: boolean; restoredPrompt?: string; requiresFreshPreview?: boolean }>;
   onCompactConversation: (instructions?: string) => Promise<void>;
   onClearConversation: () => Promise<void>;
   onDoctorDiagnostic: () => Promise<void>;
@@ -103,6 +103,13 @@ export interface ChatPaneProps {
   onOpenFileLink?: (href: string) => void;
 }
 
+export interface UndoPreviewScopePayload {
+  conversationId: string;
+  removedMessageIds: string[];
+  checkpointVersions: Record<string, string>;
+  filePaths: string[];
+}
+
 export interface UndoPreviewEntryItem {
   targetPath: string;
   relativePath: string;
@@ -117,6 +124,9 @@ export interface UndoPreviewEntryItem {
   reason: string;
   operation: "edit" | "create" | "delete" | "rename";
   checkpointId: string;
+  checkpointIds?: string[];
+  partialConflict?: boolean;
+  blockedReason?: string;
   canForceRestore: boolean;
   currentExisted: boolean;
   currentSizeBytes: number;
@@ -132,6 +142,7 @@ export interface UndoPreviewPayload {
   matchedCheckpoints: number;
   entries: UndoPreviewEntryItem[];
   previewHashes: Record<string, string>;
+  previewScope?: UndoPreviewScopePayload | null;
   summary: {
     restore: number;
     delete: number;
@@ -154,13 +165,16 @@ export interface UndoPreviewPayload {
 }
 
 export interface UndoApplyOptions {
+  messageIndex?: number;
   previewHashes?: Record<string, string>;
+  previewScope?: UndoPreviewScopePayload | null;
   forcePaths?: string[];
   allowLegacy?: boolean;
 }
 
 export interface UndoTarget {
   messageId: string;
+  messageIndex?: number;
   content: string;
   removedCount: number;
   editedFilesAfter: number;

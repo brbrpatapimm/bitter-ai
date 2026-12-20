@@ -4,6 +4,25 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
+export class AtomicWriteConflictError extends Error {
+  readonly code = "ATOMIC_WRITE_CONFLICT";
+  readonly reason: string;
+
+  constructor(reason: string) {
+    super(`Atomic replace aborted due to concurrent change: ${reason}`);
+    this.name = "AtomicWriteConflictError";
+    this.reason = reason;
+  }
+}
+
+export interface AtomicWriteOptions {
+  /**
+   * Verified immediately before each rename attempt (including Windows transient lock retries).
+   * Returning `{ ok: false, reason }` aborts replacement and cleans up the temp file without touching targetPath.
+   */
+  verifyBeforeReplace?: () => Promise<{ ok: true } | { ok: false; reason: string }>;
+}
+
 function buildTempPath(targetPath: string): string {
   const dir = path.dirname(targetPath);
   const base = path.basename(targetPath);
@@ -50,9 +69,14 @@ export function writeFileAtomicSync(targetPath: string, data: string | Buffer): 
 
 /**
  * Async atomic file replacement using a temp file in the destination directory.
- * Retries transient Windows rename locks briefly and throws without touching targetPath on failure.
+ * Verifies target preconditions immediately before every rename attempt (including retries)
+ * and throws without touching targetPath on conflict or failure.
  */
-export async function writeFileAtomicBuffer(targetPath: string, data: string | Buffer): Promise<void> {
+export async function writeFileAtomicBuffer(
+  targetPath: string,
+  data: string | Buffer,
+  options?: AtomicWriteOptions
+): Promise<void> {
   const dir = path.dirname(targetPath);
   await fsp.mkdir(dir, { recursive: true });
   const tmpPath = buildTempPath(targetPath);
@@ -65,12 +89,22 @@ export async function writeFileAtomicBuffer(targetPath: string, data: string | B
     } catch {
       // Best-effort fsync
     }
-  } finally {
-    await handle.close();
+  } catch (err) {
+    await handle.close().catch(() => {});
+    await fsp.unlink(tmpPath).catch(() => {});
+    throw err;
   }
+  await handle.close();
 
   let lastErr: unknown;
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (options?.verifyBeforeReplace) {
+      const check = await options.verifyBeforeReplace();
+      if (!check.ok) {
+        await fsp.unlink(tmpPath).catch(() => {});
+        throw new AtomicWriteConflictError(check.reason);
+      }
+    }
     try {
       await fsp.rename(tmpPath, targetPath);
       return;

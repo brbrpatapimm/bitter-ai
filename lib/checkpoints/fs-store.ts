@@ -6,12 +6,15 @@ import path from "node:path";
 import { writeFileAtomicBuffer } from "@/lib/local-fs/atomic-write";
 import { getBitterDataDir } from "@/lib/mcp-store";
 import {
+  CHECKPOINT_FORMAT_VERSION,
   MAX_CHECKPOINT_AGE_MS,
   MAX_CHECKPOINTS_PER_WORKSPACE,
   MAX_WORKSPACE_CHECKPOINT_BYTES,
   isValidCheckpointId,
   sha256Hex,
+  type CheckpointOwner,
   type CheckpointRetentionInfo,
+  type CheckpointSummary,
   type WorkspaceCheckpoint,
 } from "./types";
 
@@ -254,4 +257,54 @@ export async function getWorkspaceCheckpointRetention(
     oldestAt: rows.length > 0 ? rows[rows.length - 1].cp.createdAt : null,
     newestAt: rows.length > 0 ? rows[0].cp.createdAt : null,
   };
+}
+
+export async function ensureTurnCheckpoint(options: {
+  checkpointId: string;
+  cwd: string;
+  label?: string;
+  owner?: CheckpointOwner;
+  baseDataDir?: string;
+}): Promise<{ created: boolean; checkpointId: string }> {
+  const { checkpointId, cwd, label, owner, baseDataDir } = options;
+  if (!isValidCheckpointId(checkpointId)) return { created: false, checkpointId };
+  const dir = getWorkspaceCheckpointDir(cwd, baseDataDir);
+  await fs.mkdir(dir, { recursive: true });
+  const cpFile = path.join(dir, `${checkpointId}.json`);
+  return withCheckpointLock(dir, async () => {
+    try {
+      await fs.access(cpFile);
+      return { created: false, checkpointId };
+    } catch {
+      const initial: WorkspaceCheckpoint = {
+        version: CHECKPOINT_FORMAT_VERSION,
+        id: checkpointId,
+        cwd: path.resolve(cwd),
+        createdAt: new Date().toISOString(),
+        label: label?.trim() || "Queued prompt checkpoint",
+        files: [],
+        owner,
+      };
+      await writeCheckpointJson(cpFile, initial);
+      await pruneOldCheckpoints(dir);
+      return { created: true, checkpointId };
+    }
+  });
+}
+
+export async function listWorkspaceCheckpoints(
+  cwd: string,
+  baseDataDir?: string
+): Promise<CheckpointSummary[]> {
+  const checkpoints = await readWorkspaceCheckpoints(cwd, baseDataDir).catch(() => []);
+  return checkpoints.slice(0, MAX_CHECKPOINTS_PER_WORKSPACE).map((cp) => ({
+    id: cp.id,
+    createdAt: cp.createdAt,
+    label: cp.label,
+    fileCount: cp.files.length,
+    files: cp.files.map((f) => f.targetPath),
+    version: cp.version ?? 1,
+    hasPending: cp.files.some((f) => f.operationStatus === "pending"),
+    hasConflicts: cp.files.some((f) => f.needsReview === true),
+  }));
 }

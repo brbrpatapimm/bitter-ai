@@ -35,6 +35,7 @@ export function UndoDialog({ props, undo, draft }: {
   const [preview, setPreview] = React.useState<UndoPreviewPayload | null>(null);
   const [previewLoading, setPreviewLoading] = React.useState(false);
   const [previewError, setPreviewError] = React.useState<string | null>(null);
+  const [previewNonce, setPreviewNonce] = React.useState(0);
   const [forcePaths, setForcePaths] = React.useState<string[]>([]);
 
   React.useEffect(() => {
@@ -54,6 +55,7 @@ export function UndoDialog({ props, undo, draft }: {
       body: JSON.stringify({
         action: "undo_preview",
         messageId: undoTarget.messageId,
+        messageIndex: undoTarget.messageIndex,
         messageContent: undoTarget.content?.slice(0, 4000),
         localCwd,
       }),
@@ -71,7 +73,7 @@ export function UndoDialog({ props, undo, draft }: {
       })
       .finally(() => setPreviewLoading(false));
     return () => controller.abort();
-  }, [undoTarget, activeConversation?.id, isDesktop, localCwd]);
+  }, [undoTarget, activeConversation?.id, isDesktop, localCwd, previewNonce]);
 
   const forceSet = React.useMemo(() => new Set(forcePaths), [forcePaths]);
   const toggleForce = (targetPath: string) => {
@@ -82,6 +84,45 @@ export function UndoDialog({ props, undo, draft }: {
 
   if (!undoTarget) return null;
   const showFileControls = isDesktop && Boolean(localCwd) && undoTarget.editedFilesAfter > 0;
+  const blockFileConfirm = showFileControls && undoRollbackFiles && (previewLoading || Boolean(previewError) || !preview);
+
+  const runUndo = async (rollbackFilesFlag: boolean) => {
+    if (!onUndoToPoint || !undoTarget) return;
+    setUndoBusy(true);
+    try {
+      const res = rollbackFilesFlag && preview
+        ? await onUndoToPoint(undoTarget.messageId, true, {
+            messageIndex: undoTarget.messageIndex,
+            previewHashes: preview.previewHashes,
+            previewScope: preview.previewScope,
+            ...(forcePaths.length > 0 ? { forcePaths } : {}),
+          })
+        : await onUndoToPoint(undoTarget.messageId, rollbackFilesFlag);
+      if (res.requiresFreshPreview) {
+        setPreviewError("Cakupan file atau pesan berubah sejak pratinjau. Muat ulang pratinjau terlebih dahulu.");
+        setPreview(null);
+        return;
+      }
+      if (res.ok) {
+        const restored = res.restoredPrompt ?? undoTarget.content;
+        setUndoTarget(null);
+        if (restored) {
+          setInput(restored);
+          setCursorPos(restored.length);
+          window.requestAnimationFrame(() => {
+            const el = composerRef.current;
+            if (el) {
+              el.focus();
+              el.setSelectionRange(restored.length, restored.length);
+            }
+          });
+        }
+      }
+    } finally {
+      setUndoBusy(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
@@ -143,6 +184,11 @@ export function UndoDialog({ props, undo, draft }: {
                 error={previewError}
                 forceSet={forceSet}
                 onToggleForce={toggleForce}
+                onRetryPreview={() => setPreviewNonce((n) => n + 1)}
+                onUndoChatOnly={() => {
+                  setUndoRollbackFiles(false);
+                  void runUndo(false);
+                }}
                 disabled={undoBusy}
               />
             )}
@@ -157,36 +203,8 @@ export function UndoDialog({ props, undo, draft }: {
             type="button"
             variant="default"
             size="sm"
-            disabled={undoBusy || (showFileControls && undoRollbackFiles && previewLoading)}
-            onClick={async () => {
-              if (!onUndoToPoint || !undoTarget) return;
-              setUndoBusy(true);
-              try {
-                const res = undoRollbackFiles && preview
-                  ? await onUndoToPoint(undoTarget.messageId, undoRollbackFiles, {
-                      previewHashes: preview.previewHashes,
-                      ...(forcePaths.length > 0 ? { forcePaths } : {}),
-                    })
-                  : await onUndoToPoint(undoTarget.messageId, undoRollbackFiles);
-                if (res.ok) {
-                  const restored = res.restoredPrompt ?? undoTarget.content;
-                  setUndoTarget(null);
-                  if (restored) {
-                    setInput(restored);
-                    setCursorPos(restored.length);
-                    window.requestAnimationFrame(() => {
-                      const el = composerRef.current;
-                      if (el) {
-                        el.focus();
-                        el.setSelectionRange(restored.length, restored.length);
-                      }
-                    });
-                  }
-                }
-              } finally {
-                setUndoBusy(false);
-              }
-            }}
+            disabled={undoBusy || blockFileConfirm}
+            onClick={() => void runUndo(undoRollbackFiles)}
           >
             {undoBusy ? (
               <>

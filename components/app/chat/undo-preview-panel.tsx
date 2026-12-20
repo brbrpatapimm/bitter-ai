@@ -6,6 +6,8 @@ import type { UndoPreviewEntryItem, UndoPreviewPayload } from "./chat-types";
 
 const REASON_LABELS: Record<string, string> = {
   external_or_manual_edit: "Diedit manual atau di luar giliran ini",
+  concurrent_external_edit_after_write: "Diedit eksternal tepat setelah penulisan agen",
+  partial_chain_stopped_at_conflict: "Dipulihkan sebagian — berhenti pada konflik giliran lebih lama",
   created_file_modified: "File baru telah diedit setelah dibuat agen",
   deleted_file_recreated: "File yang dihapus telah dibuat ulang",
   file_deleted_externally: "File telah dihapus di luar giliran ini",
@@ -108,6 +110,8 @@ export function UndoPreviewPanel({
   error,
   forceSet,
   onToggleForce,
+  onRetryPreview,
+  onUndoChatOnly,
   disabled,
 }: {
   preview: UndoPreviewPayload | null;
@@ -115,6 +119,8 @@ export function UndoPreviewPanel({
   error: string | null;
   forceSet: Set<string>;
   onToggleForce: (targetPath: string) => void;
+  onRetryPreview?: () => void;
+  onUndoChatOnly?: () => void;
   disabled: boolean;
 }) {
   if (loading) {
@@ -127,8 +133,30 @@ export function UndoPreviewPanel({
   }
   if (error) {
     return (
-      <div className="mt-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-        Pratinjau tidak tersedia: {error}
+      <div className="mt-2.5 space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+        <p>Pratinjau tidak tersedia: {error}</p>
+        <div className="flex flex-wrap gap-2">
+          {onRetryPreview && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={onRetryPreview}
+              className="rounded border border-amber-400/50 px-2 py-0.5 text-[10px] font-medium hover:bg-amber-500/20"
+            >
+              Muat ulang pratinjau
+            </button>
+          )}
+          {onUndoChatOnly && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={onUndoChatOnly}
+              className="rounded border border-border px-2 py-0.5 text-[10px] font-medium text-foreground hover:bg-secondary/60"
+            >
+              Undo chat saja
+            </button>
+          )}
+        </div>
       </div>
     );
   }

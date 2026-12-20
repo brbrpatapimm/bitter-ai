@@ -237,4 +237,70 @@ describe("conversation checkpoint rollback", () => {
     expect(deleteMessages).toHaveBeenCalledWith("id", [chatA.userMessageId, "next-message"]);
     await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
+
+  it("R4 API: rejects undo_to_point with HTTP 409 before mutating messages or files when scope changes after undo_preview", async () => {
+    const firstFile = path.join(cwd, "first.txt");
+    const lateFile = path.join(cwd, "late.txt");
+    await writeAndCommit({ cwd, targetPath: firstFile, checkpointId: "cp_r4_api", owner: chatA, content: "one" });
+
+    const messages = [
+      { id: chatA.userMessageId, role: "user", content: "Duplicate prompt" },
+      { id: "next-message", role: "user", content: "Duplicate prompt" },
+    ];
+    const deleteMessages = vi.fn().mockResolvedValue({ error: null });
+    resolveAuth.mockResolvedValue({
+      userId: "user",
+      db: {
+        from: (table: string) => table === "messages"
+          ? {
+            select: () => ({ eq: () => ({ order: async () => ({ data: messages }) }) }),
+            delete: () => ({ eq: () => ({ in: deleteMessages }) }),
+          }
+          : {
+            select: () => ({ eq: () => ({ eq: () => ({
+              maybeSingle: async () => ({ data: { id: chatA.conversationId } }),
+            }) }) }),
+            update: () => ({ eq: async () => ({ error: null }) }),
+          },
+      },
+    });
+
+    const prevRes = await undoConversation(new Request("http://localhost/api/conversations/chat-a/actions", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "undo_preview",
+        messageId: "local_opt",
+        messageContent: "Duplicate prompt",
+        messageIndex: 0,
+        localCwd: cwd,
+      }),
+    }), { params: Promise.resolve({ id: chatA.conversationId }) });
+    expect(prevRes.status).toBe(200);
+    const previewJson = await prevRes.json();
+    expect(previewJson.resolvedMessageId).toBe(chatA.userMessageId);
+    expect(previewJson.entries.map((e: { targetPath: string }) => e.targetPath)).toEqual([firstFile]);
+
+    // Add late.txt to the same turn AFTER preview
+    await writeAndCommit({ cwd, targetPath: lateFile, checkpointId: "cp_r4_api", owner: chatA, content: "two" });
+
+    const applyRes = await undoConversation(new Request("http://localhost/api/conversations/chat-a/actions", {
+      method: "POST",
+      body: JSON.stringify({
+        action: "undo_to_point",
+        messageId: "local_opt",
+        messageContent: "Duplicate prompt",
+        messageIndex: 0,
+        rollbackFiles: true,
+        localCwd: cwd,
+        previewHashes: previewJson.previewHashes,
+        previewScope: previewJson.previewScope,
+      }),
+    }), { params: Promise.resolve({ id: chatA.conversationId }) });
+    expect(applyRes.status).toBe(409);
+    const applyJson = await applyRes.json();
+    expect(applyJson).toMatchObject({ ok: false, scopeChanged: true, requiresFreshPreview: true });
+    expect(deleteMessages).not.toHaveBeenCalled();
+    expect(await fs.readFile(firstFile, "utf8")).toBe("one");
+    expect(await fs.readFile(lateFile, "utf8")).toBe("two");
+  });
 });

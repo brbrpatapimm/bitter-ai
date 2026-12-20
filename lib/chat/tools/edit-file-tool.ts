@@ -14,6 +14,85 @@ import type { FileProposal } from "@/lib/types";
 
 import type { ToolExecutionContext, ToolExecutionResult } from "./context";
 
+function buildEditToolPayload(params: {
+  effectiveOk: boolean;
+  resolvedPath: string;
+  replacementsCount: number;
+  matchStrategy?: string;
+  editPreview?: string;
+  qualityWarnings: unknown[];
+  diagnostics: { diagnostics: unknown[]; summary: string } | null;
+  completionConflict: string | null;
+  effectiveError?: string;
+}) {
+  if (!params.effectiveOk) {
+    return {
+      applied: false,
+      path: params.resolvedPath,
+      ...(params.completionConflict ? { conflict: true } : {}),
+      error: params.effectiveError,
+    };
+  }
+  return {
+    applied: true,
+    path: params.resolvedPath,
+    replacementsCount: params.replacementsCount,
+    ...(params.matchStrategy ? { matchStrategy: params.matchStrategy } : {}),
+    ...(params.editPreview ? { editPreview: params.editPreview } : {}),
+    ...(params.qualityWarnings.length > 0 ? { qualityWarnings: params.qualityWarnings } : {}),
+    ...(params.diagnostics && params.diagnostics.diagnostics.length > 0
+      ? { diagnostics: params.diagnostics.diagnostics, diagnosticsSummary: params.diagnostics.summary }
+      : {}),
+  };
+}
+
+function runLocalEditOperation(params: {
+  rawPath: string;
+  rawEdits: unknown[] | null;
+  target: string;
+  replacement: string;
+  replaceAll: boolean;
+  startAnchor: string;
+  endAnchor: string;
+  insertAfter: string;
+  cwd: string;
+}) {
+  const { rawPath, rawEdits, target, replacement, replaceAll, startAnchor, endAnchor, insertAfter, cwd } = params;
+  if (rawEdits && rawEdits.length > 0) {
+    return editLocalFileBatch(
+      rawPath,
+      rawEdits.map((item: unknown) => {
+        const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+        const sAnc = String(rec.start_anchor ?? rec.startAnchor ?? "").trim();
+        const eAnc = String(rec.end_anchor ?? rec.endAnchor ?? "").trim();
+        const insAnc = String(rec.insert_after ?? rec.insertAfter ?? "").trim();
+        return {
+          ...(sAnc ? { start_anchor: sAnc } : {}),
+          ...(eAnc ? { end_anchor: eAnc } : {}),
+          ...(insAnc ? { insert_after: insAnc } : {}),
+          target: String(readAliasedValue(rec, ["target", "Target", "old_string", "oldString", "find"]) ?? ""),
+          replacement: String(readAliasedValue(rec, ["replacement", "Replacement", "new_string", "newString", "replace"]) ?? ""),
+          replaceAll: Boolean(rec.replace_all ?? rec.replaceAll),
+        };
+      }),
+      cwd
+    );
+  }
+  if (startAnchor || insertAfter) {
+    return editLocalFileBatch(
+      rawPath,
+      [{
+        ...(startAnchor ? { start_anchor: startAnchor } : {}),
+        ...(endAnchor ? { end_anchor: endAnchor } : {}),
+        ...(insertAfter ? { insert_after: insertAfter } : {}),
+        replacement,
+      }],
+      cwd
+    );
+  }
+  return editLocalFileSurgical(rawPath, target, replacement, cwd, replaceAll);
+}
+
 export async function handleEditFile(context: ToolExecutionContext): Promise<ToolExecutionResult> {
   const {
     args,
@@ -112,129 +191,87 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
       });
       return "continue";
     }
-    const editRes =
-      rawEdits && rawEdits.length > 0
-        ? editLocalFileBatch(
-            rawPath,
-            rawEdits.map((item: unknown) => {
-              const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
-              const sAnc = String(rec.start_anchor ?? rec.startAnchor ?? "").trim();
-              const eAnc = String(rec.end_anchor ?? rec.endAnchor ?? "").trim();
-              const insAnc = String(rec.insert_after ?? rec.insertAfter ?? "").trim();
-              return {
-                ...(sAnc ? { start_anchor: sAnc } : {}),
-                ...(eAnc ? { end_anchor: eAnc } : {}),
-                ...(insAnc ? { insert_after: insAnc } : {}),
-                target: String(
-                  readAliasedValue(rec, ["target", "Target", "old_string", "oldString", "find"]) ?? ""
-                ),
-                replacement: String(
-                  readAliasedValue(rec, ["replacement", "Replacement", "new_string", "newString", "replace"]) ?? ""
-                ),
-                replaceAll: Boolean(rec.replace_all ?? rec.replaceAll),
-              };
-            }),
-            toolTurn.currentLocalCwd
-          )
-        : startAnchor || insertAfter
-          ? editLocalFileBatch(
-              rawPath,
-              [
-                {
-                  ...(startAnchor ? { start_anchor: startAnchor } : {}),
-                  ...(endAnchor ? { end_anchor: endAnchor } : {}),
-                  ...(insertAfter ? { insert_after: insertAfter } : {}),
-                  replacement,
-                },
-              ],
-              toolTurn.currentLocalCwd
-            )
-          : editLocalFileSurgical(
-              rawPath,
-              target,
-              replacement,
-              toolTurn.currentLocalCwd,
-              replaceAll
-            );
+    const editRes = runLocalEditOperation({
+      rawPath, rawEdits, target, replacement, replaceAll, startAnchor, endAnchor, insertAfter,
+      cwd: toolTurn.currentLocalCwd,
+    });
+    let completionConflict: string | null = null;
     if (editRes.ok) {
-      await completeFileCheckpointSnapshot({
+      const completion = await completeFileCheckpointSnapshot({
         checkpointId: turnCheckpointId,
         owner: checkpointOwner,
         cwd: toolTurn.currentLocalCwd,
         targetPath: editRes.resolvedPath,
         operation: "edit",
+        operationId: snapshot.operationId,
+        expectedAfterContent: editRes.proposedContent,
       });
-      cleanPreviewCounts.clear();
-      fileTimeTracker.recordWrite(editRes.resolvedPath);
-      fileReadDedupCache.invalidatePath(editRes.resolvedPath);
-      const proposal: FileProposal = {
-        id: call.id,
-        kind: "write_file",
-        path: editRes.resolvedPath,
-        originalContent: editRes.originalContent,
-        proposedContent: editRes.proposedContent,
-        status: "applied",
-      };
-      collectedToolItems.push(proposal);
-      toolTurn.hadFileEdits = true;
-      toolTurn.verification = { status: "pending" };
-      toolsUsed.push("edit_file");
-      send("tool_call", { name: "edit_file", path: editRes.resolvedPath });
-      send("proposal", proposal);
+      if (!completion.completed) {
+        completionConflict = `File was modified externally after write (${completion.reason ?? "checkpoint_conflict"}); preserved external version as conflict.`;
+        send("tool_call", { name: "edit_file", path: editRes.resolvedPath });
+      } else {
+        cleanPreviewCounts.clear();
+        fileTimeTracker.recordWrite(editRes.resolvedPath);
+        fileReadDedupCache.invalidatePath(editRes.resolvedPath);
+        const proposal: FileProposal = {
+          id: call.id,
+          kind: "write_file",
+          path: editRes.resolvedPath,
+          originalContent: editRes.originalContent,
+          proposedContent: editRes.proposedContent,
+          status: "applied",
+        };
+        collectedToolItems.push(proposal);
+        toolTurn.hadFileEdits = true;
+        toolTurn.verification = { status: "pending" };
+        toolsUsed.push("edit_file");
+        send("tool_call", { name: "edit_file", path: editRes.resolvedPath });
+        send("proposal", proposal);
+      }
     } else {
       await markFileCheckpointFailed({
         checkpointId: turnCheckpointId,
         owner: checkpointOwner,
         cwd: toolTurn.currentLocalCwd,
         targetPath: resolvedEditPath,
+        operationId: snapshot.operationId,
         reason: editRes.error ?? "edit_failed",
       });
       send("tool_call", { name: "edit_file", path: editRes.resolvedPath });
     }
+    const effectiveOk = editRes.ok && !completionConflict;
+    const effectiveError = completionConflict ?? editRes.error;
     const publishEditResult = async () => {
-      const editQualityWarnings = editRes.ok
+      const editQualityWarnings = effectiveOk
         ? scanProposedCodeQuality(editRes.resolvedPath, editRes.proposedContent)
         : [];
-      if (editRes.ok) {
+      if (effectiveOk) {
         invalidateDiagnosticsCache(editRes.resolvedPath, toolTurn.currentLocalCwd);
         reindexFileInCodeGraph(toolTurn.currentLocalCwd, editRes.resolvedPath);
       }
-      const editDiagnostics = editRes.ok
+      const editDiagnostics = effectiveOk
         ? await getFileDiagnostics(editRes.resolvedPath, toolTurn.currentLocalCwd)
         : null;
       const editReflection = strategyTracker.record(
         "edit_file",
         editRes.resolvedPath,
-        editRes.ok,
-        editRes.error
+        effectiveOk,
+        effectiveError
       );
       chatMessages.push({
         role: "tool",
         tool_call_id: call.id,
-        content: JSON.stringify(
-          editRes.ok
-            ? {
-                applied: true,
-                path: editRes.resolvedPath,
-                replacementsCount: editRes.replacementsCount,
-                ...(editRes.matchStrategy ? { matchStrategy: editRes.matchStrategy } : {}),
-                ...(editRes.editPreview ? { editPreview: editRes.editPreview } : {}),
-                ...(editQualityWarnings.length > 0
-                  ? { qualityWarnings: editQualityWarnings }
-                  : {}),
-                ...(editDiagnostics && editDiagnostics.diagnostics.length > 0
-                  ? {
-                      diagnostics: editDiagnostics.diagnostics,
-                      diagnosticsSummary: editDiagnostics.summary,
-                    }
-                  : {}),
-              }
-            : {
-                applied: false,
-                path: editRes.resolvedPath,
-                error: editRes.error,
-              }
-        ),
+        content: JSON.stringify(buildEditToolPayload({
+          effectiveOk,
+          resolvedPath: editRes.resolvedPath,
+          replacementsCount: editRes.replacementsCount,
+          matchStrategy: editRes.matchStrategy,
+          editPreview: editRes.editPreview,
+          qualityWarnings: editQualityWarnings,
+          diagnostics: editDiagnostics,
+          completionConflict,
+          effectiveError,
+        })),
       });
       if (editReflection) {
         pendingSystemNudges.push(editReflection);

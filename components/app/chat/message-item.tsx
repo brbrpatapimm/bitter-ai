@@ -77,6 +77,7 @@ export const MessageItem = React.memo(function MessageItem({
       setUndoRollbackFiles(isDesktop && Boolean(localCwd) && editedFilesAfter > 0);
       setUndoTarget({
         messageId: msg.id,
+        messageIndex: idx,
         content: msg.content || "",
         removedCount: afterSlice.length,
         editedFilesAfter,

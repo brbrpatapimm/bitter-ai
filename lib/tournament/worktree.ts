@@ -224,6 +224,7 @@ export async function applyWinningWorktreeDelta(params: {
       cwd: params.cwd,
       targetPath: dest,
       operation: op,
+      expectedAfterContent: buf,
       label: `Pre-tournament snapshot (${params.winnerModelId})`,
     });
     if (!snapshot.recorded && !(snapshot.reason === "already_snapshotted" && snapshot.backupValid !== false)) {
@@ -232,13 +233,16 @@ export async function applyWinningWorktreeDelta(params: {
     try {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       writeFileAtomicSync(dest, buf);
-      await completeFileCheckpointSnapshot({
+      const completion = await completeFileCheckpointSnapshot({
         checkpointId: params.checkpointId,
         owner: params.checkpointOwner,
         cwd: params.cwd,
         targetPath: dest,
         operation: op,
+        operationId: snapshot.operationId,
+        expectedAfterContent: buf,
       });
+      if (!completion.completed) continue;
       appliedFiles.push(rel);
       invalidateDiagnosticsCache(dest, params.cwd);
       reindexFileInCodeGraph(params.cwd, dest);
@@ -248,6 +252,7 @@ export async function applyWinningWorktreeDelta(params: {
         owner: params.checkpointOwner,
         cwd: params.cwd,
         targetPath: dest,
+        operationId: snapshot.operationId,
         reason: err instanceof Error ? err.message : "write_failed",
       });
     }
@@ -261,6 +266,7 @@ export async function applyWinningWorktreeDelta(params: {
       cwd: params.cwd,
       targetPath: dest,
       operation: "delete",
+      expectedAfterExisted: false,
       label: `Pre-tournament delete snapshot (${params.winnerModelId})`,
     });
     if (!snapshot.recorded && !(snapshot.reason === "already_snapshotted" && snapshot.backupValid !== false)) {
@@ -268,13 +274,16 @@ export async function applyWinningWorktreeDelta(params: {
     }
     try {
       fs.rmSync(dest, { force: true });
-      await completeFileCheckpointSnapshot({
+      const completion = await completeFileCheckpointSnapshot({
         checkpointId: params.checkpointId,
         owner: params.checkpointOwner,
         cwd: params.cwd,
         targetPath: dest,
         operation: "delete",
+        operationId: snapshot.operationId,
+        expectedAfterExisted: false,
       });
+      if (!completion.completed) continue;
       appliedFiles.push(rel);
     } catch (err) {
       await markFileCheckpointFailed({
@@ -282,6 +291,7 @@ export async function applyWinningWorktreeDelta(params: {
         owner: params.checkpointOwner,
         cwd: params.cwd,
         targetPath: dest,
+        operationId: snapshot.operationId,
         reason: err instanceof Error ? err.message : "delete_failed",
       });
     }

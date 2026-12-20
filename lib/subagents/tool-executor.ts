@@ -186,12 +186,20 @@ async function execEditFileTool(args: Record<string, unknown>, ctx: SubagentTool
 
   const res = applySubagentEdit(p, args, ctx.localCwd);
   if (res.ok) {
-    await completeFileCheckpointSnapshot({ ...cpOpts, targetPath: res.resolvedPath });
+    const completion = await completeFileCheckpointSnapshot({
+      ...cpOpts, targetPath: res.resolvedPath, operationId: snapshot.operationId, expectedAfterContent: res.proposedContent,
+    });
+    if (!completion.completed) {
+      return JSON.stringify({
+        applied: false, conflict: true, path: res.resolvedPath,
+        error: `File was modified externally after edit (${completion.reason ?? "checkpoint_conflict"}); preserved external version as conflict.`,
+      });
+    }
     ctx.onFileEdited();
     invalidateDiagnosticsCache(res.resolvedPath, ctx.localCwd);
     reindexFileInCodeGraph(ctx.localCwd, res.resolvedPath);
   } else {
-    await markFileCheckpointFailed({ ...cpOpts, targetPath: resolvedTarget, reason: res.error ?? "edit_failed" });
+    await markFileCheckpointFailed({ ...cpOpts, targetPath: resolvedTarget, operationId: snapshot.operationId, reason: res.error ?? "edit_failed" });
   }
   const qualityWarnings = res.ok ? scanProposedCodeQuality(res.resolvedPath, res.proposedContent) : [];
   const diag = res.ok ? await getFileDiagnostics(res.resolvedPath, ctx.localCwd) : null;
@@ -204,6 +212,7 @@ async function execEditFileTool(args: Record<string, unknown>, ctx: SubagentTool
 
 async function execWriteFileTool(args: Record<string, unknown>, ctx: SubagentToolContext): Promise<string> {
   let snapshotTaken = false;
+  let snapshotOpId: string | undefined;
   let resolvedTarget = "";
   try {
     const p = String(args.path ?? "");
@@ -215,11 +224,22 @@ async function execWriteFileTool(args: Record<string, unknown>, ctx: SubagentToo
     if (!check.allowed) return JSON.stringify({ ok: false, blocked: true, error: check.reason });
 
     const cpOpts = { checkpointId: ctx.subCheckpointId, owner: ctx.checkpointOwner, cwd: ctx.localCwd, operation: (fs.existsSync(resolvedTarget) ? "edit" : "create") as "edit" | "create" };
-    const snapshot = await recordFileCheckpointSnapshot({ ...cpOpts, targetPath: resolvedTarget, label: `Sub-agent (${ctx.role}) snapshot` });
+    const snapshot = await recordFileCheckpointSnapshot({
+      ...cpOpts, targetPath: resolvedTarget, expectedAfterContent: content, label: `Sub-agent (${ctx.role}) snapshot`,
+    });
     if (!canProceedWithSnapshot(snapshot)) return blockedCheckpointResponse(resolvedTarget, snapshot.reason, true);
     snapshotTaken = true;
+    snapshotOpId = snapshot.operationId;
     const written = writeLocalFile(p, content, ctx.localCwd);
-    await completeFileCheckpointSnapshot({ ...cpOpts, targetPath: written });
+    const completion = await completeFileCheckpointSnapshot({
+      ...cpOpts, targetPath: written, operationId: snapshot.operationId, expectedAfterContent: content,
+    });
+    if (!completion.completed) {
+      return JSON.stringify({
+        ok: false, conflict: true, path: written,
+        error: `File was modified externally after write (${completion.reason ?? "checkpoint_conflict"}); preserved external version as conflict.`,
+      });
+    }
     ctx.onFileEdited();
     invalidateDiagnosticsCache(written, ctx.localCwd);
     reindexFileInCodeGraph(ctx.localCwd, written);
@@ -233,7 +253,7 @@ async function execWriteFileTool(args: Record<string, unknown>, ctx: SubagentToo
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to write file";
     if (snapshotTaken && resolvedTarget) {
-      await markFileCheckpointFailed({ checkpointId: ctx.subCheckpointId, owner: ctx.checkpointOwner, cwd: ctx.localCwd, targetPath: resolvedTarget, reason: message });
+      await markFileCheckpointFailed({ checkpointId: ctx.subCheckpointId, owner: ctx.checkpointOwner, cwd: ctx.localCwd, targetPath: resolvedTarget, operationId: snapshotOpId, reason: message });
     }
     return JSON.stringify({ ok: false, error: message });
   }

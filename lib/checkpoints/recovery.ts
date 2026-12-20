@@ -32,19 +32,42 @@ export function resolveCheckpointCwdForTarget(
   return cwd;
 }
 
+function diskMatches(
+  disk: Awaited<ReturnType<typeof readDiskFileState>>,
+  existed: boolean | null | undefined,
+  hash: string | null | undefined
+): boolean {
+  if (disk.error || typeof existed !== "boolean") return false;
+  return existed ? disk.existed && disk.hash === hash : !disk.existed;
+}
+
 export function resolvePendingEntryStatus(
   entry: CheckpointFileEntry,
   disk: Awaited<ReturnType<typeof readDiskFileState>>,
   reason?: string
 ): "committed" | "failed" | "recovered_unknown" {
-  const matchesBefore = !disk.error && disk.existed === entry.existedBefore && (!disk.existed || disk.hash === entry.beforeHash);
-  const matchesAfter = !disk.error && typeof entry.afterExisted === "boolean" &&
-    disk.existed === entry.afterExisted && (!disk.existed || disk.hash === entry.afterHash);
-  if (matchesAfter || (matchesBefore && typeof entry.afterExisted === "boolean" && reason)) {
+  const matchesBefore = diskMatches(disk, entry.existedBefore, entry.beforeHash);
+  const matchesAfter = diskMatches(disk, entry.afterExisted, entry.afterHash);
+  const matchesExpectedAfter = !reason && diskMatches(disk, entry.expectedAfterExisted, entry.expectedAfterHash);
+
+  entry.pendingOperationId = null;
+  if (matchesAfter || matchesExpectedAfter) {
     entry.operationStatus = "committed";
+    entry.afterExisted = disk.existed;
+    entry.afterHash = disk.hash;
+    entry.afterSizeBytes = disk.existed ? disk.sizeBytes : null;
+    entry.lastRecordedHash = disk.hash;
     entry.committedAt = performance.timeOrigin + performance.now();
+    entry.expectedAfterExisted = null;
+    entry.expectedAfterHash = null;
     if (reason) entry.failureReason = reason;
     else delete entry.failureReason;
+    return "committed";
+  }
+  if (matchesBefore && typeof entry.afterExisted === "boolean" && reason) {
+    entry.operationStatus = "committed";
+    entry.committedAt = performance.timeOrigin + performance.now();
+    entry.failureReason = reason;
     return "committed";
   }
   if (matchesBefore) {
@@ -62,11 +85,12 @@ export async function markFileCheckpointFailed(options: {
   checkpointId: string;
   cwd: string;
   targetPath: string;
+  operationId?: string;
   reason?: string;
   owner?: CheckpointOwner;
   baseDataDir?: string;
 }): Promise<void> {
-  const { checkpointId, cwd, targetPath, reason, owner, baseDataDir } = options;
+  const { checkpointId, cwd, targetPath, operationId, reason, owner, baseDataDir } = options;
   if (!isValidCheckpointId(checkpointId)) return;
   const resolvedTarget = path.resolve(targetPath);
   const dir = getWorkspaceCheckpointDir(resolveCheckpointCwdForTarget(cwd, resolvedTarget, owner), baseDataDir);
@@ -75,6 +99,7 @@ export async function markFileCheckpointFailed(options: {
     const cp = await readCheckpointJson(cpFile);
     const entry = cp?.files.find((f) => pathKey(f.targetPath) === pathKey(resolvedTarget));
     if (!cp || !entry || entry.operationStatus !== "pending") return;
+    if (operationId && entry.pendingOperationId && entry.pendingOperationId !== operationId) return;
     const disk = await readDiskFileState(resolvedTarget, { readContent: false });
     resolvePendingEntryStatus(entry, disk, reason ?? "write_failed");
     await writeCheckpointJson(cpFile, cp);
