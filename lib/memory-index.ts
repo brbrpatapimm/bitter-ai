@@ -35,3 +35,8 @@ export {
   recordTurnLesson,
   getMemoryAndSkillStats,
 } from "@/lib/memory/telemetry";
+export {
+  migrateLegacySqliteWorkspaceScope,
+  listReviewableLegacyGlobalMemories,
+  type LegacySqliteMigrationResult,
+} from "@/lib/memory/legacy-migration";

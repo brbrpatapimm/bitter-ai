@@ -148,17 +148,25 @@ export function getMemoryAndSkillStats(baseDataDir?: string): {
     };
   }
 
+  const now = Date.now();
   const activeRow = db
-    .prepare(`SELECT COUNT(*) AS cnt FROM episodic_memories WHERE status = 'active'`)
-    .get();
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM episodic_memories
+       WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?)`
+    )
+    .get(now);
   const supersededRow = db
     .prepare(`SELECT COUNT(*) AS cnt FROM episodic_memories WHERE status = 'superseded'`)
     .get();
   const lessonsRow = db.prepare(`SELECT COUNT(*) AS cnt FROM turn_lessons`).get();
 
   const recentMemories = db
-    .prepare(`SELECT * FROM episodic_memories WHERE status = 'active' ORDER BY last_used_at DESC LIMIT 20`)
-    .all()
+    .prepare(
+      `SELECT * FROM episodic_memories
+       WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?)
+       ORDER BY last_used_at DESC LIMIT 20`
+    )
+    .all(now)
     .map(mapEpisodicRow);
 
   const skillTelemetry = db

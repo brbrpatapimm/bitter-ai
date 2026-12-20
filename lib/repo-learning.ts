@@ -349,6 +349,7 @@ export function buildRepoOperationalBrief(
     cwd?: string;
     maxChars?: number;
     baseDataDir?: string;
+    nowMs?: number;
   }
 ): { block: string; count: number; chars: number } {
   const repoScope = normalizeRepoRuleScope(workspaceScope, options?.cwd);
@@ -358,6 +359,7 @@ export function buildRepoOperationalBrief(
   const records = listScopedMemoriesByTopicPrefix(repoScope, REPO_RULE_TOPIC_PREFIX, {
     limit: 20,
     baseDataDir: options?.baseDataDir,
+    nowMs: options?.nowMs,
   });
   if (records.length === 0) return { block: "", count: 0, chars: 0 };
 

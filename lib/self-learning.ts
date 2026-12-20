@@ -18,6 +18,36 @@ export interface DetectedUserCorrection {
   rule: string;
 }
 
+const PROJECT_ONLY_SCOPE_RE =
+  /\b(?:di\s+(?:proyek|project|repo|repository|workspace)\s+ini|untuk\s+(?:proyek|project|repo|repository|workspace)\s+ini|khusus\s+(?:proyek|project|repo|repository|workspace)\s+ini|in\s+this\s+(?:project|repo|repository|workspace)|for\s+this\s+(?:project|repo|repository|workspace)|project[- ]only)\b/i;
+
+const EXPLICIT_GLOBAL_SCOPE_RE =
+  /\b(?:di\s+semua\s+(?:proyek|project|repo|workspace)|untuk\s+semua\s+(?:proyek|project|repo|workspace)|lintas\s+(?:proyek|project|repo|workspace)|semua\s+proyek|across\s+all\s+(?:projects|repos|repositories|workspaces)|in\s+all\s+(?:projects|repos|workspaces)|for\s+all\s+(?:projects|repos|workspaces)|globally)\b/i;
+
+/**
+ * Resolves the target episodic scope for an automatically detected user correction.
+ * Defaults to the active project/workspace scope so project-specific rules never
+ * leak across projects. Only promotes to `"global"` when explicitly cross-project
+ * (or when no active project scope exists and the message is not project-only).
+ */
+export function resolveCorrectionScope(
+  userMessage: string,
+  workspaceScope?: string
+): string | null {
+  const cleanMsg = (userMessage || "").trim();
+  const wsScope = (workspaceScope || "").trim();
+  const isProjectOnly = PROJECT_ONLY_SCOPE_RE.test(cleanMsg);
+  const isExplicitGlobal = EXPLICIT_GLOBAL_SCOPE_RE.test(cleanMsg) && !isProjectOnly;
+
+  if (wsScope && wsScope !== "global") {
+    return isExplicitGlobal ? "global" : wsScope;
+  }
+  if (isProjectOnly) {
+    return null;
+  }
+  return "global";
+}
+
 const CORRECTION_PATTERNS: Array<{
   re: RegExp;
   category: "preference" | "pitfall";
@@ -152,27 +182,32 @@ export function reflectAndLearnFromTurn(
       }
     }
 
-    // 2. Persist explicit user corrections / preferences with automatic conflict superseding
+    // 2. Persist explicit user corrections / preferences with strict workspace isolation
     if (correction) {
-      const up = upsertEpisodicMemory({
-        scope: "global",
-        category: correction.category,
-        topicKey: correction.topicKey,
-        title: correction.title,
-        content: correction.rule,
-        confidence: 0.94,
-        sourceTurnId: trace.turnId,
-        baseDataDir: options.baseDataDir,
-      });
-      if (up.ok) {
-        result.correctionSaved = true;
-        // Also mirror compact preference to curated USER.md if room remains
-        manageMemoryEntry({
-          action: "add",
-          target: "user",
-          content: `[${correction.category}] ${correction.rule}`,
+      const targetScope = resolveCorrectionScope(options.userMessage, trace.workspaceScope);
+      if (targetScope) {
+        const up = upsertEpisodicMemory({
+          scope: targetScope,
+          category: correction.category,
+          topicKey: correction.topicKey,
+          title: correction.title,
+          content: correction.rule,
+          confidence: 0.94,
+          sourceTurnId: trace.turnId,
           baseDataDir: options.baseDataDir,
         });
+        if (up.ok) {
+          result.correctionSaved = true;
+          // Mirror into global USER.md only for explicitly cross-project global rules
+          if (targetScope === "global") {
+            manageMemoryEntry({
+              action: "add",
+              target: "user",
+              content: `[${correction.category}] ${correction.rule}`,
+              baseDataDir: options.baseDataDir,
+            });
+          }
+        }
       }
     }
 

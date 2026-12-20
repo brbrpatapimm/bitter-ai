@@ -62,6 +62,27 @@ export interface LegacyMigrationResult {
   candidates?: string[];
 }
 
+function findSiblingHashedFiles(
+  workspacesDir: string,
+  legacySlug: string,
+  ownStableId: string
+): string[] {
+  if (!fs.existsSync(workspacesDir)) return [];
+  const prefix = `${legacySlug}-`;
+  const hexSuffix = /^[0-9a-f]{16}\.md$/;
+  try {
+    return fs
+      .readdirSync(workspacesDir)
+      .filter((name) => {
+        if (!name.startsWith(prefix)) return false;
+        if (name === `${ownStableId}.md`) return false;
+        return hexSuffix.test(name.slice(prefix.length));
+      });
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Idempotently migrates a legacy slug-only workspace memory file to its hashed
  * stable identity with a backup copy. Never auto-copies when multiple workspaces
@@ -90,13 +111,17 @@ export function migrateLegacyWorkspaceMemory(params: {
     new Set([params.workspaceKey, ...(params.knownWorkspaceKeys ?? [])].map((k) => k.trim()).filter(Boolean))
   );
   const colliding = allKeys.filter((k) => legacyDisplaySlug(k) === legacySlug);
+  const siblingFiles = findSiblingHashedFiles(params.workspacesDir, legacySlug, identity.stableId);
 
-  if (colliding.length > 1 && params.chosenOwnerKey?.trim() !== params.workspaceKey.trim()) {
+  if (
+    (colliding.length > 1 || siblingFiles.length > 0) &&
+    params.chosenOwnerKey?.trim() !== params.workspaceKey.trim()
+  ) {
     return {
       status: "ambiguous",
       targetPath,
       legacyPath,
-      candidates: colliding,
+      candidates: colliding.length > 1 ? colliding : [params.workspaceKey, ...siblingFiles],
     };
   }
 
