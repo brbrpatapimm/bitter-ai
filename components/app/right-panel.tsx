@@ -74,6 +74,7 @@ function RightPanelTabContent(params: {
   pendingCount: number;
   showTree: boolean;
   onShowTree: () => void;
+  onHideTree: () => void;
   draftContent: string;
   onDraftChange: (nextVal: string) => void;
   onSave: () => Promise<void>;
@@ -126,6 +127,7 @@ function RightPanelTabContent(params: {
         <RightPanelFilesTab
           showTree={params.showTree}
           onShowTree={params.onShowTree}
+          onHideTree={params.onHideTree}
           files={props.files}
           selectedFile={selectedFile}
           draftContent={params.draftContent}
@@ -312,59 +314,62 @@ export const RightPanel = React.memo(function RightPanel(props: RightPanelProps)
   }, [activeTab, activeDocId, onTabChange]);
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden border-l border-border/35 bg-background">
-      <RightPanelHeader
-        activeTab={activeTab}
-        runningSubagentsCount={runningSubagentsCount}
-        detailTitle={activeDocName}
-        onBack={handleHeaderBack}
-        onClose={onClose}
-      />
-
-      {activeTab === "files" && (
-        <RightPanelFilesBar
-          showTree={showTree}
-          onToggleTree={() => setShowTree((v) => !v)}
-          selectedFile={selectedFile}
-          editorSelection={editorSelection}
-          onAskAiSelection={props.onAskAiSelection}
-          aiAutocompleteEnabled={aiAutocompleteEnabled}
-          onToggleAutocomplete={() => setAiAutocompleteEnabled((v) => !v)}
-          isDirty={isDirty}
-          saving={saving}
-          onSave={handleSave}
-          onRefreshFiles={props.onRefreshFiles}
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background p-2.5">
+      <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden rounded-2xl border border-foreground/[0.08] bg-sidebar">
+        <RightPanelHeader
+          activeTab={activeTab}
+          runningSubagentsCount={runningSubagentsCount}
+          detailTitle={activeDocName}
+          onBack={handleHeaderBack}
+          onClose={onClose}
         />
-      )}
 
-      <motion.div
-        key={`${activeTab}:${activeDocId ?? ""}`}
-        initial={{ opacity: 0, x: activeTab === "overview" ? -8 : 10 }}
-        animate={{ opacity: 1, x: 0 }}
-        transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.8 }}
-        style={{ willChange: "transform, opacity" }}
-        className="flex min-h-0 flex-1 flex-col overflow-hidden"
-      >
-        <RightPanelTabContent
-          props={props}
-          selectedFile={selectedFile}
-          activeProposal={activeProposal}
-          pendingCount={pendingCount}
-          showTree={showTree}
-          onShowTree={() => setShowTree(true)}
-          draftContent={draftContent}
-          onDraftChange={handleDraftChange}
-          onSave={handleSave}
-          aiAutocompleteEnabled={aiAutocompleteEnabled}
-          onSelectionContextChange={setEditorSelection}
-          docs={docs}
-          docsSubTab={docsSubTab}
-          onDocsSubTabChange={setDocsSubTab}
-          activeDocId={activeDocId}
-          onSelectDoc={setActiveDocId}
-          onOpenDocs={handleOpenDocs}
-        />
-      </motion.div>
+        {activeTab === "files" && (
+          <RightPanelFilesBar
+            showTree={showTree}
+            onToggleTree={() => setShowTree((v) => !v)}
+            selectedFile={selectedFile}
+            editorSelection={editorSelection}
+            onAskAiSelection={props.onAskAiSelection}
+            aiAutocompleteEnabled={aiAutocompleteEnabled}
+            onToggleAutocomplete={() => setAiAutocompleteEnabled((v) => !v)}
+            isDirty={isDirty}
+            saving={saving}
+            onSave={handleSave}
+            onRefreshFiles={props.onRefreshFiles}
+          />
+        )}
+
+        <motion.div
+          key={`${activeTab}:${activeDocId ?? ""}`}
+          initial={{ opacity: 0, x: activeTab === "overview" ? -8 : 10 }}
+          animate={{ opacity: 1, x: 0 }}
+          transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.8 }}
+          style={{ willChange: "transform, opacity" }}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <RightPanelTabContent
+            props={props}
+            selectedFile={selectedFile}
+            activeProposal={activeProposal}
+            pendingCount={pendingCount}
+            showTree={showTree}
+            onShowTree={() => setShowTree(true)}
+            onHideTree={() => setShowTree(false)}
+            draftContent={draftContent}
+            onDraftChange={handleDraftChange}
+            onSave={handleSave}
+            aiAutocompleteEnabled={aiAutocompleteEnabled}
+            onSelectionContextChange={setEditorSelection}
+            docs={docs}
+            docsSubTab={docsSubTab}
+            onDocsSubTabChange={setDocsSubTab}
+            activeDocId={activeDocId}
+            onSelectDoc={setActiveDocId}
+            onOpenDocs={handleOpenDocs}
+          />
+        </motion.div>
+      </div>
     </div>
   );
 });

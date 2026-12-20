@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { ChevronLeft, X } from "lucide-react";
+import { cn } from "@/lib/utils";
 import type { RightTab } from "./types";
 
 export const RIGHT_PANEL_VIEWS: ReadonlyArray<{
@@ -38,10 +39,17 @@ export function RightPanelHeader({
   const viewLabel = getViewLabel(activeTab);
 
   return (
-    <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/35 bg-background px-4">
+    <header
+      className={cn(
+        "flex shrink-0 items-center justify-between gap-2 px-4",
+        isOverview
+          ? "pt-3 pb-1.5"
+          : "h-11 border-b border-foreground/[0.06]"
+      )}
+    >
       {isOverview ? (
         <div className="flex min-w-0 items-center gap-2">
-          <span className="text-xs font-medium tracking-[-0.01em] text-foreground">
+          <span className="text-xs font-medium text-muted-foreground">
             Overview
           </span>
           {runningSubagentsCount > 0 && (
@@ -56,12 +64,12 @@ export function RightPanelHeader({
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex h-7 items-center gap-1 rounded-md px-1.5 -ml-1.5 text-xs text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground active:bg-secondary/75 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border/80"
+            className="inline-flex h-7 items-center gap-1 rounded-lg px-1.5 -ml-1.5 text-xs text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground active:bg-foreground/[0.09] focus-visible:outline-none"
           >
             <ChevronLeft className="size-3.5 shrink-0" />
             <span>{detailTitle ? viewLabel : "Overview"}</span>
           </button>
-          <span className="text-xs text-muted-foreground/45 select-none">/</span>
+          <span className="text-xs text-muted-foreground/40 select-none">/</span>
           <span
             className={
               detailTitle
@@ -80,7 +88,7 @@ export function RightPanelHeader({
           onClick={onClose}
           aria-label="Close panel"
           title="Hide panel"
-          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground active:bg-secondary/75 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border/80"
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground active:bg-foreground/[0.09] focus-visible:outline-none"
         >
           <X className="size-3.5" />
         </button>

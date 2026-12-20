@@ -182,6 +182,12 @@ export function WorkspaceShell({
         settingsOpen={presentation.settingsOpen}
         showSidebar={presentation.showSidebar}
         showEditor={presentation.showEditor}
+        wideEditor={
+          presentation.rightTab === "files" ||
+          presentation.rightTab === "diff" ||
+          presentation.rightTab === "terminal" ||
+          presentation.rightTab === "preview"
+        }
         sidebar={
           <ShellSidebar
             conversation={conversation}

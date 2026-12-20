@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { motion } from "motion/react";
+import type { ImperativePanelHandle } from "react-resizable-panels";
 import { cn } from "@/lib/utils";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 
@@ -20,6 +21,7 @@ interface WorkspacePanelsProps {
   settingsOpen: boolean;
   showSidebar: boolean;
   showEditor: boolean;
+  wideEditor?: boolean;
   sidebar: ReactNode;
   main: ReactNode;
   editor: ReactNode;
@@ -29,12 +31,14 @@ export function WorkspacePanels({
   settingsOpen,
   showSidebar,
   showEditor,
+  wideEditor = false,
   sidebar,
   main,
   editor,
 }: WorkspacePanelsProps) {
   const [mountEditor, setMountEditor] = React.useState(showEditor);
   const [closingEditor, setClosingEditor] = React.useState(false);
+  const editorPanelRef = React.useRef<ImperativePanelHandle | null>(null);
 
   React.useEffect(() => {
     if (showEditor) {
@@ -50,6 +54,19 @@ export function WorkspacePanels({
     }, EDITOR_CLOSE_DURATION_MS);
     return () => window.clearTimeout(timer);
   }, [showEditor, mountEditor]);
+
+  // Give Files / Diff / Terminal / Preview comfortable room, while keeping Overview sleek
+  React.useEffect(() => {
+    if (!mountEditor || closingEditor) return;
+    const panel = editorPanelRef.current;
+    if (!panel) return;
+    const current = panel.getSize();
+    if (wideEditor && current < 42) {
+      panel.resize(46);
+    } else if (!wideEditor && current > 34) {
+      panel.resize(27);
+    }
+  }, [wideEditor, mountEditor, closingEditor]);
 
   return (
     <div className={cn("min-h-0 flex-1 overflow-hidden", settingsOpen && "hidden")}>
@@ -77,8 +94,8 @@ export function WorkspacePanels({
         <ResizablePanel
           id="bitter-panel-main"
           order={2}
-          defaultSize={mountEditor ? 57 : 81}
-          minSize={32}
+          defaultSize={mountEditor ? (wideEditor ? 45 : 58) : 81}
+          minSize={28}
           className="h-full min-h-0 overflow-hidden"
         >
           {main}
@@ -86,13 +103,17 @@ export function WorkspacePanels({
 
         {mountEditor && (
           <>
-            <ResizableHandle id="bitter-handle-editor" />
+            <ResizableHandle
+              id="bitter-handle-editor"
+              className="bg-transparent after:w-2 hover:bg-foreground/[0.08]"
+            />
             <ResizablePanel
+              ref={editorPanelRef}
               id="bitter-panel-editor"
               order={3}
-              defaultSize={28}
-              minSize={20}
-              maxSize={52}
+              defaultSize={wideEditor ? 46 : 27}
+              minSize={22}
+              maxSize={62}
               className="h-full min-h-0 overflow-hidden"
             >
               <motion.div
