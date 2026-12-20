@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.16.0-beta.3 — Quiet Floating Sheet, Spacious Files & Interactive Terminal
+
+- Rebuilt the Open Editor right panel as a floating rounded sheet (`03 · Quiet Floating Sheet`) with a seamless `Overview` header, compact collapsible `Activity`, soft count pills, and no duplicate action buttons (#38).
+- Made `Files` spacious by auto-widening the panel for editor views and switching narrow widths to full-width Explorer / Editor navigation (#38).
+- Enabled direct interactive typing inside `Terminal` (`xterm.js` blinking cursor, live prompt, command history, editing keys, `Ctrl+C`, `Ctrl+L`, `clear`) without a separate bottom form input (#38).
+
+
 ## v0.16.0-beta.2 — Unified Open Editor, Live Session Docs & Smooth UX
 
 - Redesigned the Open Editor panel into a clean vertical Obsidian Hairline layout with a single `Overview` header, Spring Snap open/close animation, and auto-open on first prompt.
