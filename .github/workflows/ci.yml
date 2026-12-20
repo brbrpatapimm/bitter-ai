@@ -59,7 +59,7 @@ jobs:
 
   build:
     name: Production web and SDK builds
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
@@ -111,6 +111,13 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
+
+      - name: Prepare empty resource placeholders for check
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path src-tauri/resources/server, src-tauri/resources/freellmapi | Out-Null
+          Set-Content -Path src-tauri/resources/server/.keep -Value "" -NoNewline
+          Set-Content -Path src-tauri/resources/freellmapi/.keep -Value "" -NoNewline
 
       - name: Check Tauri Rust crate
         run: cargo check --locked --manifest-path src-tauri/Cargo.toml
