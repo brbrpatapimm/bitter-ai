@@ -5,7 +5,7 @@ import { canonicalWorkspaceEpisodicScope } from "@/lib/memory/workspace-identity
 import { buildAutoMemoryPromptBlock, buildEffortAndStylePromptBlock, loadProjectInstructions } from "@/lib/agent-context";
 import { buildRelevantHabitsPromptBlock } from "@/lib/habits-engine";
 import { buildTieredProjectDocsContext } from "@/lib/project-docs-index";
-import { buildDynamicSessionStateBlock } from "@/lib/session-state-doc";
+import { buildDynamicSessionDocsBlock } from "@/lib/session-docs";
 
 interface LoadTurnContextBlocksInput {
   liveCatalog: { models: import("@/lib/models").AvailableModel[]; live: boolean; };
@@ -62,7 +62,7 @@ export function loadTurnContextBlocks({
       })
       : { promptBlock: "", activeCount: 0, candidateCount: 0 };
   const dynamicSessionStateBlock =
-    isLocalMode && conversationId ? buildDynamicSessionStateBlock(conversationId) : "";
+    isLocalMode && conversationId ? buildDynamicSessionDocsBlock(conversationId) : "";
   const rawWorkspaceScope = (workspaceId || localCwd || "").trim();
   const workspaceMemoryScope = rawWorkspaceScope
     ? canonicalWorkspaceEpisodicScope(rawWorkspaceScope)

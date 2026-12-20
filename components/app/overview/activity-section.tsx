@@ -46,13 +46,13 @@ function StatusIcon({ status }: { status: OverviewActivitySummary["status"] }) {
 }
 
 function statusBadgeTone(status: OverviewActivitySummary["status"]): string {
-  if (status === "verified") return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
-  if (status === "failed") return "border-destructive/30 bg-destructive/10 text-destructive";
-  if (status === "running" || status === "stopping") return "border-foreground/25 bg-secondary text-foreground";
+  if (status === "verified") return "text-emerald-600 dark:text-emerald-400";
+  if (status === "failed") return "text-destructive";
+  if (status === "running" || status === "stopping") return "text-foreground";
   if (status === "partial" || status === "blocked" || status === "completed_unverified") {
-    return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
+    return "text-amber-600 dark:text-amber-300";
   }
-  return "border-border bg-secondary/60 text-muted-foreground";
+  return "text-muted-foreground";
 }
 
 export function OverviewActivitySection({
@@ -71,7 +71,7 @@ export function OverviewActivitySection({
         <span
           data-activity-status={activity.status}
           className={cn(
-            "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-medium",
+            "inline-flex items-center gap-1.5 font-mono text-[10.5px] font-medium",
             statusBadgeTone(activity.status)
           )}
         >
@@ -80,9 +80,9 @@ export function OverviewActivitySection({
         </span>
       </div>
 
-      <p className="text-[11.5px] leading-snug text-foreground/90">{activity.headline}</p>
+      <p className="text-xs leading-snug text-foreground/90">{activity.headline}</p>
 
-      <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 rounded-lg border border-border/60 bg-secondary/20 px-2.5 py-2 text-[10.5px]">
+      <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 border-y border-border/35 py-2 text-[10.5px]">
         <div>
           <dt className="text-muted-foreground">Changes</dt>
           <dd className="font-mono text-foreground">
@@ -127,46 +127,48 @@ export function OverviewActivitySection({
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        {onOpenDiff && (
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={onOpenDiff}
-            className="h-7 gap-1 px-2 text-[11px]"
-          >
-            <FileDiff className="size-3" />
-            <span>Review diff</span>
-          </Button>
-        )}
-        {onOpenFiles && (
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={onOpenFiles}
-            className="h-7 gap-1 px-2 text-[11px]"
-          >
-            <FolderOpen className="size-3" />
-            <span>View files</span>
-          </Button>
-        )}
-        {isActive && onStopStreaming && (
-          <Button
-            type="button"
-            variant="destructive"
-            size="xs"
-            aria-label={isStopping ? "Stopping active run" : "Abort active run"}
-            disabled={isStopping}
-            onClick={onStopStreaming}
-            className="h-7 gap-1 px-2 text-[11px]"
-          >
-            <Square className="size-2.5" />
-            <span>{isStopping ? "Stopping..." : "Stop"}</span>
-          </Button>
-        )}
-      </div>
+      {(onOpenDiff || onOpenFiles || (isActive && onStopStreaming)) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onOpenDiff && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={onOpenDiff}
+              className="h-7 gap-1 border border-border/60 px-2 text-[11px] hover:bg-secondary/50 focus-visible:ring-1 focus-visible:ring-border/80"
+            >
+              <FileDiff className="size-3 text-muted-foreground" />
+              <span>Review diff</span>
+            </Button>
+          )}
+          {onOpenFiles && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={onOpenFiles}
+              className="h-7 gap-1 border border-border/60 px-2 text-[11px] hover:bg-secondary/50 focus-visible:ring-1 focus-visible:ring-border/80"
+            >
+              <FolderOpen className="size-3 text-muted-foreground" />
+              <span>View files</span>
+            </Button>
+          )}
+          {isActive && onStopStreaming && (
+            <Button
+              type="button"
+              variant="destructive"
+              size="xs"
+              aria-label={isStopping ? "Stopping active run" : "Abort active run"}
+              disabled={isStopping}
+              onClick={onStopStreaming}
+              className="h-7 gap-1 px-2 text-[11px]"
+            >
+              <Square className="size-2.5" />
+              <span>{isStopping ? "Stopping..." : "Stop"}</span>
+            </Button>
+          )}
+        </div>
+      )}
     </section>
   );
 }

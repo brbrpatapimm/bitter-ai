@@ -15,9 +15,13 @@ import {
 } from "./overview/types";
 import {
   OverviewGitChanges,
-  OverviewQuickActions,
   OverviewWorkspaceHeader,
 } from "./overview/workspace-header";
+import {
+  OverviewContextDocsSection,
+  OverviewNavSection,
+  OverviewSessionDocsSection,
+} from "./overview/docs-section";
 import {
   OverviewModifiedFilesSection,
   OverviewSkillsSection,
@@ -43,14 +47,21 @@ export function OverviewPanel({
   activity = null,
   localCwd,
   workspaceId,
+  pendingProposalsCount = 0,
+  runningTerminal = false,
+  hasUiPreview = false,
+  uiPreviewCount = 0,
+  docsSnapshot = null,
   liveContextStats = null,
   liveIntelligenceEvents = [],
   onSelectModifiedFile,
   onQuickPrompt,
   onOpenFiles,
   onOpenDiff,
+  onOpenTerminal,
+  onOpenPreview,
+  onOpenDocs,
   onStopStreaming,
-  onInsertPrompt,
 }: OverviewPanelProps) {
   const [health, setHealth] = React.useState<WorkspaceHealthSnapshot | null>(null);
   const [loadingHealth, setLoadingHealth] = React.useState(false);
@@ -80,7 +91,9 @@ export function OverviewPanel({
     }
     setLoadingHealth(true);
     try {
-      const res = await fetch(`/api/local/workspace-health?cwd=${encodeURIComponent(localCwd)}`, { cache: "no-store" });
+      const res = await fetch(`/api/local/workspace-health?cwd=${encodeURIComponent(localCwd)}`, {
+        cache: "no-store",
+      });
       setHealth(res.ok ? ((await res.json()) as WorkspaceHealthSnapshot) : null);
     } catch {
       setHealth(null);
@@ -89,15 +102,23 @@ export function OverviewPanel({
     }
   }, [localCwd]);
 
-  React.useEffect(() => { void fetchIntel(); }, [fetchIntel]);
-  React.useEffect(() => { void fetchHealth(); }, [fetchHealth]);
+  React.useEffect(() => {
+    void fetchIntel();
+  }, [fetchIntel]);
+  React.useEffect(() => {
+    void fetchHealth();
+  }, [fetchHealth]);
 
   const handleDeleteRule = async (ruleId: string) => {
     setDeletingRuleId(ruleId);
     try {
-      const res = await fetch(`/api/intelligence?id=${encodeURIComponent(ruleId)}`, { method: "DELETE" });
+      const res = await fetch(`/api/intelligence?id=${encodeURIComponent(ruleId)}`, {
+        method: "DELETE",
+      });
       if (res.ok) {
-        setIntel((prev) => (prev ? { ...prev, repoRules: prev.repoRules.filter((r) => r.id !== ruleId) } : prev));
+        setIntel((prev) =>
+          prev ? { ...prev, repoRules: prev.repoRules.filter((r) => r.id !== ruleId) } : prev
+        );
       }
     } finally {
       setDeletingRuleId(null);
@@ -125,7 +146,9 @@ export function OverviewPanel({
       await fetch("/api/local-llm", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ localOnlyPrivacyMode: !intel.localLlm.localOnlyPrivacyMode }),
+        body: JSON.stringify({
+          localOnlyPrivacyMode: !intel.localLlm.localOnlyPrivacyMode,
+        }),
       });
       await fetchIntel();
     } finally {
@@ -133,22 +156,36 @@ export function OverviewPanel({
     }
   };
 
+  const totalDocsCount =
+    (docsSnapshot?.sessionDocs.length ?? 0) +
+    (docsSnapshot?.projectDocs.length ?? 0) +
+    (docsSnapshot?.globalDocs.length ?? 0);
+
   return (
     <div className="h-full min-h-0 w-full flex-1 overflow-x-hidden overflow-y-auto bg-background">
-      <div className="divide-y divide-border/60">
+      <div className="divide-y divide-border/35">
+        <OverviewNavSection
+          pendingProposalsCount={pendingProposalsCount}
+          modifiedFilesCount={modifiedFiles.length}
+          runningTerminal={runningTerminal}
+          totalDocsCount={totalDocsCount}
+          hasUiPreview={hasUiPreview}
+          uiPreviewCount={uiPreviewCount}
+          onOpenDiff={onOpenDiff}
+          onOpenFiles={onOpenFiles}
+          onOpenTerminal={onOpenTerminal}
+          onOpenDocs={onOpenDocs}
+          onOpenPreview={onOpenPreview}
+        />
+
         <OverviewWorkspaceHeader
           health={health}
           localCwd={localCwd}
           loadingHealth={loadingHealth}
-          modifiedCount={modifiedFiles.length}
-          skillsCount={skillsUsed.length}
           onRefreshHealth={() => void fetchHealth()}
-        />
-        <OverviewQuickActions
           onQuickPrompt={onQuickPrompt}
-          onInsertPrompt={onInsertPrompt}
-          onOpenFiles={onOpenFiles}
         />
+
         {activity && (
           <OverviewActivitySection
             activity={activity}
@@ -157,9 +194,20 @@ export function OverviewPanel({
             onStopStreaming={onStopStreaming}
           />
         )}
+
+        <OverviewSessionDocsSection docsSnapshot={docsSnapshot} onOpenDocs={onOpenDocs} />
+
+        <OverviewModifiedFilesSection
+          modifiedFiles={modifiedFiles}
+          onSelectModifiedFile={onSelectModifiedFile}
+        />
+
         <OverviewSubagentsSection subagents={subagents} />
-        <OverviewModifiedFilesSection modifiedFiles={modifiedFiles} onSelectModifiedFile={onSelectModifiedFile} />
+
+        <OverviewContextDocsSection docsSnapshot={docsSnapshot} onOpenDocs={onOpenDocs} />
+
         <OverviewSkillsSection skillsUsed={skillsUsed} />
+
         <OverviewIntelligenceSection
           intel={intel}
           liveContextStats={liveContextStats}
@@ -173,8 +221,12 @@ export function OverviewPanel({
           onTogglePrivacyMode={() => void handleTogglePrivacyMode()}
           onQuickPrompt={onQuickPrompt}
         />
+
         {Array.isArray(health?.changedFiles) && health.changedFiles.length > 0 && (
-          <OverviewGitChanges changedFiles={health.changedFiles} dirtyCount={health.dirtyCount ?? 0} />
+          <OverviewGitChanges
+            changedFiles={health.changedFiles}
+            dirtyCount={health.dirtyCount ?? 0}
+          />
         )}
       </div>
     </div>

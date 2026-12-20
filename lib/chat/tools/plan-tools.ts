@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import { detectPlanLanguage } from "@/lib/plan-mode";
+import { syncSessionPlanDoc } from "@/lib/session-docs";
 import { normalizeCommittedPlanSteps, parseLenientJson } from "@/lib/stream-guard";
 import type { PlanApprovalItem, PlanStep } from "@/lib/types";
 
@@ -53,6 +54,18 @@ export function handlePresentPlan(context: ToolExecutionContext): ToolExecutionR
       title: t,
       status: "pending" as const,
     }));
+    if (context.activeConversationId) {
+      try {
+        syncSessionPlanDoc(context.activeConversationId, {
+          title: planTitle,
+          summary: planSummary,
+          steps: toolTurn.currentPlanSteps,
+          status: "awaiting_approval",
+        });
+      } catch {
+        // Non-fatal session doc sync
+      }
+    }
     syncPlanToClient(false);
 
     const approvalItem: PlanApprovalItem = {
@@ -129,6 +142,15 @@ export function handleUpdatePlan(context: ToolExecutionContext): ToolExecutionRe
 
   if (normalizedSteps.length > 0) {
     toolTurn.currentPlanSteps = normalizedSteps;
+    if (context.activeConversationId) {
+      try {
+        syncSessionPlanDoc(context.activeConversationId, {
+          steps: normalizedSteps,
+        });
+      } catch {
+        // Non-fatal session doc sync
+      }
+    }
     syncPlanToClient(true);
   }
 

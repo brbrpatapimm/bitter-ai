@@ -9,6 +9,7 @@ import {
 import { persistRepoOperationalRules } from "@/lib/repo-learning";
 import { observeTurnForHabits } from "@/lib/habits-engine";
 import { updateSessionStateDoc } from "@/lib/session-state-doc";
+import { syncSessionTaskDocFromTurn } from "@/lib/session-docs";
 import type { TurnTraceRecord } from "@/lib/chat/turn-state";
 
 export interface DetectedUserCorrection {
@@ -382,13 +383,18 @@ export function reflectAndLearnFromTurn(
       result.habitPromoted = habitObs.promotedHabit.id;
     }
 
-    // 7. Rolling Per-Session Scratchpad (SESSION.md <= 1,200 chars):
-    // Persists active goal, verified commands, touched files, and pending items for next turn.
+    // 7. Rolling Per-Session Docs (session.md + live task.md):
+    // Persists active goal, checklist, verified commands, touched files, and pending items.
     if (trace.conversationId) {
       const updatedDoc = updateSessionStateDoc(trace, {
         userMessage: options.userMessage,
         assistantReply: options.assistantReply,
         cwd: options.cwd,
+        baseDataDir: options.baseDataDir,
+      });
+      syncSessionTaskDocFromTurn(trace, {
+        userMessage: options.userMessage,
+        assistantReply: options.assistantReply,
         baseDataDir: options.baseDataDir,
       });
       result.sessionDocUpdated = Boolean(updatedDoc);

@@ -1,107 +1,78 @@
 "use client";
 
 import * as React from "react";
-import { motion } from "motion/react";
-import { X } from "lucide-react";
-import { springs } from "@/lib/motion";
-import { cn } from "@/lib/utils";
-import type { UiReferenceShowcaseItem } from "@/lib/types";
+import { ChevronLeft, X } from "lucide-react";
 import type { RightTab } from "./types";
 
-export interface RightPanelTabItem {
-  id: RightTab;
+export const RIGHT_PANEL_VIEWS: ReadonlyArray<{
+  id: Exclude<RightTab, "overview">;
   label: string;
-  count?: number;
-  live?: boolean;
+}> = [
+  { id: "diff", label: "Review" },
+  { id: "files", label: "Files" },
+  { id: "terminal", label: "Terminal" },
+  { id: "docs", label: "Docs" },
+  { id: "scratchpad", label: "Docs" },
+  { id: "preview", label: "Preview" },
+];
+
+function getViewLabel(tab: RightTab): string {
+  if (tab === "overview") return "Overview";
+  return RIGHT_PANEL_VIEWS.find((view) => view.id === tab)?.label ?? "Overview";
 }
 
-export function buildRightPanelTabs(params: {
-  activeTab: RightTab;
-  runningSubagentsCount: number;
-  overviewModifiedCount: number;
-  pendingCount: number;
-  activeUiReference: UiReferenceShowcaseItem | null;
-  allUiReferences: UiReferenceShowcaseItem[];
-}): RightPanelTabItem[] {
-  const {
-    activeTab,
-    runningSubagentsCount,
-    overviewModifiedCount,
-    pendingCount,
-    activeUiReference,
-    allUiReferences,
-  } = params;
-  const showPreviewTab =
-    activeTab === "preview" || Boolean(activeUiReference) || allUiReferences.length > 0;
-  const previewCount =
-    activeUiReference?.options.length || allUiReferences[0]?.options.length || undefined;
-
-  return [
-    {
-      id: "overview",
-      label: "Overview",
-      count: runningSubagentsCount || overviewModifiedCount || undefined,
-      live: runningSubagentsCount > 0,
-    },
-    ...(showPreviewTab ? [{ id: "preview" as RightTab, label: "Preview", count: previewCount }] : []),
-    { id: "files", label: "Files" },
-    { id: "diff", label: "Diff", count: pendingCount || undefined },
-    { id: "terminal", label: "Terminal" },
-    { id: "scratchpad", label: "Notes" },
-  ];
-}
-
-export function RightPanelTabBar({
-  tabs,
+export function RightPanelHeader({
   activeTab,
   runningSubagentsCount,
-  onTabChange,
+  detailTitle,
+  onBack,
   onClose,
 }: {
-  tabs: RightPanelTabItem[];
   activeTab: RightTab;
   runningSubagentsCount: number;
-  onTabChange: (tab: RightTab) => void;
+  detailTitle?: string | null;
+  onBack: () => void;
   onClose?: () => void;
 }) {
+  const isOverview = activeTab === "overview";
+  const viewLabel = getViewLabel(activeTab);
+
   return (
-    <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-2.5">
-      <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {tabs.map((tab) => {
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => onTabChange(tab.id)}
-              className={cn(
-                "relative inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors duration-150 select-none",
-                isActive ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {isActive && (
-                <motion.span
-                  layoutId="right-panel-tab-pill"
-                  transition={springs.snappy}
-                  className="absolute inset-0 rounded-md bg-secondary/90"
-                />
-              )}
-              <span className="relative z-10">{tab.label}</span>
-              {tab.live && (
-                <span
-                  className="relative z-10 size-1.5 animate-pulse rounded-full bg-foreground"
-                  title={`${runningSubagentsCount} sub-agent(s) running`}
-                />
-              )}
-              {tab.count !== undefined && tab.count > 0 && (
-                <span className="relative z-10 rounded-full bg-background/80 px-1.5 py-px font-mono text-[10px] leading-tight tabular-nums text-foreground/80">
-                  {tab.count}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+    <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/35 bg-background px-4">
+      {isOverview ? (
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="text-xs font-medium tracking-[-0.01em] text-foreground">
+            Overview
+          </span>
+          {runningSubagentsCount > 0 && (
+            <span
+              className="size-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500"
+              title={`${runningSubagentsCount} sub-agent(s) running`}
+            />
+          )}
+        </div>
+      ) : (
+        <div className="flex min-w-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex h-7 items-center gap-1 rounded-md px-1.5 -ml-1.5 text-xs text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground active:bg-secondary/75 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border/80"
+          >
+            <ChevronLeft className="size-3.5 shrink-0" />
+            <span>{detailTitle ? viewLabel : "Overview"}</span>
+          </button>
+          <span className="text-xs text-muted-foreground/45 select-none">/</span>
+          <span
+            className={
+              detailTitle
+                ? "truncate font-mono text-xs font-medium text-foreground"
+                : "truncate text-xs font-medium text-foreground"
+            }
+          >
+            {detailTitle || viewLabel}
+          </span>
+        </div>
+      )}
 
       {onClose && (
         <button
@@ -109,11 +80,11 @@ export function RightPanelTabBar({
           onClick={onClose}
           aria-label="Close panel"
           title="Hide panel"
-          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground active:bg-secondary/75 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border/80"
         >
           <X className="size-3.5" />
         </button>
       )}
-    </div>
+    </header>
   );
 }

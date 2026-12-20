@@ -1,4 +1,6 @@
 import type { SkillUsedEntry } from "@/lib/types";
+import type { DocsSnapshot } from "@/lib/session-docs-types";
+import type { DocsSubTab } from "@/components/app/right-panel/types";
 
 export interface WorkspaceHealthSnapshot {
   available: boolean;
@@ -137,12 +139,21 @@ export interface OverviewPanelProps {
   activity?: OverviewActivitySummary | null;
   localCwd?: string | null;
   workspaceId?: string;
+  conversationId?: string | null;
+  pendingProposalsCount?: number;
+  runningTerminal?: boolean;
+  hasUiPreview?: boolean;
+  uiPreviewCount?: number;
+  docsSnapshot?: DocsSnapshot | null;
   liveContextStats?: LiveContextStats | null;
   liveIntelligenceEvents?: LiveIntelligenceEvent[];
   onSelectModifiedFile?: (filePath: string) => void;
   onQuickPrompt?: (prompt: string) => void;
   onOpenFiles?: () => void;
   onOpenDiff?: () => void;
+  onOpenTerminal?: () => void;
+  onOpenPreview?: () => void;
+  onOpenDocs?: (options?: { subTab?: DocsSubTab; docId?: string | null }) => void;
   onStopStreaming?: () => void;
   onInsertPrompt?: (prompt: string) => void;
 }
