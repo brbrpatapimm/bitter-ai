@@ -264,8 +264,10 @@ fn main() {
                         Path::new("node").to_path_buf()
                     };
 
-                    // Auto-start embedded FreeLLMAPI gateway if no local FreeLLMAPI is already listening on 3001
+                    // Pre-assign embedded FreeLLMAPI gateway port (fast 120ms check) and spawn gateway
+                    // in a parallel background thread so Next.js server.js starts booting immediately.
                     let mut managed_gateway_port: Option<u16> = None;
+                    let mut pending_gateway_spawn: Option<(PathBuf, u16)> = None;
                     if !is_gateway_http_ready(3001) {
                         let mut gw_candidates = vec![
                             resource_dir.join("resources").join("freellmapi"),
@@ -284,30 +286,8 @@ fn main() {
                             .find(|dir| dir.join("boot.mjs").exists())
                         {
                             let gw_port = pick_gateway_port();
-                            let mut gw_cmd = Command::new(&node_bin);
-                            gw_cmd
-                                .arg(gw_dir.join("boot.mjs"))
-                                .current_dir(&gw_dir)
-                                .env("PORT", gw_port.to_string())
-                                .env("HOST", "127.0.0.1")
-                                .env("NODE_ENV", "production")
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::null());
-
-                            #[cfg(target_os = "windows")]
-                            {
-                                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                                gw_cmd.creation_flags(CREATE_NO_WINDOW);
-                            }
-
-                            if let Ok(gw_child) = gw_cmd.spawn() {
-                                #[cfg(target_os = "windows")]
-                                win_job::bind_child_to_kill_on_exit(&gw_child);
-                                if let Ok(mut guard) = app.state::<GatewayChild>().0.lock() {
-                                    *guard = Some(gw_child);
-                                }
-                                managed_gateway_port = Some(gw_port);
-                            }
+                            managed_gateway_port = Some(gw_port);
+                            pending_gateway_spawn = Some((gw_dir, gw_port));
                         }
                     }
 
@@ -328,7 +308,7 @@ fn main() {
                         }
                     }
 
-                    // Override env with embedded managed gateway if Tauri spawned it
+                    // Override env with embedded managed gateway if Tauri will manage it
                     if let Some(gw_port) = managed_gateway_port {
                         cmd.env("BITTER_MANAGED_GATEWAY", "1")
                             .env("FREELLMAPI_BASE_URL", format!("http://127.0.0.1:{}/v1", gw_port));
@@ -346,6 +326,37 @@ fn main() {
                             win_job::bind_child_to_kill_on_exit(&child);
                             if let Ok(mut guard) = app.state::<ServerChild>().0.lock() {
                                 *guard = Some(child);
+                            }
+
+                            // Spawn embedded gateway concurrently on a background thread now that server.js is booting
+                            if let Some((gw_dir, gw_port)) = pending_gateway_spawn {
+                                let gw_node = node_bin.clone();
+                                let gw_handle = app.handle().clone();
+                                thread::spawn(move || {
+                                    let mut gw_cmd = Command::new(&gw_node);
+                                    gw_cmd
+                                        .arg(gw_dir.join("boot.mjs"))
+                                        .current_dir(&gw_dir)
+                                        .env("PORT", gw_port.to_string())
+                                        .env("HOST", "127.0.0.1")
+                                        .env("NODE_ENV", "production")
+                                        .stdout(Stdio::null())
+                                        .stderr(Stdio::null());
+
+                                    #[cfg(target_os = "windows")]
+                                    {
+                                        const CREATE_NO_WINDOW: u32 = 0x08000000;
+                                        gw_cmd.creation_flags(CREATE_NO_WINDOW);
+                                    }
+
+                                    if let Ok(gw_child) = gw_cmd.spawn() {
+                                        #[cfg(target_os = "windows")]
+                                        win_job::bind_child_to_kill_on_exit(&gw_child);
+                                        if let Ok(mut guard) = gw_handle.state::<GatewayChild>().0.lock() {
+                                            *guard = Some(gw_child);
+                                        }
+                                    }
+                                });
                             }
 
                             let handle = app.handle().clone();

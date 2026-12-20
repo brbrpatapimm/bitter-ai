@@ -248,9 +248,13 @@ export function syncCodeGraph(
   if (deletedPaths.length > 0 || changedFiles.length > 0) {
     const { relSet, relByStem } = buildStemLookup(relFiles);
     const stmts = prepareIndexStatements(db);
+    const useBulkFtsRebuild = changedFiles.length >= 50;
 
     db.exec("BEGIN IMMEDIATE");
     try {
+      if (useBulkFtsRebuild) {
+        db.exec("DROP TRIGGER IF EXISTS symbols_ai; DROP TRIGGER IF EXISTS symbols_ad;");
+      }
       for (const delPath of deletedPaths) {
         if (signal?.aborted) {
           db.exec("ROLLBACK");
@@ -304,6 +308,19 @@ export function syncCodeGraph(
           relSet,
           relByStem,
         });
+      }
+      if (useBulkFtsRebuild) {
+        db.exec(`
+          INSERT INTO symbols_fts(symbols_fts) VALUES('rebuild');
+          CREATE TRIGGER IF NOT EXISTS symbols_ai AFTER INSERT ON symbols BEGIN
+            INSERT INTO symbols_fts(rowid, name, qualified_name, signature, file_path)
+            VALUES (new.id, new.name, new.qualified_name, new.signature, new.file_path);
+          END;
+          CREATE TRIGGER IF NOT EXISTS symbols_ad AFTER DELETE ON symbols BEGIN
+            INSERT INTO symbols_fts(symbols_fts, rowid, name, qualified_name, signature, file_path)
+            VALUES ('delete', old.id, old.name, old.qualified_name, old.signature, old.file_path);
+          END;
+        `);
       }
       db.exec("COMMIT");
     } catch (err) {

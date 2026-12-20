@@ -3,14 +3,21 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { closeCodeGraphDb } from "@/lib/code-graph/db";
-import { syncCodeGraph } from "@/lib/code-graph/indexer";
+import { reindexFileInCodeGraph, syncCodeGraph } from "@/lib/code-graph/indexer";
+import { findSymbolCallers } from "@/lib/code-graph/queries";
 import {
   getLocalFileReadCacheStats,
   invalidateLocalFileReadCache,
   readLocalFile,
 } from "@/lib/local-fs";
 import { disposeIdleLspServices } from "@/lib/lsp-engine";
-import { releaseWorkspaceRuntimeResources } from "@/lib/runtime-hygiene";
+import {
+  isIdleRuntimeSweeperActive,
+  releaseWorkspaceRuntimeResources,
+  startIdleRuntimeSweeper,
+  stopIdleRuntimeSweeper,
+  trimIdleRuntimeMemory,
+} from "@/lib/runtime-hygiene";
 
 const tmpDirs: string[] = [];
 
@@ -21,6 +28,7 @@ function makeTempDir(prefix: string): string {
 }
 
 afterEach(() => {
+  stopIdleRuntimeSweeper();
   invalidateLocalFileReadCache();
   while (tmpDirs.length > 0) {
     const dir = tmpDirs.pop()!;
@@ -91,6 +99,48 @@ describe("Stage 09 — Cancellable Indexing & Workspace-Scoped Resource Disposal
     expect(idleLsp.remainingTs).toBeGreaterThanOrEqual(0);
     expect(idleLsp.remainingStdio).toBeGreaterThanOrEqual(0);
 
+    // Non-aggressive trim shrinks open SQLite handles without closing wsB
+    const trimmed = trimIdleRuntimeMemory(false);
+    expect(trimmed.shrunkSqliteHandles).toBeGreaterThanOrEqual(1);
+
     closeCodeGraphDb(wsB, dataDir);
+  });
+
+  it("rebuilds FTS5 cleanly on bulk index (>=50 files), preserves incremental triggers, and manages idle sweeper idempotently", () => {
+    const repoDir = makeTempDir("bitter-s09-bulk-");
+    const dataDir = makeTempDir("bitter-s09-bulk-data-");
+    for (let i = 0; i < 55; i++) {
+      fs.writeFileSync(
+        path.join(repoDir, `mod_${i}.ts`),
+        `export function bulkTarget_${i}() { return ${i}; }\nexport function caller_${i}() { return bulkTarget_${i}(); }\n`,
+        "utf8"
+      );
+    }
+
+    const bulk = syncCodeGraph(repoDir, { force: true, baseDataDir: dataDir });
+    expect(bulk.ok).toBe(true);
+    expect(bulk.totalFiles).toBe(55);
+    expect(bulk.totalSymbols).toBe(110);
+
+    // Incremental single-file reindex still works via recreated triggers
+    fs.writeFileSync(
+      path.join(repoDir, "mod_0.ts"),
+      `export function updatedBulkFn() { return 999; }\nexport function caller_0() { return updatedBulkFn(); }\n`,
+      "utf8"
+    );
+    expect(reindexFileInCodeGraph(repoDir, "mod_0.ts", dataDir)).toBe(true);
+    const callers = findSymbolCallers(repoDir, "updatedBulkFn", { baseDataDir: dataDir });
+    expect(callers.ok).toBe(true);
+    expect(callers.callers.length).toBeGreaterThanOrEqual(1);
+
+    // Idle runtime sweeper is idempotent and stops cleanly
+    expect(isIdleRuntimeSweeperActive()).toBe(false);
+    expect(startIdleRuntimeSweeper({ intervalMs: 60_000 })).toBe(true);
+    expect(isIdleRuntimeSweeperActive()).toBe(true);
+    expect(startIdleRuntimeSweeper({ intervalMs: 60_000 })).toBe(false);
+    expect(stopIdleRuntimeSweeper()).toBe(true);
+    expect(isIdleRuntimeSweeperActive()).toBe(false);
+
+    closeCodeGraphDb(repoDir, dataDir);
   });
 });

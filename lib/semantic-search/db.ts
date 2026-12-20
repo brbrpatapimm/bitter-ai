@@ -203,3 +203,18 @@ export function closeSemanticSearchDb(rootDir?: string, baseDataDir?: string): v
     gSem.__bitterSemanticDbs?.delete(dbPath);
   }
 }
+
+export function shrinkSemanticSearchMemory(): number {
+  const pool = gSem.__bitterSemanticDbs;
+  if (!pool) return 0;
+  let shrunk = 0;
+  for (const db of pool.values()) {
+    try {
+      db.exec("PRAGMA shrink_memory;");
+      shrunk += 1;
+    } catch {
+      // Non-fatal
+    }
+  }
+  return shrunk;
+}

@@ -2,6 +2,7 @@ import "server-only";
 
 export {
   closeSemanticSearchDb,
+  shrinkSemanticSearchMemory,
   type SemanticCodeMatch,
   type SemanticCodeSearchResult,
 } from "@/lib/semantic-search/db";

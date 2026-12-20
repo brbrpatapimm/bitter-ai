@@ -97,7 +97,7 @@ function tryHandleDeclaration(
   ctx: AstExtractCtx,
   node: import("typescript").Node,
   parentSym: string | null
-): { handled: boolean; nextParent: string | null } {
+): { handled: boolean; nextParent: string | null; skipChildren?: boolean } {
   const { ts, sf } = ctx;
   if (ts.isFunctionDeclaration(node) && node.name) {
     const name = node.name.text;
@@ -151,7 +151,7 @@ function tryHandleDeclaration(
       exported: hasExportMod(ts, node),
       parentName: parentSym,
     });
-    return { handled: true, nextParent: parentSym };
+    return { handled: true, nextParent: parentSym, skipChildren: true };
   }
   return { handled: false, nextParent: parentSym };
 }
@@ -193,7 +193,7 @@ export function extractTsJsWithAst(
         : lang === "js"
           ? ts.ScriptKind.JS
           : ts.ScriptKind.TS;
-  const sf = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true, scriptKind);
+  const sf = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, false, scriptKind);
   const lines = content.split(/\r?\n/);
   const ctx: AstExtractCtx = {
     ts,
@@ -205,28 +205,27 @@ export function extractTsJsWithAst(
     seenCalls: new Set<string>(),
   };
 
-  const visit = (node: import("typescript").Node, parentSym: string | null) => {
-    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-      ctx.imports.push(node.moduleSpecifier.text);
-      ts.forEachChild(node, (child) => visit(child, parentSym));
+  let currentParent: string | null = null;
+  const visit = (node: import("typescript").Node): void => {
+    if (ts.isImportDeclaration(node)) {
+      if (ts.isStringLiteral(node.moduleSpecifier)) {
+        ctx.imports.push(node.moduleSpecifier.text);
+      }
       return;
     }
-    if (
-      ts.isExportDeclaration(node) &&
-      node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier)
-    ) {
-      ctx.imports.push(node.moduleSpecifier.text);
-      ts.forEachChild(node, (child) => visit(child, parentSym));
+    if (ts.isExportDeclaration(node)) {
+      if (node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+        ctx.imports.push(node.moduleSpecifier.text);
+      }
       return;
     }
 
-    if (ts.isVariableStatement(node) && !parentSym) {
+    if (ts.isVariableStatement(node) && !currentParent) {
       const exported = hasExportMod(ts, node);
       for (const decl of node.declarationList.declarations) {
         if (!decl.initializer) continue;
         if (!ts.isIdentifier(decl.name)) {
-          visit(decl.initializer, parentSym);
+          visit(decl.initializer);
           continue;
         }
         const isFnLike =
@@ -234,7 +233,7 @@ export function extractTsJsWithAst(
           ts.isFunctionExpression(decl.initializer) ||
           ts.isClassExpression(decl.initializer);
         if (!isFnLike && !exported) {
-          visit(decl.initializer, parentSym);
+          visit(decl.initializer);
           continue;
         }
         const name = decl.name.text;
@@ -247,23 +246,34 @@ export function extractTsJsWithAst(
           endNode: decl,
         });
         if (isFnLike) {
-          ts.forEachChild(decl.initializer, (child) => visit(child, name));
+          const prev = currentParent;
+          currentParent = name;
+          ts.forEachChild(decl.initializer, visit);
+          currentParent = prev;
         } else {
-          visit(decl.initializer, parentSym);
+          visit(decl.initializer);
         }
       }
       return;
     }
 
-    const declRes = tryHandleDeclaration(ctx, node, parentSym);
+    const declRes = tryHandleDeclaration(ctx, node, currentParent);
+    if (declRes.skipChildren) return;
     if (!declRes.handled && (ts.isCallExpression(node) || ts.isNewExpression(node))) {
-      handleCallOrNew(ctx, node, parentSym);
+      handleCallOrNew(ctx, node, currentParent);
     }
 
-    ts.forEachChild(node, (child) => visit(child, declRes.nextParent));
+    if (declRes.nextParent !== currentParent) {
+      const prev = currentParent;
+      currentParent = declRes.nextParent;
+      ts.forEachChild(node, visit);
+      currentParent = prev;
+    } else {
+      ts.forEachChild(node, visit);
+    }
   };
 
-  visit(sf, null);
+  visit(sf);
   return {
     lang,
     lineCount: lines.length,
