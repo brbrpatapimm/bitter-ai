@@ -125,9 +125,15 @@ function parseGitHubSource(rawInput: string): ParsedGitHubSource | null {
   if (treeMatch) {
     return { owner: treeMatch[1], repo: treeMatch[2].replace(/\.git$/i, ""), branch: treeMatch[3], subPath: treeMatch[4].replace(/^\/+|\/+$/g, ""), isBlob: false };
   }
-  const repoMatch = /^https?:\/\/github\.com\/([^/]+)\/([^/?#]+)\/?$/i.exec(rawInput);
+  const repoMatch = /^https?:\/\/github\.com\/([^/]+)\/([^/?#]+)(?:\/([^?#]+))?\/?$/i.exec(rawInput);
   if (repoMatch) {
-    return { owner: repoMatch[1], repo: repoMatch[2].replace(/\.git$/i, ""), branch: "", subPath: "", isBlob: false };
+    return {
+      owner: repoMatch[1],
+      repo: repoMatch[2].replace(/\.git$/i, ""),
+      branch: "",
+      subPath: (repoMatch[3] || "").replace(/^\/+|\/+$/g, ""),
+      isBlob: false,
+    };
   }
   const shortMatch = /^([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)(?:\/(.+))?$/.exec(rawInput);
   if (shortMatch) {
@@ -145,20 +151,117 @@ function deriveSlugHintFromPath(filePath: string, fallback: string): string {
 
 type SaveSkillFn = (slugHint: string, markdown: string, originUrl: string) => InstalledSkill;
 
+interface GitTreeEntry {
+  path: string;
+  type: string;
+}
+
+const MAX_MULTI_REPO_SKILLS = 50;
+const SKILL_FETCH_CONCURRENCY = 6;
+const IGNORED_TREE_SEGMENTS = new Set(["node_modules", ".git", ".changeset", "dist", "build"]);
+
+function isSkillMarkdownTreeEntry(entry: GitTreeEntry): boolean {
+  if (entry.type !== "blob" || !entry.path) return false;
+  const parts = entry.path.split("/").filter(Boolean);
+  if (parts.length === 0) return false;
+  if (parts[parts.length - 1].toLowerCase() !== "skill.md") return false;
+  return !parts.some((seg) => IGNORED_TREE_SEGMENTS.has(seg.toLowerCase()));
+}
+
+function filterSkillPathsForSubPath(skillPaths: string[], subPath: string): string[] {
+  const cleanSub = subPath.replace(/^\/+|\/+$/g, "").toLowerCase();
+  if (!cleanSub) return skillPaths;
+
+  // 1. Exact directory prefix match (e.g. "skills/productivity" or "skills/productivity/grill-me")
+  const prefixMatches = skillPaths.filter((p) => {
+    const dir = p.slice(0, Math.max(0, p.lastIndexOf("/"))).toLowerCase();
+    return dir === cleanSub || dir.startsWith(`${cleanSub}/`);
+  });
+  if (prefixMatches.length > 0) return prefixMatches;
+
+  // 2. Nested skill slug / tail-path match (e.g. "grill-me" -> "skills/productivity/grill-me/SKILL.md")
+  return skillPaths.filter((p) => {
+    const dir = p.slice(0, Math.max(0, p.lastIndexOf("/"))).toLowerCase();
+    return dir === cleanSub || dir.endsWith(`/${cleanSub}`);
+  });
+}
+
+async function downloadSkillPaths(
+  src: ParsedGitHubSource,
+  branch: string,
+  paths: string[],
+  saveSkill: SaveSkillFn
+): Promise<InstalledSkill[]> {
+  const installed: InstalledSkill[] = [];
+  const limited = paths.slice(0, MAX_MULTI_REPO_SKILLS);
+  for (let i = 0; i < limited.length; i += SKILL_FETCH_CONCURRENCY) {
+    const batch = limited.slice(i, i + SKILL_FETCH_CONCURRENCY);
+    const results = await Promise.all(
+      batch.map(async (filePath) => {
+        const md = await fetchText(
+          `https://raw.githubusercontent.com/${src.owner}/${src.repo}/${branch}/${filePath}`
+        );
+        if (!md) return null;
+        const dirPath = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/")) : "";
+        const slugHint = deriveSlugHintFromPath(filePath, src.repo);
+        const originUrl = dirPath
+          ? `https://github.com/${src.owner}/${src.repo}/tree/${branch}/${dirPath}`
+          : `https://github.com/${src.owner}/${src.repo}`;
+        return saveSkill(slugHint, md, originUrl);
+      })
+    );
+    for (const skill of results) {
+      if (skill) installed.push(skill);
+    }
+  }
+  return installed;
+}
+
+async function installViaRecursiveTree(
+  src: ParsedGitHubSource,
+  branchesToTry: string[],
+  saveSkill: SaveSkillFn
+): Promise<{ matched: InstalledSkill[]; treeAvailable: boolean }> {
+  for (const br of branchesToTry) {
+    const tree = await fetchJson<{ tree?: GitTreeEntry[] }>(
+      `https://api.github.com/repos/${src.owner}/${src.repo}/git/trees/${encodeURIComponent(br)}?recursive=1`
+    );
+    if (!tree || !Array.isArray(tree.tree)) continue;
+
+    const allSkillPaths = tree.tree
+      .filter(isSkillMarkdownTreeEntry)
+      .map((e) => e.path)
+      .sort((a, b) => a.localeCompare(b));
+    const selected = filterSkillPathsForSubPath(allSkillPaths, src.subPath);
+    if (selected.length === 0) {
+      return { matched: [], treeAvailable: true };
+    }
+    const matched = await downloadSkillPaths(src, br, selected, saveSkill);
+    return { matched, treeAvailable: true };
+  }
+  return { matched: [], treeAvailable: false };
+}
+
 async function installMultiSkillRepo(
   src: ParsedGitHubSource,
   branchesToTry: string[],
   saveSkill: SaveSkillFn
-): Promise<InstalledSkill[]> {
+): Promise<{ installed: InstalledSkill[]; treeAvailable: boolean }> {
+  const viaTree = await installViaRecursiveTree(src, branchesToTry, saveSkill);
+  if (viaTree.matched.length > 0 || viaTree.treeAvailable) {
+    return { installed: viaTree.matched, treeAvailable: viaTree.treeAvailable };
+  }
+
+  // Fallback to single-level contents API if Git Trees API was unavailable
   const apiPath = src.subPath || "skills";
   const refQuery = src.branch ? `?ref=${encodeURIComponent(src.branch)}` : "";
   const entries = await fetchJson<Array<{ name: string; type: string; path: string }>>(
     `https://api.github.com/repos/${src.owner}/${src.repo}/contents/${apiPath}${refQuery}`
   );
-  if (!Array.isArray(entries)) return [];
+  if (!Array.isArray(entries)) return { installed: [], treeAvailable: false };
 
   const installed: InstalledSkill[] = [];
-  for (const item of entries.slice(0, 12)) {
+  for (const item of entries.slice(0, MAX_MULTI_REPO_SKILLS)) {
     if (item.type !== "dir") continue;
     for (const br of branchesToTry) {
       const md = await fetchText(`https://raw.githubusercontent.com/${src.owner}/${src.repo}/${br}/${item.path}/SKILL.md`);
@@ -168,7 +271,18 @@ async function installMultiSkillRepo(
       }
     }
   }
-  return installed;
+  return { installed, treeAvailable: false };
+}
+
+function looksLikeRepoIndexReadme(markdown: string): boolean {
+  const head = markdown.trim().slice(0, 2000);
+  if (/^---\r?\n[\s\S]*?\r?\n---/.test(head)) return false;
+  return (
+    /skills\.sh\//i.test(head) ||
+    /\b(?:claude|codex|copilot)\s+plugin\s+(?:install|marketplace)/i.test(head) ||
+    /\bnpx\s+[a-z0-9@/_.-]+(?:@latest)?\s+(?:install|create|add)\b/i.test(head) ||
+    /shields\.io\/badge/i.test(head)
+  );
 }
 
 async function fetchBranchFile(src: ParsedGitHubSource, branchesToTry: string[], fileName: string): Promise<string | null> {
@@ -243,10 +357,14 @@ export async function installSkillFromGitHub(params: {
   if (directMd) return { installed: [saveSkill(slugHint, directMd, rawInput)] };
 
   const multi = await installMultiSkillRepo(src, branchesToTry, saveSkill);
-  if (multi.length > 0) return { installed: multi };
+  if (multi.installed.length > 0) return { installed: multi.installed };
 
-  const readmeMd = await fetchBranchFile(src, branchesToTry, "README.md");
-  if (readmeMd) return { installed: [saveSkill(slugHint, readmeMd, rawInput)] };
+  if (!src.subPath) {
+    const readmeMd = await fetchBranchFile(src, branchesToTry, "README.md");
+    if (readmeMd && !looksLikeRepoIndexReadme(readmeMd)) {
+      return { installed: [saveSkill(slugHint, readmeMd, rawInput)] };
+    }
+  }
 
   return {
     installed: [],
