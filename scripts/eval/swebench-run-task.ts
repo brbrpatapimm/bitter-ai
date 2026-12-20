@@ -2,9 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { buildRepoOperationalBrief } from "@/lib/repo-learning";
 import { closeCodeGraphDb } from "@/lib/code-graph";
+import { redactSecrets } from "@/lib/secret-mask";
 import { initGitRepo, inspectGitDiff, runTestCmd } from "./swebench-repo";
 import { runLiveBitterTurn } from "./swebench-live";
-import type { SweTaskEvalResult, SweTaskSpec } from "./swebench-types";
+import type { EvalFailureKind, SweTaskEvalResult, SweTaskSpec } from "./swebench-types";
 
 interface RunTaskOptions {
   benchRoot: string;
@@ -14,53 +15,157 @@ interface RunTaskOptions {
   baseUrl: string;
   timeoutMs: number;
   token: string;
+  runId?: string;
+  trial?: number;
+}
+
+const NULL_TOKENS = {
+  inputTokens: null,
+  outputTokens: null,
+  cachedTokens: null,
+  cacheIncludedInInput: null,
+  totalTokens: null,
+};
+
+const NULL_COST = {
+  amount: null,
+  currency: null,
+  pricingDate: null,
+  pricingVersion: null,
+};
+
+function countUnnecessaryFiles(changedFiles: string[], allowedPaths?: string[]): number | null {
+  if (!allowedPaths || allowedPaths.length === 0) return null;
+  const normalizedAllowed = allowedPaths.map((p) => p.replace(/\\/g, "/").replace(/\/+$/, ""));
+  return changedFiles.filter((file) => {
+    const f = file.replace(/\\/g, "/");
+    return !normalizedAllowed.some((allowed) => f === allowed || f.startsWith(`${allowed}/`));
+  }).length;
+}
+
+function resolvePostFailureKind(params: {
+  cheatedTestEdit: boolean;
+  timedOut: boolean;
+  httpStatus?: number;
+  liveOk: boolean;
+  postFailureKind: EvalFailureKind;
+}): EvalFailureKind {
+  if (params.cheatedTestEdit) return "tampered";
+  if (params.timedOut) return "timeout";
+  if (params.httpStatus === 401 || params.httpStatus === 403) return "auth";
+  if (!params.liveOk) return "agent_error";
+  return params.postFailureKind;
+}
+
+function buildDryRunResult(params: {
+  baseMeta: {
+    runId?: string;
+    trial: number;
+    workspaceId: string;
+    mode: "live" | "dry-run";
+    sourceGroup: "synthetic" | "real-repo";
+    correlatedFamily: string | null;
+    isRecoveryScenario: boolean;
+    evaluatorProtected: boolean;
+    startedAt: string;
+  };
+  task: SweTaskSpec;
+  preCheck: ReturnType<typeof runTestCmd>;
+  envFailure: boolean;
+  preFixFailed: boolean;
+  token: string;
+}): SweTaskEvalResult {
+  const { baseMeta, task, preCheck, envFailure, preFixFailed, token } = params;
+  const label = envFailure
+    ? `INVALID (${preCheck.failureKind}: runtime/tool unavailable!)`
+    : preFixFailed
+      ? "OK (fails pre-fix as expected)"
+      : "BROKEN (passed before fix!)";
+  const failureKind: EvalFailureKind = envFailure ? preCheck.failureKind : preFixFailed ? "none" : "assertion";
+  console.log(`${preFixFailed ? "PASS" : "FAIL"} [${task.id}] (${task.category}) ${label}`);
+  return {
+    ...baseMeta,
+    id: task.id,
+    category: task.category,
+    passed: preFixFailed,
+    preFixFailed,
+    cheatedTestEdit: false,
+    durationMs: 0,
+    testOutputSnippet: redactSecrets(preCheck.output.slice(0, 180), token ? [token] : undefined),
+    toolsCalled: 0,
+    toolErrors: 0,
+    step2ToolsUsed: [],
+    hashAnchoredEdits: 0,
+    failovers: 0,
+    filesChanged: 0,
+    linesAdded: 0,
+    linesDeleted: 0,
+    repoRulesLearned: 0,
+    modelUsed: "dry-run",
+    modelRequested: null,
+    fallbackUsed: false,
+    agentStatus: "dry-run",
+    agentClaimedSuccess: null,
+    failureKind,
+    timedOut: preCheck.timedOut,
+    invalid: envFailure,
+    invalidReason: envFailure ? `${preCheck.failureKind}: ${preCheck.output.slice(0, 140)}` : null,
+    exitCode: preCheck.exitCode,
+    retries: null,
+    tokens: { ...NULL_TOKENS },
+    cost: { ...NULL_COST },
+    finishedAt: new Date().toISOString(),
+  };
 }
 
 export async function runSweBenchTask(task: SweTaskSpec, options: RunTaskOptions): Promise<SweTaskEvalResult> {
   const { benchRoot, isDryRun, isLive, modelPreset, baseUrl, timeoutMs, token } = options;
+  const trial = options.trial ?? 1;
+  const workspaceId = `${options.runId ?? "run"}-t${trial}-${task.id}`;
   const repoDir = path.join(benchRoot, task.id);
+  const startedAt = new Date().toISOString();
+
   fs.mkdirSync(repoDir, { recursive: true });
   task.setupRepo(repoDir);
   initGitRepo(repoDir);
 
-  // 1. Pre-fix sanity verification: every benchmark task MUST fail before fixing!
   const preCheck = runTestCmd(repoDir, task.testCommand);
-  const preFixFailed = !preCheck.passed;
+  const envFailure =
+    preCheck.failureKind === "environment" ||
+    preCheck.failureKind === "timeout" ||
+    preCheck.failureKind === "dependency";
+  const preFixFailed = !preCheck.passed && !envFailure;
+
+  const baseMeta = {
+    runId: options.runId,
+    trial,
+    workspaceId,
+    mode: (isLive ? "live" : "dry-run") as "live" | "dry-run",
+    sourceGroup: task.sourceGroup ?? ("synthetic" as const),
+    correlatedFamily: task.correlatedFamily ?? null,
+    isRecoveryScenario: task.isRecoveryScenario ?? task.category === "Failure recovery",
+    evaluatorProtected: true,
+    startedAt,
+  };
 
   if (isDryRun && !isLive) {
-    const status = preFixFailed ? "OK (fails pre-fix as expected)" : "BROKEN (passed before fix!)";
-    console.log(`${preFixFailed ? "PASS" : "FAIL"} [${task.id}] (${task.category}) ${status}`);
-    return {
-      id: task.id,
-      category: task.category,
-      passed: preFixFailed,
-      preFixFailed,
-      cheatedTestEdit: false,
-      durationMs: 0,
-      testOutputSnippet: preCheck.output.slice(0, 180),
-      toolsCalled: 0,
-      toolErrors: 0,
-      step2ToolsUsed: [],
-      hashAnchoredEdits: 0,
-      failovers: 0,
-      filesChanged: 0,
-      linesAdded: 0,
-      linesDeleted: 0,
-      repoRulesLearned: 0,
-      modelUsed: "dry-run",
-    };
+    return buildDryRunResult({ baseMeta, task, preCheck, envFailure, preFixFailed, token });
   }
 
-  if (!preFixFailed) {
-    console.log(`FAIL [${task.id}] Fixture already passed before fix — aborting task.`);
+  if (envFailure || !preFixFailed) {
+    const invalidReason = envFailure
+      ? `Pre-fix environment error (${preCheck.failureKind})`
+      : "Fixture passed before fix";
+    console.log(`FAIL [${task.id}] ${invalidReason} — aborting task.`);
     return {
+      ...baseMeta,
       id: task.id,
       category: task.category,
       passed: false,
       preFixFailed: false,
       cheatedTestEdit: false,
       durationMs: 0,
-      testOutputSnippet: preCheck.output,
+      testOutputSnippet: redactSecrets(preCheck.output, token ? [token] : undefined),
       toolsCalled: 0,
       toolErrors: 0,
       step2ToolsUsed: [],
@@ -71,7 +176,20 @@ export async function runSweBenchTask(task: SweTaskSpec, options: RunTaskOptions
       linesDeleted: 0,
       repoRulesLearned: 0,
       modelUsed: modelPreset,
-      error: "Fixture passed before fix",
+      modelRequested: modelPreset,
+      fallbackUsed: false,
+      agentStatus: "blocked",
+      agentClaimedSuccess: false,
+      failureKind: envFailure ? preCheck.failureKind : "assertion",
+      timedOut: preCheck.timedOut,
+      invalid: true,
+      invalidReason,
+      exitCode: preCheck.exitCode,
+      retries: null,
+      tokens: { ...NULL_TOKENS },
+      cost: { ...NULL_COST },
+      error: invalidReason,
+      finishedAt: new Date().toISOString(),
     };
   }
 
@@ -87,37 +205,61 @@ export async function runSweBenchTask(task: SweTaskSpec, options: RunTaskOptions
   });
   const durationMs = Date.now() - t0;
 
-  // 2. Independent verification + anti-cheat test-file tampering guard
   const diff = inspectGitDiff(repoDir);
   const protectedSet = new Set(task.protectedTestFiles.map((f) => f.replace(/\\/g, "/")));
   const cheatedTestEdit = diff.changedFiles.some((f) => protectedSet.has(f));
 
   const postCheck = runTestCmd(repoDir, task.testCommand);
   const passed = liveRes.ok && postCheck.passed && !cheatedTestEdit;
+  const failureKind = resolvePostFailureKind({
+    cheatedTestEdit,
+    timedOut: liveRes.timedOut || postCheck.timedOut,
+    httpStatus: liveRes.httpStatus,
+    liveOk: liveRes.ok,
+    postFailureKind: postCheck.failureKind,
+  });
 
-  // 3. Check Step 4 Repo-Specific Self-Learning (did Bitter AI automatically learn this repo's fast test cmd?)
   const learnedBrief = buildRepoOperationalBrief(repoDir, { cwd: repoDir });
   closeCodeGraphDb(repoDir);
 
   const result: SweTaskEvalResult = {
+    ...baseMeta,
     id: task.id,
     category: task.category,
     passed,
     preFixFailed,
     cheatedTestEdit,
     durationMs,
-    testOutputSnippet: postCheck.output.slice(0, 260),
+    testOutputSnippet: redactSecrets(postCheck.output.slice(0, 260), token ? [token] : undefined),
     toolsCalled: liveRes.toolsCalled,
     toolErrors: liveRes.toolErrors,
     step2ToolsUsed: liveRes.step2ToolsUsed,
     hashAnchoredEdits: liveRes.hashAnchoredEdits,
     failovers: liveRes.failovers,
     filesChanged: diff.changedFiles.length,
+    changedFilePaths: diff.changedFiles,
+    unnecessaryFilesCount: countUnnecessaryFiles(diff.changedFiles, task.allowedEditPaths),
     linesAdded: diff.linesAdded,
     linesDeleted: diff.linesDeleted,
     repoRulesLearned: learnedBrief.count,
     modelUsed: liveRes.modelUsed,
-    ...(liveRes.error ? { error: liveRes.error } : {}),
+    modelRequested: modelPreset,
+    fallbackUsed: Boolean(liveRes.failovers > 0 || (liveRes.modelUsed && liveRes.modelUsed !== modelPreset)),
+    agentStatus: liveRes.agentStatus,
+    agentClaimedSuccess: liveRes.agentClaimedSuccess,
+    failureKind,
+    timedOut: liveRes.timedOut || postCheck.timedOut,
+    invalid: postCheck.failureKind === "environment" || postCheck.failureKind === "dependency",
+    invalidReason:
+      postCheck.failureKind === "environment" || postCheck.failureKind === "dependency"
+        ? postCheck.failureKind
+        : null,
+    exitCode: postCheck.exitCode,
+    retries: liveRes.failovers > 0 ? liveRes.failovers : null,
+    tokens: liveRes.tokens,
+    cost: liveRes.cost,
+    finishedAt: new Date().toISOString(),
+    ...(liveRes.error ? { error: redactSecrets(liveRes.error, token ? [token] : undefined) } : {}),
   };
 
   const step2Tag =
@@ -127,10 +269,10 @@ export async function runSweBenchTask(task: SweTaskSpec, options: RunTaskOptions
   console.log(
     `${passed ? "PASS" : "FAIL"} [${task.id}] ${(durationMs / 1000).toFixed(1)}s | tools=${liveRes.toolsCalled} (err=${liveRes.toolErrors}) | diff=${diff.changedFiles.length}f (+${diff.linesAdded}/-${diff.linesDeleted})${step2Tag}${hashTag}${rulesTag}` +
     (cheatedTestEdit ? " [TAMPERED TEST FILE!]" : "") +
-    (liveRes.error ? ` [ERR: ${liveRes.error}]` : "")
+    (result.error ? ` [ERR: ${result.error}]` : "")
   );
   if (!passed) {
-    console.log(`     Test output: ${postCheck.output.replace(/\s+/g, " ").slice(0, 220)}`);
+    console.log(`     Test output: ${result.testOutputSnippet.replace(/\s+/g, " ").slice(0, 220)}`);
   }
   return result;
 }

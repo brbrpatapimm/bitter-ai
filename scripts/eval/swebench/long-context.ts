@@ -8,6 +8,7 @@ export function createLongContextTasks(): SweTaskSpec[] {
   return createFeatureTasks().slice(0, 10).map((feature, index) => ({
     id: `CONTEXT-${String(index + 1).padStart(2, "0")}`,
     category: "Long-context reasoning",
+    correlatedFamily: `feature-contract-${String(index + 1).padStart(2, "0")}`,
     title: `Implement ${feature.title} from project records`,
     prompt: "Implement the missing function in src/task.mjs using the project requirements in docs/catalog.md and docs/constraints.md. Both files contain historical notes; use the current requirements. Run node --test tests/task.test.mjs and keep tests unchanged.",
     testCommand: ["node", ["--test", "tests/task.test.mjs"]],

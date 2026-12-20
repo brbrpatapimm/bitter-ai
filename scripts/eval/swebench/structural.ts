@@ -15,6 +15,7 @@ export function createRefactoringTasks(): SweTaskSpec[] {
   return createFeatureTasks().slice(0, 15).map((feature, index) => ({
     id: `REFACTOR-${String(index + 1).padStart(2, "0")}`,
     category: "Refactoring",
+    correlatedFamily: `feature-contract-${String(index + 1).padStart(2, "0")}`,
     title: `Extract the ${feature.title} implementation`,
     prompt: "Move the existing implementation from src/task.mjs to src/logic.mjs. Keep the original named export available from src/task.mjs and expose the same function from src/logic.mjs. Preserve behavior, do not change tests, and run node --test tests/task.test.mjs tests/extraction.test.mjs.",
     testCommand: ["node", ["--test", "tests/task.test.mjs", "tests/extraction.test.mjs"]],
@@ -40,6 +41,7 @@ export function createCrossFileTasks(): SweTaskSpec[] {
   return createFeatureTasks().slice(0, 14).map((feature, index) => ({
     id: `CROSS-${String(index + 1).padStart(2, "0")}`,
     category: "Cross-file changes",
+    correlatedFamily: `feature-contract-${String(index + 1).padStart(2, "0")}`,
     title: `Connect both ${feature.title} callers`,
     prompt: "The shared implementation in src/shared.mjs is correct. Repair both callers src/first.mjs and src/second.mjs so they each export the same named function and delegate all arguments to the shared implementation. Keep the shared implementation and tests unchanged. Run node --test tests/first.test.mjs tests/second.test.mjs.",
     testCommand: ["node", ["--test", "tests/first.test.mjs", "tests/second.test.mjs"]],
