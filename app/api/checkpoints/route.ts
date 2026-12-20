@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
-import { listWorkspaceCheckpoints, rollbackToCheckpoint } from "@/lib/checkpoints";
+import {
+  getWorkspaceCheckpointRetention,
+  listWorkspaceCheckpoints,
+  recoverIncompleteCheckpoints,
+  rollbackToCheckpoint,
+} from "@/lib/checkpoints";
 import { getDefaultLocalCwd, isLocalDesktopRuntime, resolveLocalPath } from "@/lib/local-fs";
 
 function resolveSafeWorkspaceCwd(rawCwd: string | null | undefined): string {
@@ -20,8 +25,11 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const cwd = resolveSafeWorkspaceCwd(url.searchParams.get("cwd"));
-  const checkpoints = await listWorkspaceCheckpoints(cwd);
-  return NextResponse.json({ cwd, checkpoints });
+  const [checkpoints, retention] = await Promise.all([
+    listWorkspaceCheckpoints(cwd),
+    getWorkspaceCheckpointRetention(cwd),
+  ]);
+  return NextResponse.json({ cwd, checkpoints, retention });
 }
 
 export async function POST(request: Request) {
@@ -38,19 +46,29 @@ export async function POST(request: Request) {
       action?: string;
       cwd?: string;
       checkpointId?: string;
+      previewHashes?: Record<string, string>;
+      forcePaths?: string[];
+      allowLegacy?: boolean;
     };
 
+    const cwd = resolveSafeWorkspaceCwd(body.cwd);
+    if (body.action === "recover") {
+      const report = await recoverIncompleteCheckpoints({ cwd });
+      return NextResponse.json({ ok: true, cwd, ...report });
+    }
     if (body.action !== "rollback") {
       return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
     }
 
-    const cwd = resolveSafeWorkspaceCwd(body.cwd);
     const result = await rollbackToCheckpoint({
       cwd,
       checkpointId: body.checkpointId?.trim() || undefined,
+      previewHashes: body.previewHashes,
+      forcePaths: Array.isArray(body.forcePaths) ? body.forcePaths : undefined,
+      allowLegacy: Boolean(body.allowLegacy),
     });
 
-    return NextResponse.json({ ok: true, cwd, ...result });
+    return NextResponse.json({ ok: result.status !== "failed", cwd, ...result });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Rollback failed";
     return NextResponse.json({ error: message }, { status: 400 });

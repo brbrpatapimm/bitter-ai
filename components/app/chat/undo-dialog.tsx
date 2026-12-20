@@ -3,7 +3,8 @@
 import * as React from "react";
 import { Loader2, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { ChatPaneProps, UndoTarget } from "./chat-types";
+import type { ChatPaneProps, UndoPreviewPayload, UndoTarget } from "./chat-types";
+import { UndoPreviewPanel } from "./undo-preview-panel";
 import type { ChatComposerState } from "./use-chat-composer";
 
 export function useChatUndo() {
@@ -24,31 +25,76 @@ export function useChatUndo() {
 }
 
 export function UndoDialog({ props, undo, draft }: {
-  props: Pick<ChatPaneProps, "isDesktop" | "localCwd" | "onUndoToPoint">;
+  props: Pick<ChatPaneProps, "activeConversation" | "isDesktop" | "localCwd" | "onUndoToPoint">;
   undo: ReturnType<typeof useChatUndo>;
   draft: Pick<ChatComposerState, "setInput" | "setCursorPos" | "composerRef">;
 }) {
-  const { isDesktop, localCwd, onUndoToPoint } = props;
+  const { activeConversation, isDesktop, localCwd, onUndoToPoint } = props;
   const { undoTarget, setUndoTarget, undoRollbackFiles, setUndoRollbackFiles, undoBusy, setUndoBusy } = undo;
   const { setInput, setCursorPos, composerRef } = draft;
+  const [preview, setPreview] = React.useState<UndoPreviewPayload | null>(null);
+  const [previewLoading, setPreviewLoading] = React.useState(false);
+  const [previewError, setPreviewError] = React.useState<string | null>(null);
+  const [forcePaths, setForcePaths] = React.useState<string[]>([]);
+
+  React.useEffect(() => {
+    setPreview(null);
+    setPreviewError(null);
+    setForcePaths([]);
+    if (!undoTarget || !isDesktop || !localCwd || !activeConversation?.id || undoTarget.editedFilesAfter <= 0) {
+      setPreviewLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setPreviewLoading(true);
+    fetch(`/api/conversations/${activeConversation.id}/actions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        action: "undo_preview",
+        messageId: undoTarget.messageId,
+        messageContent: undoTarget.content?.slice(0, 4000),
+        localCwd,
+      }),
+    })
+      .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
+      .then(({ ok, data }) => {
+        if (!ok || !data?.ok) {
+          setPreviewError(data?.error || "Gagal memuat pratinjau");
+          return;
+        }
+        setPreview(data as UndoPreviewPayload);
+      })
+      .catch((err) => {
+        if (err?.name !== "AbortError") setPreviewError("Gagal memuat pratinjau");
+      })
+      .finally(() => setPreviewLoading(false));
+    return () => controller.abort();
+  }, [undoTarget, activeConversation?.id, isDesktop, localCwd]);
+
+  const forceSet = React.useMemo(() => new Set(forcePaths), [forcePaths]);
+  const toggleForce = (targetPath: string) => {
+    setForcePaths((prev) =>
+      prev.includes(targetPath) ? prev.filter((p) => p !== targetPath) : [...prev, targetPath]
+    );
+  };
+
   if (!undoTarget) return null;
+  const showFileControls = isDesktop && Boolean(localCwd) && undoTarget.editedFilesAfter > 0;
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
-      onClick={() => {
-        if (!undoBusy) setUndoTarget(null);
-      }}
+      onClick={() => { if (!undoBusy) setUndoTarget(null); }}
     >
       <div
-        className="w-full max-w-md rounded-xl border border-border bg-card p-5 shadow-2xl"
+        className="w-full max-w-lg rounded-xl border border-border bg-card p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2">
             <RotateCcw className="size-4 text-foreground" />
-            <h3 className="text-sm font-semibold text-foreground">
-              Undo to this point?
-            </h3>
+            <h3 className="text-sm font-semibold text-foreground">Undo to this point?</h3>
           </div>
           <button
             type="button"
@@ -68,54 +114,60 @@ export function UndoDialog({ props, undo, draft }: {
 
         {undoTarget.content && (
           <div className="mt-3 rounded-lg border border-border bg-background/70 px-3 py-2 text-xs text-foreground">
-            <p className="line-clamp-3 whitespace-pre-wrap break-words">
-              {undoTarget.content}
-            </p>
+            <p className="line-clamp-3 whitespace-pre-wrap break-words">{undoTarget.content}</p>
           </div>
         )}
 
-        {isDesktop && localCwd && undoTarget.editedFilesAfter > 0 && (
-          <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2.5 text-xs text-foreground">
-            <input
-              type="checkbox"
-              checked={undoRollbackFiles}
-              disabled={undoBusy}
-              onChange={(e) => setUndoRollbackFiles(e.target.checked)}
-              className="mt-0.5 accent-foreground"
-            />
-            <span className="leading-relaxed">
-              <span className="font-medium">Kembalikan perubahan file workspace</span>
-              <span className="block text-[11px] text-text-secondary">
-                Rollback checkpoint otomatis untuk {undoTarget.editedFilesAfter} editan file
-                setelah titik ini.
+        {showFileControls && (
+          <>
+            <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2.5 text-xs text-foreground">
+              <input
+                type="checkbox"
+                checked={undoRollbackFiles}
+                disabled={undoBusy}
+                onChange={(e) => setUndoRollbackFiles(e.target.checked)}
+                className="mt-0.5 accent-foreground"
+              />
+              <span className="leading-relaxed">
+                <span className="font-medium">Kembalikan perubahan file workspace</span>
+                <span className="block text-[11px] text-text-secondary">
+                  Rollback checkpoint otomatis untuk {undoTarget.editedFilesAfter} editan file
+                  setelah titik ini.
+                </span>
               </span>
-            </span>
-          </label>
+            </label>
+            {undoRollbackFiles && (
+              <UndoPreviewPanel
+                preview={preview}
+                loading={previewLoading}
+                error={previewError}
+                forceSet={forceSet}
+                onToggleForce={toggleForce}
+                disabled={undoBusy}
+              />
+            )}
+          </>
         )}
 
         <div className="mt-4 flex items-center justify-end gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={undoBusy}
-            onClick={() => setUndoTarget(null)}
-          >
+          <Button type="button" variant="ghost" size="sm" disabled={undoBusy} onClick={() => setUndoTarget(null)}>
             Batal
           </Button>
           <Button
             type="button"
             variant="default"
             size="sm"
-            disabled={undoBusy}
+            disabled={undoBusy || (showFileControls && undoRollbackFiles && previewLoading)}
             onClick={async () => {
               if (!onUndoToPoint || !undoTarget) return;
               setUndoBusy(true);
               try {
-                const res = await onUndoToPoint(
-                  undoTarget.messageId,
-                  undoRollbackFiles
-                );
+                const res = undoRollbackFiles && preview
+                  ? await onUndoToPoint(undoTarget.messageId, undoRollbackFiles, {
+                      previewHashes: preview.previewHashes,
+                      ...(forcePaths.length > 0 ? { forcePaths } : {}),
+                    })
+                  : await onUndoToPoint(undoTarget.messageId, undoRollbackFiles);
                 if (res.ok) {
                   const restored = res.restoredPrompt ?? undoTarget.content;
                   setUndoTarget(null);

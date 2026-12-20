@@ -5,6 +5,7 @@ import {
   invalidateLocalFileReadCache,
   resolveLocalPath,
 } from "@/lib/local-fs";
+import { writeFileAtomicSync } from "@/lib/local-fs/atomic-write";
 
 export type SurgicalMatchStrategy = "exact" | "line_trimmed" | "block_anchor";
 
@@ -210,7 +211,7 @@ export function editLocalFileSurgical(
 
   if (attempt.ok) {
     const proposedContent = hasCrlf ? attempt.nextNormalized.replace(/\n/g, "\r\n") : attempt.nextNormalized;
-    fs.writeFileSync(resolvedPath, proposedContent, "utf8");
+    writeFileAtomicSync(resolvedPath, proposedContent);
     invalidateLocalFileReadCache(resolvedPath);
     return {
       ok: true,

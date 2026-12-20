@@ -1,6 +1,6 @@
 import "server-only";
-import fs from "node:fs";
 import { computeLineHash, invalidateLocalFileReadCache } from "@/lib/local-fs";
+import { writeFileAtomicSync } from "@/lib/local-fs/atomic-write";
 import {
   attemptSurgicalMatchWithPrefixFallback,
   computeEditContextSnippet,
@@ -241,7 +241,7 @@ export function editLocalFileBatch(
   }
 
   const proposedContent = hasCrlf ? workingNormalized.replace(/\n/g, "\r\n") : workingNormalized;
-  fs.writeFileSync(resolvedPath, proposedContent, "utf8");
+  writeFileAtomicSync(resolvedPath, proposedContent);
   invalidateLocalFileReadCache(resolvedPath);
   return {
     ok: true, resolvedPath, originalContent, proposedContent,

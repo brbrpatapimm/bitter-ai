@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveAuth } from "@/lib/auth";
-import { rollbackConversationCheckpoints } from "@/lib/checkpoints";
+import {
+  previewConversationRollback,
+  rollbackConversationCheckpoints,
+} from "@/lib/checkpoints";
 import { invalidateAcpSessionForConversation } from "@/lib/cli-provider-compat";
 import { fetchLiveModels, getClientForModel } from "@/lib/llm";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
@@ -30,12 +33,22 @@ const actionSchema = z.discriminatedUnion("action", [
     messageId: z.string().min(1).max(128),
   }),
   z.object({
+    action: z.literal("undo_preview"),
+    messageId: z.string().min(1).max(128),
+    messageIndex: z.number().int().min(0).optional(),
+    messageContent: z.string().max(4000).optional(),
+    localCwd: z.string().max(1000).nullable().optional(),
+  }),
+  z.object({
     action: z.literal("undo_to_point"),
     messageId: z.string().min(1).max(128),
     messageIndex: z.number().int().min(0).optional(),
     messageContent: z.string().max(4000).optional(),
     rollbackFiles: z.boolean().optional().default(true),
     localCwd: z.string().max(1000).nullable().optional(),
+    previewHashes: z.record(z.string(), z.string()).optional(),
+    forcePaths: z.array(z.string().max(1000)).max(200).optional(),
+    allowLegacy: z.boolean().optional(),
   }),
 ]);
 
@@ -140,6 +153,49 @@ export async function POST(
     return -1;
   };
 
+  // 1b-preview. UNDO_PREVIEW: non-mutating conflict & diff preview before applying Undo
+  if (data.action === "undo_preview") {
+    const isOptimistic = data.messageId.startsWith("local_");
+    const indexedMessage = isOptimistic && data.messageIndex !== undefined
+      ? msgList[data.messageIndex]
+      : undefined;
+    const hintedId = indexedMessage?.role === "user" && data.messageContent &&
+      indexedMessage.content?.slice(0, 4000).trim() === data.messageContent.trim()
+      ? indexedMessage.id
+      : data.messageId;
+    const idx = isOptimistic
+      ? resolveMessageIndex(hintedId, data.messageIndex, data.messageContent)
+      : resolveMessageIndex(data.messageId);
+    const cwd = data.localCwd?.trim();
+    if (idx < 0 || !cwd || !isLocalDesktopRuntime()) {
+      return NextResponse.json({
+        ok: true,
+        matchedCheckpoints: 0,
+        entries: [],
+        previewHashes: {},
+        summary: {
+          restore: 0,
+          delete: 0,
+          conflict: 0,
+          legacyUnverified: 0,
+          incompleteOperation: 0,
+          missingBackup: 0,
+          unchanged: 0,
+        },
+        retention: null,
+      });
+    }
+    const keptMsgs = msgList.slice(0, idx);
+    const removedMsgs = msgList.slice(idx);
+    const preview = await previewConversationRollback({
+      cwd,
+      conversationId: id,
+      removedMessageIds: new Set(removedMsgs.map((m) => m.id)),
+      keptMessageIds: new Set(keptMsgs.map((m) => m.id)),
+    });
+    return NextResponse.json({ ok: true, ...preview });
+  }
+
   // 1c. UNDO_TO_POINT (Antigravity-style rewind):
   // Deletes target message & everything after it, resets stateful ACP session so AI 100% forgets
   // rewound turns, returns target user prompt to restore into composer, and optionally rolls back
@@ -207,8 +263,14 @@ export async function POST(
     const acpSessionReset = await invalidateAcpSessionForConversation(id);
 
     let fileRollback: Awaited<ReturnType<typeof rollbackConversationCheckpoints>> | undefined;
-    let fileRollbackStatus: "completed" | "partial" | "unavailable" | "failed" | null =
-      data.rollbackFiles ? "unavailable" : null;
+    let fileRollbackStatus:
+      | "completed"
+      | "partial"
+      | "conflict"
+      | "unchanged"
+      | "unavailable"
+      | "failed"
+      | null = data.rollbackFiles ? "unavailable" : null;
     const cwd = data.localCwd?.trim();
     if (data.rollbackFiles && cwd && isLocalDesktopRuntime()) {
       try {
@@ -217,9 +279,11 @@ export async function POST(
           conversationId: id,
           removedMessageIds: new Set(removedIds),
           keptMessageIds: new Set(keptMsgs.map((message) => message.id)),
+          previewHashes: data.previewHashes,
+          forcePaths: data.forcePaths,
+          allowLegacy: data.allowLegacy,
         });
-        if (fileRollback.skippedFiles.length > 0) fileRollbackStatus = "partial";
-        else if (fileRollback.matchedCheckpoints > 0) fileRollbackStatus = "completed";
+        fileRollbackStatus = fileRollback.status;
       } catch {
         fileRollbackStatus = "failed";
       }
@@ -235,6 +299,11 @@ export async function POST(
       restoredFiles: fileRollback?.restoredFiles ?? [],
       deletedFiles: fileRollback?.deletedFiles ?? [],
       skippedFiles: fileRollback?.skippedFiles ?? [],
+      conflictFiles: fileRollback?.conflictFiles ?? [],
+      unchangedFiles: fileRollback?.unchangedFiles ?? [],
+      failedFiles: fileRollback?.failedFiles ?? [],
+      skippedDetails: fileRollback?.skippedDetails ?? [],
+      backupPaths: fileRollback?.backupPaths ?? [],
       fileRollbackStatus,
     });
   }

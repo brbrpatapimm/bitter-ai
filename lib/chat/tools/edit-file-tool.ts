@@ -5,7 +5,11 @@ import { reindexFileInCodeGraph } from "@/lib/code-graph";
 import { getFileDiagnostics, invalidateDiagnosticsCache } from "@/lib/lsp-diagnostics";
 import { withToolRecovery } from "@/lib/harness-iq";
 import { resolveLocalPath } from "@/lib/local-fs";
-import { recordFileCheckpointSnapshot } from "@/lib/checkpoints";
+import {
+  completeFileCheckpointSnapshot,
+  markFileCheckpointFailed,
+  recordFileCheckpointSnapshot,
+} from "@/lib/checkpoints";
 import type { FileProposal } from "@/lib/types";
 
 import type { ToolExecutionContext, ToolExecutionResult } from "./context";
@@ -85,13 +89,29 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
       });
       return "continue";
     }
-    await recordFileCheckpointSnapshot({
+    const snapshot = await recordFileCheckpointSnapshot({
       checkpointId: turnCheckpointId,
       owner: checkpointOwner,
       cwd: toolTurn.currentLocalCwd,
       targetPath: resolvedEditPath,
+      operation: "edit",
       label: "Auto snapshot before edit_file",
     });
+    if (!snapshot.recorded && !(snapshot.reason === "already_snapshotted" && snapshot.backupValid !== false)) {
+      send("tool_call", { name: "edit_file", path: resolvedEditPath });
+      chatMessages.push({
+        role: "tool",
+        tool_call_id: call.id,
+        content: JSON.stringify({
+          applied: false,
+          path: resolvedEditPath,
+          checkpointBlocked: true,
+          checkpointReason: snapshot.reason ?? "snapshot_unavailable",
+          error: `Blocked edit because a recoverable checkpoint snapshot could not be recorded (${snapshot.reason ?? "unknown"}).`,
+        }),
+      });
+      return "continue";
+    }
     const editRes =
       rawEdits && rawEdits.length > 0
         ? editLocalFileBatch(
@@ -137,6 +157,13 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
               replaceAll
             );
     if (editRes.ok) {
+      await completeFileCheckpointSnapshot({
+        checkpointId: turnCheckpointId,
+        owner: checkpointOwner,
+        cwd: toolTurn.currentLocalCwd,
+        targetPath: editRes.resolvedPath,
+        operation: "edit",
+      });
       cleanPreviewCounts.clear();
       fileTimeTracker.recordWrite(editRes.resolvedPath);
       fileReadDedupCache.invalidatePath(editRes.resolvedPath);
@@ -155,6 +182,13 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
       send("tool_call", { name: "edit_file", path: editRes.resolvedPath });
       send("proposal", proposal);
     } else {
+      await markFileCheckpointFailed({
+        checkpointId: turnCheckpointId,
+        owner: checkpointOwner,
+        cwd: toolTurn.currentLocalCwd,
+        targetPath: resolvedEditPath,
+        reason: editRes.error ?? "edit_failed",
+      });
       send("tool_call", { name: "edit_file", path: editRes.resolvedPath });
     }
     const publishEditResult = async () => {

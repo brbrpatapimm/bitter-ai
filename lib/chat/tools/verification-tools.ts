@@ -121,7 +121,10 @@ export async function handleRollbackCheckpoint(
     chatMessages.push({
       role: "tool",
       tool_call_id: call.id,
-      content: JSON.stringify({ ok: true, ...rb }),
+      content: JSON.stringify({
+        ok: rb.status === "completed" || rb.status === "unchanged" || (rb.skipped.length === 0 && (rb.restored.length > 0 || rb.deleted.length > 0)),
+        ...rb,
+      }),
     });
   } catch (rbErr) {
     chatMessages.push({

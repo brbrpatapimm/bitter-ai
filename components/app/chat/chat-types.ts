@@ -56,7 +56,8 @@ export interface ChatPaneProps {
   onForkConversation: (upToMessageId?: string) => Promise<void>;
   onUndoToPoint?: (
     messageId: string,
-    rollbackFiles: boolean
+    rollbackFiles: boolean,
+    options?: UndoApplyOptions
   ) => Promise<{ ok: boolean; restoredPrompt?: string }>;
   onCompactConversation: (instructions?: string) => Promise<void>;
   onClearConversation: () => Promise<void>;
@@ -100,6 +101,62 @@ export interface ChatPaneProps {
   activeUiReferenceId?: string | null;
   onOpenUiReference?: (item: UiReferenceShowcaseItem) => void;
   onOpenFileLink?: (href: string) => void;
+}
+
+export interface UndoPreviewEntryItem {
+  targetPath: string;
+  relativePath: string;
+  category:
+    | "restore"
+    | "delete"
+    | "conflict"
+    | "legacy_unverified"
+    | "incomplete_operation"
+    | "missing_backup"
+    | "unchanged";
+  reason: string;
+  operation: "edit" | "create" | "delete" | "rename";
+  checkpointId: string;
+  canForceRestore: boolean;
+  currentExisted: boolean;
+  currentSizeBytes: number;
+  currentIsBinary: boolean;
+  beforeExisted: boolean;
+  beforeSizeBytes: number | null;
+  beforeIsBinary: boolean;
+  diffPreview: string | null;
+  diffTruncated: boolean;
+}
+
+export interface UndoPreviewPayload {
+  matchedCheckpoints: number;
+  entries: UndoPreviewEntryItem[];
+  previewHashes: Record<string, string>;
+  summary: {
+    restore: number;
+    delete: number;
+    conflict: number;
+    legacyUnverified: number;
+    incompleteOperation: number;
+    missingBackup: number;
+    unchanged: number;
+  };
+  retention: {
+    count: number;
+    maxCount: number;
+    totalBytes: number;
+    maxBytes: number;
+    maxAgeDays: number;
+    protectedCount: number;
+    oldestAt: string | null;
+    newestAt: string | null;
+  } | null;
+}
+
+export interface UndoApplyOptions {
+  previewHashes?: Record<string, string>;
+  forcePaths?: string[];
+  allowLegacy?: boolean;
 }
 
 export interface UndoTarget {

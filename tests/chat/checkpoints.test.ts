@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as undoConversation } from "@/app/api/conversations/[id]/actions/route";
 import {
+  completeFileCheckpointSnapshot,
   ensureTurnCheckpoint,
   recordFileCheckpointSnapshot,
   rollbackConversationCheckpoints,
@@ -37,6 +38,31 @@ afterEach(async () => {
   await fs.rm(tempDir, { recursive: true, force: true });
 });
 
+async function writeAndCommit(opts: {
+  checkpointId: string;
+  cwd: string;
+  targetPath: string;
+  content: string;
+  owner?: { conversationId: string; userMessageId: string; workspaceCwd?: string };
+}) {
+  const snap = await recordFileCheckpointSnapshot({
+    cwd: opts.cwd,
+    baseDataDir,
+    checkpointId: opts.checkpointId,
+    targetPath: opts.targetPath,
+    owner: opts.owner,
+  });
+  await fs.writeFile(opts.targetPath, opts.content);
+  await completeFileCheckpointSnapshot({
+    cwd: opts.cwd,
+    baseDataDir,
+    checkpointId: opts.checkpointId,
+    targetPath: opts.targetPath,
+    owner: opts.owner,
+  });
+  return snap;
+}
+
 describe("conversation checkpoint rollback", () => {
   it("restores only removed turns and preserves a newer edit from a second chat on the same file", async () => {
     const shared = path.join(cwd, "shared.txt");
@@ -46,35 +72,38 @@ describe("conversation checkpoint rollback", () => {
     const kept = path.join(cwd, "kept.txt");
     await fs.writeFile(shared, "original");
     await fs.writeFile(own, "original");
-    const checkpointA = { cwd, baseDataDir, checkpointId: "cp_chat_a", owner: chatA };
-    const checkpointB = { cwd, baseDataDir, checkpointId: "cp_chat_b", owner: chatB };
-    await ensureTurnCheckpoint(checkpointA);
-    await recordFileCheckpointSnapshot({ ...checkpointA, targetPath: shared });
-    await recordFileCheckpointSnapshot({ ...checkpointA, targetPath: own });
-    await fs.writeFile(shared, "chat A");
-    await fs.writeFile(own, "chat A");
-    await recordFileCheckpointSnapshot({ ...checkpointB, targetPath: shared });
-    await recordFileCheckpointSnapshot({ ...checkpointB, targetPath: other });
-    await fs.writeFile(shared, "chat B");
-    await fs.writeFile(other, "chat B");
-    await recordFileCheckpointSnapshot({ cwd, baseDataDir, checkpointId: "cp_legacy", targetPath: legacy });
-    await fs.writeFile(legacy, "legacy");
-    await recordFileCheckpointSnapshot({
-      cwd, baseDataDir, checkpointId: "cp_kept", targetPath: kept,
+    const checkpointA = { cwd, checkpointId: "cp_chat_a", owner: chatA };
+    const checkpointB = { cwd, checkpointId: "cp_chat_b", owner: chatB };
+    await ensureTurnCheckpoint({ ...checkpointA, baseDataDir });
+    await writeAndCommit({ ...checkpointA, targetPath: shared, content: "chat A" });
+    await writeAndCommit({ ...checkpointA, targetPath: own, content: "chat A" });
+    await writeAndCommit({ ...checkpointB, targetPath: shared, content: "chat B" });
+    await writeAndCommit({ ...checkpointB, targetPath: other, content: "chat B" });
+    await writeAndCommit({ cwd, checkpointId: "cp_legacy", targetPath: legacy, content: "legacy" });
+    await writeAndCommit({
+      cwd,
+      checkpointId: "cp_kept",
+      targetPath: kept,
+      content: "kept A",
       owner: { ...chatA, userMessageId: "kept-a" },
     });
-    await fs.writeFile(kept, "kept A");
 
-    expect(await rollbackConversationCheckpoints({
-      cwd, baseDataDir, conversationId: chatA.conversationId,
+    const rb = await rollbackConversationCheckpoints({
+      cwd,
+      baseDataDir,
+      conversationId: chatA.conversationId,
       removedMessageIds: new Set([chatA.userMessageId]),
       keptMessageIds: new Set(["kept-a"]),
-    })).toEqual({
+    });
+    expect(rb).toMatchObject({
       rolledBackCheckpoints: 1,
       matchedCheckpoints: 1,
       restoredFiles: [own],
       deletedFiles: [],
       skippedFiles: [shared],
+      conflictFiles: [shared],
+      failedFiles: [],
+      status: "partial",
     });
     expect(await fs.readFile(own, "utf8")).toBe("original");
     expect(await fs.readFile(shared, "utf8")).toBe("chat B");
@@ -87,13 +116,14 @@ describe("conversation checkpoint rollback", () => {
   it("can rewind again after removing a later turn that edited the same file", async () => {
     const targetPath = path.join(cwd, "repeated.txt");
     const laterId = "message-a-next";
-    await recordFileCheckpointSnapshot({ cwd, baseDataDir, targetPath, checkpointId: "cp_first", owner: chatA });
-    await fs.writeFile(targetPath, "first turn");
-    await recordFileCheckpointSnapshot({
-      cwd, baseDataDir, targetPath, checkpointId: "cp_next",
+    await writeAndCommit({ cwd, targetPath, checkpointId: "cp_first", owner: chatA, content: "first turn" });
+    await writeAndCommit({
+      cwd,
+      targetPath,
+      checkpointId: "cp_next",
       owner: { ...chatA, userMessageId: laterId },
+      content: "second turn",
     });
-    await fs.writeFile(targetPath, "second turn");
 
     const scope = { cwd, baseDataDir, conversationId: chatA.conversationId };
     expect((await rollbackConversationCheckpoints({
@@ -106,18 +136,15 @@ describe("conversation checkpoint rollback", () => {
     await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("preserves a foreign turn's later edit when that turn already captured the file earlier", async () => {
+  it("rejects claiming a foreign edit and preserves the foreign turn's later write", async () => {
     const targetPath = path.join(cwd, "shared.txt");
     await fs.writeFile(targetPath, "original");
     const foreign = { cwd, baseDataDir, targetPath, checkpointId: "cp_foreign", owner: chatB };
-    await recordFileCheckpointSnapshot(foreign);
-    await fs.writeFile(targetPath, "chat B first edit");
-    const local = { cwd, baseDataDir, targetPath, checkpointId: "cp_local", owner: chatA };
-    await recordFileCheckpointSnapshot(local);
-    await fs.writeFile(targetPath, "chat A edit");
+    await writeAndCommit({ cwd, targetPath, checkpointId: "cp_foreign", owner: chatB, content: "chat B first edit" });
+    await writeAndCommit({ cwd, targetPath, checkpointId: "cp_local", owner: chatA, content: "chat A edit" });
     expect(await recordFileCheckpointSnapshot(foreign)).toMatchObject({
       recorded: false,
-      reason: "already_snapshotted",
+      reason: "concurrent_external_edit",
     });
     await fs.writeFile(targetPath, "chat B second edit");
     const rollback = await rollbackConversationCheckpoints({
@@ -125,18 +152,51 @@ describe("conversation checkpoint rollback", () => {
       removedMessageIds: new Set([chatA.userMessageId]), keptMessageIds: new Set(),
     });
     expect(rollback.skippedFiles).toEqual([targetPath]);
+    expect(rollback.conflictFiles).toEqual([targetPath]);
     expect(await fs.readFile(targetPath, "utf8")).toBe("chat B second edit");
+  });
+
+  it("skips legacy v1 checkpoints without afterHash unless explicitly allowed", async () => {
+    const targetPath = path.join(cwd, "v1.txt");
+    await fs.writeFile(targetPath, "manual-after-v1");
+    const crypto = await import("node:crypto");
+    const hash = crypto.createHash("sha1").update(path.resolve(cwd).toLowerCase()).digest("hex").slice(0, 12);
+    const cpDir = path.join(baseDataDir, "checkpoints", hash);
+    await fs.mkdir(cpDir, { recursive: true });
+    await fs.writeFile(path.join(cpDir, "cp_v1.json"), JSON.stringify({
+      id: "cp_v1",
+      cwd: path.resolve(cwd),
+      createdAt: new Date().toISOString(),
+      label: "Legacy v1 checkpoint",
+      owner: chatA,
+      files: [{ targetPath, existedBefore: true, previousContent: "v1-original" }],
+    }));
+
+    const skipped = await rollbackConversationCheckpoints({
+      cwd, baseDataDir, conversationId: chatA.conversationId,
+      removedMessageIds: new Set([chatA.userMessageId]), keptMessageIds: new Set(),
+    });
+    expect(skipped.skippedFiles).toEqual([targetPath]);
+    expect(skipped.skippedDetails[0]?.category).toBe("legacy_unverified");
+    expect(skipped.status).toBe("conflict");
+    expect(await fs.readFile(targetPath, "utf8")).toBe("manual-after-v1");
+
+    const explicit = await rollbackToCheckpoint({ cwd, baseDataDir, checkpointId: "cp_v1", allowLegacy: true });
+    expect(explicit.restored).toEqual([targetPath]);
+    expect(await fs.readFile(targetPath, "utf8")).toBe("v1-original");
   });
 
   it("rewinds the selected duplicate prompt via the conversation action endpoint", async () => {
     const targetPath = path.join(cwd, "nested", "created.txt");
     const nested = path.dirname(targetPath);
     await fs.mkdir(nested);
-    await recordFileCheckpointSnapshot({
-      cwd: nested, baseDataDir, targetPath, checkpointId: "cp_nested",
+    await writeAndCommit({
+      cwd: nested,
+      targetPath,
+      checkpointId: "cp_nested",
       owner: { ...chatA, workspaceCwd: cwd },
+      content: "chat A",
     });
-    await fs.writeFile(targetPath, "chat A");
     const messages = [
       { id: chatA.userMessageId, role: "user", content: "Duplicate prompt" },
       { id: "next-message", role: "user", content: "Duplicate prompt" },

@@ -2,10 +2,16 @@ import "server-only";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { recordFileCheckpointSnapshot, type CheckpointOwner } from "@/lib/checkpoints";
+import {
+  completeFileCheckpointSnapshot,
+  markFileCheckpointFailed,
+  recordFileCheckpointSnapshot,
+  type CheckpointOwner,
+} from "@/lib/checkpoints";
 import { reindexFileInCodeGraph } from "@/lib/code-graph";
 import { scanProposedCodeQuality } from "@/lib/code-quality";
 import { executeLocalShellCommand } from "@/lib/local-fs";
+import { writeFileAtomicSync } from "@/lib/local-fs/atomic-write";
 import { getFileDiagnostics, invalidateDiagnosticsCache } from "@/lib/lsp-diagnostics";
 import { runProjectVerification } from "@/lib/project-intel";
 import type { WorktreeDelta } from "./types";
@@ -209,28 +215,75 @@ export async function applyWinningWorktreeDelta(params: {
   const appliedFiles: string[] = [];
   for (const rel of params.winnerDelta.changedFiles) {
     const dest = path.join(params.gitTopLevel, rel);
-    await recordFileCheckpointSnapshot({
-      checkpointId: params.checkpointId, owner: params.checkpointOwner, cwd: params.cwd,
-      targetPath: dest, label: `Pre-tournament snapshot (${params.winnerModelId})`,
-    });
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
     const buf = params.winnerDelta.fileContents.get(rel);
-    if (buf) {
-      fs.writeFileSync(dest, buf);
+    if (!buf) continue;
+    const op = fs.existsSync(dest) ? "edit" : "create";
+    const snapshot = await recordFileCheckpointSnapshot({
+      checkpointId: params.checkpointId,
+      owner: params.checkpointOwner,
+      cwd: params.cwd,
+      targetPath: dest,
+      operation: op,
+      label: `Pre-tournament snapshot (${params.winnerModelId})`,
+    });
+    if (!snapshot.recorded && !(snapshot.reason === "already_snapshotted" && snapshot.backupValid !== false)) {
+      continue;
+    }
+    try {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      writeFileAtomicSync(dest, buf);
+      await completeFileCheckpointSnapshot({
+        checkpointId: params.checkpointId,
+        owner: params.checkpointOwner,
+        cwd: params.cwd,
+        targetPath: dest,
+        operation: op,
+      });
       appliedFiles.push(rel);
       invalidateDiagnosticsCache(dest, params.cwd);
       reindexFileInCodeGraph(params.cwd, dest);
+    } catch (err) {
+      await markFileCheckpointFailed({
+        checkpointId: params.checkpointId,
+        owner: params.checkpointOwner,
+        cwd: params.cwd,
+        targetPath: dest,
+        reason: err instanceof Error ? err.message : "write_failed",
+      });
     }
   }
   for (const rel of params.winnerDelta.deletedFiles) {
     const dest = path.join(params.gitTopLevel, rel);
-    await recordFileCheckpointSnapshot({
-      checkpointId: params.checkpointId, owner: params.checkpointOwner, cwd: params.cwd,
-      targetPath: dest, label: `Pre-tournament delete snapshot (${params.winnerModelId})`,
+    if (!fs.existsSync(dest)) continue;
+    const snapshot = await recordFileCheckpointSnapshot({
+      checkpointId: params.checkpointId,
+      owner: params.checkpointOwner,
+      cwd: params.cwd,
+      targetPath: dest,
+      operation: "delete",
+      label: `Pre-tournament delete snapshot (${params.winnerModelId})`,
     });
-    if (fs.existsSync(dest)) {
+    if (!snapshot.recorded && !(snapshot.reason === "already_snapshotted" && snapshot.backupValid !== false)) {
+      continue;
+    }
+    try {
       fs.rmSync(dest, { force: true });
+      await completeFileCheckpointSnapshot({
+        checkpointId: params.checkpointId,
+        owner: params.checkpointOwner,
+        cwd: params.cwd,
+        targetPath: dest,
+        operation: "delete",
+      });
       appliedFiles.push(rel);
+    } catch (err) {
+      await markFileCheckpointFailed({
+        checkpointId: params.checkpointId,
+        owner: params.checkpointOwner,
+        cwd: params.cwd,
+        targetPath: dest,
+        reason: err instanceof Error ? err.message : "delete_failed",
+      });
     }
   }
   return appliedFiles;

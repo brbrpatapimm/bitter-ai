@@ -7,7 +7,11 @@ import { reindexFileInCodeGraph } from "@/lib/code-graph";
 import { getFileDiagnostics, invalidateDiagnosticsCache } from "@/lib/lsp-diagnostics";
 import { readLocalFile, resolveLocalPath, writeLocalFile } from "@/lib/local-fs";
 import { validateDestructiveOverwrite, validateFullFileRewriteGuard } from "@/lib/bitter-guards";
-import { recordFileCheckpointSnapshot } from "@/lib/checkpoints";
+import {
+  completeFileCheckpointSnapshot,
+  markFileCheckpointFailed,
+  recordFileCheckpointSnapshot,
+} from "@/lib/checkpoints";
 import type { FileProposal } from "@/lib/types";
 
 import type { ToolExecutionContext, ToolExecutionResult } from "./context";
@@ -99,18 +103,38 @@ export async function handleWriteFile(context: ToolExecutionContext): Promise<To
               fullRewriteCheck.reason ??
               "Use edit_file for surgical edits to existing large files.";
           } else {
-            await recordFileCheckpointSnapshot({
+            const op = fs.existsSync(finalPath) ? "edit" : "create";
+            const snapshot = await recordFileCheckpointSnapshot({
               checkpointId: turnCheckpointId,
               owner: checkpointOwner,
               cwd: toolTurn.currentLocalCwd,
               targetPath: finalPath,
+              operation: op,
               label: "Auto snapshot before write_file",
             });
-            try {
-              finalPath = writeLocalFile(finalPath, proposedContent, toolTurn.currentLocalCwd);
-              writeFileCountByPath.set(normWriteKey, priorWritesToPath + 1);
-            } catch (err) {
-              writeError = err instanceof Error ? err.message : "Gagal menulis file lokal";
+            if (!snapshot.recorded && !(snapshot.reason === "already_snapshotted" && snapshot.backupValid !== false)) {
+              writeError = `Blocked write because a recoverable checkpoint snapshot could not be recorded (${snapshot.reason ?? "unknown"}).`;
+            } else {
+              try {
+                finalPath = writeLocalFile(finalPath, proposedContent, toolTurn.currentLocalCwd);
+                await completeFileCheckpointSnapshot({
+                  checkpointId: turnCheckpointId,
+                  owner: checkpointOwner,
+                  cwd: toolTurn.currentLocalCwd,
+                  targetPath: finalPath,
+                  operation: op,
+                });
+                writeFileCountByPath.set(normWriteKey, priorWritesToPath + 1);
+              } catch (err) {
+                writeError = err instanceof Error ? err.message : "Gagal menulis file lokal";
+                await markFileCheckpointFailed({
+                  checkpointId: turnCheckpointId,
+                  owner: checkpointOwner,
+                  cwd: toolTurn.currentLocalCwd,
+                  targetPath: finalPath,
+                  reason: writeError,
+                });
+              }
             }
           }
         }
