@@ -84,6 +84,12 @@ test("tier4-5-hardening: destructive overwrite guard, checkpoint containment/siz
       baseDataDir: cpData,
     });
     fs.writeFileSync(insideGood, "v2", "utf8");
+    await checkpoints.completeFileCheckpointSnapshot({
+      checkpointId: "cp_sec_tamper",
+      cwd: cpWs,
+      targetPath: insideGood,
+      baseDataDir: cpData,
+    });
 
     const cpRoot = path.join(cpData, "checkpoints");
     const hashDirs = fs.readdirSync(cpRoot);

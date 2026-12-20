@@ -136,6 +136,8 @@ const eslintConfig = [
       "components/ui/copy-button.tsx",
       "lib/appearance/**/*.ts",
       "lib/appearance-store.ts",
+      "lib/checkpoints/**/*.ts",
+      "lib/checkpoints.ts",
       "scripts/verify-core.ts",
       "scripts/eval-arena.ts",
       "scripts/eval-swebench.ts",

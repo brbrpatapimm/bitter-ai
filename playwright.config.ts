@@ -1,6 +1,6 @@
 import path from "node:path";
 import { defineConfig } from "@playwright/test";
-import { appOrigin, appPort, fixtureOrigin } from "./tests/e2e/fixtures/settings.mjs";
+import { appOrigin, appPort, e2eDataDir, fixtureOrigin } from "./tests/e2e/fixtures/settings.mjs";
 
 export default defineConfig({
   testDir: "./tests/e2e",
@@ -28,6 +28,8 @@ export default defineConfig({
         NEXT_PUBLIC_SUPABASE_ANON_KEY: "bitter-playwright-fixture",
         NEXT_TELEMETRY_DISABLED: "1",
         NEXT_FONT_GOOGLE_MOCKED_RESPONSES: path.resolve("tests/e2e/fixtures/fonts.cjs"),
+        BITTER_LOCAL_MODE: "1",
+        BITTER_DATA_DIR: e2eDataDir,
       },
     },
   ],

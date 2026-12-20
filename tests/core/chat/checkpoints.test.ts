@@ -31,6 +31,18 @@ test("checkpoints: record, mutate, list, rollback restores existing & deletes ne
 
     fs.writeFileSync(existingFile, "mutated-content\n", "utf8");
     fs.writeFileSync(createdFile, "brand-new-file\n", "utf8");
+    await checkpoints.completeFileCheckpointSnapshot({
+      checkpointId: cpId,
+      cwd: tempWs,
+      targetPath: existingFile,
+      baseDataDir: tempData,
+    });
+    await checkpoints.completeFileCheckpointSnapshot({
+      checkpointId: cpId,
+      cwd: tempWs,
+      targetPath: createdFile,
+      baseDataDir: tempData,
+    });
 
     const listed = await checkpoints.listWorkspaceCheckpoints(tempWs, tempData);
     assert.equal(listed.length, 1);

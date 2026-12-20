@@ -84,10 +84,16 @@ export function useWorkspaceFileActions({
     proposalId: string,
     action: "apply" | "reject"
   ) => {
+    const activeDir = isDesktop ? (activeWorkspace?.local_path || localCwd || defaultLocalDir) : undefined;
     const res = await fetch("/api/proposals/apply", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messageId, proposalId, action }),
+      body: JSON.stringify({
+        messageId,
+        proposalId,
+        action,
+        ...(activeDir ? { localCwd: activeDir } : {}),
+      }),
     });
     if (!res.ok) {
       toast.error("Failed to process change");

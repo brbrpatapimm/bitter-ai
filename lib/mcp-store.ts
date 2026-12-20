@@ -228,7 +228,8 @@ export const POPULAR_MCP_PRESETS: PopularMcpPreset[] = [
 ];
 
 export function getBitterDataDir(): string {
-  const dir = path.join(os.homedir(), ".bitter-ai");
+  const override = process.env.BITTER_DATA_DIR?.trim();
+  const dir = override ? path.resolve(override) : path.join(os.homedir(), ".bitter-ai");
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }

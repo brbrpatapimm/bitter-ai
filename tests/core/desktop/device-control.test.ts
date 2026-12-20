@@ -156,6 +156,12 @@ test("bitter-device-computer-use-and-control-device-gate", async () => {
       baseDataDir: nonGitData,
     });
     fs.writeFileSync(existingFile, "line1\nupdated\n", "utf8");
+    await checkpoints.completeFileCheckpointSnapshot({
+      checkpointId: "cp_nongit_1",
+      cwd: nonGitWs,
+      targetPath: existingFile,
+      baseDataDir: nonGitData,
+    });
 
     await checkpoints.recordFileCheckpointSnapshot({
       checkpointId: "cp_nongit_1",
@@ -165,6 +171,12 @@ test("bitter-device-computer-use-and-control-device-gate", async () => {
       baseDataDir: nonGitData,
     });
     fs.writeFileSync(createdFile, "new file", "utf8");
+    await checkpoints.completeFileCheckpointSnapshot({
+      checkpointId: "cp_nongit_1",
+      cwd: nonGitWs,
+      targetPath: createdFile,
+      baseDataDir: nonGitData,
+    });
 
     const cps = await checkpoints.listWorkspaceCheckpoints(nonGitWs, nonGitData);
     assert.equal(cps.length, 1);

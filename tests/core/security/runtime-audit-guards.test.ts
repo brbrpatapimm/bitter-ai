@@ -122,7 +122,14 @@ test("64. v0.11.6 Full-Codebase Audit Hardening (Waves 1–3: SSRF Hex IPv6, Clo
 
   // 8. Structural verification of Waves 1–3 runtime & UI state guards
   const warmSrc = fs.readFileSync(path.resolve(root, "lib/warm-shell.ts"), "utf8");
-  const cpSrc = fs.readFileSync(path.resolve(root, "lib/checkpoints.ts"), "utf8");
+  const cpSrc =
+    fs.readFileSync(path.resolve(root, "lib/checkpoints.ts"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.resolve(root, "lib/checkpoints/fs-store.ts"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.resolve(root, "lib/checkpoints/storage.ts"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.resolve(root, "lib/checkpoints/rollback.ts"), "utf8");
   const workspaceSrc = fs.readFileSync(path.resolve(root, "src-tauri/src/workspace.rs"), "utf8");
   const processSrc = fs.readFileSync(path.resolve(root, "src-tauri/src/process.rs"), "utf8");
   const autoSrc = fs.readFileSync(path.resolve(root, "lib/automations-store.ts"), "utf8");

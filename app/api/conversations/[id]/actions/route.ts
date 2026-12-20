@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveAuth } from "@/lib/auth";
-import { rollbackConversationCheckpoints } from "@/lib/checkpoints";
+import {
+  previewConversationRollback,
+  rollbackConversationCheckpoints,
+  validateRollbackPreviewScope,
+} from "@/lib/checkpoints";
 import { invalidateAcpSessionForConversation } from "@/lib/cli-provider-compat";
 import { fetchLiveModels, getClientForModel } from "@/lib/llm";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
@@ -10,6 +14,13 @@ import { resolveModelChain } from "@/lib/models";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const previewScopeSchema = z.object({
+  conversationId: z.string().min(1).max(128),
+  removedMessageIds: z.array(z.string().min(1).max(128)).max(500),
+  checkpointVersions: z.record(z.string(), z.string()),
+  filePaths: z.array(z.string().max(1000)).max(500),
+});
 
 const actionSchema = z.discriminatedUnion("action", [
   z.object({
@@ -30,12 +41,23 @@ const actionSchema = z.discriminatedUnion("action", [
     messageId: z.string().min(1).max(128),
   }),
   z.object({
+    action: z.literal("undo_preview"),
+    messageId: z.string().min(1).max(128),
+    messageIndex: z.number().int().min(0).optional(),
+    messageContent: z.string().max(4000).optional(),
+    localCwd: z.string().max(1000).nullable().optional(),
+  }),
+  z.object({
     action: z.literal("undo_to_point"),
     messageId: z.string().min(1).max(128),
     messageIndex: z.number().int().min(0).optional(),
     messageContent: z.string().max(4000).optional(),
     rollbackFiles: z.boolean().optional().default(true),
     localCwd: z.string().max(1000).nullable().optional(),
+    previewHashes: z.record(z.string(), z.string()).optional(),
+    previewScope: previewScopeSchema.optional(),
+    forcePaths: z.array(z.string().max(1000)).max(200).optional(),
+    allowLegacy: z.boolean().optional(),
   }),
 ]);
 
@@ -140,24 +162,70 @@ export async function POST(
     return -1;
   };
 
+  const resolveUndoIndex = (input: {
+    messageId: string;
+    messageIndex?: number;
+    messageContent?: string;
+  }): number => {
+    const isOptimistic = input.messageId.startsWith("local_");
+    const indexedMessage = isOptimistic && input.messageIndex !== undefined
+      ? msgList[input.messageIndex]
+      : undefined;
+    const hintedId = indexedMessage?.role === "user" && input.messageContent &&
+      indexedMessage.content?.slice(0, 4000).trim() === input.messageContent.trim()
+      ? indexedMessage.id
+      : input.messageId;
+    return isOptimistic
+      ? resolveMessageIndex(hintedId, input.messageIndex, input.messageContent)
+      : resolveMessageIndex(input.messageId);
+  };
+
+  // 1b-preview. UNDO_PREVIEW: non-mutating conflict & diff preview before applying Undo
+  if (data.action === "undo_preview") {
+    const idx = resolveUndoIndex(data);
+    const cwd = data.localCwd?.trim();
+    if (idx < 0 || !cwd || !isLocalDesktopRuntime()) {
+      return NextResponse.json({
+        ok: true,
+        matchedCheckpoints: 0,
+        entries: [],
+        previewHashes: {},
+        previewScope: null,
+        summary: {
+          restore: 0,
+          delete: 0,
+          conflict: 0,
+          legacyUnverified: 0,
+          incompleteOperation: 0,
+          missingBackup: 0,
+          unchanged: 0,
+        },
+        retention: null,
+      });
+    }
+    const keptMsgs = msgList.slice(0, idx);
+    const removedMsgs = msgList.slice(idx);
+    const preview = await previewConversationRollback({
+      cwd,
+      conversationId: id,
+      removedMessageIds: new Set(removedMsgs.map((m) => m.id)),
+      keptMessageIds: new Set(keptMsgs.map((m) => m.id)),
+    });
+    return NextResponse.json({
+      ok: true,
+      resolvedMessageId: msgList[idx]?.id ?? data.messageId,
+      resolvedMessageIndex: idx,
+      ...preview,
+    });
+  }
+
   // 1c. UNDO_TO_POINT (Antigravity-style rewind):
   // Deletes target message & everything after it, resets stateful ACP session so AI 100% forgets
   // rewound turns, returns target user prompt to restore into composer, and optionally rolls back
   // local workspace file checkpoints for the removed turns.
   if (data.action === "undo_to_point") {
     const isOptimistic = data.messageId.startsWith("local_");
-    // Identical prompts can appear more than once. Prefer a matching row at the
-    // client's position over a later duplicate when reconciling an optimistic ID.
-    const indexedMessage = isOptimistic && data.messageIndex !== undefined
-      ? msgList[data.messageIndex]
-      : undefined;
-    const hintedId = indexedMessage?.role === "user" && data.messageContent &&
-      indexedMessage.content?.slice(0, 4000).trim() === data.messageContent.trim()
-      ? indexedMessage.id
-      : data.messageId;
-    const idx = isOptimistic
-      ? resolveMessageIndex(hintedId, data.messageIndex, data.messageContent)
-      : resolveMessageIndex(data.messageId);
+    const idx = resolveUndoIndex(data);
     if (idx < 0) {
       // Optimistic client-only message not persisted yet: still reset ACP session cleanly
       if (isOptimistic) {
@@ -183,6 +251,31 @@ export async function POST(
     const removedMsgs = msgList.slice(idx);
     const removedIds = removedMsgs.map((m) => m.id);
     const restoredPrompt = targetMsg.role === "user" ? targetMsg.content || "" : "";
+    const cwd = data.localCwd?.trim();
+
+    // R4: Validate preview scope BEFORE deleting chat history or mutating workspace files.
+    if (data.rollbackFiles && cwd && isLocalDesktopRuntime() && (data.previewHashes || data.previewScope)) {
+      const scopeCheck = await validateRollbackPreviewScope({
+        cwd,
+        conversationId: id,
+        removedMessageIds: new Set(removedIds),
+        keptMessageIds: new Set(keptMsgs.map((message) => message.id)),
+        previewHashes: data.previewHashes,
+        previewScope: data.previewScope,
+      });
+      if (!scopeCheck.ok) {
+        return NextResponse.json(
+          {
+            ok: false,
+            scopeChanged: true,
+            requiresFreshPreview: true,
+            reason: scopeCheck.reason,
+            error: "Cakupan perubahan file atau riwayat berubah sejak pratinjau. Muat ulang pratinjau terlebih dahulu.",
+          },
+          { status: 409 }
+        );
+      }
+    }
 
     if (removedIds.length > 0) {
       const { error: delErr } = await auth.db
@@ -207,9 +300,14 @@ export async function POST(
     const acpSessionReset = await invalidateAcpSessionForConversation(id);
 
     let fileRollback: Awaited<ReturnType<typeof rollbackConversationCheckpoints>> | undefined;
-    let fileRollbackStatus: "completed" | "partial" | "unavailable" | "failed" | null =
-      data.rollbackFiles ? "unavailable" : null;
-    const cwd = data.localCwd?.trim();
+    let fileRollbackStatus:
+      | "completed"
+      | "partial"
+      | "conflict"
+      | "unchanged"
+      | "unavailable"
+      | "failed"
+      | null = data.rollbackFiles ? "unavailable" : null;
     if (data.rollbackFiles && cwd && isLocalDesktopRuntime()) {
       try {
         fileRollback = await rollbackConversationCheckpoints({
@@ -217,9 +315,12 @@ export async function POST(
           conversationId: id,
           removedMessageIds: new Set(removedIds),
           keptMessageIds: new Set(keptMsgs.map((message) => message.id)),
+          previewHashes: data.previewHashes,
+          previewScope: data.previewScope,
+          forcePaths: data.forcePaths,
+          allowLegacy: data.allowLegacy,
         });
-        if (fileRollback.skippedFiles.length > 0) fileRollbackStatus = "partial";
-        else if (fileRollback.matchedCheckpoints > 0) fileRollbackStatus = "completed";
+        fileRollbackStatus = fileRollback.status;
       } catch {
         fileRollbackStatus = "failed";
       }
@@ -235,6 +336,13 @@ export async function POST(
       restoredFiles: fileRollback?.restoredFiles ?? [],
       deletedFiles: fileRollback?.deletedFiles ?? [],
       skippedFiles: fileRollback?.skippedFiles ?? [],
+      conflictFiles: fileRollback?.conflictFiles ?? [],
+      unchangedFiles: fileRollback?.unchangedFiles ?? [],
+      failedFiles: fileRollback?.failedFiles ?? [],
+      skippedDetails: fileRollback?.skippedDetails ?? [],
+      backupPaths: fileRollback?.backupPaths ?? [],
+      scopeChanged: fileRollback?.scopeChanged ?? false,
+      requiresFreshPreview: fileRollback?.requiresFreshPreview ?? false,
       fileRollbackStatus,
     });
   }

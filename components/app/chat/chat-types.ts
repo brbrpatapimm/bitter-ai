@@ -56,8 +56,9 @@ export interface ChatPaneProps {
   onForkConversation: (upToMessageId?: string) => Promise<void>;
   onUndoToPoint?: (
     messageId: string,
-    rollbackFiles: boolean
-  ) => Promise<{ ok: boolean; restoredPrompt?: string }>;
+    rollbackFiles: boolean,
+    options?: UndoApplyOptions
+  ) => Promise<{ ok: boolean; restoredPrompt?: string; requiresFreshPreview?: boolean }>;
   onCompactConversation: (instructions?: string) => Promise<void>;
   onClearConversation: () => Promise<void>;
   onDoctorDiagnostic: () => Promise<void>;
@@ -102,8 +103,78 @@ export interface ChatPaneProps {
   onOpenFileLink?: (href: string) => void;
 }
 
+export interface UndoPreviewScopePayload {
+  conversationId: string;
+  removedMessageIds: string[];
+  checkpointVersions: Record<string, string>;
+  filePaths: string[];
+}
+
+export interface UndoPreviewEntryItem {
+  targetPath: string;
+  relativePath: string;
+  category:
+    | "restore"
+    | "delete"
+    | "conflict"
+    | "legacy_unverified"
+    | "incomplete_operation"
+    | "missing_backup"
+    | "unchanged";
+  reason: string;
+  operation: "edit" | "create" | "delete" | "rename";
+  checkpointId: string;
+  checkpointIds?: string[];
+  partialConflict?: boolean;
+  blockedReason?: string;
+  canForceRestore: boolean;
+  currentExisted: boolean;
+  currentSizeBytes: number;
+  currentIsBinary: boolean;
+  beforeExisted: boolean;
+  beforeSizeBytes: number | null;
+  beforeIsBinary: boolean;
+  diffPreview: string | null;
+  diffTruncated: boolean;
+}
+
+export interface UndoPreviewPayload {
+  matchedCheckpoints: number;
+  entries: UndoPreviewEntryItem[];
+  previewHashes: Record<string, string>;
+  previewScope?: UndoPreviewScopePayload | null;
+  summary: {
+    restore: number;
+    delete: number;
+    conflict: number;
+    legacyUnverified: number;
+    incompleteOperation: number;
+    missingBackup: number;
+    unchanged: number;
+  };
+  retention: {
+    count: number;
+    maxCount: number;
+    totalBytes: number;
+    maxBytes: number;
+    maxAgeDays: number;
+    protectedCount: number;
+    oldestAt: string | null;
+    newestAt: string | null;
+  } | null;
+}
+
+export interface UndoApplyOptions {
+  messageIndex?: number;
+  previewHashes?: Record<string, string>;
+  previewScope?: UndoPreviewScopePayload | null;
+  forcePaths?: string[];
+  allowLegacy?: boolean;
+}
+
 export interface UndoTarget {
   messageId: string;
+  messageIndex?: number;
   content: string;
   removedCount: number;
   editedFilesAfter: number;

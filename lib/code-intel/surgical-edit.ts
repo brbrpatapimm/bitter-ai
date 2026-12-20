@@ -1,10 +1,16 @@
 import "server-only";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import {
   formatFileWithHashAnchors,
   invalidateLocalFileReadCache,
   resolveLocalPath,
 } from "@/lib/local-fs";
+import {
+  AtomicWriteConflictError,
+  writeFileAtomicSync,
+  type ExpectedFileBase,
+} from "@/lib/local-fs/atomic-write";
 
 export type SurgicalMatchStrategy = "exact" | "line_trimmed" | "block_anchor";
 
@@ -24,20 +30,37 @@ export function computeEditContextSnippet(originalContent: string, proposedConte
 
 export function readEditableLocalFile(
   rawPath: string,
-  cwd: string
-): { ok: true; resolvedPath: string; originalContent: string } | { ok: false; resolvedPath: string; error: string } {
+  cwd: string,
+  expectedBase?: ExpectedFileBase
+):
+  | { ok: true; resolvedPath: string; originalContent: string; baseHash: string }
+  | { ok: false; resolvedPath: string; error: string; conflict?: boolean } {
   const resolvedPath = resolveLocalPath(rawPath, cwd);
   if (!rawPath || !rawPath.trim()) {
     return { ok: false, resolvedPath, error: "Missing required 'path' parameter. Specify the exact file path to edit." };
   }
   if (!fs.existsSync(resolvedPath)) {
-    return { ok: false, resolvedPath, error: `File does not exist: ${resolvedPath}` };
+    return { ok: false, resolvedPath, error: `File does not exist: ${resolvedPath}`, ...(expectedBase?.existed ? { conflict: true } : {}) };
   }
   try {
-    if (fs.statSync(resolvedPath).isDirectory()) {
+    const lstat = fs.lstatSync(resolvedPath);
+    if (lstat.isSymbolicLink()) {
+      return { ok: false, resolvedPath, conflict: true, error: `Refused to edit symlink: ${resolvedPath}` };
+    }
+    if (lstat.isDirectory()) {
       return { ok: false, resolvedPath, error: `Path is a directory, not a file: ${resolvedPath}. Specify an exact file path.` };
     }
-    return { ok: true, resolvedPath, originalContent: fs.readFileSync(resolvedPath, "utf8") };
+    const rawBuf = fs.readFileSync(resolvedPath);
+    const baseHash = crypto.createHash("sha256").update(rawBuf).digest("hex");
+    if (expectedBase && (!expectedBase.existed || baseHash !== expectedBase.hash)) {
+      return {
+        ok: false,
+        resolvedPath,
+        conflict: true,
+        error: "File changed externally after checkpoint snapshot was captured; re-read before editing.",
+      };
+    }
+    return { ok: true, resolvedPath, originalContent: rawBuf.toString("utf8"), baseHash };
   } catch (err) {
     return {
       ok: false,
@@ -180,9 +203,10 @@ export function editLocalFileSurgical(
   target: string,
   replacement: string,
   cwd: string,
-  replaceAll = false
+  replaceAllOrOptions: boolean | { replaceAll?: boolean; expectedBase?: ExpectedFileBase } = false
 ): {
   ok: boolean;
+  conflict?: boolean;
   resolvedPath: string;
   originalContent: string;
   proposedContent: string;
@@ -191,15 +215,25 @@ export function editLocalFileSurgical(
   editPreview?: string;
   error?: string;
 } {
-  const read = readEditableLocalFile(rawPath, cwd);
+  const replaceAll = typeof replaceAllOrOptions === "boolean" ? replaceAllOrOptions : Boolean(replaceAllOrOptions.replaceAll);
+  const expectedBase = typeof replaceAllOrOptions === "object" ? replaceAllOrOptions.expectedBase : undefined;
+  const read = readEditableLocalFile(rawPath, cwd, expectedBase);
   if (!read.ok) {
-    return { ok: false, resolvedPath: read.resolvedPath, originalContent: "", proposedContent: "", replacementsCount: 0, error: read.error };
+    return {
+      ok: false,
+      ...(read.conflict ? { conflict: true } : {}),
+      resolvedPath: read.resolvedPath,
+      originalContent: "",
+      proposedContent: "",
+      replacementsCount: 0,
+      error: read.error,
+    };
   }
   if (!target) {
     return { ok: false, resolvedPath: read.resolvedPath, originalContent: "", proposedContent: "", replacementsCount: 0, error: "Target text cannot be empty." };
   }
 
-  const { resolvedPath, originalContent } = read;
+  const { resolvedPath, originalContent, baseHash } = read;
   const hasCrlf = originalContent.includes("\r\n");
   const attempt = attemptSurgicalMatchWithPrefixFallback(
     originalContent.replace(/\r\n/g, "\n"),
@@ -210,7 +244,21 @@ export function editLocalFileSurgical(
 
   if (attempt.ok) {
     const proposedContent = hasCrlf ? attempt.nextNormalized.replace(/\n/g, "\r\n") : attempt.nextNormalized;
-    fs.writeFileSync(resolvedPath, proposedContent, "utf8");
+    const writeBase: ExpectedFileBase = expectedBase ?? { existed: true, hash: baseHash };
+    try {
+      writeFileAtomicSync(resolvedPath, proposedContent, { expectedBase: writeBase });
+    } catch (err) {
+      const isConflict = err instanceof AtomicWriteConflictError;
+      return {
+        ok: false,
+        ...(isConflict ? { conflict: true } : {}),
+        resolvedPath,
+        originalContent,
+        proposedContent: originalContent,
+        replacementsCount: 0,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
     invalidateLocalFileReadCache(resolvedPath);
     return {
       ok: true,
