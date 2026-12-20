@@ -28,8 +28,12 @@ export type ChatStreamEvent =
 
 export function createChatSseEmitter(controller: ReadableStreamDefaultController<Uint8Array>, signal: AbortSignal) {
   const encoder = new TextEncoder();
+  let terminalEmitted = false;
   return (event: ChatStreamEvent, data: unknown) => {
-    if (signal.aborted) return;
+    if (signal.aborted || terminalEmitted) return;
+    if (event === "done" || event === "error") {
+      terminalEmitted = true;
+    }
     try {
       controller.enqueue(
         encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)

@@ -3,7 +3,49 @@ import { MAX_PARALLEL_SUBAGENTS, resumeSubagentSession, runParallelSubagents, ty
 import { runGitWorktreeTournament } from "@/lib/tournament-solver";
 import type { SubagentGroupItem } from "@/lib/types";
 
-import type { ToolExecutionContext, ToolExecutionResult } from "./context";
+import { invalidateTurnVerification, type ToolExecutionContext, type ToolExecutionResult, type ToolTurnState } from "./context";
+import { computeWorkspaceContentFingerprint } from "@/lib/chat/turn-outcome/evidence";
+import type { TournamentSolveResult } from "@/lib/tournament/types";
+
+function recordTournamentTurnOutcome(params: {
+  toolTurn: ToolTurnState;
+  tourRes: TournamentSolveResult;
+  verifyCommand?: string;
+  cleanPreviewCounts: Map<string, number>;
+  toolsUsed: string[];
+}): void {
+  const { toolTurn, tourRes, verifyCommand, cleanPreviewCounts, toolsUsed } = params;
+  if (tourRes.applyConflict) {
+    toolTurn.hadEditAttempt = true;
+    toolTurn.hadCheckpointConflict = true;
+    const files = tourRes.conflictFiles?.map((c) => c.path).join(", ");
+    toolTurn.lastConflictDetail = files
+      ? `Tournament apply blocked by external edits on: ${files}`
+      : tourRes.winnerReason;
+    return;
+  }
+  if (!tourRes.appliedWinner) return;
+  toolTurn.hadEditAttempt = true;
+  toolTurn.hadFileEdits = true;
+  cleanPreviewCounts.clear();
+  toolsUsed.push("solve_with_tournament");
+  const passed = tourRes.ok && tourRes.postApplyVerification?.passed !== false;
+  toolTurn.verification = { status: passed ? "passed" : "failed" };
+  const fp = computeWorkspaceContentFingerprint(toolTurn.currentLocalCwd, tourRes.appliedFiles);
+  toolTurn.verificationEvidence = {
+    status: passed ? "passed" : "failed",
+    command: verifyCommand || "tournament-verify",
+    exitCode: tourRes.postApplyVerification?.exitCode ?? (passed ? 0 : 1),
+    ranAt: new Date().toISOString(),
+    kind: "tournament",
+    reason: passed ? null : tourRes.winnerReason,
+    verifiedFingerprint: fp,
+    currentFingerprint: fp,
+    stale: false,
+    reproductionVerified: passed,
+    regressionOnly: false,
+  };
+}
 
 export async function handleSpawnSubagents(context: ToolExecutionContext): Promise<ToolExecutionResult> {
   const {
@@ -80,6 +122,10 @@ export async function handleSpawnSubagents(context: ToolExecutionContext): Promi
     };
     collectedToolItems.push(groupItem);
     send("subagent_update", { id: groupId, agents: results });
+    if (!isPlanMode && specs.some((s) => s.allowWrite) && results.some((r) => r.status === "done")) {
+      toolTurn.hadEditAttempt = true;
+      invalidateTurnVerification(toolTurn);
+    }
 
     chatMessages.push({
       role: "tool",
@@ -245,17 +291,13 @@ export async function handleSolveWithTournament(context: ToolExecutionContext): 
       context.collectedToolItems.push(groupItem);
       send("subagent_update", { id: groupId, agents: finalAgents });
     }
-    if (tourRes.appliedWinner && tourRes.ok && tourRes.postApplyVerification?.passed !== false) {
-      toolTurn.hadFileEdits = true;
-      toolTurn.verification = { status: "passed" };
-      cleanPreviewCounts.clear();
-      toolsUsed.push("solve_with_tournament");
-    } else if (tourRes.appliedWinner) {
-      toolTurn.hadFileEdits = true;
-      toolTurn.verification = { status: "failed" };
-      cleanPreviewCounts.clear();
-      toolsUsed.push("solve_with_tournament");
-    }
+    recordTournamentTurnOutcome({
+      toolTurn,
+      tourRes,
+      verifyCommand,
+      cleanPreviewCounts,
+      toolsUsed,
+    });
     chatMessages.push({
       role: "tool",
       tool_call_id: call.id,

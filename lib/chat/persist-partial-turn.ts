@@ -1,5 +1,7 @@
 import { buildPartialAssistantContent, compactToolItemsForDb, hasSubstantiveProgress } from "@/lib/model-failover";
 import { recordLocalSessionMessage } from "@/lib/local-sessions";
+import { buildTurnOutcomeItem } from "@/lib/chat/turn-outcome/decision";
+import type { TurnCompletionOutcome } from "@/lib/prompt-queue";
 import type { AgentToolItem } from "@/lib/types";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
 
@@ -38,7 +40,10 @@ export function createPartialPersistence({
 
   const turnStartedAtIso = new Date().toISOString();
 
-  const persistPartialOnInterrupt = async (interruptReason: string) => {
+  const persistPartialOnInterrupt = async (
+    interruptReason: string,
+    turnOutcome?: TurnCompletionOutcome
+  ) => {
     const normalizedTools = buildNormalizedToolSummary();
     const planForCheckpoint = turnProgress.activePlanSnapshotForInterrupt;
     if (
@@ -94,7 +99,7 @@ export function createPartialPersistence({
     );
     if (!partialContent) return null;
     // Demote any stuck `in_progress` plan step to `pending` before saving interrupted turn
-    const sanitizedToolItems = collectedToolItems.map((item) =>
+    const baseSanitizedTools: AgentToolItem[] = collectedToolItems.map((item) =>
       item.kind === "plan"
         ? {
           ...item,
@@ -104,6 +109,12 @@ export function createPartialPersistence({
         }
         : item
     );
+    const sanitizedToolItems: AgentToolItem[] = turnOutcome
+      ? [
+          ...baseSanitizedTools.filter((item) => item.kind !== "turn_outcome"),
+          buildTurnOutcomeItem(`outcome_interrupt_${Date.now()}`, turnOutcome),
+        ]
+      : baseSanitizedTools;
     const insertAssistantMessageResilient = async (
       contentText: string,
       rawTools: AgentToolItem[],

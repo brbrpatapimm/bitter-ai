@@ -1,3 +1,4 @@
+import { evaluateTurnOutcome } from "@/lib/prompt-queue";
 import { createToolTurnState } from "@/lib/chat/tools/context";
 import { createTurnRunProgress } from "@/lib/chat/turn-progress";
 import { runAgentSteps } from "@/lib/chat/agent-step-loop";
@@ -228,14 +229,17 @@ export async function runChatTurn(
     });
 
     if (request.signal.aborted) {
-      await persistPartialOnInterrupt("Stopped by user.");
+      await persistPartialOnInterrupt("Stopped by user.", evaluateTurnOutcome({ aborted: true }));
       return;
     }
 
     // Auto-resolve any Google Vertex grounding / Bing / DDG redirect URLs in the final answer
     // (skipped in Local-Only Privacy Mode or when present_plan card already owns the display).
-    const { finalContentText } = await persistFinalReply({
+    const { finalContentText, turnOutcome } = await persistFinalReply({
                                          ...prepared,
+                                         request,
+                                         traceRecorder,
+                                         persistPartialOnInterrupt,
                                          toolTurn,
                                          send,
                                          collectedToolItems,
@@ -244,7 +248,7 @@ export async function runChatTurn(
                                        });
 
     // Closed-loop background trace persistence + self-learning reflection (runs AFTER SSE `done`, 0ms user delay)
-    learnFromChatTurn({ ...prepared, turnProgress, toolTurn, traceRecorder, finalContentText });
+    learnFromChatTurn({ ...prepared, turnProgress, toolTurn, traceRecorder, finalContentText, turnOutcome });
   } catch (err) {
     await handleFailedChatTurn({
             ...prepared,

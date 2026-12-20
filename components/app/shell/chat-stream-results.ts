@@ -6,6 +6,14 @@ import type { MessageData } from "@/lib/types";
 import type { ChatStreamEffects, StreamRun, StreamEventHandler } from "./chat-stream-context";
 import { summarizePreview } from "./chat-stream-preview";
 
+function isTerminalBlocked(effects: ChatStreamEffects, run: StreamRun): boolean {
+  return (
+    run.terminalLocked ||
+    run.controller.signal.aborted ||
+    Boolean(effects.queue.userStoppedByConvRef.current.get(run.streamKey))
+  );
+}
+
 export function createResultEvents(effects: ChatStreamEffects, run: StreamRun): Record<string, StreamEventHandler> {
   const { runId, fgSessionKey, tempUserMsg, isViewingThisStream } = run;
   const { activeConversationIdRef, setConversations, setMessages } = effects.conversation;
@@ -52,7 +60,12 @@ export function createResultEvents(effects: ChatStreamEffects, run: StreamRun): 
       }
     },
     error(payload) {
+      if (isTerminalBlocked(effects, run)) return;
+      run.terminalLocked = true;
       run.streamErrored = true;
+      if (payload.turnOutcome && typeof payload.turnOutcome === "object") {
+        run.serverTurnOutcome = payload.turnOutcome as TurnCompletionOutcome;
+      }
       const partialSaved = Boolean(payload.partialSaved);
       const errMsg =
         typeof payload.message === "string" && payload.message
@@ -86,6 +99,8 @@ export function createResultEvents(effects: ChatStreamEffects, run: StreamRun): 
       }
     },
     done(payload) {
+      if (isTerminalBlocked(effects, run)) return;
+      run.terminalLocked = true;
       run.doneReceived = true;
       if (payload.turnOutcome && typeof payload.turnOutcome === "object") {
         run.serverTurnOutcome = payload.turnOutcome as TurnCompletionOutcome;

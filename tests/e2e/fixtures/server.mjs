@@ -29,6 +29,8 @@ const deleteLog = [];
 const llmLog = [];
 let lastTournamentToolResult = null;
 let mockTournamentMode = "all_fail";
+let mockLlmScenario = "default";
+let heldLlmResponse = null;
 
 function json(response, body, status = 200) {
   response.writeHead(status, { "Content-Type": "application/json" });
@@ -104,6 +106,85 @@ async function handleMockOpenAiCompletions(request, response) {
     return json(response, { error: { message: "Simulated candidate failure in fixture", type: "server_error" } }, 500);
   }
 
+  if (!isCandidate && mockLlmScenario === "rate_limit_429") {
+    response.writeHead(429, { "Content-Type": "application/json", "Retry-After": "1" });
+    response.end(JSON.stringify({ error: { message: "Rate limit exceeded in fixture", type: "rate_limit_error" } }));
+    return;
+  }
+
+  if (!isCandidate && mockLlmScenario === "drop_mid_stream" && body.stream) {
+    response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    const created = Math.floor(Date.now() / 1000);
+    sendOpenAiChunk(response, {
+      id: "chatcmpl-drop",
+      object: "chat.completion.chunk",
+      created,
+      model: body.model || "gemini-fixture",
+      choices: [{ index: 0, delta: { role: "assistant", content: "Partial text before drop." }, finish_reason: null }],
+    });
+    setTimeout(() => {
+      if (!response.destroyed) response.destroy(new Error("Simulated mid-stream provider drop"));
+    }, 60);
+    return;
+  }
+
+  if (!isCandidate && mockLlmScenario === "slow_stream_hold" && body.stream) {
+    response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    const created = Math.floor(Date.now() / 1000);
+    sendOpenAiChunk(response, {
+      id: "chatcmpl-hold",
+      object: "chat.completion.chunk",
+      created,
+      model: body.model || "gemini-fixture",
+      choices: [{ index: 0, delta: { role: "assistant", content: "Streaming long operation..." }, finish_reason: null }],
+    });
+    heldLlmResponse = response;
+    request.on("close", () => {
+      if (heldLlmResponse === response) heldLlmResponse = null;
+    });
+    return;
+  }
+
+  if (!isCandidate && mockLlmScenario === "failed_edit" && !lastTool) {
+    const created = Math.floor(Date.now() / 1000);
+    const model = body.model || "gemini-fixture";
+    if (body.stream) {
+      response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+      sendOpenAiChunk(response, {
+        id: "chatcmpl-failed-edit",
+        object: "chat.completion.chunk",
+        created,
+        model,
+        choices: [{
+          index: 0,
+          delta: {
+            role: "assistant",
+            tool_calls: [{
+              index: 0,
+              id: "call_failed_edit_1",
+              type: "function",
+              function: {
+                name: "edit_file",
+                arguments: JSON.stringify({ path: "does-not-exist.ts", target: "MISSING_TOKEN", replacement: "NEW_TOKEN" }),
+              },
+            }],
+          },
+          finish_reason: null,
+        }],
+      });
+      sendOpenAiChunk(response, {
+        id: "chatcmpl-failed-edit",
+        object: "chat.completion.chunk",
+        created,
+        model,
+        choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+      });
+      response.write("data: [DONE]\n\n");
+      response.end();
+      return;
+    }
+  }
+
   let parsedTool = null;
   if (lastTool && typeof lastTool.content === "string") {
     try {
@@ -117,9 +198,16 @@ async function handleMockOpenAiCompletions(request, response) {
   }
 
   const shouldCallTournament = !isCandidate && !lastTool && allText.includes("TOURNAMENT_E2E_RUN");
-  const replyText = parsedTool
-    ? `Tournament completed: ok=${String(parsedTool.ok)} winnerIndex=${String(parsedTool.winnerIndex)} appliedWinner=${String(parsedTool.appliedWinner)}. ${String(parsedTool.winnerReason || "")}`
-    : "Fixture local model reply.";
+  const replyText =
+    mockLlmScenario === "question_ok"
+      ? "This workspace contains a local Bitter AI test fixture."
+      : mockLlmScenario === "plan_ok"
+        ? "Plan:\n1. Inspect workspace structure\n2. Propose changes after approval"
+        : mockLlmScenario === "failed_edit" && lastTool
+          ? "Could not apply the requested edit because target file was not found."
+          : parsedTool
+            ? `Tournament completed: ok=${String(parsedTool.ok)} winnerIndex=${String(parsedTool.winnerIndex)} appliedWinner=${String(parsedTool.appliedWinner)}. ${String(parsedTool.winnerReason || "")}`
+            : "Fixture local model reply.";
 
   if (!body.stream) {
     if (shouldCallTournament) {
@@ -367,15 +455,41 @@ async function handleRequest(request, response) {
       llmLog.length = 0;
       lastTournamentToolResult = null;
       if (typeof body.mockTournamentMode === "string") mockTournamentMode = body.mockTournamentMode;
+      if (typeof body.mockLlmScenario === "string") mockLlmScenario = body.mockLlmScenario;
+      return json(response, { ok: true });
+    }
+    case "/test/llm-scenario": {
+      const body = await readJsonBody(request);
+      if (typeof body.scenario === "string") mockLlmScenario = body.scenario;
+      if (body.clearLog) llmLog.length = 0;
+      return json(response, { ok: true, scenario: mockLlmScenario });
+    }
+    case "/test/llm-release": {
+      if (heldLlmResponse && !heldLlmResponse.destroyed) {
+        const created = Math.floor(Date.now() / 1000);
+        sendOpenAiChunk(heldLlmResponse, {
+          id: "chatcmpl-late",
+          object: "chat.completion.chunk",
+          created,
+          model: "gemini-fixture",
+          choices: [{ index: 0, delta: { content: " Late completion after stop." }, finish_reason: "stop" }],
+        });
+        heldLlmResponse.write("data: [DONE]\n\n");
+        heldLlmResponse.end();
+        heldLlmResponse = null;
+      }
       return json(response, { ok: true });
     }
     case "/test/reset":
+      heldLlmResponse?.destroy();
+      heldLlmResponse = null;
       conversationsStore = [];
       messagesStore = [];
       deleteLog.length = 0;
       llmLog.length = 0;
       lastTournamentToolResult = null;
       mockTournamentMode = "all_fail";
+      mockLlmScenario = "default";
       return json(response, { ok: true });
     case "/test/state":
       return json(response, {

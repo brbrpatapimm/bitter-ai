@@ -1,5 +1,6 @@
 import type { ChatRequestPayload } from "@/lib/chat/request-schema";
 import type { ProjectVerificationResult } from "@/lib/project-intel";
+import type { VerificationEvidence } from "@/lib/chat/turn-outcome/types";
 
 type TurnVerification =
   | { status: "pending" | "passed" | "failed" }
@@ -19,6 +20,12 @@ export interface ToolTurnState {
   hadDeepResearch: boolean;
   modelUsed: string;
   verification: TurnVerification;
+  verificationEvidence?: VerificationEvidence | null;
+  hadPreEditVerificationFailure?: boolean;
+  hadEditAttempt?: boolean;
+  failedEditAttempts?: number;
+  hadCheckpointConflict?: boolean;
+  lastConflictDetail?: string | null;
   unrecoveredLoopBreaker: boolean;
   unrecoveredStuckDetector: boolean;
   unrecoveredTestStuckDetector: boolean;
@@ -112,6 +119,31 @@ export interface ToolExecutionContext {
 export type ToolExecutionResult = "continue" | "break" | "return" | void;
 export type ToolHandler = (context: ToolExecutionContext) => ToolExecutionResult | Promise<ToolExecutionResult>;
 
+export function recordToolEditFailure(
+  toolTurn: ToolTurnState,
+  detail: string | null,
+  isConflict: boolean
+): void {
+  toolTurn.failedEditAttempts = (toolTurn.failedEditAttempts ?? 0) + 1;
+  if (isConflict) {
+    toolTurn.hadCheckpointConflict = true;
+    toolTurn.lastConflictDetail = detail;
+  }
+}
+
+export function invalidateTurnVerification(toolTurn: ToolTurnState): void {
+  if (toolTurn.verification.status === "failed") {
+    toolTurn.hadPreEditVerificationFailure = true;
+  }
+  toolTurn.verification = { status: "pending" };
+  if (toolTurn.verificationEvidence) {
+    toolTurn.verificationEvidence = {
+      ...toolTurn.verificationEvidence,
+      stale: true,
+    };
+  }
+}
+
 export function createToolTurnState(modelUsed: string, currentLocalCwd: string): ToolTurnState {
   return {
     assistantText: "",
@@ -121,6 +153,12 @@ export function createToolTurnState(modelUsed: string, currentLocalCwd: string):
     hadDeepResearch: false,
     hadFileEdits: false,
     verification: { status: "pending" },
+    verificationEvidence: null,
+    hadPreEditVerificationFailure: false,
+    hadEditAttempt: false,
+    failedEditAttempts: 0,
+    hadCheckpointConflict: false,
+    lastConflictDetail: null,
     consecutivePostEditTestFailures: 0,
     unrecoveredLoopBreaker: false,
     unrecoveredStuckDetector: false,

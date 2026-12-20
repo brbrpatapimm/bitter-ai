@@ -104,6 +104,7 @@ export function createProgressEvents(effects: ChatStreamEffects, run: StreamRun)
       }
     },
     replace_text(payload) {
+      if (run.terminalLocked || run.controller.signal.aborted) return;
       run.flushPendingDelta();
       const nextText = typeof payload.text === "string" ? payload.text : "";
       run.streamTextAccum = nextText;
@@ -117,6 +118,7 @@ export function createProgressEvents(effects: ChatStreamEffects, run: StreamRun)
       );
     },
     delta(payload) {
+      if (run.terminalLocked || run.controller.signal.aborted) return;
       const chunkTxt = typeof payload.text === "string" ? payload.text : "";
       run.streamTextAccum += chunkTxt;
       run.pendingDeltaChunk += chunkTxt;

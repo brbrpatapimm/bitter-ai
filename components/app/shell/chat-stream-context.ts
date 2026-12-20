@@ -41,6 +41,7 @@ export interface StreamRun {
   streamErrored: boolean;
   streamErrorDetail: string | null;
   doneReceived: boolean;
+  terminalLocked: boolean;
   serverTurnOutcome: TurnCompletionOutcome | null;
   streamTextAccum: string;
   hadDesktopControlTool: boolean;

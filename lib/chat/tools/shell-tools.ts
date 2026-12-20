@@ -9,6 +9,8 @@ import { shouldAutoEscalateToTournament } from "@/lib/adversarial-critic";
 import { executeSandboxedCommand, type SandboxMode } from "@/lib/sandbox-exec";
 import { executeLocalShellCommand } from "@/lib/local-fs";
 import { formatTestFailureDigestBlock, parseTestFailureDigest } from "@/lib/swe-diagnostics";
+import { inspectTurnPatchEvidence } from "@/lib/chat/turn-diff";
+import { parseVerificationOutput } from "@/lib/chat/turn-outcome/verifier";
 import type { CommandRequest } from "@/lib/types";
 
 import type { ToolExecutionContext, ToolExecutionResult } from "./context";
@@ -165,14 +167,70 @@ export async function handleRunCommand(context: ToolExecutionContext): Promise<T
             });
           }
         }
-        if (exitCode === 0) {
+        const parsedVer = parseVerificationOutput(safeCommand, safeOutput, exitCode);
+        const patchSnap = inspectTurnPatchEvidence(
+          collectedToolItems,
+          toolTurn.currentLocalCwd,
+          canUseLocalFs
+        );
+        if (parsedVer.effectiveStatus === "passed") {
           toolTurn.verification = { status: "passed" };
+          toolTurn.verificationEvidence = {
+            status: "passed",
+            command: safeCommand,
+            exitCode,
+            ranAt: new Date().toISOString(),
+            kind: parsedVer.isTestCommand ? "test" : "command",
+            reason: null,
+            testCounts: parsedVer.testCounts,
+            zeroTestsDetected: false,
+            allTestsSkipped: false,
+            verifiedFingerprint: patchSnap.manifest.contentFingerprint,
+            currentFingerprint: patchSnap.manifest.contentFingerprint,
+            stale: false,
+            reproductionVerified: toolTurn.hadPreEditVerificationFailure,
+            regressionOnly: !toolTurn.hadPreEditVerificationFailure,
+          };
           toolTurn.unrecoveredLoopBreaker = false;
           toolTurn.unrecoveredStuckDetector = false;
           toolTurn.unrecoveredTestStuckDetector = false;
           toolTurn.consecutivePostEditTestFailures = 0;
+        } else if (parsedVer.effectiveStatus === "skipped") {
+          const skipReason = parsedVer.reason || "No passing tests executed.";
+          toolTurn.verification = { status: "skipped", reason: skipReason };
+          toolTurn.verificationEvidence = {
+            status: "skipped",
+            command: safeCommand,
+            exitCode,
+            ranAt: new Date().toISOString(),
+            kind: "test",
+            reason: skipReason,
+            testCounts: parsedVer.testCounts,
+            zeroTestsDetected: parsedVer.zeroTestsDetected,
+            allTestsSkipped: parsedVer.allTestsSkipped,
+            verifiedFingerprint: patchSnap.manifest.contentFingerprint,
+            currentFingerprint: patchSnap.manifest.contentFingerprint,
+            stale: false,
+          };
         } else {
           toolTurn.verification = { status: "failed" };
+          toolTurn.verificationEvidence = {
+            status: "failed",
+            command: safeCommand,
+            exitCode,
+            ranAt: new Date().toISOString(),
+            kind: parsedVer.isTestCommand ? "test" : "command",
+            reason: parsedVer.reason || `Command failed with exit code ${exitCode}.`,
+            testCounts: parsedVer.testCounts,
+            zeroTestsDetected: false,
+            allTestsSkipped: false,
+            verifiedFingerprint: patchSnap.manifest.contentFingerprint,
+            currentFingerprint: patchSnap.manifest.contentFingerprint,
+            stale: false,
+          };
+          if (!toolTurn.hadFileEdits) {
+            toolTurn.hadPreEditVerificationFailure = true;
+          }
           const suggestEscalationAfterFailure = () => {
             if (toolTurn.hadFileEdits) {
               toolTurn.consecutivePostEditTestFailures += 1;

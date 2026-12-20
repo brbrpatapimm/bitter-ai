@@ -35,6 +35,7 @@ export interface ChatPaneProps {
   streamingConvId: string | null;
   streamingConvIds?: string[];
   isStreaming: boolean;
+  isStopping?: boolean;
   runningCommand: boolean;
   activeModelUsed: string | null;
   fallbackFrom: string | null;

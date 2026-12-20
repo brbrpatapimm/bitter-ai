@@ -99,7 +99,8 @@ export function LiveAssistantMessage({ props, scroll, markdownComponents }: {
         item.kind === "research_sources" ||
         item.kind === "follow_up_chips" ||
         item.kind === "ui_references" ||
-        item.kind === "live_update"
+        item.kind === "live_update" ||
+        item.kind === "turn_outcome"
       )
         continue;
       if (item.kind === "write_file") {
@@ -110,7 +111,7 @@ export function LiveAssistantMessage({ props, scroll, markdownComponents }: {
           status: item.status === "applied" ? "complete" : "running",
           input: { path: item.path },
         });
-      } else {
+      } else if (item.kind === "run_command") {
         out.push(formatLiveCommand(item));
       }
     }

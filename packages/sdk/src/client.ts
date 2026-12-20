@@ -14,9 +14,32 @@ export interface HeadlessSseEvent {
   data: Record<string, unknown>;
 }
 
+export type HeadlessTurnStatus =
+  | "verified"
+  | "completed_unverified"
+  | "partial"
+  | "blocked"
+  | "failed"
+  | "cancelled"
+  | "no_changes";
+
+export interface HeadlessTurnOutcome {
+  status?: HeadlessTurnStatus;
+  taskKind?: string;
+  normal?: boolean;
+  queueAction?: string;
+  pauseReason?: string | null;
+  pauseDetail?: string | null;
+  summary?: string;
+  noChangesReason?: "already_satisfied" | "no_patch_produced" | null;
+  [key: string]: unknown;
+}
+
 export interface HeadlessRunResult {
   ok: boolean;
   exitCode: number;
+  status?: HeadlessTurnStatus;
+  turnOutcome?: HeadlessTurnOutcome | null;
   conversationId?: string;
   modelUsed?: string;
   text: string;
@@ -154,17 +177,20 @@ export class BitterHeadlessClient {
     let modelUsed: string | undefined;
     let text = "";
     let receivedDone = false;
+    let terminalLocked = false;
+    let turnOutcome: HeadlessTurnOutcome | null = null;
     const toolCalls: Array<Record<string, unknown>> = [];
     const proposals: Array<Record<string, unknown>> = [];
     const commands: Array<Record<string, unknown>> = [];
     const errors: string[] = [];
 
     for await (const ev of this.streamHeadless(opts)) {
+      if (opts.signal?.aborted) break;
       if (ev.event === "meta" && typeof ev.data.conversationId === "string") {
         conversationId = ev.data.conversationId;
-      } else if (ev.event === "delta" && typeof ev.data.text === "string") {
+      } else if (ev.event === "delta" && typeof ev.data.text === "string" && !terminalLocked) {
         text += ev.data.text;
-      } else if (ev.event === "replace_text" && typeof ev.data.text === "string") {
+      } else if (ev.event === "replace_text" && typeof ev.data.text === "string" && !terminalLocked) {
         text = ev.data.text;
       } else if (ev.event === "tool_call") {
         toolCalls.push(ev.data);
@@ -173,10 +199,17 @@ export class BitterHeadlessClient {
       } else if (ev.event === "command_request") {
         commands.push(ev.data);
       } else if (ev.event === "error") {
+        if (terminalLocked) continue;
+        terminalLocked = true;
         const msg =
           typeof ev.data.message === "string" ? ev.data.message : JSON.stringify(ev.data);
         errors.push(msg);
+        if (ev.data.turnOutcome && typeof ev.data.turnOutcome === "object") {
+          turnOutcome = ev.data.turnOutcome as HeadlessTurnOutcome;
+        }
       } else if (ev.event === "done") {
+        if (terminalLocked) continue;
+        terminalLocked = true;
         receivedDone = true;
         if (typeof ev.data.conversationId === "string") {
           conversationId = ev.data.conversationId;
@@ -184,16 +217,61 @@ export class BitterHeadlessClient {
         if (typeof ev.data.modelUsed === "string") {
           modelUsed = ev.data.modelUsed;
         }
+        if (ev.data.turnOutcome && typeof ev.data.turnOutcome === "object") {
+          turnOutcome = ev.data.turnOutcome as HeadlessTurnOutcome;
+        }
       }
+    }
+
+    if (opts.signal?.aborted) {
+      if (errors.length === 0) errors.push("Run cancelled by abort signal.");
+      return {
+        ok: false,
+        exitCode: 1,
+        status: "cancelled",
+        turnOutcome,
+        conversationId,
+        modelUsed,
+        text,
+        toolCalls,
+        proposals,
+        commands,
+        errors,
+      };
     }
 
     if (!receivedDone && errors.length === 0) {
       errors.push("Chat stream ended before the done event.");
     }
-    const ok = errors.length === 0;
+
+    const status: HeadlessTurnStatus =
+      errors.length > 0
+        ? (turnOutcome?.status ?? "failed")
+        : turnOutcome?.status
+          ? turnOutcome.status
+          : turnOutcome?.normal === false
+            ? "failed"
+            : "verified";
+
+    const outcomeOk =
+      status === "verified" ||
+      status === "completed_unverified" ||
+      (status === "no_changes" && turnOutcome?.noChangesReason === "already_satisfied");
+
+    if (!outcomeOk && errors.length === 0) {
+      errors.push(
+        (typeof turnOutcome?.pauseDetail === "string" && turnOutcome.pauseDetail) ||
+        (typeof turnOutcome?.summary === "string" && turnOutcome.summary) ||
+        `Turn finished with non-success status: ${status}`
+      );
+    }
+
+    const ok = errors.length === 0 && outcomeOk;
     return {
       ok,
       exitCode: ok ? 0 : 1,
+      status,
+      turnOutcome,
       conversationId,
       modelUsed,
       text,

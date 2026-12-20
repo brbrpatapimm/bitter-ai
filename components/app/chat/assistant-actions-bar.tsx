@@ -5,7 +5,8 @@ import { motion } from "motion/react";
 import { GitBranch, RotateCcw } from "lucide-react";
 import { CopyButton } from "@/components/ui/copy-button";
 import { press } from "@/lib/motion";
-import type { AgentToolItem, FollowUpSuggestionsItem, MessageData } from "@/lib/types";
+import { formatOutcomeStatusLabel } from "@/lib/chat/turn-outcome/decision";
+import type { AgentToolItem, FollowUpSuggestionsItem, MessageData, TurnOutcomeItem } from "@/lib/types";
 import type { MessageActionHandlers } from "./chat-types";
 
 interface AssistantActionsBarProps {
@@ -20,6 +21,17 @@ interface AssistantActionsBarProps {
 export function AssistantActionsBar({
   msg, tools, isStreaming, activeConvIdForMsgs, isLastAssistant, msgHandlersRef,
 }: AssistantActionsBarProps) {
+  const outcomeItem = tools.find(
+    (item): item is TurnOutcomeItem => item.kind === "turn_outcome"
+  );
+  const outcomeTone =
+    outcomeItem?.status === "verified"
+      ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+      : outcomeItem?.status === "failed"
+        ? "border-destructive/30 bg-destructive/10 text-destructive"
+        : outcomeItem?.status === "cancelled"
+          ? "border-muted-foreground/30 bg-secondary text-muted-foreground"
+          : "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
   return (
     <>
       {!isStreaming &&
@@ -44,9 +56,21 @@ export function AssistantActionsBar({
           ))}
 
       <div className="flex items-center justify-between pt-0.5">
-        <span className="font-mono text-xs text-muted-foreground">
-          {msg.model_used || ""}
-        </span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="font-mono text-xs text-muted-foreground">
+            {msg.model_used || ""}
+          </span>
+          {outcomeItem && (
+            <span
+              data-turn-outcome={outcomeItem.status}
+              data-turn-task-kind={outcomeItem.taskKind}
+              title={outcomeItem.summary}
+              className={`inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-medium ${outcomeTone}`}
+            >
+              {formatOutcomeStatusLabel(outcomeItem.status)}
+            </span>
+          )}
+        </div>
 
         <div className="flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
           {msg.content && (

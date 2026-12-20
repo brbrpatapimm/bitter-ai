@@ -3,6 +3,7 @@ import { readMonitorSettings } from "@/lib/screen-monitor";
 import { tryDirectDesktopFastPath } from "@/lib/app-automation";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
 import { evaluateTurnOutcome } from "@/lib/prompt-queue";
+import { buildTurnOutcomeItem } from "@/lib/chat/turn-outcome/decision";
 import { setQueuedPromptStatusInDb } from "@/lib/prompt-queue-store";
 import type { UserQuestionItem } from "@/lib/types";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
@@ -87,6 +88,14 @@ export async function tryDesktopFastTurn({
         turnProgress.pendingUserInsert = null;
       }
 
+      const fastOutcome = evaluateTurnOutcome({
+        taskKind: "question",
+        awaitingApproval: Boolean(
+          fastRes.ambiguousContacts && fastRes.ambiguousContacts.length >= 2
+        ),
+      });
+      collectedToolItems.push(buildTurnOutcomeItem(`outcome_fast_${randomUUID().slice(0, 8)}`, fastOutcome));
+
       const { data: savedFastMsg } = await auth.db
         .from("messages")
         .insert({
@@ -103,12 +112,6 @@ export async function tryDesktopFastTurn({
         .from("conversations")
         .update({ updated_at: new Date().toISOString() })
         .eq("id", activeConversationId);
-
-      const fastOutcome = evaluateTurnOutcome({
-        awaitingApproval: Boolean(
-          fastRes.ambiguousContacts && fastRes.ambiguousContacts.length >= 2
-        ),
-      });
       if (fromQueue && queueItemId && activeConversationId && isLocalDesktopRuntime()) {
         try {
           setQueuedPromptStatusInDb(activeConversationId, queueItemId, "sent");

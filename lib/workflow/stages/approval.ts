@@ -9,6 +9,7 @@ import type { WorkflowReviewFinding } from "@/lib/types";
 import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
 import { approveAndMergeWorkflowRun } from "@/lib/workflow/git/merge";
 import { hasBlockingReviewFindings } from "@/lib/workflow/parsers/findings-parser";
+import { evaluateTurnOutcome } from "@/lib/prompt-queue";
 import type { MutatingExecutionContext } from "@/lib/workflow/types";
 
 export async function finalizeApprovalGateStage(
@@ -28,11 +29,33 @@ export async function finalizeApprovalGateStage(
   const finalDiff = await inspectWorktreeDiff(workCwd, gitRoot);
   if (signal.aborted) return;
 
+  const hasBlockingFindings = hasBlockingReviewFindings(params.latestFindings);
   const canAutoMerge =
     run.autonomy === "full_auto" &&
     params.reviewSucceeded &&
     params.verifyStatus === "passed" &&
-    !hasBlockingReviewFindings(params.latestFindings);
+    !hasBlockingFindings;
+
+  const stageOutcome = evaluateTurnOutcome({
+    taskKind: "edit",
+    effectiveAppliedCount: finalDiff.changedFiles.length,
+    verificationFailed: params.verifyStatus === "failed",
+    awaitingApproval: !canAutoMerge && params.verifyStatus !== "failed" && !hasBlockingFindings,
+    blockedReason: hasBlockingFindings
+      ? "Blocking review findings require fixes before merge."
+      : !canAutoMerge
+        ? "Waiting for human approval before merge."
+        : null,
+    verification: {
+      status: params.verifyStatus,
+      command: params.verifyCommand,
+      exitCode: params.verifyStatus === "passed" ? 0 : params.verifyStatus === "failed" ? 1 : null,
+      ranAt: new Date().toISOString(),
+      kind: "auto",
+      reason: params.verifyStatus === "skipped" ? "Verification skipped or unavailable." : null,
+      stale: false,
+    },
+  });
 
   upsertWorkflowStageRun({
     runId,
@@ -41,6 +64,12 @@ export async function finalizeApprovalGateStage(
     role: "Approve & Merge",
     status: "waiting",
     stepsCount: 0,
+    handoff: {
+      scopeFiles: finalDiff.changedFiles,
+      summary: stageOutcome.summary,
+      findings: params.latestFindings,
+      turnOutcome: stageOutcome as unknown as Record<string, unknown>,
+    },
   });
 
   updateWorkflowRun(runId, {

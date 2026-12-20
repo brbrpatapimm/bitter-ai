@@ -187,6 +187,7 @@ const METADATA_TOOL_KINDS = new Set([
   "ask_user",
   "research_sources",
   "follow_up_chips",
+  "turn_outcome",
 ]);
 
 function isSubstantiveToolItem(item: { kind?: string; name?: string }): boolean {
@@ -402,8 +403,22 @@ export function compactToolItemsForDb<T extends object>(
     return pass2 as T[];
   }
 
-  // 4) Final ultra-slim pass: keep every file path (`Modified files`), plan, command summary, & chips
+  // 4) Final ultra-slim pass: keep every file path (`Modified files`), plan, command summary, turn_outcome & chips
   return pass2.map((it) => {
+    if (it.kind === "turn_outcome") {
+      return {
+        id: it.id,
+        kind: it.kind,
+        status: it.status,
+        taskKind: it.taskKind,
+        summary: it.summary,
+        normal: it.normal,
+        queueAction: it.queueAction,
+        pauseReason: it.pauseReason,
+        ...(it.checkpointId ? { checkpointId: it.checkpointId } : {}),
+        ...(it.noChangesReason ? { noChangesReason: it.noChangesReason } : {}),
+      };
+    }
     if (it.kind === "write_file") {
       return { ...it, originalContent: "", proposedContent: "" };
     }

@@ -3,7 +3,13 @@ import { runProjectVerification, type ProjectVerificationResult } from "@/lib/pr
 import { listWorkspaceCheckpoints, rollbackToCheckpoint } from "@/lib/checkpoints";
 import type { CommandRequest } from "@/lib/types";
 
-import { projectVerificationState, type ToolExecutionContext, type ToolExecutionResult } from "./context";
+import {
+  invalidateTurnVerification,
+  projectVerificationState,
+  type ToolExecutionContext,
+  type ToolExecutionResult,
+} from "./context";
+import { inspectTurnPatchEvidence } from "@/lib/chat/turn-diff";
 
 export async function handleRunVerification(
   context: Pick<
@@ -27,10 +33,30 @@ export async function handleRunVerification(
     isOneOf(rawKind, ["typecheck", "lint", "test", "build"])
       ? rawKind
       : "auto";
+  const patchSnap = inspectTurnPatchEvidence(collectedToolItems, toolTurn.currentLocalCwd, canUseLocalFs);
   const res: ProjectVerificationResult = canUseLocalFs
     ? await runProjectVerification(toolTurn.currentLocalCwd, kind)
     : { status: "unavailable", ok: false, command: "", exitCode: 1, output: "Requires local desktop mode" };
   toolTurn.verification = projectVerificationState(res);
+  toolTurn.verificationEvidence = {
+    status: res.status,
+    command: res.command || `verify:${kind}`,
+    exitCode: res.exitCode,
+    ranAt: new Date().toISOString(),
+    kind,
+    reason: res.status === "passed" ? null : res.output.slice(0, 300),
+    testCounts: res.testCounts,
+    zeroTestsDetected: res.zeroTestsDetected,
+    allTestsSkipped: res.allTestsSkipped,
+    verifiedFingerprint: patchSnap.manifest.contentFingerprint,
+    currentFingerprint: patchSnap.manifest.contentFingerprint,
+    stale: false,
+    reproductionVerified: res.status === "passed" && toolTurn.hadPreEditVerificationFailure,
+    regressionOnly: res.status === "passed" && !toolTurn.hadPreEditVerificationFailure,
+  };
+  if (res.status === "failed" && !toolTurn.hadFileEdits) {
+    toolTurn.hadPreEditVerificationFailure = true;
+  }
   toolsUsed.push("run_verification");
   send("tool_call", { name: "run_verification", path: res.command || kind });
 
@@ -116,7 +142,7 @@ export async function handleRollbackCheckpoint(
     });
     toolsUsed.push("rollback_checkpoint");
     if (rb.restored.length > 0 || rb.deleted.length > 0) {
-      toolTurn.verification = { status: "pending" };
+      invalidateTurnVerification(toolTurn);
     }
     chatMessages.push({
       role: "tool",

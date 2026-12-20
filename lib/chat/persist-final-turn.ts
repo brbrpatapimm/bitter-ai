@@ -3,12 +3,23 @@ import { compactToolItemsForDb } from "@/lib/model-failover";
 import { recordLocalSessionMessage } from "@/lib/local-sessions";
 import { resolveRedirectUrlsInMarkdown } from "@/lib/web-tools";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
-import { evaluateTurnOutcome } from "@/lib/prompt-queue";
+import { evaluateTurnOutcome, type TurnCompletionOutcome } from "@/lib/prompt-queue";
 import { setQueuedPromptStatusInDb } from "@/lib/prompt-queue-store";
-import type { AgentToolItem } from "@/lib/types";
+import {
+  buildTurnOutcomeItem,
+  reconcileFinalReplyWithOutcome,
+} from "@/lib/chat/turn-outcome/decision";
+import { buildPersistedTurnOutcome } from "@/lib/chat/turn-outcome/persist-helper";
+import type { AgentToolItem, TurnOutcomeItem } from "@/lib/types";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
 
 interface PersistFinalReplyInput {
+  request?: Request;
+  message?: PreparedChatTurn["message"];
+  isPlanMode?: PreparedChatTurn["isPlanMode"];
+  turnMode?: PreparedChatTurn["turnMode"];
+  traceRecorder?: import("@/lib/chat/turn-state").TurnTraceRecorder;
+  persistPartialOnInterrupt?: (reason: string, outcome?: TurnCompletionOutcome) => Promise<unknown>;
   toolTurn: import("@/lib/chat/tools/context").ToolTurnState;
   agentPrefs: PreparedChatTurn["agentPrefs"];
   send: import("@/lib/chat/sse-emitter").ChatSseEmitter;
@@ -23,20 +34,124 @@ interface PersistFinalReplyInput {
   getPersistedUserMessageId: PreparedChatTurn["getPersistedUserMessageId"];
 }
 
-export async function persistFinalReply({
-  toolTurn,
-  agentPrefs,
-  send,
-  collectedToolItems,
-  turnProgress,
-  auth,
-  activeConversationId,
-  canUseLocalFs,
-  turnCheckpointId,
-  fromQueue,
-  queueItemId,
-  getPersistedUserMessageId,
-}: PersistFinalReplyInput) {
+async function saveAssistantRow(params: {
+  auth: PreparedChatTurn["auth"];
+  activeConversationId: PreparedChatTurn["activeConversationId"];
+  finalContentText: string;
+  collectedToolItems: AgentToolItem[];
+  outcomeItem: TurnOutcomeItem;
+  modelUsed: string;
+  turnProgress: import("@/lib/chat/turn-progress").TurnRunProgress;
+}) {
+  const { auth, activeConversationId, finalContentText, collectedToolItems, outcomeItem, modelUsed, turnProgress } = params;
+  const attempts: Array<AgentToolItem[] | null> =
+    collectedToolItems.length > 0
+      ? [
+        compactToolItemsForDb(collectedToolItems, { maxTotalChars: 420_000 }),
+        compactToolItemsForDb(collectedToolItems, { maxTotalChars: 120_000, ultraSlim: true }),
+        [outcomeItem],
+      ]
+      : [null];
+
+  if (turnProgress.pendingUserInsert) {
+    await turnProgress.pendingUserInsert;
+    turnProgress.pendingUserInsert = null;
+  }
+  for (const candidateTools of attempts) {
+    const { data, error } = await auth.db
+      .from("messages")
+      .insert({
+        conversation_id: activeConversationId,
+        role: "assistant",
+        content: finalContentText,
+        tool_calls: candidateTools && candidateTools.length > 0 ? candidateTools : null,
+        model_used: modelUsed,
+      })
+      .select("id, conversation_id, role, content, tool_calls, model_used, created_at")
+      .single();
+    if (!error && data) {
+      turnProgress.savedMsg = data;
+      break;
+    }
+  }
+}
+
+function syncLocalAndQueueAfterPersist(params: {
+  activeConversationId: PreparedChatTurn["activeConversationId"];
+  canUseLocalFs: boolean;
+  currentLocalCwd: string;
+  finalContentText: string;
+  modelUsed: string;
+  collectedToolItems: AgentToolItem[];
+  savedMsg: import("@/lib/chat/turn-progress").TurnRunProgress["savedMsg"];
+  fromQueue: PreparedChatTurn["fromQueue"];
+  queueItemId: PreparedChatTurn["queueItemId"];
+}): void {
+  const {
+    activeConversationId, canUseLocalFs, currentLocalCwd, finalContentText,
+    modelUsed, collectedToolItems, savedMsg, fromQueue, queueItemId,
+  } = params;
+  if (activeConversationId) {
+    recordLocalSessionMessage({
+      conversationId: activeConversationId,
+      workspaceCwd: canUseLocalFs ? currentLocalCwd : undefined,
+      message: {
+        id: savedMsg?.id,
+        role: "assistant",
+        content: finalContentText,
+        modelUsed,
+        toolCalls: collectedToolItems,
+        createdAt: savedMsg?.created_at,
+      },
+    });
+  }
+  if (fromQueue && queueItemId && activeConversationId && isLocalDesktopRuntime()) {
+    try {
+      setQueuedPromptStatusInDb(activeConversationId, queueItemId, "sent");
+    } catch {
+      // Non-fatal queue status sync
+    }
+  }
+}
+
+function evaluatePersistGuards(
+  collectedToolItems: AgentToolItem[],
+  toolTurn: import("@/lib/chat/tools/context").ToolTurnState,
+  turnProgress: import("@/lib/chat/turn-progress").TurnRunProgress
+) {
+  const hasAwaitingApproval = collectedToolItems.some(
+    (i) =>
+      (i.kind === "ask_user" && !i.id.startsWith("ask_auto_")) ||
+      i.kind === "plan_approval" ||
+      (i.kind === "write_file" && i.status === "pending") ||
+      (i.kind === "run_command" && i.status === "pending")
+  );
+  const hasSubstantiveFinalAnswer = toolTurn.assistantText.trim().length > 0;
+  const effectiveLoopBreakerTriggered =
+    turnProgress.exitedByLoopBreaker || (toolTurn.unrecoveredLoopBreaker && !hasSubstantiveFinalAnswer);
+  const effectiveStuckDetected =
+    (turnProgress.exitedByLimit && !turnProgress.exitedByLoopBreaker && !toolTurn.hadFileEdits) ||
+    toolTurn.unrecoveredTestStuckDetector ||
+    (toolTurn.unrecoveredStuckDetector && !hasSubstantiveFinalAnswer);
+  return { hasAwaitingApproval, effectiveLoopBreakerTriggered, effectiveStuckDetected };
+}
+
+export async function persistFinalReply(
+  input: PersistFinalReplyInput
+): Promise<{ finalContentText: string; turnOutcome: TurnCompletionOutcome }> {
+  const {
+    request, message, isPlanMode, turnMode, traceRecorder, persistPartialOnInterrupt,
+    toolTurn, agentPrefs, send, collectedToolItems, turnProgress, auth,
+    activeConversationId, canUseLocalFs, turnCheckpointId, fromQueue, queueItemId,
+    getPersistedUserMessageId,
+  } = input;
+
+  if (request?.signal.aborted) {
+    const cancelledOutcome = evaluateTurnOutcome({ aborted: true, checkpointId: turnCheckpointId });
+    if (persistPartialOnInterrupt) await persistPartialOnInterrupt("Stopped by user.", cancelledOutcome);
+    return { finalContentText: toolTurn.assistantText.trim(), turnOutcome: cancelledOutcome };
+  }
+
   if (!toolTurn.turnEmittedInteractivePlan && toolTurn.assistantText.trim() && !agentPrefs.localOnlyPrivacyMode) {
     const resolvedText = await resolveRedirectUrlsInMarkdown(toolTurn.assistantText);
     if (resolvedText !== toolTurn.assistantText) {
@@ -45,64 +160,68 @@ export async function persistFinalReply({
     }
   }
 
-  const fallbackContent =
-    collectedToolItems.length > 0 ? "Langkah selesai dijalankan." : "";
+  const guardOverrides = evaluatePersistGuards(collectedToolItems, toolTurn, turnProgress);
+  const turnOutcome = buildPersistedTurnOutcome({
+    aborted: false,
+    message,
+    isPlanMode,
+    turnMode,
+    traceTurnId: traceRecorder?.turnId,
+    userMessageId: getPersistedUserMessageId() ?? null,
+    turnCheckpointId,
+    canUseLocalFs,
+    toolTurn,
+    turnProgress,
+    collectedToolItems,
+    guardOverrides,
+  });
 
-  const finalContentText = toolTurn.assistantText.trim() || fallbackContent;
-  const saveAssistantMessage = async () => {
-    const persistFinalAttempts: Array<AgentToolItem[] | null> =
-      collectedToolItems.length > 0
-        ? [
-          compactToolItemsForDb(collectedToolItems, { maxTotalChars: 420_000 }),
-          compactToolItemsForDb(collectedToolItems, {
-            maxTotalChars: 120_000,
-            ultraSlim: true,
-          }),
-          null,
-        ]
-        : [null];
+  const reconciled = reconcileFinalReplyWithOutcome(toolTurn.assistantText, turnOutcome);
+  if (reconciled !== toolTurn.assistantText) {
+    toolTurn.assistantText = reconciled;
+    send("replace_text", { text: toolTurn.assistantText });
+  }
 
-    if (turnProgress.pendingUserInsert) {
-      await turnProgress.pendingUserInsert;
-      turnProgress.pendingUserInsert = null;
-    }
-    for (const candidateTools of persistFinalAttempts) {
-      const { data, error } = await auth.db
-        .from("messages")
-        .insert({
-          conversation_id: activeConversationId,
-          role: "assistant",
-          content: finalContentText,
-          tool_calls: candidateTools && candidateTools.length > 0 ? candidateTools : null,
-          model_used: toolTurn.modelUsed,
-        })
-        .select("id, conversation_id, role, content, tool_calls, model_used, created_at")
-        .single();
-      if (!error && data) {
-        turnProgress.savedMsg = data;
-        break;
-      }
-    }
-  };
-  await saveAssistantMessage();
+  const outcomeItem = buildTurnOutcomeItem(`outcome_${turnCheckpointId}`, turnOutcome);
+  collectedToolItems.splice(
+    0,
+    collectedToolItems.length,
+    ...collectedToolItems.filter((i) => i.kind !== "turn_outcome"),
+    outcomeItem
+  );
+
+  const finalContentText = toolTurn.assistantText.trim() || "Langkah selesai dijalankan.";
+  await saveAssistantRow({
+    auth,
+    activeConversationId,
+    finalContentText,
+    collectedToolItems,
+    outcomeItem,
+    modelUsed: toolTurn.modelUsed,
+    turnProgress,
+  });
   await auth.db
     .from("conversations")
     .update({ updated_at: new Date().toISOString() })
     .eq("id", activeConversationId);
 
-  if (activeConversationId) {
-    recordLocalSessionMessage({
-      conversationId: activeConversationId,
-      workspaceCwd: canUseLocalFs ? toolTurn.currentLocalCwd : undefined,
-      message: {
-        id: turnProgress.savedMsg?.id,
-        role: "assistant",
-        content: finalContentText,
-        modelUsed: toolTurn.modelUsed,
-        toolCalls: collectedToolItems,
-        createdAt: turnProgress.savedMsg?.created_at,
-      },
-    });
+  syncLocalAndQueueAfterPersist({
+    activeConversationId,
+    canUseLocalFs,
+    currentLocalCwd: toolTurn.currentLocalCwd,
+    finalContentText,
+    modelUsed: toolTurn.modelUsed,
+    collectedToolItems,
+    savedMsg: turnProgress.savedMsg,
+    fromQueue,
+    queueItemId,
+  });
+
+  if (request?.signal.aborted) {
+    return {
+      finalContentText,
+      turnOutcome: evaluateTurnOutcome({ aborted: true, checkpointId: turnCheckpointId }),
+    };
   }
 
   const emittedFinalMessage = turnProgress.savedMsg ?? {
@@ -110,54 +229,10 @@ export async function persistFinalReply({
     conversation_id: activeConversationId,
     role: "assistant",
     content: finalContentText,
-    tool_calls:
-      collectedToolItems.length > 0
-        ? compactToolItemsForDb(collectedToolItems, { maxTotalChars: 120_000, ultraSlim: true })
-        : null,
+    tool_calls: compactToolItemsForDb(collectedToolItems, { maxTotalChars: 120_000, ultraSlim: true }),
     model_used: toolTurn.modelUsed,
     created_at: new Date().toISOString(),
   };
-
-  const classifyTurnOutcome = () => {
-    const hasAwaitingApproval = collectedToolItems.some(
-      (i) =>
-        (i.kind === "ask_user" && !i.id.startsWith("ask_auto_")) ||
-        i.kind === "plan_approval" ||
-        (i.kind === "write_file" && i.status === "pending") ||
-        (i.kind === "run_command" && i.status === "pending")
-    );
-    // Mid-turn pacing/dedupe/read-loop nudges that the model obeyed to deliver a clean,
-    // substantive final answer must NOT falsely pause the Prompt Queue.
-    // Only hard termination (`exitedByLoopBreaker` / `exitedByLimit`), unresolved failing-test
-    // stuck detection, or an empty reply after a guard trigger count as abnormal.
-    const hasSubstantiveFinalAnswer = toolTurn.assistantText.trim().length > 0;
-    const effectiveLoopBreakerTriggered =
-      turnProgress.exitedByLoopBreaker || (toolTurn.unrecoveredLoopBreaker && !hasSubstantiveFinalAnswer);
-    const effectiveStuckDetected =
-      (turnProgress.exitedByLimit && !turnProgress.exitedByLoopBreaker) ||
-      toolTurn.unrecoveredTestStuckDetector ||
-      (toolTurn.unrecoveredStuckDetector && !hasSubstantiveFinalAnswer);
-    const turnOutcome = {
-      ...evaluateTurnOutcome({
-        aborted: false,
-        errored: false,
-        awaitingApproval: hasAwaitingApproval,
-        stuckDetected: effectiveStuckDetected,
-        loopBreakerTriggered: effectiveLoopBreakerTriggered,
-        verificationFailed: toolTurn.verification.status === "failed",
-      }),
-      checkpointId: turnCheckpointId,
-    };
-    return { turnOutcome };
-  };
-  const { turnOutcome } = classifyTurnOutcome();
-  if (fromQueue && queueItemId && activeConversationId && isLocalDesktopRuntime()) {
-    try {
-      setQueuedPromptStatusInDb(activeConversationId, queueItemId, "sent");
-    } catch {
-      // Non-fatal queue status sync
-    }
-  }
 
   send("done", {
     conversationId: activeConversationId,
@@ -168,5 +243,5 @@ export async function persistFinalReply({
     turnOutcome,
   });
 
-  return { finalContentText };
+  return { finalContentText, turnOutcome };
 }

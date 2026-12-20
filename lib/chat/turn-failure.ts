@@ -2,6 +2,7 @@ import { isRateLimitOrRetryableError } from "@/lib/llm";
 import { redactSecrets } from "@/lib/secret-mask";
 import { persistTurnTrace } from "@/lib/chat/turn-state";
 import { reflectAndLearnFromTurn } from "@/lib/self-learning";
+import { evaluateTurnOutcome } from "@/lib/prompt-queue";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
 
 interface HandleFailedChatTurnInput {
@@ -36,7 +37,8 @@ export async function handleFailedChatTurn({
     localCwd,
    }: HandleFailedChatTurnInput) {
   if (request.signal.aborted) {
-    await persistPartialOnInterrupt("Stopped by user.");
+    const cancelOutcome = evaluateTurnOutcome({ aborted: true });
+    await persistPartialOnInterrupt("Stopped by user.", cancelOutcome);
     try {
       if (turnProgress.fallbackFrom && turnProgress.fallbackFrom !== toolTurn.modelUsed) {
         traceRecorder.recordFailover(turnProgress.fallbackFrom, toolTurn.modelUsed, "runtime_failover");
@@ -63,7 +65,12 @@ export async function handleFailedChatTurn({
     const interruptReason = info.rateLimited
       ? "Interrupted by rate limit."
       : "Interrupted by gateway error.";
-    const savedPartial = await persistPartialOnInterrupt(interruptReason);
+    const failOutcome = evaluateTurnOutcome({
+      errored: true,
+      errorDetail: shortMsg,
+      rateLimited: info.rateLimited,
+    });
+    const savedPartial = await persistPartialOnInterrupt(interruptReason, failOutcome);
     const partialSaved = Boolean(savedPartial);
 
     if (savedPartial) {
@@ -72,6 +79,7 @@ export async function handleFailedChatTurn({
         modelUsed: toolTurn.modelUsed,
         fallbackFrom: turnProgress.fallbackFrom,
         message: savedPartial,
+        turnOutcome: failOutcome,
       });
     }
 
@@ -79,6 +87,7 @@ export async function handleFailedChatTurn({
       message: shortMsg,
       rateLimited: info.rateLimited,
       partialSaved,
+      turnOutcome: failOutcome,
     });
 
     try {

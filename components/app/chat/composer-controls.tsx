@@ -82,7 +82,7 @@ export function ComposerControls({ props, draft, isEmptyStartState }: {
   const {
     onChangeExecutionMode, executionMode, instructionFilesCount, effortLevel, onChangeEffortLevel,
     selectedModel, models, activeModelUsed, onSelectModel, onOpenMemorySettings, onOpenCustomProviderSettings,
-    isStreaming, onStopStreaming, onSendToBackground,
+    isStreaming, isStopping, onStopStreaming, onSendToBackground,
   } = props;
   const { input, quotedSelection, setInput, composerRef } = draft;
   const { fileInputRef, attachments, setAttachments } = draft.files;
@@ -178,11 +178,13 @@ export function ComposerControls({ props, draft, isEmptyStartState }: {
             type="button"
             size="xs"
             variant="secondary"
+            disabled={Boolean(isStopping)}
+            data-stop-state={isStopping ? "stopping" : "streaming"}
             onClick={onStopStreaming}
             className="h-7 rounded-lg px-2.5"
           >
             <Square className="size-3 fill-current" />
-            <span>Stop</span>
+            <span>{isStopping ? "Stopping..." : "Stop"}</span>
           </Button>
         )}
 

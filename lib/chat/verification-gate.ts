@@ -2,7 +2,7 @@ import { randomUUID } from "crypto";
 import { runProjectVerification } from "@/lib/project-intel";
 import { runAdversarialDiffCritic, shouldRunAutoAdversarialCritic } from "@/lib/adversarial-critic";
 import { projectVerificationState } from "@/lib/chat/tools/context";
-import { summarizeAppliedTurnDiff } from "@/lib/chat/turn-diff";
+import { inspectTurnPatchEvidence, summarizeAppliedTurnDiff } from "@/lib/chat/turn-diff";
 import type { CommandRequest, FileProposal } from "@/lib/types";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
 
@@ -52,6 +52,14 @@ export async function verifyBeforeFinalReply({
         ? "Automatic verification is skipped in plan mode."
         : "Automatic verification requires local execution mode.";
       toolTurn.verification = { status: "skipped", reason };
+      toolTurn.verificationEvidence = {
+        status: "skipped",
+        command: null,
+        exitCode: null,
+        ranAt: new Date().toISOString(),
+        kind: "auto",
+        reason,
+      };
       send("status", { message: reason });
       return;
     }
@@ -59,10 +67,27 @@ export async function verifyBeforeFinalReply({
     const touchedPaths = collectedToolItems
       .filter((t): t is FileProposal => t.kind === "write_file" && t.status === "applied")
       .map((t) => t.path);
+    const patchSnap = inspectTurnPatchEvidence(collectedToolItems, toolTurn.currentLocalCwd, canUseLocalFs);
     const autoVer = await runProjectVerification(toolTurn.currentLocalCwd, "auto", {
       touchedPaths,
     });
     toolTurn.verification = projectVerificationState(autoVer);
+    toolTurn.verificationEvidence = {
+      status: autoVer.status,
+      command: autoVer.command || "verify:auto",
+      exitCode: autoVer.exitCode,
+      ranAt: new Date().toISOString(),
+      kind: "auto",
+      reason: autoVer.status === "passed" ? null : autoVer.output.slice(0, 300),
+      testCounts: autoVer.testCounts,
+      zeroTestsDetected: autoVer.zeroTestsDetected,
+      allTestsSkipped: autoVer.allTestsSkipped,
+      verifiedFingerprint: patchSnap.manifest.contentFingerprint,
+      currentFingerprint: patchSnap.manifest.contentFingerprint,
+      stale: false,
+      reproductionVerified: autoVer.status === "passed" && toolTurn.hadPreEditVerificationFailure,
+      regressionOnly: autoVer.status === "passed" && !toolTurn.hadPreEditVerificationFailure,
+    };
     if (autoVer.status === "skipped" || autoVer.status === "unavailable") {
       send("status", { message: autoVer.output });
     } else {

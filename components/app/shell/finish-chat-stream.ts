@@ -16,12 +16,15 @@ export function finishChatStream(effects: ChatStreamEffects, run: StreamRun, han
   if (isOwnedByThisRun) {
     abortByConvRef.current.delete(run.streamKey);
   }
+  const wasStopped =
+    controller.signal.aborted ||
+    Boolean(effects.queue.userStoppedByConvRef.current.get(run.streamKey));
   setBgSessions((prev) =>
     prev.map((s) =>
       s.key === fgSessionKey && s.status === "running"
         ? {
           ...s,
-          status: run.streamErrored ? "error" : "completed",
+          status: wasStopped ? "stopped" : run.streamErrored ? "error" : "completed",
           preview: summarizePreview(run.streamTextAccum) || s.preview,
           latestStep: null,
           finishedAt: Date.now(),
