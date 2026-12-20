@@ -32,6 +32,7 @@
     "eval:initiative": "npx tsx scripts/eval-initiative.ts",
     "eval:arena": "npx tsx --conditions=react-server scripts/eval-arena.ts",
     "eval:swebench": "npx tsx --conditions=react-server scripts/eval-swebench.ts",
+    "eval:ablation": "npx tsx --conditions=react-server scripts/eval-ablation.ts",
     "build:sdk": "tsc -p packages/sdk/tsconfig.json",
     "build:cli": "npm --prefix packages/cli run build",
     "tauri": "tauri",
