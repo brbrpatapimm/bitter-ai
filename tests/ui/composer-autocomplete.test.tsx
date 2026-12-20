@@ -8,6 +8,7 @@ import {
   resolveSlashDisplayBadge,
   type SlashCommandItem,
 } from "@/components/app/composer-autocomplete";
+import { filterSlashCommands } from "@/components/app/chat/chat-helpers";
 
 afterEach(() => {
   cleanup();
@@ -83,5 +84,13 @@ describe("ComposerAutocomplete Cursor 2-Line layout & 60fps scroll", () => {
     expect(resolveSlashDisplayBadge(items[0])).toBeNull();
     expect(resolveSlashDisplayBadge(items[1])).toBe("Learned");
     expect(resolveSlashDisplayBadge(items[2])).toBe("Workspace");
+
+    // Auto-distilled learned-* skills stay out of the / slash popup
+    const filtered = filterSlashCommands(items, "");
+    expect(filtered.map((i) => i.command)).toEqual([
+      "ci-security-scanning-with-strix",
+      "workspace-custom",
+    ]);
+    expect(filterSlashCommands(items, "learned")).toEqual([]);
   });
 });
