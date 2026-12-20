@@ -1,5 +1,6 @@
 import "server-only";
 import { scanMemorySafety } from "@/lib/bitter-memory";
+import { redactSecrets } from "@/lib/secret-mask";
 import {
   type EpisodicMemoryCategory,
   type EpisodicMemoryRecord,
@@ -59,9 +60,13 @@ export function upsertEpisodicMemory(
   if (!title || !content) {
     return { ok: false, action: "rejected", reason: "Title and content are required." };
   }
-  const safety = scanMemorySafety(`${title}\n${content}`);
+  const combined = `${title}\n${content}`;
+  const safety = scanMemorySafety(combined);
   if (!safety.safe) {
-    return { ok: false, action: "rejected", reason: safety.reason };
+    return { ok: false, action: "rejected", reason: redactSecrets(safety.reason || "Unsafe memory content rejected.") };
+  }
+  if (redactSecrets(combined) !== combined) {
+    return { ok: false, action: "rejected", reason: "Sensitive credential or secret detected and blocked from memory." };
   }
 
   const db = openMemoryIndexDb(input.baseDataDir);
@@ -228,11 +233,121 @@ export function deleteEpisodicMemoryById(id: string | number, baseDataDir?: stri
   if (!db) return false;
   try {
     const res = db
-      .prepare(`UPDATE episodic_memories SET status = 'superseded', last_used_at = ? WHERE id = ?`)
-      .run(Date.now(), Math.floor(numId)) as { changes?: number };
+      .prepare(`DELETE FROM episodic_memories WHERE id = ?`)
+      .run(Math.floor(numId)) as { changes?: number };
     return (res?.changes ?? 0) > 0;
   } catch {
     return false;
+  }
+}
+
+export function deleteScopedMemoryById(
+  id: string | number,
+  scope: string,
+  baseDataDir?: string
+): boolean {
+  const numId = typeof id === "number" ? id : Number(String(id || "").trim());
+  const cleanScope = (scope || "").trim();
+  if (!Number.isFinite(numId) || numId <= 0 || !cleanScope) return false;
+  const db = openMemoryIndexDb(baseDataDir);
+  if (!db) return false;
+  try {
+    const res = db
+      .prepare(`DELETE FROM episodic_memories WHERE id = ? AND scope = ?`)
+      .run(Math.floor(numId), cleanScope) as { changes?: number };
+    return (res?.changes ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function deleteMemoriesByWorkspaceScope(
+  scope: string,
+  baseDataDir?: string
+): { deletedCount: number; ok: boolean } {
+  const cleanScope = (scope || "").trim();
+  if (!cleanScope || cleanScope === "global") {
+    return { deletedCount: 0, ok: false };
+  }
+  const db = openMemoryIndexDb(baseDataDir);
+  if (!db) return { deletedCount: 0, ok: false };
+  try {
+    const res = db
+      .prepare(`DELETE FROM episodic_memories WHERE scope = ?`)
+      .run(cleanScope) as { changes?: number };
+    return { deletedCount: Number(res?.changes ?? 0), ok: true };
+  } catch {
+    return { deletedCount: 0, ok: false };
+  }
+}
+
+export function correctEpisodicMemory(params: {
+  id: number;
+  scope: string;
+  newContent: string;
+  newTitle?: string;
+  baseDataDir?: string;
+}): UpsertEpisodicMemoryResult {
+  const cleanScope = (params.scope || "").trim();
+  const content = (params.newContent || "").trim().slice(0, 1200);
+  if (!cleanScope || !content) {
+    return { ok: false, action: "rejected", reason: "Scope and replacement content are required." };
+  }
+  const safety = scanMemorySafety(`${params.newTitle ?? ""}\n${content}`);
+  if (!safety.safe || redactSecrets(content) !== content) {
+    return { ok: false, action: "rejected", reason: "Sensitive or unsafe content rejected." };
+  }
+  const db = openMemoryIndexDb(params.baseDataDir);
+  if (!db) return { ok: false, action: "unavailable", reason: "node:sqlite unavailable" };
+
+  const existingRow = db
+    .prepare(`SELECT * FROM episodic_memories WHERE id = ? AND scope = ? AND status = 'active'`)
+    .get(Math.floor(params.id), cleanScope);
+  if (!existingRow) {
+    return { ok: false, action: "rejected", reason: "Memory entry not found in the specified scope." };
+  }
+  const existing = mapEpisodicRow(existingRow);
+  const now = Date.now();
+  db.prepare(`UPDATE episodic_memories SET status = 'superseded', last_used_at = ? WHERE id = ?`).run(now, existing.id);
+  const nextTitle = (params.newTitle || existing.title).trim().slice(0, 140);
+  const res = db
+    .prepare(
+      `INSERT INTO episodic_memories
+        (scope, category, topic_key, title, content, confidence, hit_count, status, supersedes_id, source_turn_id, created_at, last_used_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 'active', ?, ?, ?, ?)`
+    )
+    .run(
+      existing.scope,
+      existing.category,
+      existing.topicKey,
+      nextTitle,
+      content,
+      Math.max(existing.confidence, 0.9),
+      existing.id,
+      existing.sourceTurnId,
+      now,
+      now
+    );
+  return { ok: true, action: "superseded", id: Number(res.lastInsertRowid), supersededId: existing.id };
+}
+
+export function exportScopedMemories(scope: string, baseDataDir?: string): EpisodicMemoryRecord[] {
+  const cleanScope = (scope || "").trim();
+  if (!cleanScope) return [];
+  const db = openMemoryIndexDb(baseDataDir);
+  if (!db) return [];
+  try {
+    return db
+      .prepare(`SELECT * FROM episodic_memories WHERE scope = ? AND status = 'active' ORDER BY last_used_at DESC`)
+      .all(cleanScope)
+      .map(mapEpisodicRow)
+      .map((rec) => ({
+        ...rec,
+        title: redactSecrets(rec.title),
+        content: redactSecrets(rec.content),
+      }));
+  } catch {
+    return [];
   }
 }
 
