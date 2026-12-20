@@ -20,6 +20,7 @@ import {
   writeManifestCheckpoint,
 } from "./eval/swebench-checkpoint";
 import { getFlagValue, handleCompareMode, parseRunOptions } from "./eval/swebench-cli";
+import { runRealRepoManifest } from "./eval/real-repo-runner";
 import {
   checkLivePreflight,
   evaluateLiveStopCondition,
@@ -257,6 +258,19 @@ async function main() {
   const opts = parseRunOptions(args);
   if (opts.compareArg) {
     handleCompareMode(opts.compareArg, opts.reportMdPath, opts.outputPath);
+    return;
+  }
+
+  const realTasksPath = getFlagValue(args, "real-tasks");
+  if (realTasksPath) {
+    const res = runRealRepoManifest({
+      manifestPath: realTasksPath,
+      applyReference: args.includes("--apply-reference"),
+      outputPath: opts.outputPath,
+      reportMdPath: opts.reportMdPath,
+      timeoutMs: Number(getFlagValue(args, "timeout-ms") || 60_000),
+    });
+    if (!res.allPassed) process.exitCode = 1;
     return;
   }
 
