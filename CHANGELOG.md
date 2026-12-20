@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.16.0-beta.2 — Nested GitHub Skills, Clean Slash Popover & 60fps Scroll
+
+- Fixed GitHub skill installation to discover nested `SKILL.md` files via recursive Git trees, resolve `owner/repo/skill` shorthands (such as `mattpocock/skills/grill-me`), and skip repo-index `README.md` stubs (#34).
+- Updated the `/` slash popover to a clean 2-line layout with block truncation, hidden repetitive default badges, and filtered auto-learned skills out of the slash menu (#36).
+- Added a global 60/120/144Hz smooth scroll enhancer across scrollable panels while respecting Monaco, xterm, `SmoothScrollArea`, and `prefers-reduced-motion` (#36).
+
+
 ## v0.16.0-beta.1 — Reliability, Safety & Beta Release
 
 - Hardened Undo checkpoints (v2) to protect manual edits, handle conflicts, recover after crashes, and verify write ownership.
