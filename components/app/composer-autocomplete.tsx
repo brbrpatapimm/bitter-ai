@@ -156,15 +156,29 @@ function getSlashIcon(cmd: SlashCommandItem) {
   }
 }
 
-export function ComposerAutocomplete({
-  mode,
-  slashItems,
-  mentionItems,
-  activeIndex,
-  onHoverIndex,
-  onSelectSlash,
-  onSelectMention,
-}: {
+const AUTO_DISTILLED_PREFIX_RE =
+  /^Auto-distilled\s+verified\s+[a-z-]+\s+workflow\s+from\s+self-recovered\s+run:\s*/i;
+
+export function formatCleanSlashDescription(raw: string): string {
+  const collapsed = (raw || "").replace(/\s+/g, " ").trim();
+  if (!collapsed) return "";
+  if (AUTO_DISTILLED_PREFIX_RE.test(collapsed)) {
+    return `Learned workflow: ${collapsed.replace(AUTO_DISTILLED_PREFIX_RE, "")}`;
+  }
+  return collapsed;
+}
+
+export function resolveSlashDisplayBadge(item: SlashCommandItem): string | null {
+  if (item.category === "skill" && item.command.startsWith("learned-")) {
+    return "Learned";
+  }
+  if (!item.badge || item.badge === "Bitter AI") {
+    return null;
+  }
+  return item.badge;
+}
+
+export interface ComposerAutocompleteProps {
   mode: "slash" | "mention" | null;
   slashItems: SlashCommandItem[];
   mentionItems: MentionFileItem[];
@@ -172,8 +186,20 @@ export function ComposerAutocomplete({
   onHoverIndex: (idx: number) => void;
   onSelectSlash: (item: SlashCommandItem) => void;
   onSelectMention: (item: MentionFileItem) => void;
-}) {
+}
+
+export const ComposerAutocomplete = React.memo(function ComposerAutocomplete({
+  mode,
+  slashItems,
+  mentionItems,
+  activeIndex,
+  onHoverIndex,
+  onSelectSlash,
+  onSelectMention,
+}: ComposerAutocompleteProps) {
   const listRef = React.useRef<HTMLDivElement | null>(null);
+  const lastPointerPosRef = React.useRef<{ x: number; y: number } | null>(null);
+  const hoveredByPointerRef = React.useRef(false);
 
   const count =
     mode === "slash"
@@ -183,11 +209,29 @@ export function ComposerAutocomplete({
         : 0;
 
   React.useEffect(() => {
+    if (hoveredByPointerRef.current) {
+      hoveredByPointerRef.current = false;
+      return;
+    }
     const container = listRef.current;
     if (!container) return;
     const el = container.querySelector<HTMLElement>(`[data-ac-idx="${activeIndex}"]`);
-    el?.scrollIntoView({ block: "nearest" });
+    if (typeof el?.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest" });
+    }
   }, [activeIndex, mode]);
+
+  const handleRowPointerMove = React.useCallback(
+    (idx: number, e: React.PointerEvent<HTMLButtonElement>) => {
+      const prev = lastPointerPosRef.current;
+      if (prev && prev.x === e.clientX && prev.y === e.clientY) return;
+      lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
+      if (idx === activeIndex) return;
+      hoveredByPointerRef.current = true;
+      onHoverIndex(idx);
+    },
+    [activeIndex, onHoverIndex]
+  );
 
   return (
     <AnimatePresence>
@@ -212,24 +256,26 @@ export function ComposerAutocomplete({
             <div
               ref={listRef}
               data-lenis-prevent="true"
-              className="max-h-56 overflow-y-auto overflow-x-hidden overscroll-contain p-1"
+              className="max-h-56 overflow-y-auto overflow-x-hidden overscroll-contain p-1 will-change-scroll [contain:layout_paint]"
             >
               {mode === "slash"
                 ? slashItems.map((item, idx) => {
                     const Icon = getSlashIcon(item);
                     const active = idx === activeIndex;
+                    const cleanDesc = formatCleanSlashDescription(item.description);
+                    const displayBadge = resolveSlashDisplayBadge(item);
                     return (
                       <button
                         key={item.id}
                         type="button"
                         data-ac-idx={idx}
-                        onMouseEnter={() => onHoverIndex(idx)}
+                        onPointerMove={(e) => handleRowPointerMove(idx, e)}
                         onMouseDown={(e) => {
                           e.preventDefault();
                           onSelectSlash(item);
                         }}
                         className={cn(
-                          "flex w-full min-w-0 items-start justify-between gap-3 overflow-hidden rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+                          "flex w-full min-w-0 items-start justify-between gap-3 overflow-hidden rounded-lg px-2.5 py-2 text-left text-xs [content-visibility:auto] [contain-intrinsic-size:auto_48px]",
                           active
                             ? "bg-secondary text-foreground"
                             : "text-text-secondary hover:bg-secondary/50 hover:text-foreground"
@@ -244,22 +290,22 @@ export function ComposerAutocomplete({
                             >
                               {item.title}
                             </span>
-                            {item.description && (
+                            {cleanDesc && (
                               <span
-                                title={item.description}
+                                title={cleanDesc}
                                 className="mt-0.5 block truncate text-[11.5px] leading-snug text-muted-foreground"
                               >
-                                {item.description}
+                                {cleanDesc}
                               </span>
                             )}
                           </div>
                         </div>
-                        {item.badge && (
+                        {displayBadge && (
                           <Badge
                             variant="outline"
                             className="mt-0.5 h-4 shrink-0 px-1.5 font-mono text-[9.5px]"
                           >
-                            {item.badge}
+                            {displayBadge}
                           </Badge>
                         )}
                       </button>
@@ -272,13 +318,13 @@ export function ComposerAutocomplete({
                         key={item.path}
                         type="button"
                         data-ac-idx={idx}
-                        onMouseEnter={() => onHoverIndex(idx)}
+                        onPointerMove={(e) => handleRowPointerMove(idx, e)}
                         onMouseDown={(e) => {
                           e.preventDefault();
                           onSelectMention(item);
                         }}
                         className={cn(
-                          "flex w-full min-w-0 items-center justify-between gap-2 overflow-hidden rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
+                          "flex w-full min-w-0 items-center justify-between gap-2 overflow-hidden rounded-lg px-2.5 py-1.5 text-left text-xs [content-visibility:auto] [contain-intrinsic-size:auto_32px]",
                           active
                             ? "bg-secondary text-foreground"
                             : "text-text-secondary hover:bg-secondary/50 hover:text-foreground"
@@ -309,4 +355,4 @@ export function ComposerAutocomplete({
       )}
     </AnimatePresence>
   );
-}
+});
