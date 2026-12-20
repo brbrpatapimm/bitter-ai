@@ -66,7 +66,7 @@ Download the latest **Windows x64 installer** from [GitHub Releases](https://git
 
 ### Option 2 — Local Development
 
-**Prerequisites:** Node.js `>= 20`, npm, and (optional for desktop builds) the [Rust toolchain](https://rustup.rs/).
+**Prerequisites:** Node.js `26` (tested in CI; `>= 20` minimum unverified for `node:sqlite`), npm, Git, and (optional for desktop builds) the [Rust toolchain](https://rustup.rs/).
 
 ```bash
 # 1. Clone and configure environment
@@ -106,18 +106,22 @@ npm run build:sdk
 
 ## Evaluation & Verification
 
-The benchmark procedure and release comparison are recorded in [Benchmark baseline and comparison](./docs/benchmarks/v0.15.0-comparison.md). CI runs lint, TypeScript, Vitest, the core suite, and the Chromium streaming and prompt queue test on every push and pull request.
+The benchmark procedure and release comparison are recorded in [Benchmark baseline and comparison](./docs/benchmarks/v0.15.0-comparison.md). CI runs lint, TypeScript, Vitest, the core suite, Chromium E2E tests, isolated production web/SDK builds, and a Rust desktop crate check on every push and pull request.
 
-Bitter AI ships with deterministic local verification harnesses covering core unit invariants, routing/guardrail hardening, SWE-bench fixtures, and autonomous initiative:
-
-| Gate | Command | Status |
+| Gate | Command | Scope |
 | :--- | :--- | :--- |
-| TypeScript & Lint | `npx tsc --noEmit && npm run lint` | `0` errors / `0` warnings |
-| Unit & UI Tests | `npm run test:unit` | **36/36 files (110/110 tests)** |
-| Core Suite | `npm test` | **74/74 files (84/84 tests)** |
-| E2E (Chromium) | `npm run test:e2e` | Verified in CI on push/PR |
-| Production Build | `npm run build` | Verified |
-| Local Mini SWE-bench | `npm run eval:swebench -- --dry-run` | **100 fixtures** |
+| TypeScript & Lint | `npx tsc --noEmit && npm run lint` | Strict types & ESLint (0 errors required) |
+| Unit & UI Tests | `npm run test:unit` | Vitest suites including Stage 01–12 regressions & split eval fixtures |
+| Core Suite | `npm test` | Core invariants, security, memory, and runtime checks |
+| E2E (Chromium) | `npm run test:e2e` | Streaming, Prompt Queue, Undo, Turn Outcome & Tournament flows |
+| Production & SDK Build | `npm run build && npm run build:sdk` | Isolated CI job (separate from E2E `.next` writes) |
+| Desktop Rust Check | `cargo check --locked --manifest-path src-tauri/Cargo.toml` | Compiles Tauri host without signing or publishing |
+| Local Mini SWE-bench | `npm run eval:swebench -- --dry-run` | 100 synthetic fixtures (offline readiness only) |
+
+## Documentation & Pending Owner Decisions
+
+- [Architecture](./docs/ARCHITECTURE.md) · [Privacy & Data Flow](./docs/PRIVACY-DATA-FLOW.md) · [Troubleshooting](./docs/TROUBLESHOOTING.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md)
+- **Pending owner decisions before public v1.0 release:** choose a `LICENSE` file, confirm the private vulnerability reporting channel in `SECURITY.md`, export the official Supabase schema migration SQL, and configure Windows code-signing / clean-VM installer smoke testing for releases.
 
 ---
 
