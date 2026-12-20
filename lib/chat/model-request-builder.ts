@@ -3,6 +3,7 @@ import { getClientForModel } from "@/lib/llm";
 import { capToolsForProviderApi } from "@/lib/token-optimizer";
 import { mapEffortToReasoningParam } from "@/lib/agent-context";
 import { resolveAdaptiveStepEffort } from "@/lib/efficiency-engine";
+import { fitMessagesToModelBudget } from "@/lib/chat/request-budget";
 
 interface CreateModelRequestBuilderInput {
   chatMessages: import("openai/resources/chat/completions/completions").ChatCompletionMessageParam[];
@@ -86,6 +87,13 @@ export function createModelRequestBuilder({
           `${message}\n${recentContextText}`
         );
     }
+    const fitted = fitMessagesToModelBudget({
+      model: targetModel,
+      messages: reqPayload.messages,
+      contextWindow: candidateMeta?.contextWindow ?? undefined,
+      tools: reqPayload.tools,
+    });
+    reqPayload.messages = fitted.messages;
     if (targetModel.startsWith("antigravity::")) {
       const acpReq = reqPayload as unknown as Record<string, unknown>;
       acpReq._bitter_conversation_id = conversationId;
