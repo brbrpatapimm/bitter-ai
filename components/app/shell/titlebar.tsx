@@ -8,6 +8,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { press } from "@/lib/motion";
+import { useKeybindLabels } from "@/lib/use-keybinds";
 
 interface WorkspaceTitlebarProps {
   workspaceName?: string;
@@ -36,6 +37,12 @@ export function WorkspaceTitlebar({
   onToggleSettings,
   onRestartToUpdate,
 }: WorkspaceTitlebarProps) {
+  const { getTokens, getLabel } = useKeybindLabels();
+  const cmdTokens = getTokens("commandPalette");
+  const cmdLabel = getLabel("commandPalette");
+  const sidebarLabel = getLabel("toggleSidebar");
+  const settingsLabel = getLabel("openSettings");
+
   return (
     <header
       data-tauri-drag-region="deep"
@@ -47,8 +54,8 @@ export function WorkspaceTitlebar({
           variant="ghost"
           size="icon-sm"
           data-tauri-drag-region="false"
-          aria-label="Toggle sidebar (Ctrl+B)"
-          title="Toggle sidebar (Ctrl+B)"
+          aria-label={sidebarLabel ? `Toggle sidebar (${sidebarLabel})` : "Toggle sidebar"}
+          title={sidebarLabel ? `Toggle sidebar (${sidebarLabel})` : "Toggle sidebar"}
           onClick={onToggleSidebar}
         >
           <PanelLeft className="size-4" />
@@ -88,16 +95,21 @@ export function WorkspaceTitlebar({
         <motion.button
           type="button"
           {...press}
-          title="Command Palette (Ctrl+K)"
+          title={cmdLabel ? `Command Palette (${cmdLabel})` : "Command Palette"}
           onClick={onOpenSearch}
           className="hidden h-7 items-center gap-2 rounded-lg border border-border bg-card px-2.5 text-xs text-muted-foreground transition-colors duration-150 ease-[var(--motion-ease-out)] hover:bg-secondary hover:text-foreground sm:inline-flex"
         >
           <Search className="size-3.5 stroke-[1.5]" />
           <span>Search</span>
-          <span className="inline-flex items-center gap-0.5">
-            <Kbd className="h-4 min-w-4 px-1 text-[10px]">Ctrl</Kbd>
-            <Kbd className="h-4 min-w-4 px-1 text-[10px]">K</Kbd>
-          </span>
+          {cmdTokens.length > 0 && (
+            <span className="inline-flex items-center gap-0.5">
+              {cmdTokens.map((tok) => (
+                <Kbd key={tok} className="h-4 min-w-4 px-1 text-[10px]">
+                  {tok}
+                </Kbd>
+              ))}
+            </span>
+          )}
         </motion.button>
 
         <Button
@@ -123,7 +135,7 @@ export function WorkspaceTitlebar({
           variant={settingsOpen ? "secondary" : "ghost"}
           size="icon-sm"
           aria-label="Settings"
-          title="Settings (Ctrl+,)"
+          title={settingsLabel ? `Settings (${settingsLabel})` : "Settings"}
           onClick={onToggleSettings}
         >
           <Settings className="size-4" />

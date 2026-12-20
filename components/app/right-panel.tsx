@@ -79,6 +79,7 @@ function RightPanelTabContent(params: {
           uploads={props.overviewUploads ?? []}
           skillsUsed={props.overviewSkillsUsed ?? []}
           subagents={props.overviewSubagents ?? []}
+          activity={props.overviewActivity ?? null}
           localCwd={props.terminalMode === "local" ? props.localCwd : null}
           workspaceId={props.workspaceId}
           liveContextStats={props.liveContextStats ?? null}
@@ -86,6 +87,8 @@ function RightPanelTabContent(params: {
           onSelectModifiedFile={props.onSelectOverviewFile}
           onQuickPrompt={props.onQuickPrompt}
           onOpenFiles={() => props.onTabChange("files")}
+          onOpenDiff={() => props.onTabChange("diff")}
+          onStopStreaming={props.onStopStreaming}
           onInsertPrompt={props.onInsertPrompt}
         />
       );

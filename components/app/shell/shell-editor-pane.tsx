@@ -21,7 +21,8 @@ interface ShellEditorPaneProps {
   stream: Pick<ReturnType<typeof useChatStreamState>, "liveContextStats" | "liveIntelligenceEvents">;
   terminal: Pick<ReturnType<typeof useTerminalActions>, "terminalEntries" | "runningCommand" | "handleRunTerminalCommand" | "handleClearTerminal">;
   fileActions: Pick<ReturnType<typeof useWorkspaceFileActions>, "handleSaveFile" | "handleDeleteFile" | "handleProposalAction">;
-  overview: Pick<ReturnType<typeof useShellOverview>, "proposals" | "sessionOverview" | "allUiReferences">;
+  overview: Pick<ReturnType<typeof useShellOverview>, "proposals" | "sessionOverview" | "activity" | "allUiReferences">;
+  onStopStreaming?: () => void;
   setViewMode: React.Dispatch<React.SetStateAction<ShellViewMode>>;
   handleSendMessage: SendChatMessage;
   handleAskAiSelection: ComponentProps<typeof RightPanel>["onAskAiSelection"];
@@ -35,6 +36,7 @@ export function ShellEditorPane({
   terminal,
   fileActions,
   overview,
+  onStopStreaming,
   setViewMode,
   handleSendMessage,
   handleAskAiSelection,
@@ -45,7 +47,7 @@ export function ShellEditorPane({
   const { liveContextStats, liveIntelligenceEvents } = stream;
   const { terminalEntries, runningCommand, handleRunTerminalCommand, handleClearTerminal } = terminal;
   const { handleSaveFile, handleDeleteFile, handleProposalAction } = fileActions;
-  const { proposals, sessionOverview, allUiReferences } = overview;
+  const { proposals, sessionOverview, activity, allUiReferences } = overview;
 
   return (
     <motion.div
@@ -83,8 +85,10 @@ export function ShellEditorPane({
         overviewUploads={sessionOverview.uploads}
         overviewSkillsUsed={sessionOverview.skillsUsed}
         overviewSubagents={sessionOverview.subagents}
+        overviewActivity={activity}
         liveContextStats={liveContextStats}
         liveIntelligenceEvents={liveIntelligenceEvents}
+        onStopStreaming={onStopStreaming}
         onQuickPrompt={(promptText) => {
           setViewMode("chat");
           void handleSendMessage(promptText);

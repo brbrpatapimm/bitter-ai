@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { CodeEditorPane, type EditorSelectionContext } from "@/components/app/monaco-panel";
+import { useKeybindLabels } from "@/lib/use-keybinds";
 import type { WorkspaceFileData } from "@/lib/types";
 
 interface RightPanelFilesBarProps {
@@ -47,6 +48,8 @@ export function RightPanelFilesBar({
   onSave,
   onRefreshFiles,
 }: RightPanelFilesBarProps) {
+  const { saveLabel, getLabel } = useKeybindLabels();
+  const focusLabel = getLabel("focusInput");
   return (
     <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-border/60 bg-secondary/20 px-2.5">
       <div className="flex min-w-0 items-center gap-1">
@@ -73,7 +76,11 @@ export function RightPanelFilesBar({
             type="button"
             variant="secondary"
             size="xs"
-            title="Send selected code to Bitter AI Chat (Ctrl+L)"
+            title={
+              focusLabel
+                ? `Send selected code to Bitter AI Chat (${focusLabel})`
+                : "Send selected code to Bitter AI Chat"
+            }
             onClick={() => onAskAiSelection(editorSelection)}
           >
             <MessageSquarePlus className="size-3" />
@@ -104,7 +111,7 @@ export function RightPanelFilesBar({
             <Save className="size-3" />
             <span>Save</span>
             <Kbd className="ml-0.5 hidden h-4 border-primary-foreground/20 bg-primary-foreground/15 px-1 text-[10px] text-primary-foreground shadow-none xl:inline-flex">
-              ⌘S
+              {saveLabel}
             </Kbd>
           </Button>
         )}

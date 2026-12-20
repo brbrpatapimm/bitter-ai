@@ -231,6 +231,7 @@ export function WorkspaceShell({
             terminal={terminal}
             fileActions={fileActions}
             overview={overview}
+            onStopStreaming={stop.handleStopStreaming}
             setViewMode={setViewMode}
             handleSendMessage={handleSendMessage}
             handleAskAiSelection={handleAskAiSelection}

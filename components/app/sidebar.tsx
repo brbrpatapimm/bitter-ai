@@ -16,6 +16,7 @@ import { SidebarWorkspaceTree } from "@/components/app/sidebar/workspace-tree";
 import { NewWorkspaceDialog } from "@/components/app/sidebar/new-workspace-dialog";
 import { TablerBlocksIcon, TablerSubtaskIcon } from "@/components/ui/tabler-icons";
 import { press, springs } from "@/lib/motion";
+import { useKeybindLabels } from "@/lib/use-keybinds";
 import type { ConversationData, ProfileData, WorkspaceData } from "@/lib/types";
 
 interface SidebarProps {
@@ -107,6 +108,9 @@ export const Sidebar = React.memo(function Sidebar(props: SidebarProps) {
   const [wsDialogOpen, setWsDialogOpen] = React.useState(false);
   const [settingsTarget, setSettingsTarget] = React.useState<WorkspaceData | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<WorkspaceData | null>(null);
+  const { getTokens, getLabel } = useKeybindLabels();
+  const cmdTokens = getTokens("commandPalette");
+  const cmdLabel = getLabel("commandPalette");
 
   const displayName = profile.name || email?.split("@")[0] || "User";
   const initials = displayName.slice(0, 2).toUpperCase();
@@ -118,16 +122,22 @@ export const Sidebar = React.memo(function Sidebar(props: SidebarProps) {
           type="button"
           {...press}
           onClick={onOpenCommandPalette}
+          title={cmdLabel ? `Command Palette (${cmdLabel})` : "Command Palette"}
           className="flex h-8 w-full items-center justify-between rounded-lg border border-border bg-card/70 px-2.5 text-[13px] text-muted-foreground transition-colors duration-150 ease-[var(--motion-ease-out)] hover:border-control-border-hover hover:text-foreground"
         >
           <span className="inline-flex items-center gap-2">
             <Search className="size-4 stroke-[1.5] text-muted-foreground" />
             <span>Search</span>
           </span>
-          <span className="inline-flex items-center gap-1">
-            <Kbd className="h-4 min-w-4 px-1 text-[10px]">⌘</Kbd>
-            <Kbd className="h-4 min-w-4 px-1 text-[10px]">K</Kbd>
-          </span>
+          {cmdTokens.length > 0 && (
+            <span className="inline-flex items-center gap-1">
+              {cmdTokens.map((tok) => (
+                <Kbd key={tok} className="h-4 min-w-4 px-1 text-[10px]">
+                  {tok}
+                </Kbd>
+              ))}
+            </span>
+          )}
         </motion.button>
 
         <div className="space-y-1.5">

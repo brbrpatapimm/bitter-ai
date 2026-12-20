@@ -1,6 +1,7 @@
 import * as React from "react";
 import { type PendingProposalItem } from "@/components/app/right-panel";
 import { buildPathDisplay, type OverviewModifiedFile, type OverviewSubagentItem, type OverviewUploadItem } from "@/components/app/overview-panel";
+import { buildAgentActivitySummary } from "@/components/app/overview/activity-summary";
 import type { AgentToolItem, SubagentGroupItem } from "@/lib/types";
 
 import type { useConversationsState } from "./use-conversations-state";
@@ -8,7 +9,21 @@ import type { useChatStreamState } from "./use-chat-stream-state";
 
 interface ShellOverviewOptions {
   conversation: Pick<ReturnType<typeof useConversationsState>, "messages" | "conversations">;
-  stream: Pick<ReturnType<typeof useChatStreamState>, "streamingTools" | "streamingSubagents" | "otherConvRunningSubagentsSig" | "streamsByConvRef" | "currentStreamKey">;
+  stream: Pick<
+    ReturnType<typeof useChatStreamState>,
+    | "streamingTools"
+    | "streamingSteps"
+    | "streamingStatus"
+    | "streamingSubagents"
+    | "otherConvRunningSubagentsSig"
+    | "streamsByConvRef"
+    | "currentStreamKey"
+    | "isStreaming"
+    | "isStopping"
+    | "streamingConvId"
+    | "activeModelUsed"
+    | "fallbackFrom"
+  >;
 }
 
 export function useShellOverview({
@@ -16,7 +31,20 @@ export function useShellOverview({
   stream,
 }: ShellOverviewOptions) {
   const { messages, conversations } = conversation;
-  const { streamingTools, streamingSubagents, otherConvRunningSubagentsSig, streamsByConvRef, currentStreamKey } = stream;
+  const {
+    streamingTools,
+    streamingSteps,
+    streamingStatus,
+    streamingSubagents,
+    otherConvRunningSubagentsSig,
+    streamsByConvRef,
+    currentStreamKey,
+    isStreaming,
+    isStopping,
+    streamingConvId,
+    activeModelUsed,
+    fallbackFrom,
+  } = stream;
 
   const proposals: PendingProposalItem[] = React.useMemo(() => {
     const items: PendingProposalItem[] = [];
@@ -160,10 +188,38 @@ export function useShellOverview({
     return out;
   }, [messages, streamingTools]);
 
+  const isStreamingThisConv =
+    isStreaming && (!streamingConvId || streamingConvId === currentStreamKey);
+
+  const activity = React.useMemo(
+    () =>
+      buildAgentActivitySummary({
+        messages,
+        streamingTools,
+        streamingSteps,
+        streamingStatus,
+        isStreamingThisConv,
+        isStopping,
+        activeModelUsed,
+        fallbackFrom,
+      }),
+    [
+      messages,
+      streamingTools,
+      streamingSteps,
+      streamingStatus,
+      isStreamingThisConv,
+      isStopping,
+      activeModelUsed,
+      fallbackFrom,
+    ]
+  );
+
   return {
     proposals,
     pendingProposalsCount,
     sessionOverview,
+    activity,
     allUiReferences,
   };
 }
