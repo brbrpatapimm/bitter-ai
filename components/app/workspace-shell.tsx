@@ -224,6 +224,7 @@ export function WorkspaceShell({
         }
         editor={
           <ShellEditorPane
+            conversationId={activeConversationId}
             desktop={desktop}
             workspace={workspace}
             presentation={presentation}

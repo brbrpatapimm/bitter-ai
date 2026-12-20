@@ -1,7 +1,9 @@
 # Changelog
 
-## v0.16.0-beta.2 — Nested GitHub Skills, Clean Slash Popover & 60fps Scroll
+## v0.16.0-beta.2 — Unified Open Editor, Live Session Docs & Smooth UX
 
+- Redesigned the Open Editor panel into a clean vertical Obsidian Hairline layout with a single `Overview` header, Spring Snap open/close animation, and auto-open on first prompt.
+- Added live per-session `task.md`, `plan.md`, and `session.md` docs with automatic updates, green task progress, conditional Project/Global `.md` docs, and merged Scratchpad under `Docs`.
 - Fixed GitHub skill installation to discover nested `SKILL.md` files via recursive Git trees, resolve `owner/repo/skill` shorthands (such as `mattpocock/skills/grill-me`), and skip repo-index `README.md` stubs (#34).
 - Updated the `/` slash popover to a clean 2-line layout with block truncation, hidden repetitive default badges, and filtered auto-learned skills out of the slash menu (#36).
 - Added a global 60/120/144Hz smooth scroll enhancer across scrollable panels while respecting Monaco, xterm, `SmoothScrollArea`, and `prefers-reduced-motion` (#36).

@@ -53,7 +53,6 @@ export function useConversationNavigation({
     setActiveModelUsed(null);
     setFallbackFrom(null);
     setViewMode("chat");
-    setShowEditor(true);
     setRightTab("overview");
     setActiveUiReference(null);
     setChatError(null);
@@ -70,6 +69,7 @@ export function useConversationNavigation({
     const conv = data.conversation as ConversationData;
     const loadedMessages = (data.messages ?? []) as MessageData[];
     setMessages(loadedMessages);
+    setShowEditor(loadedMessages.length > 0);
     const rawPreset = conv.model_preset || profile.default_model || "balanced";
     setSelectedModel(rawPreset === "fast" ? "balanced" : rawPreset);
     if (conv.workspace_id !== activeWorkspaceId) {
@@ -104,6 +104,8 @@ export function useConversationNavigation({
     setLatestStreamedMsgId(null);
     setActiveModelUsed(null);
     setFallbackFrom(null);
+    setShowEditor(false);
+    setRightTab("overview");
     setViewMode("chat");
   };
   const handleNewChatRef = React.useRef(handleNewChat);

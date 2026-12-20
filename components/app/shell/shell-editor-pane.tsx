@@ -1,7 +1,5 @@
 import type { ComponentProps } from "react";
 import * as React from "react";
-import { motion } from "motion/react";
-import { springs } from "@/lib/motion";
 import { RightPanel } from "@/components/app/right-panel";
 import type { ShellViewMode } from "./shell-types";
 
@@ -15,6 +13,7 @@ import type { useShellOverview } from "./use-shell-overview";
 import type { SendChatMessage } from "./shell-types";
 
 interface ShellEditorPaneProps {
+  conversationId?: string | null;
   desktop: Pick<ReturnType<typeof useDesktopWorkspace>, "isDesktop" | "terminalMode" | "localCwd">;
   workspace: Pick<ReturnType<typeof useWorkspacesState>, "activeWorkspaceId" | "files" | "selectedFilePath" | "setSelectedFilePath" | "loadWorkspaceFiles">;
   presentation: Pick<ReturnType<typeof useShellPanels>, "setShowEditor" | "rightTab" | "setRightTab" | "activeUiReference" | "setActiveUiReference" | "activeProposalId" | "setActiveProposalId" | "setExternalDraftInsert">;
@@ -29,6 +28,7 @@ interface ShellEditorPaneProps {
 }
 
 export function ShellEditorPane({
+  conversationId,
   desktop,
   workspace,
   presentation,
@@ -50,16 +50,12 @@ export function ShellEditorPane({
   const { proposals, sessionOverview, activity, allUiReferences } = overview;
 
   return (
-    <motion.div
-      initial={{ opacity: 0, x: 14 }}
-      animate={{ opacity: 1, x: 0 }}
-      transition={springs.smooth}
-      className="h-full min-h-0"
-    >
+    <div className="h-full min-h-0">
       <RightPanel
         activeTab={rightTab}
         onTabChange={setRightTab}
         onClose={() => setShowEditor(false)}
+        conversationId={conversationId}
         files={files}
         selectedFilePath={selectedFilePath}
         onSelectFile={setSelectedFilePath}
@@ -128,6 +124,6 @@ export function ShellEditorPane({
           }
         }}
       />
-    </motion.div>
+    </div>
   );
 }

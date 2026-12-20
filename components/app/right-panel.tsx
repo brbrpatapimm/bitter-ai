@@ -4,11 +4,17 @@ import * as React from "react";
 import dynamic from "next/dynamic";
 import { motion } from "motion/react";
 import type { EditorSelectionContext } from "@/components/app/monaco-panel";
-import { ScratchpadPanel } from "@/components/app/scratchpad-panel";
+import { DocsPanel } from "@/components/app/docs-panel";
+import { useManagedDocs } from "@/components/app/docs/use-managed-docs";
 import { OverviewPanel } from "@/components/app/overview-panel";
 import { UiReferencePreviewPanel } from "@/components/app/ui-reference-preview";
-import { buildRightPanelTabs, RightPanelTabBar } from "@/components/app/right-panel/tab-bar";
-import type { PendingProposalItem, RightPanelProps, RightTab } from "@/components/app/right-panel/types";
+import { RightPanelHeader } from "@/components/app/right-panel/tab-bar";
+import type {
+  DocsSubTab,
+  PendingProposalItem,
+  RightPanelProps,
+  RightTab,
+} from "@/components/app/right-panel/types";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { WorkspaceFileData } from "@/lib/types";
 
@@ -19,7 +25,7 @@ const TerminalPanel = dynamic(
 
 const RightPanelFilesBar = dynamic(
   () => import("@/components/app/right-panel/files-tab").then((mod) => mod.RightPanelFilesBar),
-  { ssr: false, loading: () => <div className="h-9 shrink-0 border-b border-border/60 bg-secondary/20" /> }
+  { ssr: false, loading: () => <div className="h-9 shrink-0 border-b border-border/50 bg-secondary/20" /> }
 );
 
 const RightPanelFilesTab = dynamic(
@@ -37,7 +43,11 @@ export type { PendingProposalItem, RightTab };
 const MAX_UNSAVED_DRAFTS = 40;
 const unsavedFileDrafts = new Map<string, string>();
 
-function persistDraftToCache(draftKey: string | null, originalContent: string | undefined, nextVal: string) {
+function persistDraftToCache(
+  draftKey: string | null,
+  originalContent: string | undefined,
+  nextVal: string
+) {
   if (!draftKey || originalContent === undefined) return;
   if (nextVal === originalContent) {
     unsavedFileDrafts.delete(draftKey);
@@ -61,6 +71,7 @@ function RightPanelTabContent(params: {
   props: RightPanelProps;
   selectedFile: WorkspaceFileData | null;
   activeProposal: PendingProposalItem | null;
+  pendingCount: number;
   showTree: boolean;
   onShowTree: () => void;
   draftContent: string;
@@ -68,9 +79,18 @@ function RightPanelTabContent(params: {
   onSave: () => Promise<void>;
   aiAutocompleteEnabled: boolean;
   onSelectionContextChange: (ctx: EditorSelectionContext | null) => void;
+  docs: ReturnType<typeof useManagedDocs>;
+  docsSubTab: DocsSubTab;
+  onDocsSubTabChange: (tab: DocsSubTab) => void;
+  activeDocId: string | null;
+  onSelectDoc: (docId: string | null) => void;
+  onOpenDocs: (options?: { subTab?: DocsSubTab; docId?: string | null }) => void;
 }) {
-  const { props, selectedFile, activeProposal } = params;
+  const { props, selectedFile, activeProposal, docs } = params;
   const allRefs = props.allUiReferences ?? [];
+  const hasUiPreview = Boolean(props.activeUiReference) || allRefs.length > 0;
+  const uiPreviewCount = props.activeUiReference?.options.length || allRefs[0]?.options.length || 0;
+
   switch (props.activeTab) {
     case "overview":
       return (
@@ -82,12 +102,21 @@ function RightPanelTabContent(params: {
           activity={props.overviewActivity ?? null}
           localCwd={props.terminalMode === "local" ? props.localCwd : null}
           workspaceId={props.workspaceId}
+          conversationId={props.conversationId}
+          pendingProposalsCount={params.pendingCount}
+          runningTerminal={props.runningCommand}
+          hasUiPreview={hasUiPreview}
+          uiPreviewCount={uiPreviewCount}
+          docsSnapshot={docs.snapshot}
           liveContextStats={props.liveContextStats ?? null}
           liveIntelligenceEvents={props.liveIntelligenceEvents ?? []}
           onSelectModifiedFile={props.onSelectOverviewFile}
           onQuickPrompt={props.onQuickPrompt}
           onOpenFiles={() => props.onTabChange("files")}
           onOpenDiff={() => props.onTabChange("diff")}
+          onOpenTerminal={() => props.onTabChange("terminal")}
+          onOpenPreview={() => props.onTabChange("preview")}
+          onOpenDocs={params.onOpenDocs}
           onStopStreaming={props.onStopStreaming}
           onInsertPrompt={props.onInsertPrompt}
         />
@@ -146,33 +175,85 @@ function RightPanelTabContent(params: {
           />
         </div>
       );
+    case "docs":
     case "scratchpad":
       return (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <ScratchpadPanel
-            workspaceKey={props.localCwd || props.workspaceId || "cloud-workspace"}
-            workspaceId={props.workspaceId}
-            localCwd={props.localCwd}
-            isDesktop={props.isDesktop}
-            onSendCellToChat={props.onAskAiSelection}
-          />
-        </div>
+        <DocsPanel
+          snapshot={docs.snapshot}
+          loading={docs.loading}
+          saving={docs.saving}
+          subTab={params.docsSubTab}
+          onSubTabChange={params.onDocsSubTabChange}
+          activeDocId={params.activeDocId}
+          onSelectDoc={params.onSelectDoc}
+          onSaveDoc={docs.saveDoc}
+          onToggleTask={docs.toggleTask}
+          onCreateProjectBitterMd={docs.createProjectBitterMd}
+          workspaceKey={props.localCwd || props.workspaceId || "cloud-workspace"}
+          workspaceId={props.workspaceId}
+          localCwd={props.localCwd}
+          isDesktop={props.isDesktop}
+          onSendCellToChat={props.onAskAiSelection}
+        />
       );
   }
 }
 
 export const RightPanel = React.memo(function RightPanel(props: RightPanelProps) {
-  const { activeTab, onTabChange, onClose, files, selectedFilePath, onSaveFile, proposals, activeProposalId } = props;
+  const {
+    activeTab,
+    onTabChange,
+    onClose,
+    files,
+    selectedFilePath,
+    onSaveFile,
+    proposals,
+    activeProposalId,
+  } = props;
   const selectedFile = files.find((f) => f.path === selectedFilePath) ?? files[0] ?? null;
   const selectedFileContent = selectedFile?.content ?? "";
   const draftKey = selectedFile ? `${props.workspaceId || "default"}::${selectedFile.path}` : null;
-  const [draftContent, setDraftContent] = React.useState(() => getInitialDraft(draftKey, selectedFileContent));
+  const [draftContent, setDraftContent] = React.useState(() =>
+    getInitialDraft(draftKey, selectedFileContent)
+  );
   const draftContentRef = React.useRef(draftContent);
   draftContentRef.current = draftContent;
   const [showTree, setShowTree] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
   const [aiAutocompleteEnabled, setAiAutocompleteEnabled] = React.useState(true);
   const [editorSelection, setEditorSelection] = React.useState<EditorSelectionContext | null>(null);
+  const [docsSubTab, setDocsSubTab] = React.useState<DocsSubTab>("session");
+  const [activeDocId, setActiveDocId] = React.useState<string | null>(null);
+
+  // Route legacy "scratchpad" tab opens cleanly to Docs -> Scratchpad
+  React.useEffect(() => {
+    if (activeTab === "scratchpad") {
+      setDocsSubTab("scratchpad");
+      setActiveDocId(null);
+    }
+  }, [activeTab]);
+
+  // Reset selected doc when switching conversations
+  React.useEffect(() => {
+    setActiveDocId(null);
+  }, [props.conversationId]);
+
+  const docsRefreshSignal = `${props.overviewActivity?.status ?? ""}:${props.overviewActivity?.stepsCompleted ?? 0}:${props.overviewModifiedFiles?.length ?? 0}`;
+  const docs = useManagedDocs({
+    conversationId: props.conversationId,
+    localCwd: props.terminalMode === "local" ? props.localCwd : null,
+    refreshSignal: docsRefreshSignal,
+  });
+
+  const handleOpenDocs = React.useCallback(
+    (options?: { subTab?: DocsSubTab; docId?: string | null }) => {
+      if (options?.subTab) setDocsSubTab(options.subTab);
+      setActiveDocId(options?.docId ?? null);
+      onTabChange("docs");
+      void docs.refreshDocs();
+    },
+    [onTabChange, docs]
+  );
 
   const handleDraftChange = React.useCallback(
     (nextVal: string) => {
@@ -198,7 +279,9 @@ export const RightPanel = React.memo(function RightPanel(props: RightPanelProps)
     const keyAtSave = draftKey;
     try {
       await onSaveFile(selectedFile.path, contentAtSave);
-      if (keyAtSave && draftContentRef.current === contentAtSave) unsavedFileDrafts.delete(keyAtSave);
+      if (keyAtSave && draftContentRef.current === contentAtSave) {
+        unsavedFileDrafts.delete(keyAtSave);
+      }
     } finally {
       setSaving(false);
     }
@@ -210,22 +293,31 @@ export const RightPanel = React.memo(function RightPanel(props: RightPanelProps)
     [subagents]
   );
 
-  const tabs = buildRightPanelTabs({
-    activeTab,
-    runningSubagentsCount,
-    overviewModifiedCount: props.overviewModifiedFiles?.length ?? 0,
-    pendingCount,
-    activeUiReference: props.activeUiReference ?? null,
-    allUiReferences: props.allUiReferences ?? [],
-  });
+  const activeDocName = React.useMemo(() => {
+    if (!activeDocId || (activeTab !== "docs" && activeTab !== "scratchpad")) return null;
+    const all = [
+      ...docs.snapshot.sessionDocs,
+      ...docs.snapshot.projectDocs,
+      ...docs.snapshot.globalDocs,
+    ];
+    return all.find((d) => d.id === activeDocId)?.name ?? null;
+  }, [activeDocId, activeTab, docs.snapshot]);
+
+  const handleHeaderBack = React.useCallback(() => {
+    if ((activeTab === "docs" || activeTab === "scratchpad") && activeDocId) {
+      setActiveDocId(null);
+      return;
+    }
+    onTabChange("overview");
+  }, [activeTab, activeDocId, onTabChange]);
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden border-l border-border/60 bg-background">
-      <RightPanelTabBar
-        tabs={tabs}
+    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden border-l border-border/35 bg-background">
+      <RightPanelHeader
         activeTab={activeTab}
         runningSubagentsCount={runningSubagentsCount}
-        onTabChange={onTabChange}
+        detailTitle={activeDocName}
+        onBack={handleHeaderBack}
         onClose={onClose}
       />
 
@@ -246,16 +338,18 @@ export const RightPanel = React.memo(function RightPanel(props: RightPanelProps)
       )}
 
       <motion.div
-        key={activeTab}
-        initial={{ opacity: 0, y: 3 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+        key={`${activeTab}:${activeDocId ?? ""}`}
+        initial={{ opacity: 0, x: activeTab === "overview" ? -8 : 10 }}
+        animate={{ opacity: 1, x: 0 }}
+        transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.8 }}
+        style={{ willChange: "transform, opacity" }}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         <RightPanelTabContent
           props={props}
           selectedFile={selectedFile}
           activeProposal={activeProposal}
+          pendingCount={pendingCount}
           showTree={showTree}
           onShowTree={() => setShowTree(true)}
           draftContent={draftContent}
@@ -263,6 +357,12 @@ export const RightPanel = React.memo(function RightPanel(props: RightPanelProps)
           onSave={handleSave}
           aiAutocompleteEnabled={aiAutocompleteEnabled}
           onSelectionContextChange={setEditorSelection}
+          docs={docs}
+          docsSubTab={docsSubTab}
+          onDocsSubTabChange={setDocsSubTab}
+          activeDocId={activeDocId}
+          onSelectDoc={setActiveDocId}
+          onOpenDocs={handleOpenDocs}
         />
       </motion.div>
     </div>

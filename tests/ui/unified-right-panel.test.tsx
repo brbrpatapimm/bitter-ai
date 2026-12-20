@@ -1,0 +1,214 @@
+// @vitest-environment jsdom
+import * as React from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { OverviewPanel } from "@/components/app/overview-panel";
+import { RightPanelHeader } from "@/components/app/right-panel/tab-bar";
+import { DocsPanel } from "@/components/app/docs-panel";
+import type { DocsSnapshot } from "@/lib/session-docs-types";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function makeDocsSnapshot(extraProjectCount = 5): DocsSnapshot {
+  const projectDocs = Array.from({ length: extraProjectCount }, (_, i) => ({
+    id: `project:doc_${i}`,
+    name: i === 0 ? "BITTER.md" : `DOC_${i}.md`,
+    scope: "project" as const,
+    badge: "Project",
+    subtitle: "Workspace doc",
+    content: `# Doc ${i}`,
+    exists: true,
+    editable: true,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  }));
+
+  return {
+    ok: true,
+    sessionDocs: [
+      {
+        id: "session:task",
+        name: "task.md",
+        scope: "session",
+        badge: "Live",
+        subtitle: "2/4 completed · auto-updated",
+        content: "# Session Tasks\n- [x] One\n- [x] Two\n- [ ] Three\n- [ ] Four",
+        exists: true,
+        editable: true,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        taskProgress: { done: 2, total: 4, pct: 50 },
+      },
+      {
+        id: "session:plan",
+        name: "plan.md",
+        scope: "session",
+        badge: "Live",
+        subtitle: "Active session plan",
+        content: "# Plan\n- Step 1",
+        exists: true,
+        editable: true,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "session:summary",
+        name: "session.md",
+        scope: "session",
+        badge: "Auto",
+        subtitle: "Rolling context",
+        content: "# SESSION.md\n- Goal: Clean UI",
+        exists: true,
+        editable: true,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ],
+    projectDocs,
+    globalDocs: [
+      {
+        id: "global:memory",
+        name: "MEMORY.md",
+        scope: "global",
+        badge: "Global",
+        subtitle: "Curated memory",
+        content: "# Memory",
+        exists: true,
+        editable: true,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ],
+    canCreateBitterMd: false,
+  };
+}
+
+describe("Unified Obsidian Hairline Right Panel & Docs UI", () => {
+  it("renders a single clean Overview header without repo label or horizontal tab strip", () => {
+    const onBack = vi.fn();
+    const { rerender } = render(
+      <RightPanelHeader
+        activeTab="overview"
+        runningSubagentsCount={0}
+        onBack={onBack}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Overview")).toBeTruthy();
+    expect(screen.queryByText(/bitter-ai/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Files$/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Notes$/i })).toBeNull();
+
+    // Switching into Docs shows 1 single back button to Overview
+    rerender(
+      <RightPanelHeader
+        activeTab="docs"
+        runningSubagentsCount={0}
+        onBack={onBack}
+        onClose={vi.fn()}
+      />
+    );
+    const backBtn = screen.getByRole("button", { name: /Overview/i });
+    fireEvent.click(backBtn);
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders green task.md progress bar, unified nav rows, clean zero-states, and See all limits", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ ok: false }),
+      })
+    );
+
+    const onOpenDocs = vi.fn();
+    const onOpenDiff = vi.fn();
+    const modifiedFiles = Array.from({ length: 5 }, (_, i) => ({
+      path: `src/file-${i}.ts`,
+      name: `file-${i}.ts`,
+      dir: "src",
+      status: "applied",
+    }));
+
+    render(
+      <OverviewPanel
+        modifiedFiles={modifiedFiles}
+        uploads={[]}
+        skillsUsed={[]}
+        subagents={[]}
+        docsSnapshot={makeDocsSnapshot(5)}
+        onOpenDiff={onOpenDiff}
+        onOpenFiles={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onOpenDocs={onOpenDocs}
+      />
+    );
+
+    // Unified nav items exist
+    fireEvent.click(screen.getByRole("button", { name: /Review/i }));
+    expect(onOpenDiff).toHaveBeenCalledTimes(1);
+
+    // Green progress bar on task.md
+    const bar = screen.getByTestId("task-progress-bar");
+    expect(bar.className).toContain("bg-emerald-500");
+    expect(bar.getAttribute("style")).toContain("width: 50%");
+
+    // Empty subagents stays clean without verbose empty sentence
+    expect(screen.queryByText(/No active sub-agents in this session/i)).toBeNull();
+
+    // Modified files limited to 3 with See all (5) toggle
+    expect(screen.getByText("file-0.ts")).toBeTruthy();
+    expect(screen.queryByText("file-4.ts")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "See all (5)" }));
+    expect(screen.getByText("file-4.ts")).toBeTruthy();
+
+    // Project & Global docs limited to 4 with See all (6) button opening Docs -> workspace
+    fireEvent.click(screen.getByRole("button", { name: "See all (6)" }));
+    expect(onOpenDocs).toHaveBeenCalledWith({ subTab: "workspace", docId: null });
+  });
+
+  it("toggles task.md checkboxes and switches between Session, Project & Global, and Scratchpad in DocsPanel", () => {
+    const onToggleTask = vi.fn().mockResolvedValue({ ok: true });
+    const onSelectDoc = vi.fn();
+    const onSubTabChange = vi.fn();
+
+    const { rerender } = render(
+      <DocsPanel
+        snapshot={makeDocsSnapshot(1)}
+        loading={false}
+        saving={false}
+        subTab="session"
+        onSubTabChange={onSubTabChange}
+        activeDocId="session:task"
+        onSelectDoc={onSelectDoc}
+        onSaveDoc={vi.fn().mockResolvedValue({ ok: true })}
+        onToggleTask={onToggleTask}
+        onCreateProjectBitterMd={vi.fn().mockResolvedValue({ ok: true })}
+        workspaceKey="test-ws"
+      />
+    );
+
+    expect(screen.getByText("2/4 (50%)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Three/i }));
+    expect(onToggleTask).toHaveBeenCalledWith(2);
+
+    // List view exposes merged Scratchpad tab
+    rerender(
+      <DocsPanel
+        snapshot={makeDocsSnapshot(1)}
+        loading={false}
+        saving={false}
+        subTab="session"
+        onSubTabChange={onSubTabChange}
+        activeDocId={null}
+        onSelectDoc={onSelectDoc}
+        onSaveDoc={vi.fn().mockResolvedValue({ ok: true })}
+        onToggleTask={onToggleTask}
+        onCreateProjectBitterMd={vi.fn().mockResolvedValue({ ok: true })}
+        workspaceKey="test-ws"
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Scratchpad" }));
+    expect(onSubTabChange).toHaveBeenCalledWith("scratchpad");
+  });
+});

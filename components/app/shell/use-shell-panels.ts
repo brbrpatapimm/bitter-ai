@@ -10,7 +10,7 @@ export function useShellPanels({
   activeConversationId,
 }: ShellPanelsOptions) {
   const [showSidebar, setShowSidebar] = React.useState(true);
-  const [showEditor, setShowEditor] = React.useState(true);
+  const [showEditor, setShowEditor] = React.useState(false);
   const [rightTab, setRightTab] = React.useState<RightTab>("overview");
   const [activeUiReference, setActiveUiReference] =
     React.useState<import("@/lib/types").UiReferenceShowcaseItem | null>(null);

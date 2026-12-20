@@ -16,7 +16,16 @@ import type {
   WorkspaceFileData,
 } from "@/lib/types";
 
-export type RightTab = "overview" | "preview" | "files" | "diff" | "terminal" | "scratchpad";
+export type RightTab =
+  | "overview"
+  | "preview"
+  | "files"
+  | "diff"
+  | "terminal"
+  | "docs"
+  | "scratchpad";
+
+export type DocsSubTab = "session" | "workspace" | "scratchpad";
 
 export interface PendingProposalItem {
   messageId: string;
@@ -27,6 +36,7 @@ export interface RightPanelProps {
   activeTab: RightTab;
   onTabChange: (tab: RightTab) => void;
   onClose?: () => void;
+  conversationId?: string | null;
   files: WorkspaceFileData[];
   selectedFilePath: string | null;
   onSelectFile: (path: string) => void;
