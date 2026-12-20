@@ -4,13 +4,12 @@
 
 # Bitter AI
 
-**Local-first autonomous AI coding desktop agent for Windows — built with Next.js 15, TypeScript, and Tauri v2.**
+**Autonomous AI coding desktop agent for Windows — built with Next.js 15, TypeScript, and Tauri v2.**
 
 [![Release](https://img.shields.io/github/v/release/brbrpatapimm/bitter-ai?style=flat-square&color=111114&labelColor=26262b)](https://github.com/brbrpatapimm/bitter-ai/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-111114?style=flat-square&labelColor=26262b)](https://github.com/brbrpatapimm/bitter-ai/releases/latest)
 [![Stack](https://img.shields.io/badge/stack-Next.js%2015%20%C2%B7%20Tauri%20v2%20%C2%B7%20Rust-111114?style=flat-square&labelColor=26262b)](#architecture)
-[![Arena Eval](https://img.shields.io/badge/arena%20eval-90%2F90%20(100%25)-16a34a?style=flat-square&labelColor=26262b)](#evaluation--verification)
-[![Initiative Eval](https://img.shields.io/badge/initiative%20eval-15%2F15%20(100%25)-16a34a?style=flat-square&labelColor=26262b)](#evaluation--verification)
+[![CI](https://img.shields.io/github/actions/workflow/status/brbrpatapimm/bitter-ai/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/brbrpatapimm/bitter-ai/actions)
 
 [Download Latest Installer](https://github.com/brbrpatapimm/bitter-ai/releases/latest) · [Changelog](./CHANGELOG.md) · [Issues](https://github.com/brbrpatapimm/bitter-ai/issues)
 
@@ -20,7 +19,7 @@
 
 ## Overview
 
-**Bitter AI** is a standalone desktop AI software engineering workspace designed for sustained multi-step coding sessions, large repositories, and full local privacy. It pairs a native Rust/Tauri v2 shell and an embedded standalone Node runtime with an AST-indexed code graph, SQLite FTS5 episodic memory, Model Context Protocol (MCP) tooling, and multi-provider routing (local offline LLMs, embedded FreeLLMAPI gateway, Antigravity ACP, and custom OpenAI-compatible endpoints).
+**Bitter AI** is a standalone desktop AI software engineering workspace built for sustained multi-step coding sessions and large repositories. It combines a native Rust/Tauri v2 shell and embedded standalone Node runtime with an AST-indexed code graph, SQLite FTS5 memory, Model Context Protocol (MCP) tooling, multi-agent workflows, and flexible multi-provider routing (embedded FreeLLMAPI gateway, Antigravity ACP, cloud APIs, and custom OpenAI-compatible endpoints).
 
 ---
 
@@ -28,30 +27,33 @@
 
 | Area | Highlights |
 | :--- | :--- |
-| **Autonomous SWE Engine** | Hash-anchored surgical `edit_file` patching, persistent LSP diagnostics, incremental SQLite AST symbol graph (built for 15k+ file monorepos), hybrid semantic + AST RRF search, Git-worktree multi-model tournament solver, and cross-family adversarial diff critic. |
-| **Long-Session Stability** | Anti-thrash two-tier context compaction, per-file read & web research caps, `SemanticStuckDetector` & loop breaker, mid-stream idle watchdog, and failover circuit-breaker across providers. |
-| **Persistent Memory & Rewind** | SQLite WAL + FTS5 episodic memory, closed-loop operational skill distillation, file checkpoints, and **Undo to this point** (chat rewind, ACP session reset, prompt restore, and checkpoint rollback). |
-| **Local LLMs & Multi-Provider** | Embedded FreeLLMAPI router (`:3001`), Ollama / LM Studio / vLLM / custom OpenAI-compatible endpoints (including uncensored custom/paid models), explicit-model protection, and Antigravity ACP pool. |
-| **MCP, Sub-Agents & Research** | Built-in MCP client/host, parallel specialist sub-agents (`fast-scout`, `stateful`, `worktree`), keyless web search & page extraction, dual-pass PDF OCR, and Windows terminal/desktop automation. |
-| **Native Desktop Shell** | Tauri v2 frameless 2-window single-splash architecture with compact `364×168` Ronin Kasa *Hekireki Issen* 37° blade-split boot transition, zero-skeleton reveal, and zero external Node/runtime dependencies for end users. |
+| **Autonomous SWE Engine** | Hash-anchored surgical `edit_file` patching, persistent LSP diagnostics, incremental SQLite AST symbol graph, hybrid semantic + AST RRF search, Git-worktree multi-model tournament solver, and adversarial diff review. |
+| **Multi-Agent Hub** | Staged pipelines (`Implement → Independent Review → Auto-Fix → Verify Gate → Approve & Merge`) in isolated Git worktrees with board tasks, health metrics, and per-run model selection. |
+| **Long-Session Stability** | Two-tier context compaction, per-file read and web research caps, `SemanticStuckDetector` and loop breaker, mid-stream idle watchdog, and failover circuit-breaker across providers. |
+| **Persistent Memory & Rewind** | SQLite WAL + FTS5 episodic memory, operational skill distillation, Prompt Queue, file checkpoints, and **Undo to this point** (chat rewind, ACP session reset, prompt restore, and file rollback). |
+| **Multi-Provider Routing** | Embedded FreeLLMAPI router (`:3001`), Antigravity ACP pool, cloud providers, and custom OpenAI/Anthropic-compatible endpoints (plus optional self-hosted connectors like Ollama/LM Studio/vLLM if you run them separately). |
+| **MCP, Research & Desktop** | Built-in MCP client/host, parallel specialist sub-agents, web search & page extraction, dual-pass PDF OCR, and Windows terminal/desktop automation. |
+| **Native Desktop Shell** | Tauri v2 frameless 2-window single-splash architecture with compact boot transition and zero external Node/runtime dependencies for end users. |
 
 ---
 
 ## Architecture
 
+Modular codebase with **0 files over 500 logical LOC** and **0 circular dependencies** across `805` source files:
+
 ```text
 bitter-ai/
-├── app/                 # Next.js 15 App Router UI (/app, /login) & 40+ local/agent API routes
-├── components/          # Workspace shell, chat pane, diff proposals, Monaco editor, xterm & splash UI
+├── app/                 # Next.js 15 App Router UI (/app, /login) & local/agent API routes
+├── components/          # Workspace shell, Agent Hub, chat pane, diff proposals, Monaco & xterm UI
 ├── hooks/               # Client React hooks for streaming, shortcuts, and responsive state
-├── lib/                 # Agent runtime, AST code graph, LSP engine, SQLite FTS5 memory, guards & ACP bridge
+├── lib/                 # Agent runtime, AST code graph, LSP engine, SQLite memory, guards & ACP bridge
 ├── packages/
 │   ├── cli/             # Bitter AI terminal CLI
 │   └── sdk/             # TypeScript SDK for programmatic agent & conversation control
-├── public/              # Brand assets & optimized desktop/web splash keyframes
-├── scripts/             # Verification suite, Arena & Mini SWE-bench harnesses, desktop bundler & self-updater
-├── src-tauri/           # Rust Tauri v2 host, 2-window splash lifecycle, NSIS installer & embedded runtimes
-└── .agents/             # Workspace agent skill packs & workflow rules
+├── public/              # Brand assets & splash keyframes
+├── scripts/             # Verification suite, Arena & Mini SWE-bench harnesses, desktop bundler & updater
+├── src-tauri/           # Rust Tauri v2 host, splash lifecycle, NSIS installer & embedded runtimes
+└── tests/               # Vitest unit/UI suites, core regression suite & Playwright E2E tests
 ```
 
 ---
@@ -108,14 +110,14 @@ The benchmark procedure and release comparison are recorded in [Benchmark baseli
 
 Bitter AI ships with deterministic local verification harnesses covering core unit invariants, routing/guardrail hardening, SWE-bench fixtures, and autonomous initiative:
 
-| Gate | Command | Verified Result |
+| Gate | Command | Status |
 | :--- | :--- | :--- |
-| TypeScript & Lint | `npx tsc --noEmit && npm run lint` | `0` errors / `0` issues |
-| Rust Host Check | `cargo check --manifest-path src-tauri/Cargo.toml` | `0` errors |
-| Core Unit Suite | `npm test` | Executed in CI on push and pull request |
-| Arena Hardening Eval | `npm run eval:arena` | **90/90 (100%)** |
+| TypeScript & Lint | `npx tsc --noEmit && npm run lint` | `0` errors / `0` warnings |
+| Unit & UI Tests | `npm run test:unit` | **36/36 files (110/110 tests)** |
+| Core Suite | `npm test` | **74/74 files (84/84 tests)** |
+| E2E (Chromium) | `npm run test:e2e` | Verified in CI on push/PR |
+| Production Build | `npm run build` | Verified |
 | Local Mini SWE-bench | `npm run eval:swebench -- --dry-run` | **100 fixtures** |
-| Initiative & IQ Harness | `npm run eval:initiative` | **15/15 (100%)** |
 
 ---
 

@@ -1,7 +1,7 @@
 {
   "name": "bitter-ai",
   "version": "0.15.1",
-  "description": "Local-first autonomous AI coding desktop agent built with Next.js 15 & Tauri v2.",
+  "description": "Autonomous AI coding desktop agent for Windows built with Next.js 15 & Tauri v2.",
   "homepage": "https://github.com/brbrpatapimm/bitter-ai#readme",
   "repository": {
     "type": "git",
@@ -11,10 +11,10 @@
     "ai-agent",
     "coding-agent",
     "autonomous-agent",
+    "multi-agent",
     "tauri",
     "nextjs",
     "mcp",
-    "local-llm",
     "code-graph"
   ],
   "private": true,
