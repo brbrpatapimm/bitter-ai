@@ -293,7 +293,7 @@ export function recallRelevantMemories(
 export function listScopedMemoriesByTopicPrefix(
   scope: string,
   topicPrefix: string,
-  options?: { limit?: number; baseDataDir?: string }
+  options?: { limit?: number; baseDataDir?: string; nowMs?: number }
 ): EpisodicMemoryRecord[] {
   const cleanScope = (scope || "").trim();
   const cleanPrefix = (topicPrefix || "").trim();
@@ -304,17 +304,19 @@ export function listScopedMemoriesByTopicPrefix(
 
   const limit = Math.min(Math.max(options?.limit ?? 12, 1), 50);
   const escapedPrefix = cleanPrefix.replace(/[\\%_]/g, "\\$&");
+  const now = options?.nowMs ?? Date.now();
   try {
     const rows = db
       .prepare(
         `SELECT * FROM episodic_memories
          WHERE scope = ?
            AND status = 'active'
+           AND (expires_at IS NULL OR expires_at > ?)
            AND topic_key LIKE ? ESCAPE '\\'
          ORDER BY hit_count DESC, confidence DESC, last_used_at DESC
          LIMIT ?`
       )
-      .all(cleanScope, `${escapedPrefix}%`, limit);
+      .all(cleanScope, now, `${escapedPrefix}%`, limit);
     return rows.map(mapEpisodicRow);
   } catch {
     return [];

@@ -4,6 +4,7 @@ import os from "os";
 import path from "path";
 import { getBitterDataDir } from "@/lib/mcp-store";
 import {
+  migrateLegacyWorkspaceMemory,
   normalizeWorkspaceIdentity,
   requireWorkspaceKey,
   sanitizeMemoryText,
@@ -176,11 +177,26 @@ export function writeAgentPreferences(patch: Partial<AgentPreferences>): AgentPr
 
 export function readMemoryContent(
   scope: "global" | "workspace",
-  workspaceKey?: string
+  workspaceKey?: string,
+  options?: { knownWorkspaceKeys?: string[]; chosenOwnerKey?: string }
 ): string {
   const filePath =
     scope === "global" ? getGlobalMemoryPath() : getWorkspaceMemoryPath(workspaceKey);
-  if (!filePath || !fs.existsSync(filePath)) return "";
+  if (!filePath) return "";
+  if (scope === "workspace" && !fs.existsSync(filePath)) {
+    const validKey = requireWorkspaceKey(workspaceKey);
+    if (validKey) {
+      const memRoot = getMemoryRootDir();
+      migrateLegacyWorkspaceMemory({
+        workspacesDir: path.join(memRoot, "workspaces"),
+        backupsDir: path.join(memRoot, "backups"),
+        workspaceKey: validKey,
+        knownWorkspaceKeys: options?.knownWorkspaceKeys,
+        chosenOwnerKey: options?.chosenOwnerKey,
+      });
+    }
+  }
+  if (!fs.existsSync(filePath)) return "";
   try {
     return sanitizeMemoryText(fs.readFileSync(filePath, "utf8")).text.trim();
   } catch {

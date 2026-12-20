@@ -22,7 +22,9 @@ import { readSessionStateDoc } from "@/lib/session-state-doc";
 import {
   MEMORY_DELETION_SCOPE_NOTICE,
   getMemoryAndSkillStats,
+  listReviewableLegacyGlobalMemories,
   listScopedEpisodicMemories,
+  migrateLegacySqliteWorkspaceScope,
 } from "@/lib/memory-index";
 import {
   handleEpisodicControlPost,
@@ -163,6 +165,7 @@ export async function GET(request: Request) {
 
   let workspaceScope = "";
   let workspaceName = "";
+  let ownedWorkspaceKeys: string[] = [];
   if (requestedWorkspaceId) {
     const owned = await resolveOwnedMemoryScope(auth, "workspace", requestedWorkspaceId);
     if (!owned.ok) {
@@ -170,12 +173,31 @@ export async function GET(request: Request) {
     }
     workspaceScope = owned.scope;
     workspaceName = owned.workspaceName ?? "";
+    try {
+      const listRes = await auth.db
+        .from("workspaces")
+        .select("id")
+        .eq("user_id", auth.userId);
+      if (Array.isArray(listRes?.data)) {
+        ownedWorkspaceKeys = listRes.data
+          .map((row: { id?: unknown }) => (typeof row?.id === "string" ? row.id : ""))
+          .filter(Boolean);
+      }
+    } catch {
+      ownedWorkspaceKeys = [requestedWorkspaceId];
+    }
+    migrateLegacySqliteWorkspaceScope({
+      workspaceKey: requestedWorkspaceId,
+      knownWorkspaceKeys: ownedWorkspaceKeys,
+    });
   }
 
   const workspaceKey = requestedWorkspaceId || cwd || "";
   const preferences = readAgentPreferences();
   const globalMemory = readMemoryContent("global");
-  const workspaceMemory = workspaceKey ? readMemoryContent("workspace", workspaceKey) : "";
+  const workspaceMemory = workspaceKey
+    ? readMemoryContent("workspace", workspaceKey, { knownWorkspaceKeys: ownedWorkspaceKeys })
+    : "";
   const { files: instructionFiles } = loadProjectInstructions(cwd);
   const projectDocs = discoverWorkspaceContextDocs(cwd).map((d) => ({
     kind: d.kind,
@@ -189,6 +211,7 @@ export async function GET(request: Request) {
   const episodicStats = getMemoryAndSkillStats();
   const episodicMemories = workspaceScope ? listScopedEpisodicMemories(workspaceScope) : [];
   const globalEpisodicMemories = listScopedEpisodicMemories("global");
+  const reviewableLegacyGlobalMemories = listReviewableLegacyGlobalMemories();
 
   return NextResponse.json({
     preferences,
@@ -204,6 +227,7 @@ export async function GET(request: Request) {
     episodicStats,
     episodicMemories,
     globalEpisodicMemories,
+    reviewableLegacyGlobalMemories,
     deletionNotice: MEMORY_DELETION_SCOPE_NOTICE,
   });
 }
