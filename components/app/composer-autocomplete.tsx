@@ -212,7 +212,7 @@ export function ComposerAutocomplete({
             <div
               ref={listRef}
               data-lenis-prevent="true"
-              className="max-h-56 overflow-y-auto overscroll-contain p-1"
+              className="max-h-56 overflow-y-auto overflow-x-hidden overscroll-contain p-1"
             >
               {mode === "slash"
                 ? slashItems.map((item, idx) => {
@@ -229,27 +229,35 @@ export function ComposerAutocomplete({
                           onSelectSlash(item);
                         }}
                         className={cn(
-                          "flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+                          "flex w-full min-w-0 items-start justify-between gap-3 overflow-hidden rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
                           active
                             ? "bg-secondary text-foreground"
                             : "text-text-secondary hover:bg-secondary/50 hover:text-foreground"
                         )}
                       >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <Icon className="size-3.5 shrink-0 stroke-[1.5] text-muted-foreground" />
-                          <div className="min-w-0">
-                            <span className="font-mono text-[12px] font-medium text-foreground">
+                        <div className="flex min-w-0 flex-1 items-start gap-2.5 overflow-hidden">
+                          <Icon className="mt-0.5 size-3.5 shrink-0 stroke-[1.5] text-muted-foreground" />
+                          <div className="min-w-0 flex-1 overflow-hidden">
+                            <span
+                              title={item.title}
+                              className="block truncate font-mono text-[12px] font-medium leading-tight text-foreground"
+                            >
                               {item.title}
                             </span>
-                            <span className="ml-2 truncate text-[11.5px] text-muted-foreground">
-                              {item.description}
-                            </span>
+                            {item.description && (
+                              <span
+                                title={item.description}
+                                className="mt-0.5 block truncate text-[11.5px] leading-snug text-muted-foreground"
+                              >
+                                {item.description}
+                              </span>
+                            )}
                           </div>
                         </div>
                         {item.badge && (
                           <Badge
                             variant="outline"
-                            className="h-4 shrink-0 px-1.5 font-mono text-[9.5px]"
+                            className="mt-0.5 h-4 shrink-0 px-1.5 font-mono text-[9.5px]"
                           >
                             {item.badge}
                           </Badge>
@@ -270,19 +278,22 @@ export function ComposerAutocomplete({
                           onSelectMention(item);
                         }}
                         className={cn(
-                          "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
+                          "flex w-full min-w-0 items-center justify-between gap-2 overflow-hidden rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
                           active
                             ? "bg-secondary text-foreground"
                             : "text-text-secondary hover:bg-secondary/50 hover:text-foreground"
                         )}
                       >
-                        <div className="flex min-w-0 items-center gap-2">
+                        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
                           {item.kind === "dir" ? (
                             <Folder className="size-3.5 shrink-0 stroke-[1.5] text-muted-foreground" />
                           ) : (
                             <FileCode2 className="size-3.5 shrink-0 stroke-[1.5] text-muted-foreground" />
                           )}
-                          <span className="truncate font-mono text-[12px] text-foreground">
+                          <span
+                            title={item.path}
+                            className="block truncate font-mono text-[12px] text-foreground"
+                          >
                             {item.path}
                           </span>
                         </div>
