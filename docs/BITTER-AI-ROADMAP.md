@@ -279,12 +279,12 @@ Tampilkan hasil pemilihan pemenang serta bukti index dan file pengguna tetap ter
 | `cancelled` | Pembatalan diterima dan pekerjaan dihentikan. Catat efek yang sudah terjadi. | “Dihentikan. Satu file sudah diubah.” |
 | `no_changes` | Tidak ada perubahan untuk tugas edit. Bedakan sudah sesuai dan tidak berhasil menghasilkan patch. | “Tidak ada perubahan. Kondisi yang diminta sudah terpenuhi.” |
 
-- [ ] Tentukan jenis tugas terlebih dahulu. Pertanyaan, analisis dan rencana bisa selesai tanpa edit. Jangan memaksa agen membuat diff untuk membuktikan pekerjaan baca-saja.
-- [ ] Catat ID run, giliran, tujuan, perubahan yang benar-benar diterapkan, hasil tiap tool, perintah tes, exit code, jumlah tes, waktu dan versi isi yang diverifikasi. Bedakan usulan patch, patch yang sudah ditulis, dan patch yang masih ada saat selesai.
-- [ ] Buat satu fungsi keputusan dengan prioritas eksplisit. Pembatalan yang sudah diterima tidak boleh berubah menjadi sukses akibat event terlambat. Kegagalan wajib tidak boleh tersamarkan oleh ringkasan model. Simpan rincian hasil parsial terpisah dari status utama.
-- [ ] Batalkan bukti verifikasi lama setiap ada edit berikutnya. Jika memungkinkan, tunjukkan tes reproduksi gagal sebelum perbaikan lalu lulus sesudahnya. Tes lama yang sudah hijau hanya menjadi bukti regresi untuk cakupan yang diuji. Nol tes, tes dilewati dan pemeriksaan tidak relevan tidak membuktikan perbaikan.
-- [ ] Bedakan penambahan tes yang sah dari penghapusan assertion, penambahan skip dan pelemahan evaluator. Gunakan evaluator independen untuk benchmark. Tandai perubahan tes yang memerlukan peninjauan manusia.
-- [ ] Petakan status ke format API lama tanpa mengubah arti diam-diam. Tentukan kapan antrean boleh lanjut, berhenti menunggu atau menawarkan ulang. Pastikan event akhir tersimpan satu kali dan pembukaan ulang percakapan menampilkan status yang sama.
+- [x] Tentukan jenis tugas terlebih dahulu. Pertanyaan, analisis dan rencana bisa selesai tanpa edit. Jangan memaksa agen membuat diff untuk membuktikan pekerjaan baca-saja.
+- [x] Catat ID run, giliran, tujuan, perubahan yang benar-benar diterapkan, hasil tiap tool, perintah tes, exit code, jumlah tes, waktu dan versi isi yang diverifikasi. Bedakan usulan patch, patch yang sudah ditulis, dan patch yang masih ada saat selesai.
+- [x] Buat satu fungsi keputusan dengan prioritas eksplisit. Pembatalan yang sudah diterima tidak boleh berubah menjadi sukses akibat event terlambat. Kegagalan wajib tidak boleh tersamarkan oleh ringkasan model. Simpan rincian hasil parsial terpisah dari status utama.
+- [x] Batalkan bukti verifikasi lama setiap ada edit berikutnya. Jika memungkinkan, tunjukkan tes reproduksi gagal sebelum perbaikan lalu lulus sesudahnya. Tes lama yang sudah hijau hanya menjadi bukti regresi untuk cakupan yang diuji. Nol tes, tes dilewati dan pemeriksaan tidak relevan tidak membuktikan perbaikan.
+- [x] Bedakan penambahan tes yang sah dari penghapusan assertion, penambahan skip dan pelemahan evaluator. Gunakan evaluator independen untuk benchmark. Tandai perubahan tes yang memerlukan peninjauan manusia.
+- [x] Petakan status ke format API lama tanpa mengubah arti diam-diam. Tentukan kapan antrean boleh lanjut, berhenti menunggu atau menawarkan ulang. Pastikan event akhir tersimpan satu kali dan pembukaan ulang percakapan menampilkan status yang sama.
 
 **Kriteria selesai.** Jalankan tes berbasis tabel untuk tujuh status, pekerjaan tanpa edit, verifikasi kedaluwarsa, status ganda, antrean setelah konflik, dan event sukses yang datang sesudah Stop. Pastikan teks akhir tidak menyatakan semua lulus jika buktinya hanya sebagian.
 
