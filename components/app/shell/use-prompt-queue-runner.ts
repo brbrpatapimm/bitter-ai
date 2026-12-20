@@ -9,6 +9,7 @@ export const EMPTY_PROMPT_QUEUE: PromptQueueState = createEmptyPromptQueueState(
 const QUEUE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface CompletedQueueTurn {
+  runId?: number;
   streamKey: string;
   resolvedConvId: string | null;
   targetWorkspaceId: string;
@@ -20,7 +21,13 @@ interface CompletedQueueTurn {
 
 function resolveQueueTurnOutcome(turn: CompletedQueueTurn, stopped: boolean) {
   if (stopped) return evaluateTurnOutcome({ aborted: true });
-  if (turn.streamErrored) return evaluateTurnOutcome({ errored: true, errorDetail: turn.streamErrorDetail });
+  if (turn.streamErrored) {
+    return evaluateTurnOutcome({
+      errored: true,
+      errorDetail: turn.streamErrorDetail,
+      rateLimited: turn.serverTurnOutcome?.rateLimited,
+    });
+  }
   if (turn.serverTurnOutcome) return turn.serverTurnOutcome;
   if (!turn.doneReceived) {
     return evaluateTurnOutcome({ errored: true, errorDetail: "Previous turn ended unexpectedly." });
@@ -52,6 +59,7 @@ export function usePromptQueueRunner({
   const recoveredQueueConvsRef = React.useRef<Set<string>>(new Set());
   const immediateNextByConvRef = React.useRef<Map<string, PromptQueueItem>>(new Map());
   const userStoppedByConvRef = React.useRef<Map<string, boolean>>(new Map());
+  const handledRunIdsRef = React.useRef<Set<number>>(new Set());
 
   React.useEffect(() => {
     queueByConvRef.current = queueByConv;
@@ -130,6 +138,14 @@ export function usePromptQueueRunner({
   };
 
   const onTurnFinished = (turn: CompletedQueueTurn, send: SendChatMessage) => {
+    if (typeof turn.runId === "number") {
+      if (handledRunIdsRef.current.has(turn.runId)) return;
+      handledRunIdsRef.current.add(turn.runId);
+      if (handledRunIdsRef.current.size > 128) {
+        const oldest = handledRunIdsRef.current.values().next().value;
+        if (typeof oldest === "number") handledRunIdsRef.current.delete(oldest);
+      }
+    }
     const { streamKey, resolvedConvId, targetWorkspaceId } = turn;
     const dispatch = (item: PromptQueueItem, delay: number) => {
       if (resolvedConvId) {

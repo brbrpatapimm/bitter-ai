@@ -14,9 +14,32 @@ export interface ParsedSseEvent {
   data: Record<string, unknown>;
 }
 
+export type CliTurnStatus =
+  | "verified"
+  | "completed_unverified"
+  | "partial"
+  | "blocked"
+  | "failed"
+  | "cancelled"
+  | "no_changes";
+
+export interface CliTurnOutcome {
+  status?: CliTurnStatus;
+  taskKind?: string;
+  normal?: boolean;
+  queueAction?: string;
+  pauseReason?: string | null;
+  pauseDetail?: string | null;
+  summary?: string;
+  noChangesReason?: "already_satisfied" | "no_patch_produced" | null;
+  [key: string]: unknown;
+}
+
 export interface HeadlessSummary {
   ok: boolean;
   exitCode: number;
+  status?: CliTurnStatus;
+  turnOutcome?: CliTurnOutcome | null;
   conversationId?: string;
   modelUsed?: string;
   text: string;
@@ -103,6 +126,7 @@ export async function executeHeadlessRun(
     effort?: string;
     cwd?: string;
     quiet?: boolean;
+    signal?: AbortSignal;
   }
 ): Promise<HeadlessSummary> {
   const executionMode = opts.mode === "plan" ? "plan" : "auto";
@@ -114,6 +138,7 @@ export async function executeHeadlessRun(
       "Content-Type": "application/json",
       Authorization: `Bearer ${cfg.token}`,
     },
+    signal: opts.signal,
     body: JSON.stringify({
       conversationId: opts.conversationId,
       message: opts.prompt,
@@ -127,7 +152,7 @@ export async function executeHeadlessRun(
   if (!res.ok || !res.body) {
     const errText = await res.text().catch(() => res.statusText);
     return {
-      ok: false, exitCode: 1, conversationId: opts.conversationId,
+      ok: false, exitCode: 1, status: "failed", turnOutcome: null, conversationId: opts.conversationId,
       text: "", toolCalls: [], proposals: [], commands: [],
       errors: [`HTTP ${res.status}: ${errText}`],
     };
@@ -140,6 +165,8 @@ export async function executeHeadlessRun(
   let modelUsed: string | undefined;
   let fullText = "";
   let receivedDone = false;
+  let terminalLocked = false;
+  let turnOutcome: CliTurnOutcome | null = null;
   const toolCalls: Array<Record<string, unknown>> = [];
   const proposals: Array<Record<string, unknown>> = [];
   const commands: Array<Record<string, unknown>> = [];
@@ -150,10 +177,10 @@ export async function executeHeadlessRun(
 
     if (ev.event === "meta" && typeof ev.data.conversationId === "string") {
       activeConvId = ev.data.conversationId;
-    } else if (ev.event === "delta" && typeof ev.data.text === "string") {
+    } else if (ev.event === "delta" && typeof ev.data.text === "string" && !terminalLocked) {
       fullText += ev.data.text;
       if (opts.format === "text") process.stdout.write(ev.data.text);
-    } else if (ev.event === "replace_text" && typeof ev.data.text === "string") {
+    } else if (ev.event === "replace_text" && typeof ev.data.text === "string" && !terminalLocked) {
       fullText = ev.data.text;
     } else if (ev.event === "tool_call") {
       toolCalls.push(ev.data);
@@ -173,17 +200,28 @@ export async function executeHeadlessRun(
         process.stderr.write(`[command request] ${String(ev.data.command ?? "")}\n`);
       }
     } else if (ev.event === "error") {
+      if (terminalLocked) return;
+      terminalLocked = true;
       const msg = typeof ev.data.message === "string" ? ev.data.message : JSON.stringify(ev.data);
       errors.push(msg);
+      if (ev.data.turnOutcome && typeof ev.data.turnOutcome === "object") {
+        turnOutcome = ev.data.turnOutcome as CliTurnOutcome;
+      }
       if (opts.format === "text") process.stderr.write(`\nError: ${msg}\n`);
     } else if (ev.event === "done") {
+      if (terminalLocked) return;
+      terminalLocked = true;
       receivedDone = true;
       if (typeof ev.data.conversationId === "string") activeConvId = ev.data.conversationId;
       if (typeof ev.data.modelUsed === "string") modelUsed = ev.data.modelUsed;
+      if (ev.data.turnOutcome && typeof ev.data.turnOutcome === "object") {
+        turnOutcome = ev.data.turnOutcome as CliTurnOutcome;
+      }
     }
   };
 
   while (true) {
+    if (opts.signal?.aborted) break;
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
@@ -195,20 +233,51 @@ export async function executeHeadlessRun(
     }
   }
 
-  if (buffer.trim()) {
+  if (buffer.trim() && !opts.signal?.aborted) {
     const tail = parseSseFrame(buffer);
     if (tail) handleEvent(tail);
   }
   if (opts.format === "text") process.stdout.write("\n");
+  if (opts.signal?.aborted) {
+    if (errors.length === 0) errors.push("Run cancelled by abort signal.");
+    return {
+      ok: false, exitCode: 1, status: "cancelled", turnOutcome, conversationId: activeConvId, modelUsed,
+      text: fullText, toolCalls, proposals, commands, errors,
+    };
+  }
   if (!receivedDone && errors.length === 0) {
     const message = "Chat stream ended before the done event.";
     errors.push(message);
     if (opts.format === "text") process.stderr.write(`Error: ${message}\n`);
   }
 
-  const ok = errors.length === 0;
+  const outcome = turnOutcome as CliTurnOutcome | null;
+  const status: CliTurnStatus =
+    errors.length > 0
+      ? (outcome?.status ?? "failed")
+      : outcome?.status
+        ? outcome.status
+        : outcome?.normal === false
+          ? "failed"
+          : "verified";
+
+  const outcomeOk =
+    status === "verified" ||
+    status === "completed_unverified" ||
+    (status === "no_changes" && outcome?.noChangesReason === "already_satisfied");
+
+  if (!outcomeOk && errors.length === 0) {
+    const detail =
+      (typeof outcome?.pauseDetail === "string" && outcome.pauseDetail) ||
+      (typeof outcome?.summary === "string" && outcome.summary) ||
+      `Turn finished with status: ${status}`;
+    errors.push(detail);
+    if (opts.format === "text") process.stderr.write(`Error: ${detail}\n`);
+  }
+
+  const ok = errors.length === 0 && outcomeOk;
   return {
-    ok, exitCode: ok ? 0 : 1, conversationId: activeConvId, modelUsed,
+    ok, exitCode: ok ? 0 : 1, status, turnOutcome: outcome, conversationId: activeConvId, modelUsed,
     text: fullText, toolCalls, proposals, commands, errors,
   };
 }

@@ -6,6 +6,7 @@ export interface ConvStreamState {
   runId: number;
   text: string;
   status: string | null;
+  stopping?: boolean;
   tools: AgentToolItem[];
   steps: StreamingToolTrace[];
   plan: PlanStep[];

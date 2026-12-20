@@ -21,11 +21,24 @@ export function useStopChatStream({
     cancelAutoRetryCountdown();
     const targetKey = activeConversationIdRef.current ?? activeDraftKeyRef.current;
     if (!targetKey) return;
+    const alreadyStopped = Boolean(userStoppedByConvRef.current.get(targetKey));
     userStoppedByConvRef.current.set(targetKey, true);
     immediateNextByConvRef.current.delete(targetKey);
     const ctrl = abortByConvRef.current.get(targetKey);
-    ctrl?.abort();
-    abortByConvRef.current.delete(targetKey);
+    if (ctrl) {
+      if (!alreadyStopped) {
+        setStreamsByConv((prev) => {
+          const cur = prev[targetKey];
+          if (!cur) return prev;
+          return {
+            ...prev,
+            [targetKey]: { ...cur, stopping: true, status: "Stopping..." },
+          };
+        });
+      }
+      ctrl.abort();
+      return;
+    }
     setStreamsByConv((prev) => {
       if (!(targetKey in prev)) return prev;
       const next = { ...prev };

@@ -102,3 +102,46 @@ it("sends the selected prompt after interrupting the active turn", () => {
   );
   expect(result.current.activePromptQueue.items).toEqual([waiting]);
 });
+
+it("dispatches at most once per runId and ignores late done after Stop (T07 & T10)", () => {
+  const { result, send, add } = setupQueue();
+  add("first queued");
+  add("second queued");
+
+  // Duplicate finish for the exact same runId must dispatch only once
+  act(() => result.current.onTurnFinished({ ...completedTurn, runId: 42 }, send));
+  act(() => result.current.onTurnFinished({ ...completedTurn, runId: 42 }, send));
+  act(() => vi.advanceTimersByTime(150));
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(result.current.activePromptQueue.items).toHaveLength(1);
+
+  // Stop beats late serverTurnOutcome (verified) on runId 43 -> pauses as aborted, dispatches 0
+  result.current.userStoppedByConvRef.current.set(conversationId, true);
+  act(() =>
+    result.current.onTurnFinished(
+      { ...completedTurn, runId: 43, serverTurnOutcome: evaluateTurnOutcome({}) },
+      send
+    )
+  );
+  act(() => vi.runOnlyPendingTimers());
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(result.current.activePromptQueue).toMatchObject({ mode: "paused", pauseReason: "aborted" });
+});
+
+it("pauses queue on partial, conflict, and empty failed edit (no_changes) outcomes", () => {
+  const cases = [
+    { outcome: evaluateTurnOutcome({ taskKind: "edit", effectiveAppliedCount: 1, partial: true }), reason: "partial" },
+    { outcome: evaluateTurnOutcome({ hasConflict: true }), reason: "conflict" },
+    { outcome: evaluateTurnOutcome({ taskKind: "edit", effectiveAppliedCount: 0, failedEditAttempts: 1 }), reason: "no_changes" },
+  ] as const;
+
+  for (const tc of cases) {
+    const { result, send, add } = setupQueue();
+    add("queued follow-up");
+    act(() => result.current.onTurnFinished({ ...completedTurn, serverTurnOutcome: tc.outcome }, send));
+    act(() => vi.runOnlyPendingTimers());
+    expect(result.current.activePromptQueue).toMatchObject({ mode: "paused", pauseReason: tc.reason });
+    expect(send).not.toHaveBeenCalled();
+    cleanup();
+  }
+});

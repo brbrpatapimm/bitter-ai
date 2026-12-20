@@ -2,6 +2,7 @@ import "server-only";
 
 import { updateWorkflowRun, upsertWorkflowStageRun } from "@/lib/engineering-store";
 import { runProjectVerification } from "@/lib/project-intel";
+import { parseVerificationOutput } from "@/lib/chat/turn-outcome/verifier";
 import { extractVerifyErrorWindow } from "@/lib/swe-diagnostics";
 import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
 import type { MutatingExecutionContext } from "@/lib/workflow/types";
@@ -55,17 +56,23 @@ export async function runVerificationGateStage(
     };
   }
 
-  const noVerifier = /no recognized package manager\/test runner/i.test(verRes.output || "");
+  const noVerifier =
+    verRes.status === "unavailable" ||
+    verRes.status === "skipped" ||
+    /no recognized package manager\/test runner/i.test(verRes.output || "");
   const verifyCommand = verRes.command || "verify:auto";
+  const parsedOutput = parseVerificationOutput(verifyCommand, verRes.output || "", verRes.exitCode);
   const verifyOutput = extractVerifyErrorWindow({
     exitCode: verRes.exitCode,
     output: verRes.output,
   });
   const verifyStatus: "passed" | "failed" | "skipped" = noVerifier
     ? "skipped"
-    : verRes.exitCode === 0
+    : parsedOutput.effectiveStatus === "passed"
       ? "passed"
-      : "failed";
+      : parsedOutput.effectiveStatus === "skipped"
+        ? "skipped"
+        : "failed";
 
   upsertWorkflowStageRun({
     runId,
@@ -78,12 +85,14 @@ export async function runVerificationGateStage(
     finishedAt: Date.now(),
     handoff: {
       scopeFiles: latestDiffForVer.changedFiles,
-      summary:
-        verifyStatus === "passed"
-          ? `${verifyCommand} passed (exit 0).`
-          : verifyStatus === "skipped"
-            ? "No automatic test runner detected."
-            : `${verifyCommand} failed (exit ${verRes.exitCode}).`,
+        summary:
+          verifyStatus === "passed"
+            ? `${verifyCommand} passed (exit 0).`
+            : verifyStatus === "skipped"
+              ? parsedOutput.zeroTestsDetected || parsedOutput.allTestsSkipped
+                ? parsedOutput.reason || "Verification skipped (0 passing tests)."
+                : "No automatic test runner detected."
+              : `${verifyCommand} failed (exit ${verRes.exitCode}).`,
       findings: [],
       verification: {
         command: verifyCommand,

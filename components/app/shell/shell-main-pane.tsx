@@ -32,7 +32,7 @@ interface ShellMainPaneProps {
   presentation: Pick<ReturnType<typeof useShellPanels>, "showEditor" | "setShowEditor" | "rightTab" | "setRightTab" | "activeUiReference" | "setActiveUiReference" | "setActiveProposalId" | "externalDraftInsert" | "activeQuestion" | "setActiveQuestion" | "setCmdOpen" | "setSettingsOpen" | "setSettingsTab" | "setCustomProviderSignal">;
   ambient: Pick<ReturnType<typeof useAmbientActivity>, "setActiveAutomationsCount">;
   background: Pick<ReturnType<typeof useBackgroundActivity>, "mergedBgSessions">;
-  stream: Pick<ReturnType<typeof useChatStreamState>, "activeDraftKey" | "latestStreamedMsgId" | "activeModelUsed" | "fallbackFrom" | "chatError" | "setChatError" | "rateLimitCountdown" | "cancelAutoRetryCountdown" | "lastPromptByConvRef" | "isStreaming" | "streamingConvId" | "streamingConvIds" | "streamingText" | "streamingStatus" | "streamingTools" | "streamingSteps" | "streamingPlan" | "streamingSubagents">;
+  stream: Pick<ReturnType<typeof useChatStreamState>, "activeDraftKey" | "latestStreamedMsgId" | "activeModelUsed" | "fallbackFrom" | "chatError" | "setChatError" | "rateLimitCountdown" | "cancelAutoRetryCountdown" | "lastPromptByConvRef" | "isStreaming" | "isStopping" | "streamingConvId" | "streamingConvIds" | "streamingText" | "streamingStatus" | "streamingTools" | "streamingSteps" | "streamingPlan" | "streamingSubagents">;
   queue: Pick<ReturnType<typeof usePromptQueueRunner>, "activePromptQueue" | "handleAddQueuedPrompt" | "handleEditQueuedMessage" | "handleRemoveQueuedMessage" | "handleReorderQueuedMessages" | "handleClearQueuedMessages" | "handleResumeQueuedMessages" | "handleSendQueuedImmediately">;
   actions: Pick<ReturnType<typeof useConversationActions>, "handleForkConversation" | "handleCompactConversation" | "handleUndoToPoint" | "handleClearConversation" | "handleDoctorDiagnostic" | "handleRollbackCheckpoint" | "handleApprovePlan">;
   openFile: Pick<ReturnType<typeof useOpenFileLink>, "handleOpenFileLink">;
@@ -76,7 +76,7 @@ export function ShellMainPane({
   const { showEditor, setShowEditor, rightTab, setRightTab, activeUiReference, setActiveUiReference, setActiveProposalId, externalDraftInsert, activeQuestion, setActiveQuestion, setCmdOpen, setSettingsOpen, setSettingsTab, setCustomProviderSignal } = presentation;
   const { setActiveAutomationsCount } = ambient;
   const { mergedBgSessions } = background;
-  const { activeDraftKey, latestStreamedMsgId, activeModelUsed, fallbackFrom, chatError, setChatError, rateLimitCountdown, cancelAutoRetryCountdown, lastPromptByConvRef, isStreaming, streamingConvId, streamingConvIds, streamingText, streamingStatus, streamingTools, streamingSteps, streamingPlan, streamingSubagents } = stream;
+  const { activeDraftKey, latestStreamedMsgId, activeModelUsed, fallbackFrom, chatError, setChatError, rateLimitCountdown, cancelAutoRetryCountdown, lastPromptByConvRef, isStreaming, isStopping, streamingConvId, streamingConvIds, streamingText, streamingStatus, streamingTools, streamingSteps, streamingPlan, streamingSubagents } = stream;
   const { activePromptQueue, handleAddQueuedPrompt, handleEditQueuedMessage, handleRemoveQueuedMessage, handleReorderQueuedMessages, handleClearQueuedMessages, handleResumeQueuedMessages, handleSendQueuedImmediately } = queue;
   const { handleForkConversation, handleCompactConversation, handleUndoToPoint, handleClearConversation, handleDoctorDiagnostic, handleRollbackCheckpoint, handleApprovePlan } = actions;
   const { handleOpenFileLink } = openFile;
@@ -152,6 +152,7 @@ export function ShellMainPane({
               streamingConvId={streamingConvId}
               streamingConvIds={streamingConvIds}
               isStreaming={isStreaming}
+              isStopping={isStopping}
               runningCommand={runningCommand}
               activeModelUsed={activeModelUsed}
               fallbackFrom={fallbackFrom}

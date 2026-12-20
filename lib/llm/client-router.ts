@@ -56,7 +56,7 @@ export function getClientForModel(modelId: string): ResolvedModelClient {
   const localEngine = resolveLocalEngineEndpoint(modelId, readAgentPreferences().customLocalLlmUrl);
   if (localEngine) {
     return {
-      client: new OpenAI({ baseURL: localEngine.baseUrl, apiKey: "local-offline" }),
+      client: new OpenAI({ baseURL: localEngine.baseUrl, apiKey: "local-offline", maxRetries: 0 }),
       upstreamModel: localEngine.upstreamModel,
       providerId: `local-${localEngine.kind}`,
       providerName: localEngine.name,
@@ -101,6 +101,7 @@ export function getClientForModel(modelId: string): ResolvedModelClient {
         client: new OpenAI({
           baseURL: providerCfg.baseUrl,
           apiKey: providerCfg.apiKey || "local",
+          maxRetries: 0,
           ...(Object.keys(defaultHeaders).length > 0 ? { defaultHeaders } : {}),
         }),
         upstreamModel: rawModelId,

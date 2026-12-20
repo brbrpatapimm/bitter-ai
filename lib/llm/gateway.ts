@@ -203,7 +203,7 @@ export function getFreeLlmApiKey(): string {
 
 export function getFreeLlmClient(): OpenAI {
   const cfg = resolveGatewayConfig();
-  return new OpenAI({ baseURL: cfg.baseUrl, apiKey: cfg.apiKey || "freellm" });
+  return new OpenAI({ baseURL: cfg.baseUrl, apiKey: cfg.apiKey || "freellm", maxRetries: 0 });
 }
 
 const TRANSIENT_ERROR_PATTERNS = [

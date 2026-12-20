@@ -72,6 +72,7 @@ export function useChatStreamState({
   const currentStreamKey = activeConversationId ?? activeDraftKey;
   const activeStream = currentStreamKey ? streamsByConv[currentStreamKey] : undefined;
   const isStreaming = Boolean(activeStream);
+  const isStopping = Boolean(activeStream?.stopping);
   const streamingConvId = activeStream ? currentStreamKey : null;
   const streamingConvKey = Object.keys(streamsByConv).sort().join("|");
   const streamingConvIds = React.useMemo(
@@ -131,6 +132,7 @@ export function useChatStreamState({
     abortByConvRef,
     currentStreamKey,
     isStreaming,
+    isStopping,
     streamingConvId,
     streamingConvIds,
     streamingText,

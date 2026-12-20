@@ -1,5 +1,6 @@
 import { diffLines } from "diff";
 import type { AgentToolItem, FileProposal } from "@/lib/types";
+export { inspectTurnPatchEvidence } from "@/lib/chat/turn-outcome/evidence";
 
 // The critic only needs to know if the change exceeds its threshold. Bound the
 // diff work for a large rewrite and count exactly below this limit.

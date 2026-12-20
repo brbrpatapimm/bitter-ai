@@ -1,3 +1,7 @@
+import type { TurnOutcomeItem } from "@/lib/chat/turn-outcome/types";
+
+export type { TurnOutcomeItem };
+
 export type ToolCallStatus = "pending" | "applied" | "rejected" | "executed" | "denied";
 
 export type ToolCall = {
@@ -238,7 +242,8 @@ export type AgentToolItem =
   | ResearchSourcesItem
   | FollowUpSuggestionsItem
   | UiReferenceShowcaseItem
-  | LiveUpdateItem;
+  | LiveUpdateItem
+  | TurnOutcomeItem;
 
 export interface BackgroundAgentSession {
   key: string;
@@ -406,6 +411,7 @@ export interface WorkflowStageHandoff {
     insertions: number;
     deletions: number;
   } | null;
+  turnOutcome?: Record<string, unknown> | null;
 }
 
 export interface WorkflowStageRun {

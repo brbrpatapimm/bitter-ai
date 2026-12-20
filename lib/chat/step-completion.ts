@@ -70,14 +70,17 @@ export async function requestStepCompletion(context: RequestStepCompletionInput)
     const cursor = { index: 0 };
     for (; cursor.index < candidates.length; cursor.index++) {
       const candidateModel = candidates[cursor.index];
-      if (skippedAfterHedge.has(candidateModel) || (cursor.index > 0 && isModelOnCooldown(candidateModel))) {
+      if (
+        skippedAfterHedge.has(candidateModel) ||
+        (cursor.index > 0 && (isModelOnCooldown(candidateModel) || isProviderRateLimited(candidateModel)))
+      ) {
         continue;
       }
 
       const nextCandidate =
         candidates
           .slice(cursor.index + 1)
-          .find((id) => !skippedAfterHedge.has(id) && !isModelOnCooldown(id)) ?? null;
+          .find((id) => !skippedAfterHedge.has(id) && !isModelOnCooldown(id) && !isProviderRateLimited(id)) ?? null;
       const hasMoreFallbacks = nextCandidate !== null;
       const attemptAbort = new AbortController();
       const attempt = createModelAttemptState(candidateModel);
@@ -231,9 +234,14 @@ export async function requestStepCompletion(context: RequestStepCompletionInput)
             6
           );
         const rawWave2Chain = wave2Pool.length > 0 ? wave2Pool : ["auto"];
-        const wave2Chain = agentPrefs.localOnlyPrivacyMode
+        const privacyFilteredWave2 = agentPrefs.localOnlyPrivacyMode
           ? filterModelChainForLocalPrivacy(rawWave2Chain, refreshed.models)
           : rawWave2Chain;
+        const wave2Chain = privacyFilteredWave2.filter((id) => {
+          if (isModelOnCooldown(id)) return false;
+          const meta = getClientForModel(id);
+          return !getProviderRateLimitState(meta.providerId, meta.apiKey).limited;
+        });
         if (wave2Chain.length > 0) {
           stepProgress.omitToolsForRetry = isFinalWrapUpStep;
           stepProgress.omitReasoningForRetry = false;

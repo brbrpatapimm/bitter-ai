@@ -6,14 +6,9 @@ import { getFileDiagnostics, invalidateDiagnosticsCache } from "@/lib/lsp-diagno
 import { withToolRecovery } from "@/lib/harness-iq";
 import { resolveLocalPath } from "@/lib/local-fs";
 import type { ExpectedFileBase } from "@/lib/local-fs/atomic-write";
-import {
-  completeFileCheckpointSnapshot,
-  markFileCheckpointFailed,
-  recordFileCheckpointSnapshot,
-} from "@/lib/checkpoints";
+import { completeFileCheckpointSnapshot, markFileCheckpointFailed, recordFileCheckpointSnapshot } from "@/lib/checkpoints";
 import type { FileProposal } from "@/lib/types";
-
-import type { ToolExecutionContext, ToolExecutionResult } from "./context";
+import { invalidateTurnVerification, recordToolEditFailure, type ToolExecutionContext, type ToolExecutionResult } from "./context";
 
 function buildEditToolPayload(params: {
   effectiveOk: boolean;
@@ -100,22 +95,10 @@ function runLocalEditOperation(params: {
 
 export async function handleEditFile(context: ToolExecutionContext): Promise<ToolExecutionResult> {
   const {
-    args,
-    canUseLocalFs,
-    chatMessages,
-    call,
-    send,
-    fileTimeTracker,
-    turnCheckpointId,
-    checkpointOwner,
-    cleanPreviewCounts,
-    fileReadDedupCache,
-    collectedToolItems,
-    toolsUsed,
-    strategyTracker,
-    pendingSystemNudges,
-    toolTurn,
-   } = context;
+    args, canUseLocalFs, chatMessages, call, send, fileTimeTracker, turnCheckpointId,
+    checkpointOwner, cleanPreviewCounts, fileReadDedupCache, collectedToolItems,
+    toolsUsed, strategyTracker, pendingSystemNudges, toolTurn,
+  } = context;
   const parseEditInputs = () => {
     const rawPath = String(
       readAliasedValue(args, ["path", "filePath", "file_path", "filepath", "target_file", "targetFile", "filename", "file", "Path"]) ?? ""
@@ -138,6 +121,7 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
     return { rawPath, rawEdits, target, replacement, replaceAll, startAnchor, endAnchor, insertAfter };
   };
   const { rawPath, rawEdits, target, replacement, replaceAll, startAnchor, endAnchor, insertAfter } = parseEditInputs();
+  toolTurn.hadEditAttempt = true;
   if (!canUseLocalFs) {
     chatMessages.push({
       role: "tool",
@@ -182,6 +166,11 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
       label: "Auto snapshot before edit_file",
     });
     if (!snapshot.recorded && !(snapshot.reason === "already_snapshotted" && snapshot.backupValid !== false)) {
+      const isConflictReason =
+        snapshot.reason === "external_conflict" ||
+        snapshot.reason === "file_too_large" ||
+        snapshot.reason === "outside_workspace";
+      recordToolEditFailure(toolTurn, `Blocked edit on ${resolvedEditPath} (${snapshot.reason}).`, isConflictReason);
       send("tool_call", { name: "edit_file", path: resolvedEditPath });
       chatMessages.push({
         role: "tool",
@@ -218,6 +207,7 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
       });
       if (!completion.completed) {
         completionConflict = `File was modified externally after write (${completion.reason ?? "checkpoint_conflict"}); preserved external version as conflict.`;
+        recordToolEditFailure(toolTurn, completionConflict, true);
         send("tool_call", { name: "edit_file", path: editRes.resolvedPath });
       } else {
         cleanPreviewCounts.clear();
@@ -233,12 +223,17 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
         };
         collectedToolItems.push(proposal);
         toolTurn.hadFileEdits = true;
-        toolTurn.verification = { status: "pending" };
+        invalidateTurnVerification(toolTurn);
         toolsUsed.push("edit_file");
         send("tool_call", { name: "edit_file", path: editRes.resolvedPath });
         send("proposal", proposal);
       }
     } else {
+      recordToolEditFailure(
+        toolTurn,
+        editRes.error ?? `Conflict detected editing ${resolvedEditPath}.`,
+        Boolean(editRes.conflict)
+      );
       await markFileCheckpointFailed({
         checkpointId: turnCheckpointId,
         owner: checkpointOwner,

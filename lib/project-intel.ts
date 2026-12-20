@@ -2,6 +2,8 @@ import "server-only";
 import fs from "node:fs";
 import path from "node:path";
 import { executeLocalShellCommand, resolveLocalPath } from "@/lib/local-fs";
+import { parseVerificationOutput } from "@/lib/chat/turn-outcome/verifier";
+import type { VerificationTestCounts } from "@/lib/chat/turn-outcome/types";
 
 export interface WorkspaceStackSummary {
   cwd: string;
@@ -197,6 +199,9 @@ export interface ProjectVerificationResult {
   command: string;
   exitCode: number;
   output: string;
+  testCounts?: VerificationTestCounts;
+  zeroTestsDetected?: boolean;
+  allTestsSkipped?: boolean;
 }
 
 /**
@@ -367,12 +372,26 @@ export async function runProjectVerification(
     };
   }
   const res = await executeLocalShellCommand(cmd, root);
+  const parsed = parseVerificationOutput(cmd, res.output, res.exitCode);
+  const status: ProjectVerificationStatus =
+    parsed.effectiveStatus === "passed"
+      ? "passed"
+      : parsed.effectiveStatus === "skipped"
+        ? "skipped"
+        : "failed";
+  const effectiveOutput =
+    parsed.zeroTestsDetected || parsed.allTestsSkipped
+      ? `${parsed.reason}\n${res.output}`.trim()
+      : res.output;
   return {
-    status: res.exitCode === 0 ? "passed" : "failed",
-    ok: res.exitCode === 0,
+    status,
+    ok: status === "passed",
     command: cmd,
     exitCode: res.exitCode,
-    output: res.output,
+    output: effectiveOutput,
+    testCounts: parsed.testCounts,
+    zeroTestsDetected: parsed.zeroTestsDetected,
+    allTestsSkipped: parsed.allTestsSkipped,
   };
 }
 

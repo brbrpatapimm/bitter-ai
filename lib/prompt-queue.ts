@@ -1,4 +1,22 @@
 import type { ChatAttachment } from "@/lib/types";
+import {
+  evaluateCanonicalTurnOutcome,
+  getCanonicalPauseLabel,
+  type LegacyPauseReason,
+  type TurnOutcomeDecisionInput,
+  type UnifiedTurnOutcome,
+} from "@/lib/chat/turn-outcome/decision";
+export type {
+  CanonicalTurnStatus,
+  NoChangesReason,
+  PatchEvidenceManifest,
+  QueueDisposition,
+  TestIntegrityReport,
+  TurnEvidenceManifest,
+  TurnPartialDetails,
+  TurnTaskKind,
+  VerificationEvidence,
+} from "@/lib/chat/turn-outcome/types";
 
 export const MAX_PROMPT_QUEUE_ITEMS = 10;
 export const MAX_PROMPT_QUEUE_CHARS = 32_000;
@@ -8,14 +26,7 @@ export const QUEUED_PROMPT_INTERNAL_NOTE =
 
 export type PromptQueueItemStatus = "pending" | "sending" | "sent" | "cancelled";
 
-export type PromptQueuePauseReason =
-  | "error"
-  | "aborted"
-  | "stuck"
-  | "loop_breaker"
-  | "awaiting_approval"
-  | "verification_failed"
-  | "restored";
+export type PromptQueuePauseReason = LegacyPauseReason;
 
 export type PromptQueueMode = "idle" | "active" | "paused";
 
@@ -36,22 +47,9 @@ export interface PromptQueueState {
   items: PromptQueueItem[];
 }
 
-export interface TurnOutcomeSignals {
-  aborted?: boolean;
-  errored?: boolean;
-  errorDetail?: string | null;
-  awaitingApproval?: boolean;
-  stuckDetected?: boolean;
-  loopBreakerTriggered?: boolean;
-  verificationFailed?: boolean;
-}
+export type TurnOutcomeSignals = TurnOutcomeDecisionInput;
 
-export interface TurnCompletionOutcome {
-  normal: boolean;
-  pauseReason: PromptQueuePauseReason | null;
-  pauseDetail: string | null;
-  checkpointId?: string | null;
-}
+export type TurnCompletionOutcome = UnifiedTurnOutcome;
 
 export function createEmptyPromptQueueState(): PromptQueueState {
   return {
@@ -66,79 +64,15 @@ export function getPauseReasonLabel(
   reason: PromptQueuePauseReason | null,
   detail?: string | null
 ): string {
-  if (detail && detail.trim()) return detail.trim();
-  switch (reason) {
-    case "error":
-      return "Previous turn ended with an error.";
-    case "aborted":
-      return "Previous turn was stopped by user.";
-    case "stuck":
-      return "Stuck detector triggered on previous turn.";
-    case "loop_breaker":
-      return "Loop breaker triggered on previous turn.";
-    case "awaiting_approval":
-      return "Agent is waiting for your approval or reply.";
-    case "verification_failed":
-      return "Verification failed on previous turn.";
-    case "restored":
-      return "Queue restored after restart.";
-    default:
-      return "Queue paused.";
-  }
+  return getCanonicalPauseLabel(reason, detail);
 }
 
 /**
- * Pure turn-outcome classifier:
- * Auto-dispatch is permitted ONLY when every safety gate is clean (`normal: true`).
+ * Pure turn-outcome classifier backed by the single canonical priority engine:
+ * Auto-dispatch is permitted ONLY when every safety gate is clean (`normal: true` & `queueAction === "continue"`).
  */
 export function evaluateTurnOutcome(signals: TurnOutcomeSignals): TurnCompletionOutcome {
-  if (signals.aborted) {
-    return {
-      normal: false,
-      pauseReason: "aborted",
-      pauseDetail: getPauseReasonLabel("aborted"),
-    };
-  }
-  if (signals.errored) {
-    return {
-      normal: false,
-      pauseReason: "error",
-      pauseDetail: getPauseReasonLabel("error", signals.errorDetail),
-    };
-  }
-  if (signals.awaitingApproval) {
-    return {
-      normal: false,
-      pauseReason: "awaiting_approval",
-      pauseDetail: getPauseReasonLabel("awaiting_approval"),
-    };
-  }
-  if (signals.stuckDetected) {
-    return {
-      normal: false,
-      pauseReason: "stuck",
-      pauseDetail: getPauseReasonLabel("stuck"),
-    };
-  }
-  if (signals.loopBreakerTriggered) {
-    return {
-      normal: false,
-      pauseReason: "loop_breaker",
-      pauseDetail: getPauseReasonLabel("loop_breaker"),
-    };
-  }
-  if (signals.verificationFailed) {
-    return {
-      normal: false,
-      pauseReason: "verification_failed",
-      pauseDetail: getPauseReasonLabel("verification_failed"),
-    };
-  }
-  return {
-    normal: true,
-    pauseReason: null,
-    pauseDetail: null,
-  };
+  return evaluateCanonicalTurnOutcome(signals);
 }
 
 function reindexPositions(items: PromptQueueItem[]): PromptQueueItem[] {
@@ -224,7 +158,7 @@ export function transitionQueueOnTurnEnd(
     };
   }
 
-  if (!outcome.normal) {
+  if (!outcome.normal || (outcome.queueAction && outcome.queueAction !== "continue")) {
     const reason = outcome.pauseReason ?? "error";
     return {
       state: {

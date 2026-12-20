@@ -15,7 +15,12 @@ import {
 } from "@/lib/checkpoints";
 import type { FileProposal } from "@/lib/types";
 
-import type { ToolExecutionContext, ToolExecutionResult } from "./context";
+import {
+  invalidateTurnVerification,
+  recordToolEditFailure,
+  type ToolExecutionContext,
+  type ToolExecutionResult,
+} from "./context";
 
 async function writeLocalCheckedFile(params: {
   finalPath: string;
@@ -83,6 +88,7 @@ export async function handleWriteFile(context: ToolExecutionContext): Promise<To
     readAliasedValue(args, ["path", "filePath", "file_path", "filename", "Path"]) ?? ""
   ).trim();
   const proposedContent = String(args.content ?? args.Content ?? "");
+  toolTurn.hadEditAttempt = true;
   const writeRequestedFile = async () => {
     let finalPath = rawPath;
     let originalContent = "";
@@ -198,12 +204,18 @@ export async function handleWriteFile(context: ToolExecutionContext): Promise<To
     if (!writeError) {
       cleanPreviewCounts.clear();
       toolTurn.hadFileEdits = true;
-      toolTurn.verification = { status: "pending" };
+      invalidateTurnVerification(toolTurn);
       toolsUsed.push("write_file");
       if (canUseLocalFs) {
         fileTimeTracker.recordWrite(finalPath);
         fileReadDedupCache.invalidatePath(finalPath);
       }
+    } else {
+      recordToolEditFailure(
+        toolTurn,
+        writeError,
+        /conflict|modified externally|checkpoint snapshot could not be recorded/i.test(writeError)
+      );
     }
     collectedToolItems.push(proposal);
     send("tool_call", { name: "write_file", path: finalPath });

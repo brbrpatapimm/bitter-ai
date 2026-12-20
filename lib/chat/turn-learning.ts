@@ -1,5 +1,7 @@
 import { persistTurnTrace } from "@/lib/chat/turn-state";
 import { reflectAndLearnFromTurn } from "@/lib/self-learning";
+import { mapOutcomeToLegacyTrace } from "@/lib/chat/turn-outcome/decision";
+import type { TurnCompletionOutcome } from "@/lib/prompt-queue";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
 
 interface LearnFromChatTurnInput {
@@ -7,6 +9,7 @@ interface LearnFromChatTurnInput {
   toolTurn: import("@/lib/chat/tools/context").ToolTurnState;
   traceRecorder: import("@/lib/chat/turn-state").TurnTraceRecorder;
   finalContentText: string;
+  turnOutcome?: TurnCompletionOutcome;
   agentPrefs: PreparedChatTurn["agentPrefs"];
   message: PreparedChatTurn["message"];
   historyRows: PreparedChatTurn["historyRows"];
@@ -19,6 +22,7 @@ export function learnFromChatTurn({
     toolTurn,
     traceRecorder,
     finalContentText,
+    turnOutcome,
     agentPrefs,
     message,
     historyRows,
@@ -29,11 +33,17 @@ export function learnFromChatTurn({
     if (turnProgress.fallbackFrom && turnProgress.fallbackFrom !== toolTurn.modelUsed) {
       traceRecorder.recordFailover(turnProgress.fallbackFrom, toolTurn.modelUsed, "runtime_failover");
     }
-    traceRecorder.transition("done");
+    const legacyOutcome = turnOutcome
+      ? mapOutcomeToLegacyTrace(turnOutcome.status, turnOutcome.noChangesReason)
+      : "success";
+    traceRecorder.transition(
+      legacyOutcome === "aborted" ? "aborted" : legacyOutcome === "error" ? "failed" : "done"
+    );
     const finalTrace = traceRecorder.finalize({
-      outcome: "success",
+      outcome: legacyOutcome,
       assistantChars: finalContentText.length,
       modelUsed: toolTurn.modelUsed,
+      ...(turnOutcome && !turnOutcome.normal ? { errorSummary: turnOutcome.summary } : {}),
     });
     persistTurnTrace(finalTrace);
     if (agentPrefs.autoMemoryEnabled && message.trim()) {
