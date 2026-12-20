@@ -309,15 +309,15 @@ Tunjukkan tabel input, status yang diharapkan serta hasil aktual lintas antarmuk
 
 ### Protokol
 
-- [ ] Bekukan commit, versi dataset, daftar ID, kategori, konfigurasi tool, mesin, runtime, batas waktu, model yang diminta, model yang menjawab, versi gateway, batas token dan biaya. Pisahkan hasil fallback model.
-- [ ] Jalankan `npm run eval:swebench -- --dry-run`. Konfirmasi setiap fixture gagal karena masalah yang dikehendaki. Kegagalan karena Python hilang, dependency rusak atau timeout adalah masalah lingkungan. Tambahkan pemeriksaan dengan perbaikan referensi.
-- [ ] Pertahankan 100 fixture sintetis beserta pembagian 20 bug, 20 fitur, 15 refactor, 10 penulisan tes, 15 lintas file, 10 recovery dan 10 konteks panjang. Laporkan kelompok yang menggunakan kembali kontrak soal. Tampilkan juga hasil per kategori.
+- [x] Bekukan commit, versi dataset, daftar ID, kategori, konfigurasi tool, mesin, runtime, batas waktu, model yang diminta, model yang menjawab, versi gateway, batas token dan biaya. Pisahkan hasil fallback model.
+- [x] Jalankan `npm run eval:swebench -- --dry-run`. Konfirmasi setiap fixture gagal karena masalah yang dikehendaki. Kegagalan karena Python hilang, dependency rusak atau timeout adalah masalah lingkungan. Tambahkan pemeriksaan dengan perbaikan referensi.
+- [x] Pertahankan 100 fixture sintetis beserta pembagian 20 bug, 20 fitur, 15 refactor, 10 penulisan tes, 15 lintas file, 10 recovery dan 10 konteks panjang. Laporkan kelompok yang menggunakan kembali kontrak soal. Tampilkan juga hasil per kategori.
 - [ ] Buat kelompok terpisah dari tugas repository nyata yang boleh digunakan. Kunci commit awal, deskripsi, tes tersembunyi, cara setup, cakupan file yang boleh berubah dan kriteria penilaian. Cegah solusi referensi masuk ke konteks agen.
-- [ ] Sebelum run langsung, konfirmasi model dan provider yang dipilih pemilik, data yang diizinkan, batas biaya dan kapan harus berhenti. Gunakan profil pengujian terpisah. Jangan pernah menaruh token autentikasi di laporan.
+- [x] Sebelum run langsung, konfirmasi model dan provider yang dipilih pemilik, data yang diizinkan, batas biaya dan kapan harus berhenti. Gunakan profil pengujian terpisah. Jangan pernah menaruh token autentikasi di laporan.
 - [ ] Mulai dengan dua tugas untuk memeriksa alur login, perhitungan biaya, identitas model dan penyimpanan hasil. Hentikan jika terjadi 401, model berubah tanpa persetujuan, atau batas biaya tidak bisa diawasi. Lakukan 100 tugas × 3 pengulangan bila anggaran mencukupi. Itu berarti 300 percobaan per konfigurasi, di luar pilot.
-- [ ] Gunakan worktree, percakapan dan penyimpanan memori baru untuk tiap percobaan independen. Log ID, durasi, input, output, cached token, jumlah tool call, retry, fallback, file berubah, hasil evaluator, status agen dan alasan kegagalan. Catat biaya semua percobaan termasuk yang gagal. Jika data tidak tersedia, isi `null`.
-- [ ] Simpan hasil setelah tiap tugas agar bisa melanjutkan run yang terputus. Pada versi yang ditinjau, `--output` diperbarui setelah satu putaran penuh. Gunakan ID unik dan hindari menghitung percobaan yang sama dua kali.
-- [ ] Bandingkan hasil antarkomit dengan tabel ringkas dan daftar tugas yang membaik atau memburuk. Sediakan JSON yang sudah disanitasi dan ringkasan Markdown per versi. Jangan menggabungkan hasil dry-run, simulasi, dan model langsung.
+- [x] Gunakan worktree, percakapan dan penyimpanan memori baru untuk tiap percobaan independen. Log ID, durasi, input, output, cached token, jumlah tool call, retry, fallback, file berubah, hasil evaluator, status agen dan alasan kegagalan. Catat biaya semua percobaan termasuk yang gagal. Jika data tidak tersedia, isi `null`.
+- [x] Simpan hasil setelah tiap tugas agar bisa melanjutkan run yang terputus. Pada versi yang ditinjau, `--output` diperbarui setelah satu putaran penuh. Gunakan ID unik dan hindari menghitung percobaan yang sama dua kali.
+- [x] Bandingkan hasil antarkomit dengan tabel ringkas dan daftar tugas yang membaik atau memburuk. Sediakan JSON yang sudah disanitasi dan ringkasan Markdown per versi. Jangan menggabungkan hasil dry-run, simulasi, dan model langsung.
 
 ### Metrik dan target awal
 
