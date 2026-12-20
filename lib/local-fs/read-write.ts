@@ -1,4 +1,5 @@
 import "server-only";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { extractOfficeTextFromFile, extractPdfTextFromBuffer } from "@/lib/doc-extract";
@@ -8,6 +9,7 @@ import { writeFileAtomicSync, type AtomicWriteSyncOptions } from "@/lib/local-fs
 interface CachedUtf8File {
   mtimeMs: number;
   size: number;
+  contentHash: string;
   content: string;
   bytes: number;
 }
@@ -18,12 +20,8 @@ const localReadCache = new Map<string, CachedUtf8File>();
 let localReadCacheBytes = 0;
 
 function readUtf8WithMtimeCache(resolvedPath: string, stat: fs.Stats): string {
-  const cached = localReadCache.get(resolvedPath);
-  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-    localReadCache.delete(resolvedPath);
-    localReadCache.set(resolvedPath, cached);
-    return cached.content;
-  }
+  // Always read fresh bytes from disk (bounded at 2MB for giant files) so external
+  // same-size / same-mtime edits, checkouts, and rollbacks never serve stale bytes.
   let content: string;
   if (stat.size > 2_000_000) {
     // Bounded 2MB read avoids loading 500MB+ logs/dumps into V8 heap before truncating
@@ -37,6 +35,18 @@ function readUtf8WithMtimeCache(resolvedPath: string, stat: fs.Stats): string {
     }
   } else {
     content = fs.readFileSync(resolvedPath, "utf8");
+  }
+  const contentHash = crypto.createHash("sha256").update(content).digest("hex").slice(0, 16);
+  const cached = localReadCache.get(resolvedPath);
+  if (
+    cached &&
+    cached.mtimeMs === stat.mtimeMs &&
+    cached.size === stat.size &&
+    cached.contentHash === contentHash
+  ) {
+    localReadCache.delete(resolvedPath);
+    localReadCache.set(resolvedPath, cached);
+    return cached.content;
   }
   const bytes = Buffer.byteLength(content, "utf8");
   if (bytes <= 2_500_000) {
@@ -57,6 +67,7 @@ function readUtf8WithMtimeCache(resolvedPath: string, stat: fs.Stats): string {
     localReadCache.set(resolvedPath, {
       mtimeMs: stat.mtimeMs,
       size: stat.size,
+      contentHash,
       content,
       bytes,
     });

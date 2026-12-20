@@ -3,9 +3,12 @@ import type { ChatCompressionMessage } from "@/lib/bitter-guards";
 
 export interface MustKeepFact {
   kind: "constraint" | "correction" | "decision" | "open_task" | "failed_test";
+  source: "user" | "assistant" | "tool" | "carried_over";
   turnIndex: number;
   text: string;
   superseded: boolean;
+  supersededByTurn?: number;
+  completed?: boolean;
 }
 
 export interface ContextCandidateBlock {
@@ -21,6 +24,8 @@ export interface ContextBudgetAllocation {
   reservedOutputChars: number;
   reservedToolChars: number;
   usedChars: number;
+  estimatedUsedTokens: number;
+  estimatedAvailableTokens: number;
   keptIds: string[];
   trimmedIds: string[];
   insufficientBudget: boolean;
@@ -37,12 +42,15 @@ export interface CompactedTerminalLog {
 }
 
 const CONSTRAINT_RE = /\b(?:do not|don't|never|jangan|dilarang|must not|forbidden)\b/i;
+const LIFT_CONSTRAINT_RE = /\b(?:boleh\s+edit|you\s+may\s+edit|cancel\s+restriction|cabut\s+larangan|lift\s+restriction)\b/i;
 const CORRECTION_RE = /\b(?:actually|correction|instead|koreksi|ganti|ubah|berubah|mulai sekarang)\b/i;
 const DECISION_RE = /\b(?:decided|decision|we will|pilih|keputusan|sepakat|use\s+[a-z0-9-]+)\b/i;
 const OPEN_TASK_RE = /\b(?:todo|remaining|pending|still need|tersisa|tertunda|belum selesai|open task)\b/i;
+const TASK_DONE_RE = /\b(?:completed|finished|resolved|selesai|sudah selesai|done)\b/i;
 const FAILED_TEST_RE = /\b(?:FAIL|AssertionError|exitCode["']?\s*[:=]\s*[1-9]|failed)\b/i;
-
 const LANGUAGE_CORRECTION_RE = /\b(?:english|indonesian|bahasa inggris|bahasa indonesia|reply in|jawab pakai)\b/i;
+const CARRIED_FACT_LINE_RE = /^-\s*\[(constraint|correction|decision|open_task|failed_test)\]\s*(.+)$/;
+const FILE_TOKEN_RE = /\b[a-zA-Z0-9_.-]+\.[a-zA-Z0-9]{1,8}\b/g;
 
 function extractMsgText(content: ChatCompressionMessage["content"]): string {
   if (typeof content === "string") return content;
@@ -53,9 +61,69 @@ function extractMsgText(content: ChatCompressionMessage["content"]): string {
     .join(" ");
 }
 
+function splitClauses(raw: string): string[] {
+  return raw
+    .split(/(?<=[.!?\n])\s+|\r?\n+/)
+    .map((c) => c.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+}
+
+function parseCarriedMustKeepBlock(systemText: string, turnIndex: number): MustKeepFact[] {
+  const match = /<must_keep_facts[^>]*>([\s\S]*?)<\/must_keep_facts>/i.exec(systemText);
+  if (!match) return [];
+  const facts: MustKeepFact[] = [];
+  for (const rawLine of match[1].split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const parsed = CARRIED_FACT_LINE_RE.exec(line);
+    if (!parsed) continue;
+    facts.push({
+      kind: parsed[1] as MustKeepFact["kind"],
+      source: "carried_over",
+      turnIndex,
+      text: redactSecrets(parsed[2].trim()).slice(0, 280),
+      superseded: false,
+    });
+  }
+  return facts;
+}
+
+function pushUniqueFact(facts: MustKeepFact[], entry: MustKeepFact): void {
+  const norm = entry.text.toLowerCase();
+  const duplicate = facts.some(
+    (f) => f.kind === entry.kind && !f.superseded && !f.completed && f.text.toLowerCase() === norm
+  );
+  if (!duplicate) facts.push(entry);
+}
+
+function applySupersessionRules(facts: MustKeepFact[], rawText: string, turnIndex: number): void {
+  if (LIFT_CONSTRAINT_RE.test(rawText)) {
+    const mentionedFiles = new Set((rawText.match(FILE_TOKEN_RE) ?? []).map((f) => f.toLowerCase()));
+    for (const f of facts) {
+      if (f.kind !== "constraint" || f.superseded) continue;
+      if (mentionedFiles.size === 0 || [...mentionedFiles].some((file) => f.text.toLowerCase().includes(file))) {
+        f.superseded = true;
+        f.supersededByTurn = turnIndex;
+      }
+    }
+  }
+  if (TASK_DONE_RE.test(rawText)) {
+    const words = rawText.toLowerCase().split(/\W+/).filter((w) => w.length >= 4);
+    for (const f of facts) {
+      if (f.kind !== "open_task" || f.completed) continue;
+      const matches = words.filter((w) => f.text.toLowerCase().includes(w));
+      if (matches.length >= 2) {
+        f.completed = true;
+        f.superseded = true;
+        f.supersededByTurn = turnIndex;
+      }
+    }
+  }
+}
+
 /**
  * Extracts active constraints, latest user corrections, decisions, failed tests,
- * and open tasks so compaction retains mandatory facts and marks superseded rules.
+ * and open tasks BEFORE truncating so clauses after 280+ chars of background survive.
+ * Never promotes tool outputs or log text into user instructions.
  */
 export function extractMustKeepFacts(messages: ChatCompressionMessage[]): MustKeepFact[] {
   const facts: MustKeepFact[] = [];
@@ -63,30 +131,49 @@ export function extractMustKeepFacts(messages: ChatCompressionMessage[]): MustKe
 
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
-    const raw = extractMsgText(msg.content).replace(/\s+/g, " ").trim();
+    const raw = extractMsgText(msg.content).trim();
     if (!raw) continue;
-    const text = redactSecrets(raw).slice(0, 280);
+
+    if (msg.role === "system") {
+      for (const carried of parseCarriedMustKeepBlock(raw, i)) {
+        pushUniqueFact(facts, carried);
+      }
+      continue;
+    }
 
     if (msg.role === "user") {
-      if (CONSTRAINT_RE.test(raw)) {
-        facts.push({ kind: "constraint", turnIndex: i, text, superseded: false });
-      }
-      if (CORRECTION_RE.test(raw)) {
-        if (LANGUAGE_CORRECTION_RE.test(raw)) latestLanguageCorrectionIdx = i;
-        facts.push({ kind: "correction", turnIndex: i, text, superseded: false });
-      }
-      if (OPEN_TASK_RE.test(raw)) {
-        facts.push({ kind: "open_task", turnIndex: i, text, superseded: false });
+      applySupersessionRules(facts, raw, i);
+      for (const clause of splitClauses(raw)) {
+        const safeClause = redactSecrets(clause).slice(0, 280);
+        if (CONSTRAINT_RE.test(clause)) {
+          pushUniqueFact(facts, { kind: "constraint", source: "user", turnIndex: i, text: safeClause, superseded: false });
+        }
+        if (CORRECTION_RE.test(clause)) {
+          if (LANGUAGE_CORRECTION_RE.test(clause)) latestLanguageCorrectionIdx = i;
+          pushUniqueFact(facts, { kind: "correction", source: "user", turnIndex: i, text: safeClause, superseded: false });
+        }
+        if (OPEN_TASK_RE.test(clause)) {
+          pushUniqueFact(facts, { kind: "open_task", source: "user", turnIndex: i, text: safeClause, superseded: false });
+        }
       }
     } else if (msg.role === "assistant") {
-      if (DECISION_RE.test(raw)) {
-        facts.push({ kind: "decision", turnIndex: i, text, superseded: false });
-      }
-      if (OPEN_TASK_RE.test(raw)) {
-        facts.push({ kind: "open_task", turnIndex: i, text, superseded: false });
+      for (const clause of splitClauses(raw)) {
+        const safeClause = redactSecrets(clause).slice(0, 280);
+        if (DECISION_RE.test(clause)) {
+          pushUniqueFact(facts, { kind: "decision", source: "assistant", turnIndex: i, text: safeClause, superseded: false });
+        }
+        if (OPEN_TASK_RE.test(clause)) {
+          pushUniqueFact(facts, { kind: "open_task", source: "assistant", turnIndex: i, text: safeClause, superseded: false });
+        }
       }
     } else if (msg.role === "tool" && FAILED_TEST_RE.test(raw)) {
-      facts.push({ kind: "failed_test", turnIndex: i, text, superseded: false });
+      pushUniqueFact(facts, {
+        kind: "failed_test",
+        source: "tool",
+        turnIndex: i,
+        text: redactSecrets(raw.replace(/\s+/g, " ")).slice(0, 240),
+        superseded: false,
+      });
     }
   }
 
@@ -98,11 +185,37 @@ export function extractMustKeepFacts(messages: ChatCompressionMessage[]): MustKe
         LANGUAGE_CORRECTION_RE.test(fact.text)
       ) {
         fact.superseded = true;
+        fact.supersededByTurn = latestLanguageCorrectionIdx;
       }
     }
   }
 
   return facts;
+}
+
+export function formatMustKeepBlock(facts: MustKeepFact[]): string {
+  const active = facts.filter((f) => !f.superseded && !f.completed);
+  if (active.length === 0) return "";
+  const priorityOrder: MustKeepFact["kind"][] = [
+    "constraint",
+    "correction",
+    "open_task",
+    "decision",
+    "failed_test",
+  ];
+  const lines: string[] = [];
+  for (const kind of priorityOrder) {
+    const items = active.filter((f) => f.kind === kind).slice(-6);
+    for (const item of items) {
+      lines.push(`- [${item.kind}] ${item.text}`);
+    }
+  }
+  if (lines.length === 0) return "";
+  return [
+    '<must_keep_facts authoritative="true">',
+    ...lines,
+    "</must_keep_facts>",
+  ].join("\n");
 }
 
 /**
@@ -113,23 +226,23 @@ export function allocateContextBudget(params: {
   modelContextChars: number;
   reservedOutputChars: number;
   reservedToolChars: number;
+  overheadChars?: number;
+  charsPerToken?: number;
   candidateBlocks: ContextCandidateBlock[];
 }): ContextBudgetAllocation {
+  const charsPerToken = Math.max(1, params.charsPerToken ?? 4);
   const reservedOutputChars = Math.max(0, params.reservedOutputChars);
   const reservedToolChars = Math.max(0, params.reservedToolChars);
+  const overheadChars = Math.max(0, params.overheadChars ?? 0);
   const availableForContextChars = Math.max(
     0,
-    params.modelContextChars - reservedOutputChars - reservedToolChars
+    params.modelContextChars - reservedOutputChars - reservedToolChars - overheadChars
   );
 
   const mandatory = params.candidateBlocks.filter((b) => b.mandatory);
   const optional = params.candidateBlocks
     .filter((b) => !b.mandatory)
-    .sort((a, b) => {
-      const scoreA = a.relevance * 0.65 + a.freshness * 0.35;
-      const scoreB = b.relevance * 0.65 + b.freshness * 0.35;
-      return scoreB - scoreA;
-    });
+    .sort((a, b) => (b.relevance * 0.65 + b.freshness * 0.35) - (a.relevance * 0.65 + a.freshness * 0.35));
 
   const keptIds: string[] = [];
   const trimmedIds: string[] = [];
@@ -147,10 +260,12 @@ export function allocateContextBudget(params: {
       reservedOutputChars,
       reservedToolChars,
       usedChars,
+      estimatedUsedTokens: Math.ceil(usedChars / charsPerToken),
+      estimatedAvailableTokens: Math.floor(availableForContextChars / charsPerToken),
       keptIds,
       trimmedIds,
       insufficientBudget: true,
-      reason: `Mandatory constraints (${usedChars} chars) exceed available context (${availableForContextChars} chars) after output/tool reserves.`,
+      reason: `Mandatory constraints (${usedChars} chars / ~${Math.ceil(usedChars / charsPerToken)} est. tokens) exceed available context (${availableForContextChars} chars) after output/tool reserves.`,
     };
   }
 
@@ -168,6 +283,8 @@ export function allocateContextBudget(params: {
     reservedOutputChars,
     reservedToolChars,
     usedChars,
+    estimatedUsedTokens: Math.ceil(usedChars / charsPerToken),
+    estimatedAvailableTokens: Math.floor(availableForContextChars / charsPerToken),
     keptIds,
     trimmedIds,
     insufficientBudget: false,
@@ -252,7 +369,7 @@ const LOG_ERROR_LINE_RE =
 
 /**
  * Compacts long terminal output while keeping command, exit code, any unique error
- * line from the middle of the log, and redacting secrets.
+ * line from the middle of the log, and redacting secrets BEFORE truncation.
  */
 export function compactTerminalLog(params: {
   command: string;
@@ -268,7 +385,8 @@ export function compactTerminalLog(params: {
     lines.find((line) => LOG_ERROR_LINE_RE.test(line) && line.trim().length > 0)?.trim().slice(0, 220) ??
     null;
 
-  const header = `[cmd: ${redactSecrets(params.command, params.extraSecrets)} | exit=${params.exitCode}]`;
+  const safeCmd = redactSecrets(params.command, params.extraSecrets);
+  const header = `[cmd: ${safeCmd} | exit=${params.exitCode}]`;
   const parts = [header];
   if (errorLine) parts.push(`error: ${errorLine}`);
   const tail = redacted.slice(-140).replace(/\s+/g, " ").trim();
@@ -278,7 +396,7 @@ export function compactTerminalLog(params: {
   const summary = parts.join("\n").slice(0, maxChars);
 
   return {
-    command: redactSecrets(params.command, params.extraSecrets),
+    command: safeCmd,
     exitCode: params.exitCode,
     originalChars: (params.output || "").length,
     compactedChars: summary.length,

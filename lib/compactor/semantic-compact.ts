@@ -14,6 +14,11 @@ import {
   extractDeadEndLedger,
   microCompactConversationHistory,
 } from "@/lib/compactor/micro-compact";
+import {
+  compactTerminalLog,
+  extractMustKeepFacts,
+  formatMustKeepBlock,
+} from "@/lib/compactor/must-keep";
 export { buildFastSemanticSummarizer } from "@/lib/compactor/summarizer";
 
 interface AtomicGroup<T extends ChatCompressionMessage> {
@@ -199,6 +204,23 @@ function trimOversizedTailOutputs<T extends ChatCompressionMessage>(
     const isErr = /"ok"\s*:\s*false\b|"exitCode"\s*:\s*[1-9]|^Error\s*\(/i.test(m.content.slice(0, 220));
     const cap = isErr ? 6_000 : 4_000;
     if (m.content.length <= cap) continue;
+    if (m.content.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(m.content) as { command?: unknown; exitCode?: unknown; output?: unknown };
+        if (typeof parsed.output === "string" && (typeof parsed.command === "string" || typeof parsed.exitCode === "number")) {
+          const compacted = compactTerminalLog({
+            command: typeof parsed.command === "string" ? parsed.command : "run_command",
+            exitCode: typeof parsed.exitCode === "number" ? parsed.exitCode : isErr ? 1 : 0,
+            output: parsed.output,
+            maxChars: Math.min(cap, 1200),
+          });
+          compressed[i] = { ...m, content: compacted.summary };
+          continue;
+        }
+      } catch {
+        // Fall through to generic head+tail trim
+      }
+    }
     const headLen = Math.round(cap * 0.6);
     const tailLen = Math.round(cap * 0.32);
     const omitted = m.content.length - headLen - tailLen;
@@ -290,12 +312,17 @@ export async function semanticCompactConversationHistory<T extends ChatCompressi
 
   const droppedMessages = groups.slice(0, droppedCount).flatMap((g) => g.items);
   const deadEnds = extractDeadEndLedger(droppedMessages, 10);
+  const mustKeepFacts = extractMustKeepFacts([...systemHead, ...droppedMessages]);
+  const mustKeepBlock = formatMustKeepBlock(mustKeepFacts);
   const deterministicDraft = buildDeterministicSemanticSummary(droppedMessages, deadEnds);
-  const { summaryBlock, usedLlm } = await resolveSummaryBlock(
+  const { summaryBlock: rawSummaryBlock, usedLlm } = await resolveSummaryBlock(
     droppedMessages,
     deterministicDraft,
     options?.llmSummarize
   );
+  // Strip any duplicate <must_keep_facts> from freeform summary and re-attach authoritative block once
+  const cleanSummary = rawSummaryBlock.replace(/<must_keep_facts[\s\S]*?<\/must_keep_facts>\s*/gi, "").trim();
+  const summaryBlock = mustKeepBlock ? `${mustKeepBlock}\n\n${cleanSummary}` : cleanSummary;
 
   const compressed = assembleCompressedMessages(systemHead, droppedMessages, keptTail, summaryBlock, maxChars);
   const afterChars = totalConversationChars(compressed);
