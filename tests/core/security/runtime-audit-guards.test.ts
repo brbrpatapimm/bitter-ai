@@ -128,7 +128,10 @@ test("64. v0.11.6 Full-Codebase Audit Hardening (Waves 1–3: SSRF Hex IPv6, Clo
   const autoSrc = fs.readFileSync(path.resolve(root, "lib/automations-store.ts"), "utf8");
   const shellSrc = fs.readFileSync(path.resolve(root, "components/app/shell/finish-chat-stream.ts"), "utf8");
   const chatSrc = fs.readFileSync(path.resolve(root, "components/app/chat-pane.tsx"), "utf8");
-  const flowSrc = fs.readFileSync(path.resolve(root, "components/app/visual-flow-canvas.tsx"), "utf8");
+  const flowSrc =
+    fs.readFileSync(path.resolve(root, "components/app/visual-flow-canvas.tsx"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.resolve(root, "components/app/visual-flow/studio-export.ts"), "utf8");
   assert.ok(warmSrc.includes("tailBuf") && warmSrc.includes("$Error.Clear()") && warmSrc.includes("$env:TEMP"));
   assert.ok(cpSrc.includes("withCheckpointLock") && cpSrc.includes("writeFileAtomic"));
   assert.ok(workspaceSrc.includes("is_char_boundary") && processSrc.includes("ErrorKind::AddrInUse"));

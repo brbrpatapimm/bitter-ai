@@ -7,8 +7,8 @@ import { root } from "@/tests/core/helpers/source";
 test("63. v0.11.5 Always-On 60fps Lenis Scroll (Reduced-Motion Exempt), Minimap Reflow Throttle, Local MCP Fast Retry & Bounded 2MB Read", async () => {
   const scrollSrc = fs.readFileSync(path.resolve(root, "components/ui/smooth-scroll-area.tsx"), "utf8");
   const chatSrc = fs.readFileSync(path.resolve(root, "components/app/chat/use-chat-scroll.ts"), "utf8");
-  const mcpSrc = fs.readFileSync(path.resolve(root, "lib/mcp-client.ts"), "utf8");
-  const fsSrc = fs.readFileSync(path.resolve(root, "lib/local-fs.ts"), "utf8");
+  const mcpSrc = fs.readFileSync(path.resolve(root, "lib/mcp/types.ts"), "utf8");
+  const fsSrc = fs.readFileSync(path.resolve(root, "lib/local-fs/read-write.ts"), "utf8");
 
   // 1. SmoothScrollArea must NOT disable Lenis Silky Momentum when Windows Animation Effects is off
   assert.ok(
@@ -35,7 +35,7 @@ test("63. v0.11.5 Always-On 60fps Lenis Scroll (Reduced-Motion Exempt), Minimap 
   );
 
   // 5. web-preview CDP fetches, providers-hub OAuth fetches & code-graph SQLite LRU cap
-  const webPrevSrc = fs.readFileSync(path.resolve(root, "lib/web-preview.ts"), "utf8").replaceAll("\r\n", "\n");
+  const webPrevSrc = fs.readFileSync(path.resolve(root, "lib/web-preview/warm-browser.ts"), "utf8").replaceAll("\r\n", "\n");
   const hubSrc = [
     "lib/providers/oauth-copilot.ts",
     "lib/providers/oauth-browser.ts",

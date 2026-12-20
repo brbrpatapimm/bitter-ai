@@ -41,7 +41,10 @@ test("v0.5.0 Open Graph Studio: 2-line wrap, staggered feedback lanes, LR/TB tog
   assert.equal(horizLayout.direction, "horizontal");
   assert.ok(horizLayout.width > vertLayout.width, "Horizontal layout should expand horizontally on LR override");
 
-  const canvasSrc = fs.readFileSync(path.resolve(root, "components/app/visual-flow-canvas.tsx"), "utf8");
+  const canvasSrc =
+    fs.readFileSync(path.resolve(root, "components/app/visual-flow-canvas.tsx"), "utf8") +
+    "\n" +
+    fs.readFileSync(path.resolve(root, "components/app/visual-flow/studio-export.ts"), "utf8");
   assert.ok(canvasSrc.includes("Open Graph"), "Inline chat card must render Open Graph trigger button");
   assert.ok(canvasSrc.includes("/api/local/export-svg"), "SVG export must use native local export route for Tauri desktop");
   assert.ok(canvasSrc.includes("B1 Vignette-Masked Micro-Dots"), "Canvas must render B1 Obsidian Vignette + Micro-Dots background");

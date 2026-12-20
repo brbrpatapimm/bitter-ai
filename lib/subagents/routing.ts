@@ -1,0 +1,251 @@
+import "server-only";
+import {
+  resolveDesktopFastModelChain,
+  resolveModelChain,
+  type AvailableModel,
+} from "@/lib/models";
+import type {
+  AutoSubagentPlan,
+  AutoSubagentPlanInput,
+  SubagentPreset,
+  SubagentRoutingTier,
+} from "./types";
+
+const CLI_MODEL_PREFIX_RE = /^(antigravity|gemini-cli|claude-cli|codex-cli)::/i;
+
+function dedupeIds(lists: string[][]): string[] {
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  for (const list of lists) {
+    for (const id of list) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+  return ordered;
+}
+
+/**
+ * Prioritizes fast, tool-capable non-CLI API models for parallel sub-agents so they run truly
+ * concurrently without contending on single-session CLI daemons or draining CLI quotas.
+ */
+export function resolveSubagentModelChain(
+  liveModels: AvailableModel[],
+  fallbackChain: string[]
+): string[] {
+  const nonCliLive = liveModels.filter(
+    (m) => !CLI_MODEL_PREFIX_RE.test(m.id) && m.supportsTools !== false
+  );
+  const nonCliFallback = fallbackChain.filter((id) => !CLI_MODEL_PREFIX_RE.test(id));
+  const fastNonCli = resolveDesktopFastModelChain(nonCliLive, nonCliFallback).filter(
+    (id) => !CLI_MODEL_PREFIX_RE.test(id)
+  );
+  return dedupeIds([fastNonCli, nonCliFallback, fallbackChain]);
+}
+
+export function resolveTieredSubagentModelChain(params: {
+  preset: SubagentPreset;
+  allowWrite: boolean;
+  liveModels: AvailableModel[];
+  fallbackChain: string[];
+}): { tier: SubagentRoutingTier; modelChain: string[] } {
+  const isSmartTier = params.preset === "coder" || params.allowWrite;
+  if (!isSmartTier) {
+    return {
+      tier: "fast",
+      modelChain: resolveSubagentModelChain(params.liveModels, params.fallbackChain),
+    };
+  }
+  const smartest = resolveModelChain("smartest", params.liveModels);
+  return { tier: "smart", modelChain: dedupeIds([params.fallbackChain, smartest]) };
+}
+
+const EXPLICIT_SUBAGENT_PRESETS = new Set<SubagentPreset>([
+  "planner",
+  "verifier",
+  "reviewer",
+  "coder",
+  "researcher",
+]);
+
+export function resolveSubagentPreset(role: string, explicitPreset?: string): SubagentPreset {
+  if (explicitPreset && EXPLICIT_SUBAGENT_PRESETS.has(explicitPreset as SubagentPreset)) {
+    return explicitPreset as SubagentPreset;
+  }
+  const lower = role.toLowerCase();
+  if (/\b(plan|planner|architect|design)\b/.test(lower)) return "planner";
+  if (/\b(verify|verifier|test|qa|check)\b/.test(lower)) return "verifier";
+  if (/\b(review|reviewer|audit|security|lint)\b/.test(lower)) return "reviewer";
+  if (/\b(code|coder|implement|fix|refactor|engineer|dev)\b/.test(lower)) return "coder";
+  if (/\b(research|researcher|explore|investigate|docs|web)\b/.test(lower)) return "researcher";
+  return "custom";
+}
+
+export function getSubagentCapabilities(
+  preset: SubagentPreset,
+  canUseLocalFs: boolean,
+  allowWrite: boolean
+): { canWrite: boolean; canVerify: boolean; systemGuidance: string } {
+  switch (preset) {
+    case "planner":
+      return {
+        canWrite: false,
+        canVerify: false,
+        systemGuidance:
+          "Focus exclusively on inspecting the codebase, symbols, and dependency graph without mutating files. Return an ordered implementation plan citing exact verified file paths, risks, and verification commands.",
+      };
+    case "verifier":
+      return {
+        canWrite: false,
+        canVerify: canUseLocalFs,
+        systemGuidance:
+          "Run run_verification and inspect git diffs/errors without mutating files. Return exact exit codes and failing file:line evidence.",
+      };
+    case "reviewer":
+      return {
+        canWrite: false,
+        canVerify: canUseLocalFs,
+        systemGuidance:
+          "Inspect git diffs and code for bugs, security issues, and regressions. Return severity-ranked findings citing exact path:line locations.",
+      };
+    case "coder":
+      return {
+        canWrite: Boolean(allowWrite && canUseLocalFs),
+        canVerify: canUseLocalFs,
+        systemGuidance:
+          "Read target files before editing, apply minimal surgical edits, and verify changes with run_verification.",
+      };
+    case "researcher":
+      return {
+        canWrite: false,
+        canVerify: false,
+        systemGuidance:
+          "Gather live web documentation or codebase facts and return a concise evidence pack with exact URL or file citations.",
+      };
+    case "custom":
+    default:
+      return {
+        canWrite: Boolean(allowWrite && canUseLocalFs),
+        canVerify: Boolean(allowWrite && canUseLocalFs),
+        systemGuidance:
+          "Complete your assigned subtask carefully using only verified tool outputs.",
+      };
+  }
+}
+
+function shouldSkipAutoSubagents(input: AutoSubagentPlanInput, trimmed: string): boolean {
+  if (!input.enabled || !input.canUseLocalFs || !input.hasWorkspaceFiles) return true;
+  if (input.isDesktopControlTurn || input.autoDeepResearch) return true;
+  if (input.hasImageAttachment || input.hasSourceCodeFiles === false) return true;
+  if (trimmed.length < 22) return true;
+  if (/\b(audit\s+visual|screenshot|tangkapan\s+layar|gambar\s+ini|foto\s+ini|pdf\s+ini|slide\s+ini|pptx)\b/i.test(trimmed)) {
+    return true;
+  }
+  if (/\b(?:https?:\/\/|www\.|(?:g?ithub|gitlab|bitbucket)\.com\/[\w.-]+\/[\w.-]+)/i.test(trimmed)) {
+    return true;
+  }
+  if (
+    /^(\/|halo|hai|hi|hello|oke|ok|lanjut|gas|siap|makasih|thanks|terima kasih)\b/.test(trimmed.toLowerCase()) &&
+    trimmed.length < 48
+  ) {
+    return true;
+  }
+  if (/\b(sub-?agents?|paralel|parallel|spawn|bandingkan\s+modul|compare\s+(?:modules|files|implementations))\b/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+export function planAutoSubagents(input: AutoSubagentPlanInput): AutoSubagentPlan | null {
+  const hadQuotedSnippet = /^\s*>/m.test(input.message);
+  const trimmed = input.message
+    .replace(/^\s*>.*$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  if (shouldSkipAutoSubagents(input, trimmed)) return null;
+
+  const clippedRequest = trimmed.slice(0, 700);
+  const hasExplicitActionAuditIntent =
+    /\b(audit|analisa\s+mendalam|analisis\s+mendalam|deep\s+(?:dive|analysis|audit)|investigate|investigasi|diagnos[ae]|root\s+cause|kenapa\s+(?:error|gagal|berat|lambat|lemot|crash|lag)|why\s+is\s+(?:it|this)\s+(?:slow|failing|crashing|heavy)|optimi[sz]e|optimasi|bottleneck|memory\s+leak|security\s+(?:audit|review)|review\s+(?:codebase|project|pr|diff)|cek\s+semua|perbaiki|fix\s+(?:bug|error|issue|perf|performance|leak))\b/i.test(trimmed);
+  const isCasualStatusOrRatingQuestion =
+    /\b(apakah\s+sudah|sudah\s+berjalan|gimana\s+(?:performa|hasil|status|menurutmu)|bagaimana\s+(?:performa|hasil|status)|rating|skor|kesimpulan|menurutmu|apakah\s+normal|sudah\s+normal|how\s+is\s+(?:the\s+)?performance|is\s+it\s+working)\b/i.test(trimmed);
+
+  const isAuditOrInvestigate =
+    hasExplicitActionAuditIntent ||
+    (!isCasualStatusOrRatingQuestion &&
+      !hadQuotedSnippet &&
+      /\b(performa|performance|arsitektur|architecture)\b/i.test(trimmed) &&
+      trimmed.length >= 45);
+
+  if (isAuditOrInvestigate) {
+    return {
+      reason: "audit_investigate",
+      tasks: [
+        {
+          role: "Codebase Explorer",
+          preset: "researcher",
+          allowWrite: false,
+          prompt: `Map the exact files, key functions, and dependency hubs involved in:\n"${clippedRequest}"\nUse search_code, find_symbol, and get_dependency_graph. Return a tight path:line map (max 10 bullets).`,
+        },
+        {
+          role: "Diagnostics & Hotspots Reviewer",
+          preset: "reviewer",
+          allowWrite: false,
+          prompt: `Inspect git_inspect and relevant code paths for root causes, performance/CPU/RAM bottlenecks, bugs, or regressions related to:\n"${clippedRequest}"\nReturn ranked evidence with exact path:line references.`,
+        },
+      ],
+    };
+  }
+
+  const isMultiModuleBuild =
+    /\b(refactor|migra(?:si|te|tion)|redesign|rombak|full-?stack|end-to-end|seluruh\s+(?:project|proyek|aplikasi|app|codebase)|semua\s+(?:halaman|komponen|modul|file)|multi-?file|across\s+the\s+(?:codebase|project|app))\b/i.test(trimmed);
+
+  if (isMultiModuleBuild) {
+    return {
+      reason: "multi_module_build",
+      tasks: [
+        {
+          role: "Architecture Scout",
+          preset: "planner",
+          allowWrite: false,
+          prompt: `Identify existing files, shared components, APIs, and project conventions relevant to:\n"${clippedRequest}"\nReturn exact file paths to reuse or update so edits stay consistent and minimal.`,
+        },
+        {
+          role: "Impact & Regression Reviewer",
+          preset: "reviewer",
+          allowWrite: false,
+          prompt: `Check callers, types, and verification scripts impacted by:\n"${clippedRequest}"\nReturn key risks, affected files, and the exact verification commands to run after edits.`,
+        },
+      ],
+    };
+  }
+
+  if (
+    typeof input.repoFileCount === "number" &&
+    input.repoFileCount >= 500 &&
+    trimmed.length >= 60 &&
+    /\b(bug|fix|error|fail|failing|issue|exception|traceback|crash|patch|broken|incorrect|regression|implement|add\s+support|perbaiki|galat|rusak)\b/i.test(trimmed)
+  ) {
+    return {
+      reason: "giant_repo_fast_scout",
+      tasks: [
+        {
+          role: "Suspect File Locator",
+          preset: "researcher",
+          allowWrite: false,
+          prompt: `Giant repo (${input.repoFileCount} files). Use search_code and find_symbol to locate the top 3-5 exact suspect source files and line numbers for:\n"${clippedRequest}"\nReturn ONLY a terse path:line bullet list (<= 650 chars) with zero prose.`,
+        },
+        {
+          role: "Test & Repro Scout",
+          preset: "verifier",
+          allowWrite: false,
+          prompt: `Giant repo (${input.repoFileCount} files). Locate the exact existing test file(s) and targeted test command covering:\n"${clippedRequest}"\nUse search_code/list_files. Return ONLY exact test path(s) and command (<= 550 chars).`,
+        },
+      ],
+    };
+  }
+
+  return null;
+}

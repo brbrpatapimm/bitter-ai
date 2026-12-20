@@ -23,9 +23,9 @@ test("v0.11.7-fps-perf-overhaul: scroll rAF cache, stable markdown prefix, memoi
   const shellSrc = fs.readFileSync(path.resolve(root, "components/app/shell/use-chat-stream-state.ts"), "utf8");
   const sidebarSrc = fs.readFileSync(path.resolve(root, "components/app/sidebar.tsx"), "utf8");
   const rightPanelSrc = fs.readFileSync(path.resolve(root, "components/app/right-panel.tsx"), "utf8");
-  const localFsSrc = fs.readFileSync(path.resolve(root, "lib/local-fs.ts"), "utf8");
+  const localFsSrc = fs.readFileSync(path.resolve(root, "lib/local-fs/paths.ts"), "utf8");
   const graphSrc = fs.readFileSync(path.resolve(root, "lib/code-graph/db.ts"), "utf8");
-  const semSrc = fs.readFileSync(path.resolve(root, "lib/semantic-code-search.ts"), "utf8");
+  const semSrc = fs.readFileSync(path.resolve(root, "lib/semantic-search/db.ts"), "utf8");
 
   assert.ok(smoothScrollSrc.includes("cachedMaxScroll") && smoothScrollSrc.includes("SCROLLABLE_CANDIDATE_TAGS") && !smoothScrollSrc.includes("will-change-scroll"));
   assert.ok(!settingsSrc.includes("will-change-scroll"));

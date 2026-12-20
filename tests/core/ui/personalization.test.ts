@@ -60,7 +60,7 @@ test("55. v0.10.0 Personalization Combine Engine, Conflict Guard, Default Match 
   assert.ok(compiled.includes("Custom style instructions: Reference exact line numbers."));
 
   // 5b. ACP session reuse must sync updated <response_controls> and enforce no-tables recency reminder
-  const cliCompatSrc = fs.readFileSync(path.resolve(root, "lib/cli-provider-compat.ts"), "utf8");
+  const cliCompatSrc = fs.readFileSync(path.resolve(root, "lib/cli-providers/acp-session.ts"), "utf8");
   assert.ok(cliCompatSrc.includes("lastResponseControls") && cliCompatSrc.includes("[Updated User Personalization"), "ACP session reuse must propagate Personalization updates mid-conversation");
 
   // 6. Settings UI, API persistence, and chat live_update gate are cleanly wired in English
