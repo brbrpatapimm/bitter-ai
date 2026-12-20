@@ -8,7 +8,14 @@ export function finishChatStream(effects: ChatStreamEffects, run: StreamRun, han
   const { activeDraftKeyRef, abortByConvRef, setActiveDraftKey, setStreamsByConv } = effects.stream;
   const { setBgSessions, bgControllersRef } = effects.background;
   const { refreshLiveModels } = effects.model;
-  run.flushPendingDelta();
+  const wasStopped =
+    controller.signal.aborted ||
+    Boolean(effects.queue.userStoppedByConvRef.current.get(run.streamKey));
+  if (wasStopped) {
+    run.cancelPendingDelta();
+  } else {
+    run.flushPendingDelta();
+  }
   bgControllersRef.current.delete(fgSessionKey);
   const currentCtrl = abortByConvRef.current.get(run.streamKey);
   const isOwnedByThisRun = currentCtrl === controller;
@@ -16,9 +23,6 @@ export function finishChatStream(effects: ChatStreamEffects, run: StreamRun, han
   if (isOwnedByThisRun) {
     abortByConvRef.current.delete(run.streamKey);
   }
-  const wasStopped =
-    controller.signal.aborted ||
-    Boolean(effects.queue.userStoppedByConvRef.current.get(run.streamKey));
   setBgSessions((prev) =>
     prev.map((s) =>
       s.key === fgSessionKey && s.status === "running"

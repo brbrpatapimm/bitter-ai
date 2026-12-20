@@ -1,17 +1,36 @@
 "use client";
 
 import * as React from "react";
+import dynamic from "next/dynamic";
 import { motion } from "motion/react";
 import type { EditorSelectionContext } from "@/components/app/monaco-panel";
-import { TerminalPanel } from "@/components/app/terminal-panel";
 import { ScratchpadPanel } from "@/components/app/scratchpad-panel";
 import { OverviewPanel } from "@/components/app/overview-panel";
 import { UiReferencePreviewPanel } from "@/components/app/ui-reference-preview";
-import { RightPanelFilesBar, RightPanelFilesTab } from "@/components/app/right-panel/files-tab";
-import { RightPanelDiffTab } from "@/components/app/right-panel/diff-tab";
 import { buildRightPanelTabs, RightPanelTabBar } from "@/components/app/right-panel/tab-bar";
 import type { PendingProposalItem, RightPanelProps, RightTab } from "@/components/app/right-panel/types";
+import { Skeleton } from "@/components/ui/skeleton";
 import type { WorkspaceFileData } from "@/lib/types";
+
+const TerminalPanel = dynamic(
+  () => import("@/components/app/terminal-panel").then((mod) => mod.TerminalPanel),
+  { ssr: false, loading: () => <Skeleton className="h-full w-full rounded-none" /> }
+);
+
+const RightPanelFilesBar = dynamic(
+  () => import("@/components/app/right-panel/files-tab").then((mod) => mod.RightPanelFilesBar),
+  { ssr: false, loading: () => <div className="h-9 shrink-0 border-b border-border/60 bg-secondary/20" /> }
+);
+
+const RightPanelFilesTab = dynamic(
+  () => import("@/components/app/right-panel/files-tab").then((mod) => mod.RightPanelFilesTab),
+  { ssr: false, loading: () => <Skeleton className="h-full w-full rounded-none" /> }
+);
+
+const RightPanelDiffTab = dynamic(
+  () => import("@/components/app/right-panel/diff-tab").then((mod) => mod.RightPanelDiffTab),
+  { ssr: false, loading: () => <Skeleton className="h-full w-full rounded-none" /> }
+);
 
 export type { PendingProposalItem, RightTab };
 

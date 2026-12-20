@@ -44,6 +44,7 @@ export interface ExtractedFileData {
 
 export interface CodeGraphSyncStats {
   ok: boolean;
+  aborted?: boolean;
   dbPath: string | null;
   totalFiles: number;
   totalSymbols: number;

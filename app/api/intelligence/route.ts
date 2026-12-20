@@ -14,6 +14,7 @@ import { readAgentPreferences } from "@/lib/agent-context";
 import { discoverLocalOfflineLlms } from "@/lib/local-llm-hub";
 import {
   getRuntimeMemorySnapshot,
+  releaseWorkspaceRuntimeResources,
   trimIdleRuntimeMemory,
 } from "@/lib/runtime-hygiene";
 import { BITTER_APP_VERSION } from "@/lib/app-version";
@@ -257,6 +258,10 @@ export async function POST(request: Request) {
   if (body.action === "trim_memory") {
     const res = trimIdleRuntimeMemory(true);
     return NextResponse.json({ ok: true, ...res, memory: getRuntimeMemorySnapshot() });
+  }
+  if (body.action === "release_workspace" && typeof body.cwd === "string" && body.cwd.trim()) {
+    const res = releaseWorkspaceRuntimeResources(body.cwd.trim());
+    return NextResponse.json({ ok: res.released, ...res });
   }
   return NextResponse.json({ error: "Unknown action" }, { status: 400 });
 }

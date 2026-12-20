@@ -14,7 +14,9 @@ import { AssistantMessageBody } from "./assistant-message-body";
 export interface MessageItemProps {
   msg: MessageData;
   idx: number;
-  messages: MessageData[];
+  isOffscreenCandidate: boolean;
+  isLastAssistant: boolean;
+  messagesRef: React.RefObject<MessageData[]>;
   hasUndoHandler: boolean;
   activeConvIdForMsgs: string | null;
   isDesktop: boolean;
@@ -51,12 +53,11 @@ function renderUserMessageWithSlashHighlight(content: string): React.ReactNode {
 }
 
 export const MessageItem = React.memo(function MessageItem({
-  msg, idx, messages, hasUndoHandler, activeConvIdForMsgs, isDesktop, localCwd,
+  msg, idx, isOffscreenCandidate, isLastAssistant, messagesRef, hasUndoHandler, activeConvIdForMsgs, isDesktop, localCwd,
   markdownComponents, activeUiReferenceId, isStreaming, latestStreamedMsgId, finishedRevealIds,
   streamRevealedLenRef, handleStreamRevealProgress, setFinishedRevealIds, runningCommand,
   msgHandlersRef, composerRef, msgRefs, setUndoRollbackFiles, setUndoTarget,
 }: MessageItemProps) {
-  const isOffscreenCandidate = idx < messages.length - 2;
   if (msg.role === "user") {
     const canUndoThisMessage =
       hasUndoHandler &&
@@ -64,7 +65,7 @@ export const MessageItem = React.memo(function MessageItem({
       Boolean(msg.id) &&
       !msg.id.startsWith("temp_");
     const openUndoConfirm = () => {
-      const afterSlice = messages.slice(idx);
+      const afterSlice = (messagesRef.current ?? []).slice(idx);
       let editedFilesAfter = 0;
       for (const m of afterSlice) {
         if (m.role !== "assistant" || !Array.isArray(m.tool_calls)) continue;
@@ -196,7 +197,6 @@ export const MessageItem = React.memo(function MessageItem({
     );
   }
   const tools = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
-  const isLastAssistant = idx === messages.length - 1;
 
   const assistantInner = (
     <>

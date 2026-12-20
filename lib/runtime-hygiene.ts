@@ -3,9 +3,11 @@ import "server-only";
 import {
   getLocalFileReadCacheStats,
   invalidateLocalFileReadCache,
+  invalidateLocalFileReadCacheForWorkspace,
 } from "@/lib/local-fs";
 import {
   disposeIdleLspServices,
+  disposeLspForWorkspace,
   getActiveLspCounts,
 } from "@/lib/lsp-engine";
 import { clearLocalLlmDiscoveryCache } from "@/lib/local-llm-hub";
@@ -75,5 +77,57 @@ export function trimIdleRuntimeMemory(aggressive = false): {
     freedReadCacheFiles: cacheBefore,
     disposedTsLsp: lspRes.disposedTs,
     disposedStdioLsp: lspRes.disposedStdio,
+  };
+}
+
+/**
+ * Releases transient LSP, SQLite code-graph/semantic handles, and file read cache
+ * belonging only to `workspaceRoot` when switching away from or closing a workspace.
+ * Active resources for other workspaces remain untouched.
+ */
+export function releaseWorkspaceRuntimeResources(
+  workspaceRoot: string,
+  baseDataDir?: string
+): {
+  released: boolean;
+  workspaceRoot: string;
+  before: RuntimeMemorySnapshot;
+  after: RuntimeMemorySnapshot;
+  freedReadCacheFiles: number;
+} {
+  const cleanRoot = (workspaceRoot || "").trim();
+  const before = getRuntimeMemorySnapshot();
+  if (!cleanRoot) {
+    return {
+      released: false,
+      workspaceRoot: "",
+      before,
+      after: before,
+      freedReadCacheFiles: 0,
+    };
+  }
+  const freedReadCacheFiles = invalidateLocalFileReadCacheForWorkspace(cleanRoot);
+  try {
+    disposeLspForWorkspace(cleanRoot);
+  } catch {
+    // Non-fatal
+  }
+  try {
+    closeCodeGraphDb(cleanRoot, baseDataDir);
+  } catch {
+    // Non-fatal
+  }
+  try {
+    closeSemanticSearchDb(cleanRoot, baseDataDir);
+  } catch {
+    // Non-fatal
+  }
+  const after = getRuntimeMemorySnapshot();
+  return {
+    released: true,
+    workspaceRoot: cleanRoot,
+    before,
+    after,
+    freedReadCacheFiles,
   };
 }

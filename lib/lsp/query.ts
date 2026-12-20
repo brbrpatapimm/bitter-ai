@@ -22,7 +22,7 @@ import {
 } from "./ts-service";
 import { getPersistentTsDiagnostics } from "./ts-diagnostics";
 import {
-  disposeAllStdioClients,
+  disposeIdleStdioClients,
   disposeStdioForWorkspace,
   getStdioClientCount,
   getStdioLspClient,
@@ -248,10 +248,11 @@ export function disposeIdleLspServices(maxIdleMs = TS_SERVICE_IDLE_MS): {
   disposedTs: number;
   disposedStdio: number;
   remainingTs: number;
+  remainingStdio: number;
 } {
   const { disposedTs, remainingTs } = disposeIdleTsServices(maxIdleMs);
-  const disposedStdio = maxIdleMs <= 0 ? disposeAllStdioClients() : 0;
-  return { disposedTs, disposedStdio, remainingTs };
+  const disposedStdio = disposeIdleStdioClients(maxIdleMs);
+  return { disposedTs, disposedStdio, remainingTs, remainingStdio: getStdioClientCount() };
 }
 
 export function getActiveLspCounts(): { tsServices: number; stdioClients: number } {
