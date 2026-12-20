@@ -1,6 +1,9 @@
 import "server-only";
 
+import fs from "node:fs/promises";
 import path from "node:path";
+import { writeFileAtomicBuffer } from "@/lib/local-fs/atomic-write";
+import { getBitterDataDir } from "@/lib/mcp-store";
 import {
   isValidCheckpointId,
   pathKey,
@@ -8,6 +11,7 @@ import {
   type CheckpointFileEntry,
   type CheckpointOwner,
   type RecoveryReport,
+  type StartupRecoveryReport,
 } from "./types";
 import {
   getWorkspaceCheckpointDir,
@@ -16,6 +20,12 @@ import {
   withCheckpointLock,
   writeCheckpointJson,
 } from "./fs-store";
+
+const MAX_STARTUP_LOG_ENTRIES = 20;
+
+const startupRecoveryRuntime = globalThis as typeof globalThis & {
+  __bitterStartupCheckpointRecovery?: Promise<StartupRecoveryReport>;
+};
 
 export function resolveCheckpointCwdForTarget(
   cwd: string,
@@ -46,11 +56,17 @@ export function resolvePendingEntryStatus(
   disk: Awaited<ReturnType<typeof readDiskFileState>>,
   reason?: string
 ): "committed" | "failed" | "recovered_unknown" {
+  const hasKnownAfter = typeof entry.afterExisted === "boolean";
   const matchesBefore = diskMatches(disk, entry.existedBefore, entry.beforeHash);
   const matchesAfter = diskMatches(disk, entry.afterExisted, entry.afterHash);
   const matchesExpectedAfter = !reason && diskMatches(disk, entry.expectedAfterExisted, entry.expectedAfterHash);
 
   entry.pendingOperationId = null;
+  entry.pendingBaseExisted = null;
+  entry.pendingBaseHash = null;
+  entry.expectedAfterExisted = null;
+  entry.expectedAfterHash = null;
+
   if (matchesAfter || matchesExpectedAfter) {
     entry.operationStatus = "committed";
     entry.afterExisted = disk.existed;
@@ -58,19 +74,11 @@ export function resolvePendingEntryStatus(
     entry.afterSizeBytes = disk.existed ? disk.sizeBytes : null;
     entry.lastRecordedHash = disk.hash;
     entry.committedAt = performance.timeOrigin + performance.now();
-    entry.expectedAfterExisted = null;
-    entry.expectedAfterHash = null;
     if (reason) entry.failureReason = reason;
     else delete entry.failureReason;
     return "committed";
   }
-  if (matchesBefore && typeof entry.afterExisted === "boolean" && reason) {
-    entry.operationStatus = "committed";
-    entry.committedAt = performance.timeOrigin + performance.now();
-    entry.failureReason = reason;
-    return "committed";
-  }
-  if (matchesBefore) {
+  if (matchesBefore && !hasKnownAfter) {
     entry.operationStatus = "failed";
     entry.failureReason = reason ?? "recovered_not_applied";
     return "failed";
@@ -106,14 +114,12 @@ export async function markFileCheckpointFailed(options: {
   }).catch(() => undefined);
 }
 
-export async function recoverIncompleteCheckpoints(options: {
-  cwd: string;
-  baseDataDir?: string;
-}): Promise<RecoveryReport> {
-  const dir = getWorkspaceCheckpointDir(options.cwd, options.baseDataDir);
+async function recoverIncompleteInDir(dir: string): Promise<RecoveryReport> {
   return withCheckpointLock(dir, async () => {
     const rows = await readAllCheckpointsRaw(dir, false);
-    const report: RecoveryReport = { checked: 0, recoveredCommitted: 0, recoveredFailed: 0, flaggedUnknown: 0, recoveredPaths: [] };
+    const report: RecoveryReport = {
+      checked: 0, recoveredCommitted: 0, recoveredFailed: 0, flaggedUnknown: 0, recoveredPaths: [],
+    };
     for (const row of rows) {
       let dirty = false;
       for (const entry of row.cp.files) {
@@ -131,4 +137,93 @@ export async function recoverIncompleteCheckpoints(options: {
     }
     return report;
   });
+}
+
+export async function recoverIncompleteCheckpoints(options: {
+  cwd: string;
+  baseDataDir?: string;
+}): Promise<RecoveryReport> {
+  return recoverIncompleteInDir(getWorkspaceCheckpointDir(options.cwd, options.baseDataDir));
+}
+
+function getStartupRecoveryLogPath(baseDataDir?: string): string {
+  const root = baseDataDir ?? getBitterDataDir();
+  return path.join(root, "checkpoints", "startup-recovery-log.json");
+}
+
+export async function readStartupRecoveryLog(baseDataDir?: string): Promise<StartupRecoveryReport[]> {
+  try {
+    const raw = await fs.readFile(getStartupRecoveryLogPath(baseDataDir), "utf8");
+    const parsed = JSON.parse(raw) as { runs?: StartupRecoveryReport[] };
+    return Array.isArray(parsed?.runs) ? parsed.runs : [];
+  } catch {
+    return [];
+  }
+}
+
+async function appendStartupRecoveryLog(report: StartupRecoveryReport, baseDataDir?: string): Promise<void> {
+  const logPath = getStartupRecoveryLogPath(baseDataDir);
+  await withCheckpointLock(logPath, async () => {
+    const existing = await readStartupRecoveryLog(baseDataDir);
+    const next = [...existing, report].slice(-MAX_STARTUP_LOG_ENTRIES);
+    await writeFileAtomicBuffer(logPath, JSON.stringify({ version: 1, runs: next }, null, 2));
+  }).catch(() => undefined);
+}
+
+export async function recoverAllWorkspaceCheckpoints(options?: {
+  baseDataDir?: string;
+  recordBootLog?: boolean;
+}): Promise<StartupRecoveryReport> {
+  const root = options?.baseDataDir ?? getBitterDataDir();
+  const checkpointsRoot = path.join(root, "checkpoints");
+  const aggregate: StartupRecoveryReport = {
+    workspacesScanned: 0,
+    checked: 0,
+    recoveredCommitted: 0,
+    recoveredFailed: 0,
+    flaggedUnknown: 0,
+    recoveredPaths: [],
+    ranAt: new Date().toISOString(),
+    pid: process.pid,
+  };
+  let dirents;
+  try {
+    dirents = await fs.readdir(checkpointsRoot, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+    if (options?.recordBootLog) await appendStartupRecoveryLog(aggregate, options.baseDataDir);
+    return aggregate;
+  }
+  for (const dirent of dirents) {
+    if (!dirent.isDirectory()) continue;
+    const wsDir = path.join(checkpointsRoot, dirent.name);
+    aggregate.workspacesScanned += 1;
+    const sub = await recoverIncompleteInDir(wsDir);
+    aggregate.checked += sub.checked;
+    aggregate.recoveredCommitted += sub.recoveredCommitted;
+    aggregate.recoveredFailed += sub.recoveredFailed;
+    aggregate.flaggedUnknown += sub.flaggedUnknown;
+    aggregate.recoveredPaths.push(...sub.recoveredPaths);
+  }
+  if (options?.recordBootLog) {
+    await appendStartupRecoveryLog(aggregate, options.baseDataDir);
+  }
+  return aggregate;
+}
+
+export function ensureStartupCheckpointRecovery(options?: {
+  baseDataDir?: string;
+  force?: boolean;
+}): Promise<StartupRecoveryReport> {
+  if (!options?.force && startupRecoveryRuntime.__bitterStartupCheckpointRecovery) {
+    return startupRecoveryRuntime.__bitterStartupCheckpointRecovery;
+  }
+  const run = recoverAllWorkspaceCheckpoints({
+    baseDataDir: options?.baseDataDir,
+    recordBootLog: true,
+  });
+  if (!options?.force) {
+    startupRecoveryRuntime.__bitterStartupCheckpointRecovery = run;
+  }
+  return run;
 }

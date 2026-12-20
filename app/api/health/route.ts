@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { ensureStartupCheckpointRecovery } from "@/lib/checkpoints";
 import { prewarmAgyAcpDaemon } from "@/lib/cli-provider-compat";
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,8 +17,15 @@ export async function GET() {
       // Non-critical warmup
     }
   }
+  const checkpointRecovery = isLocalDesktopRuntime()
+    ? await ensureStartupCheckpointRecovery().catch(() => null)
+    : null;
   return NextResponse.json(
-    { ok: true, service: "bitter-ai" },
+    {
+      ok: true,
+      service: "bitter-ai",
+      ...(checkpointRecovery ? { checkpointRecovery } : {}),
+    },
     { headers: { "Cache-Control": "no-store" } }
   );
 }

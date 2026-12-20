@@ -77,16 +77,25 @@ test("Control: manual edit after completion survives Undo", async () => {
 test("R1: manual save after agent rename but before checkpoint completion survives Undo", async () => {
   // Simulate an external editor at a precise point, without timing-dependent sleeps.
   const rename = fs.renameSync;
+  const link = fs.linkSync;
   let saved = false;
-  const hook = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+  const renameHook = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
     rename(from, to);
     if (String(to) === file && !saved) {
       saved = true;
       fs.writeFileSync(file, "manual");
     }
   });
+  const linkHook = vi.spyOn(fs, "linkSync").mockImplementation((from, to) => {
+    link(from, to);
+    if (String(to) === file && !saved) {
+      saved = true;
+      fs.writeFileSync(file, "manual");
+    }
+  });
   await agent("m1", file, "agent");
-  hook.mockRestore();
+  renameHook.mockRestore();
+  linkHook.mockRestore();
   expect(saved).toBe(true);
   expect(contents(file)).toBe("manual");
   const s = scope("m1");

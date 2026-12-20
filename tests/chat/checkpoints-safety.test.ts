@@ -426,14 +426,22 @@ describe("Stage 01 — checkpoint safety matrix", () => {
     fs.writeFileSync(editTarget, "export const v = 1;\n");
 
     const origRename = fs.renameSync;
+    const origLink = fs.linkSync;
     const fired = new Set<string>();
-    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
-      origRename(from, to);
+    const maybeOverwrite = (to: fs.PathLike) => {
       const dest = String(to);
       if ((dest === editTarget || dest === writeTarget || dest === tourneyTarget) && !fired.has(dest)) {
         fired.add(dest);
         fs.writeFileSync(dest, "EXTERNAL_MANUAL_EDIT");
       }
+    };
+    const renameSpy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      origRename(from, to);
+      maybeOverwrite(to);
+    });
+    const linkSpy = vi.spyOn(fs, "linkSync").mockImplementation((from, to) => {
+      origLink(from, to);
+      maybeOverwrite(to);
     });
 
     const tracker = new FileTimeTracker();
@@ -474,7 +482,8 @@ describe("Stage 01 — checkpoint safety matrix", () => {
       checkpointId: "cp_r1_tourney",
       checkpointOwner: owner,
     });
-    spy.mockRestore();
+    renameSpy.mockRestore();
+    linkSpy.mockRestore();
     expect(fired.size).toBe(3);
     expect(applied).toEqual([]);
 
@@ -487,6 +496,62 @@ describe("Stage 01 — checkpoint safety matrix", () => {
     expect(fs.readFileSync(editTarget, "utf8")).toBe("EXTERNAL_MANUAL_EDIT");
     expect(fs.readFileSync(writeTarget, "utf8")).toBe("EXTERNAL_MANUAL_EDIT");
     expect(fs.readFileSync(tourneyTarget, "utf8")).toBe("EXTERNAL_MANUAL_EDIT");
+  });
+
+  it("R5/R6/R7 sibling paths: main handleWriteFile and handleEditFile (surgical & batch) protect concurrent manual edits", async () => {
+    const owner = { conversationId: "c-r567", userMessageId: "m-r567" };
+
+    // R5 on handleWriteFile
+    const createTarget = path.join(cwd, "main-create.txt");
+    let r5Injected = false;
+    const origOpen = fs.openSync;
+    const openSpy = vi.spyOn(fs, "openSync").mockImplementation((p, flags, mode) => {
+      const fd = origOpen(p, flags, mode);
+      if (!r5Injected && path.dirname(String(p)) === cwd && String(p).includes(".bitter-tmp-")) {
+        r5Injected = true;
+        fs.writeFileSync(createTarget, "user=manual\n", { flag: "wx" });
+      }
+      return fd;
+    });
+    const wCall = createToolContext({
+      checkpointId: "cp_main_r5",
+      owner,
+      args: { path: createTarget, content: "agent\n" },
+    });
+    await handleWriteFile(wCall.ctx);
+    openSpy.mockRestore();
+    expect(r5Injected).toBe(true);
+    expect(JSON.parse(String(wCall.chatMessages[0]?.content)).applied).toBe(false);
+    expect(fs.readFileSync(createTarget, "utf8")).toBe("user=manual\n");
+    expect(fs.readdirSync(cwd).filter((n) => n.includes(".bitter-tmp-"))).toEqual([]);
+
+    // R7 on handleEditFile batch mode
+    const batchTarget = path.join(cwd, "main-batch.txt");
+    fs.writeFileSync(batchTarget, "key=old\n");
+    const tracker = new FileTimeTracker();
+    tracker.recordRead(batchTarget);
+    let r7Injected = false;
+    const origRenameAsync = fsp.rename;
+    const renameAsyncSpy = vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
+      await origRenameAsync(from, to);
+      if (!r7Injected && path.basename(String(to)) === "cp_main_r7.json") {
+        r7Injected = true;
+        fs.appendFileSync(batchTarget, "user=manual\n");
+      }
+    });
+    const bCall = createToolContext({
+      checkpointId: "cp_main_r7",
+      owner,
+      fileTimeTracker: tracker,
+      args: { path: batchTarget, edits: [{ target: "key=old", replacement: "key=new" }] },
+    });
+    await handleEditFile(bCall.ctx);
+    renameAsyncSpy.mockRestore();
+    expect(r7Injected).toBe(true);
+    const bPayload = JSON.parse(String(bCall.chatMessages[0]?.content));
+    expect(bPayload.applied).toBe(false);
+    expect(bPayload.conflict).toBe(true);
+    expect(fs.readFileSync(batchTarget, "utf8")).toBe("key=old\nuser=manual\n");
   });
 
   it("R2 sibling path: force-restore aborts and preserves manual edit saved after conflict backup", async () => {

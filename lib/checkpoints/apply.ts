@@ -88,7 +88,10 @@ async function applyPlannedAction(
     if (action.finalExisted) {
       if (!action.finalBuf) return { ok: false, error: "missing_backup", backupPath };
       await fs.mkdir(path.dirname(target), { recursive: true });
-      await writeFileAtomicBuffer(target, action.finalBuf, { verifyBeforeReplace: verifyTargetUnchanged });
+      await writeFileAtomicBuffer(target, action.finalBuf, {
+        verifyBeforeReplace: verifyTargetUnchanged,
+        exclusiveCreate: !expectedDiskExisted,
+      });
       return { ok: true, action: "restored", backupPath };
     }
 

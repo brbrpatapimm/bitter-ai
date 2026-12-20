@@ -5,6 +5,7 @@ import { reindexFileInCodeGraph } from "@/lib/code-graph";
 import { getFileDiagnostics, invalidateDiagnosticsCache } from "@/lib/lsp-diagnostics";
 import { withToolRecovery } from "@/lib/harness-iq";
 import { resolveLocalPath } from "@/lib/local-fs";
+import type { ExpectedFileBase } from "@/lib/local-fs/atomic-write";
 import {
   completeFileCheckpointSnapshot,
   markFileCheckpointFailed,
@@ -56,8 +57,10 @@ function runLocalEditOperation(params: {
   endAnchor: string;
   insertAfter: string;
   cwd: string;
+  expectedBase?: ExpectedFileBase;
 }) {
-  const { rawPath, rawEdits, target, replacement, replaceAll, startAnchor, endAnchor, insertAfter, cwd } = params;
+  const { rawPath, rawEdits, target, replacement, replaceAll, startAnchor, endAnchor, insertAfter, cwd, expectedBase } = params;
+  const editOpts = expectedBase ? { expectedBase } : undefined;
   if (rawEdits && rawEdits.length > 0) {
     return editLocalFileBatch(
       rawPath,
@@ -75,7 +78,8 @@ function runLocalEditOperation(params: {
           replaceAll: Boolean(rec.replace_all ?? rec.replaceAll),
         };
       }),
-      cwd
+      cwd,
+      editOpts
     );
   }
   if (startAnchor || insertAfter) {
@@ -87,10 +91,11 @@ function runLocalEditOperation(params: {
         ...(insertAfter ? { insert_after: insertAfter } : {}),
         replacement,
       }],
-      cwd
+      cwd,
+      editOpts
     );
   }
-  return editLocalFileSurgical(rawPath, target, replacement, cwd, replaceAll);
+  return editLocalFileSurgical(rawPath, target, replacement, cwd, { replaceAll, expectedBase });
 }
 
 export async function handleEditFile(context: ToolExecutionContext): Promise<ToolExecutionResult> {
@@ -191,9 +196,14 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
       });
       return "continue";
     }
+    const expectedBase: ExpectedFileBase | undefined =
+      typeof snapshot.validatedBaseExisted === "boolean"
+        ? { existed: snapshot.validatedBaseExisted, hash: snapshot.validatedBaseHash ?? null }
+        : undefined;
     const editRes = runLocalEditOperation({
       rawPath, rawEdits, target, replacement, replaceAll, startAnchor, endAnchor, insertAfter,
       cwd: toolTurn.currentLocalCwd,
+      expectedBase,
     });
     let completionConflict: string | null = null;
     if (editRes.ok) {
@@ -269,7 +279,7 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
           editPreview: editRes.editPreview,
           qualityWarnings: editQualityWarnings,
           diagnostics: editDiagnostics,
-          completionConflict,
+          completionConflict: completionConflict ?? (editRes.conflict ? (editRes.error ?? "conflict") : null),
           effectiveError,
         })),
       });

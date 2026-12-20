@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { extractOfficeTextFromFile, extractPdfTextFromBuffer } from "@/lib/doc-extract";
 import { IMAGE_MIME_MAP, resolveLocalPath } from "@/lib/local-fs/paths";
-import { writeFileAtomicSync } from "@/lib/local-fs/atomic-write";
+import { writeFileAtomicSync, type AtomicWriteSyncOptions } from "@/lib/local-fs/atomic-write";
 
 interface CachedUtf8File {
   mtimeMs: number;
@@ -216,9 +216,14 @@ export function formatFileWithHashAnchors(
   return `${header}${body}${truncatedNote}`;
 }
 
-export function writeLocalFile(rawPath: string, content: string, cwd: string): string {
+export function writeLocalFile(
+  rawPath: string,
+  content: string,
+  cwd: string,
+  options?: AtomicWriteSyncOptions
+): string {
   const resolvedPath = resolveLocalPath(rawPath, cwd);
-  writeFileAtomicSync(resolvedPath, content);
+  writeFileAtomicSync(resolvedPath, content, options);
   invalidateLocalFileReadCache(resolvedPath);
   return resolvedPath;
 }

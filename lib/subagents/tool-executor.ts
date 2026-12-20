@@ -1,32 +1,21 @@
 import "server-only";
 import {
-  executeLocalShellCommand,
-  formatFileWithHashAnchors,
-  listLocalEntries,
-  readLocalFile,
-  resolveLocalPath,
-  writeLocalFile,
+  executeLocalShellCommand, formatFileWithHashAnchors, listLocalEntries,
+  readLocalFile, resolveLocalPath, writeLocalFile,
 } from "@/lib/local-fs";
+import { AtomicWriteConflictError, type ExpectedFileBase } from "@/lib/local-fs/atomic-write";
 import fs from "node:fs";
 import { validateDestructiveOverwrite } from "@/lib/bitter-guards";
 import {
-  completeFileCheckpointSnapshot,
-  markFileCheckpointFailed,
-  recordFileCheckpointSnapshot,
+  completeFileCheckpointSnapshot, markFileCheckpointFailed, recordFileCheckpointSnapshot,
   type CheckpointOwner,
 } from "@/lib/checkpoints";
 import {
-  buildDependencyGraph,
-  editLocalFileBatch,
-  editLocalFileSurgical,
-  findSymbolInWorkspace,
-  searchCodeInWorkspace,
+  buildDependencyGraph, editLocalFileBatch, editLocalFileSurgical,
+  findSymbolInWorkspace, searchCodeInWorkspace,
 } from "@/lib/code-intel";
 import {
-  findSymbolCallers,
-  generateRepoMap,
-  readSymbolSource,
-  reindexFileInCodeGraph,
+  findSymbolCallers, generateRepoMap, readSymbolSource, reindexFileInCodeGraph,
 } from "@/lib/code-graph";
 import { getFileDiagnostics, invalidateDiagnosticsCache } from "@/lib/lsp-diagnostics";
 import { queryLspSymbol } from "@/lib/lsp-engine";
@@ -138,9 +127,15 @@ function mapBatchEditItem(item: unknown) {
   };
 }
 
-function applySubagentEdit(p: string, args: Record<string, unknown>, localCwd: string) {
+function applySubagentEdit(
+  p: string,
+  args: Record<string, unknown>,
+  localCwd: string,
+  expectedBase?: ExpectedFileBase
+) {
+  const opts = expectedBase ? { expectedBase } : undefined;
   const rawEdits = Array.isArray(args.edits) ? args.edits : null;
-  if (rawEdits && rawEdits.length > 0) return editLocalFileBatch(p, rawEdits.map(mapBatchEditItem), localCwd);
+  if (rawEdits && rawEdits.length > 0) return editLocalFileBatch(p, rawEdits.map(mapBatchEditItem), localCwd, opts);
 
   const startAnchor = String(args.start_anchor ?? args.startAnchor ?? "").trim();
   const endAnchor = String(args.end_anchor ?? args.endAnchor ?? "").trim();
@@ -156,24 +151,44 @@ function applySubagentEdit(p: string, args: Record<string, unknown>, localCwd: s
           replacement: String(args.replacement ?? ""),
         },
       ],
-      localCwd
+      localCwd,
+      opts
     );
   }
-  return editLocalFileSurgical(p, String(args.target ?? ""), String(args.replacement ?? ""), localCwd, Boolean(args.replace_all));
+  return editLocalFileSurgical(p, String(args.target ?? ""), String(args.replacement ?? ""), localCwd, {
+    replaceAll: Boolean(args.replace_all),
+    expectedBase,
+  });
 }
 
 function blockedCheckpointResponse(targetPath: string, reason?: string, isWrite = false): string {
   return JSON.stringify({
     ...(isWrite ? { ok: false, blocked: true } : { applied: false }),
-    path: targetPath,
-    checkpointBlocked: true,
-    checkpointReason: reason ?? "snapshot_unavailable",
+    path: targetPath, checkpointBlocked: true, checkpointReason: reason ?? "snapshot_unavailable",
     error: `Blocked ${isWrite ? "write" : "edit"} because a recoverable checkpoint snapshot could not be recorded (${reason ?? "unknown"}).`,
   });
 }
 
 function canProceedWithSnapshot(snap: { recorded: boolean; reason?: string; backupValid?: boolean }): boolean {
   return snap.recorded || (snap.reason === "already_snapshotted" && snap.backupValid !== false);
+}
+
+function toExpectedBase(snap: { validatedBaseExisted?: boolean; validatedBaseHash?: string | null }): ExpectedFileBase | undefined {
+  return typeof snap.validatedBaseExisted === "boolean"
+    ? { existed: snap.validatedBaseExisted, hash: snap.validatedBaseHash ?? null }
+    : undefined;
+}
+
+async function formatSubagentPostWrite(targetPath: string, content: string, ctx: SubagentToolContext) {
+  ctx.onFileEdited();
+  invalidateDiagnosticsCache(targetPath, ctx.localCwd);
+  reindexFileInCodeGraph(ctx.localCwd, targetPath);
+  const qualityWarnings = scanProposedCodeQuality(targetPath, content);
+  const diag = await getFileDiagnostics(targetPath, ctx.localCwd);
+  return {
+    ...(qualityWarnings.length > 0 ? { qualityWarnings } : {}),
+    ...(diag.diagnostics.length > 0 ? { diagnostics: diag.diagnostics, diagnosticsSummary: diag.summary } : {}),
+  };
 }
 
 async function execEditFileTool(args: Record<string, unknown>, ctx: SubagentToolContext): Promise<string> {
@@ -184,7 +199,7 @@ async function execEditFileTool(args: Record<string, unknown>, ctx: SubagentTool
   const snapshot = await recordFileCheckpointSnapshot({ ...cpOpts, targetPath: resolvedTarget, label: `Sub-agent (${ctx.role}) snapshot` });
   if (!canProceedWithSnapshot(snapshot)) return blockedCheckpointResponse(resolvedTarget, snapshot.reason);
 
-  const res = applySubagentEdit(p, args, ctx.localCwd);
+  const res = applySubagentEdit(p, args, ctx.localCwd, toExpectedBase(snapshot));
   if (res.ok) {
     const completion = await completeFileCheckpointSnapshot({
       ...cpOpts, targetPath: res.resolvedPath, operationId: snapshot.operationId, expectedAfterContent: res.proposedContent,
@@ -195,44 +210,34 @@ async function execEditFileTool(args: Record<string, unknown>, ctx: SubagentTool
         error: `File was modified externally after edit (${completion.reason ?? "checkpoint_conflict"}); preserved external version as conflict.`,
       });
     }
-    ctx.onFileEdited();
-    invalidateDiagnosticsCache(res.resolvedPath, ctx.localCwd);
-    reindexFileInCodeGraph(ctx.localCwd, res.resolvedPath);
-  } else {
-    await markFileCheckpointFailed({ ...cpOpts, targetPath: resolvedTarget, operationId: snapshot.operationId, reason: res.error ?? "edit_failed" });
+    const post = await formatSubagentPostWrite(res.resolvedPath, res.proposedContent, ctx);
+    return JSON.stringify({ applied: true, path: res.resolvedPath, replacementsCount: res.replacementsCount, ...post });
   }
-  const qualityWarnings = res.ok ? scanProposedCodeQuality(res.resolvedPath, res.proposedContent) : [];
-  const diag = res.ok ? await getFileDiagnostics(res.resolvedPath, ctx.localCwd) : null;
+  await markFileCheckpointFailed({ ...cpOpts, targetPath: resolvedTarget, operationId: snapshot.operationId, reason: res.error ?? "edit_failed" });
   return JSON.stringify({
-    applied: res.ok, path: res.resolvedPath, replacementsCount: res.replacementsCount, error: res.error,
-    ...(qualityWarnings.length > 0 ? { qualityWarnings } : {}),
-    ...(diag && diag.diagnostics.length > 0 ? { diagnostics: diag.diagnostics, diagnosticsSummary: diag.summary } : {}),
+    applied: false, path: res.resolvedPath, replacementsCount: res.replacementsCount, error: res.error,
+    ...(res.conflict ? { conflict: true } : {}),
   });
 }
 
 async function execWriteFileTool(args: Record<string, unknown>, ctx: SubagentToolContext): Promise<string> {
-  let snapshotTaken = false;
-  let snapshotOpId: string | undefined;
-  let resolvedTarget = "";
-  try {
-    const p = String(args.path ?? "");
-    const content = String(args.content ?? "");
-    ctx.onStepLabel?.(`Write ${p.split(/[\\/]/).pop() || p}`);
-    resolvedTarget = resolveLocalPath(p, ctx.localCwd);
-    const existing = readLocalFile(resolvedTarget, ctx.localCwd);
-    const check = validateDestructiveOverwrite({ targetPath: resolvedTarget, existingContent: existing.content ?? "", proposedContent: content });
-    if (!check.allowed) return JSON.stringify({ ok: false, blocked: true, error: check.reason });
+  const p = String(args.path ?? "");
+  const content = String(args.content ?? "");
+  ctx.onStepLabel?.(`Write ${p.split(/[\\/]/).pop() || p}`);
+  const resolvedTarget = resolveLocalPath(p, ctx.localCwd);
+  const existing = readLocalFile(resolvedTarget, ctx.localCwd);
+  const check = validateDestructiveOverwrite({ targetPath: resolvedTarget, existingContent: existing.content ?? "", proposedContent: content });
+  if (!check.allowed) return JSON.stringify({ ok: false, blocked: true, error: check.reason });
 
-    const cpOpts = { checkpointId: ctx.subCheckpointId, owner: ctx.checkpointOwner, cwd: ctx.localCwd, operation: (fs.existsSync(resolvedTarget) ? "edit" : "create") as "edit" | "create" };
-    const snapshot = await recordFileCheckpointSnapshot({
-      ...cpOpts, targetPath: resolvedTarget, expectedAfterContent: content, label: `Sub-agent (${ctx.role}) snapshot`,
-    });
-    if (!canProceedWithSnapshot(snapshot)) return blockedCheckpointResponse(resolvedTarget, snapshot.reason, true);
-    snapshotTaken = true;
-    snapshotOpId = snapshot.operationId;
-    const written = writeLocalFile(p, content, ctx.localCwd);
+  const cpOpts = { checkpointId: ctx.subCheckpointId, owner: ctx.checkpointOwner, cwd: ctx.localCwd, operation: (fs.existsSync(resolvedTarget) ? "edit" : "create") as "edit" | "create" };
+  const snapshot = await recordFileCheckpointSnapshot({ ...cpOpts, targetPath: resolvedTarget, expectedAfterContent: content, label: `Sub-agent (${ctx.role}) snapshot` });
+  if (!canProceedWithSnapshot(snapshot)) return blockedCheckpointResponse(resolvedTarget, snapshot.reason, true);
+
+  try {
+    const expectedBase = toExpectedBase(snapshot);
+    const written = writeLocalFile(p, content, ctx.localCwd, expectedBase ? { expectedBase } : undefined);
     const completion = await completeFileCheckpointSnapshot({
-      ...cpOpts, targetPath: written, operationId: snapshot.operationId, expectedAfterContent: content,
+      ...cpOpts, operation: snapshot.validatedBaseExisted ? "edit" : "create", targetPath: written, operationId: snapshot.operationId, expectedAfterContent: content,
     });
     if (!completion.completed) {
       return JSON.stringify({
@@ -240,22 +245,12 @@ async function execWriteFileTool(args: Record<string, unknown>, ctx: SubagentToo
         error: `File was modified externally after write (${completion.reason ?? "checkpoint_conflict"}); preserved external version as conflict.`,
       });
     }
-    ctx.onFileEdited();
-    invalidateDiagnosticsCache(written, ctx.localCwd);
-    reindexFileInCodeGraph(ctx.localCwd, written);
-    const qualityWarnings = scanProposedCodeQuality(written, content);
-    const diag = await getFileDiagnostics(written, ctx.localCwd);
-    return JSON.stringify({
-      ok: true, path: written,
-      ...(qualityWarnings.length > 0 ? { qualityWarnings } : {}),
-      ...(diag.diagnostics.length > 0 ? { diagnostics: diag.diagnostics, diagnosticsSummary: diag.summary } : {}),
-    });
+    const post = await formatSubagentPostWrite(written, content, ctx);
+    return JSON.stringify({ ok: true, path: written, ...post });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to write file";
-    if (snapshotTaken && resolvedTarget) {
-      await markFileCheckpointFailed({ checkpointId: ctx.subCheckpointId, owner: ctx.checkpointOwner, cwd: ctx.localCwd, targetPath: resolvedTarget, operationId: snapshotOpId, reason: message });
-    }
-    return JSON.stringify({ ok: false, error: message });
+    await markFileCheckpointFailed({ checkpointId: ctx.subCheckpointId, owner: ctx.checkpointOwner, cwd: ctx.localCwd, targetPath: resolvedTarget, operationId: snapshot.operationId, reason: message });
+    return JSON.stringify({ ok: false, ...(err instanceof AtomicWriteConflictError ? { conflict: true } : {}), error: message });
   }
 }
 

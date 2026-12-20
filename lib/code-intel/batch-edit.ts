@@ -1,6 +1,10 @@
 import "server-only";
 import { computeLineHash, invalidateLocalFileReadCache } from "@/lib/local-fs";
-import { writeFileAtomicSync } from "@/lib/local-fs/atomic-write";
+import {
+  AtomicWriteConflictError,
+  writeFileAtomicSync,
+  type ExpectedFileBase,
+} from "@/lib/local-fs/atomic-write";
 import {
   attemptSurgicalMatchWithPrefixFallback,
   computeEditContextSnippet,
@@ -175,12 +179,36 @@ function applyTextBatchOps(
   return { workingNormalized: current, replacementsCount: count, lastStrategy };
 }
 
+function partitionBatchEdits(
+  edits: BatchEditOp[],
+  origLines: string[],
+  failures: string[]
+): { hashOps: ResolvedHashOp[]; textOps: Array<{ opIndex: number; op: BatchEditOp }> } {
+  const hashOps: ResolvedHashOp[] = [];
+  const textOps: Array<{ opIndex: number; op: BatchEditOp }> = [];
+  for (let i = 0; i < edits.length; i++) {
+    const op = edits[i];
+    const hasAnchor = (typeof op?.start_anchor === "string" && op.start_anchor.trim())
+      || (typeof op?.insert_after === "string" && op.insert_after.trim());
+    if (hasAnchor) {
+      const parsed = parseSingleHashOp(i, op, origLines);
+      if (parsed.ok) hashOps.push(parsed.resolved);
+      else failures.push(parsed.error);
+    } else {
+      textOps.push({ opIndex: i, op });
+    }
+  }
+  return { hashOps, textOps };
+}
+
 export function editLocalFileBatch(
   rawPath: string,
   edits: BatchEditOp[],
-  cwd: string
+  cwd: string,
+  options?: { expectedBase?: ExpectedFileBase }
 ): {
   ok: boolean;
+  conflict?: boolean;
   resolvedPath: string;
   originalContent: string;
   proposedContent: string;
@@ -190,32 +218,29 @@ export function editLocalFileBatch(
   editPreview?: string;
   error?: string;
 } {
-  const read = readEditableLocalFile(rawPath, cwd);
+  const read = readEditableLocalFile(rawPath, cwd, options?.expectedBase);
   if (!read.ok) {
-    return { ok: false, resolvedPath: read.resolvedPath, originalContent: "", proposedContent: "", replacementsCount: 0, appliedEdits: 0, error: read.error };
+    return {
+      ok: false,
+      ...(read.conflict ? { conflict: true } : {}),
+      resolvedPath: read.resolvedPath,
+      originalContent: "",
+      proposedContent: "",
+      replacementsCount: 0,
+      appliedEdits: 0,
+      error: read.error,
+    };
   }
   if (!Array.isArray(edits) || edits.length === 0) {
     return { ok: false, resolvedPath: read.resolvedPath, originalContent: "", proposedContent: "", replacementsCount: 0, appliedEdits: 0, error: "Edits list cannot be empty." };
   }
 
-  const { resolvedPath, originalContent } = read;
+  const { resolvedPath, originalContent, baseHash } = read;
   const hasCrlf = originalContent.includes("\r\n");
   let workingNormalized = originalContent.replace(/\r\n/g, "\n");
   const origLines = workingNormalized.split("\n");
   const failures: string[] = [];
-  const hashOps: ResolvedHashOp[] = [];
-  const textOps: Array<{ opIndex: number; op: BatchEditOp }> = [];
-
-  for (let i = 0; i < edits.length; i++) {
-    const op = edits[i];
-    if ((typeof op?.start_anchor === "string" && op.start_anchor.trim()) || (typeof op?.insert_after === "string" && op.insert_after.trim())) {
-      const parsed = parseSingleHashOp(i, op, origLines);
-      if (parsed.ok) hashOps.push(parsed.resolved);
-      else failures.push(parsed.error);
-    } else {
-      textOps.push({ opIndex: i, op });
-    }
-  }
+  const { hashOps, textOps } = partitionBatchEdits(edits, origLines, failures);
 
   if (hashOps.length > 1 && failures.length === 0) validateHashOpOverlaps(hashOps, failures);
 
@@ -241,7 +266,22 @@ export function editLocalFileBatch(
   }
 
   const proposedContent = hasCrlf ? workingNormalized.replace(/\n/g, "\r\n") : workingNormalized;
-  writeFileAtomicSync(resolvedPath, proposedContent);
+  const writeBase: ExpectedFileBase = options?.expectedBase ?? { existed: true, hash: baseHash };
+  try {
+    writeFileAtomicSync(resolvedPath, proposedContent, { expectedBase: writeBase });
+  } catch (err) {
+    const isConflict = err instanceof AtomicWriteConflictError;
+    return {
+      ok: false,
+      ...(isConflict ? { conflict: true } : {}),
+      resolvedPath,
+      originalContent,
+      proposedContent: originalContent,
+      replacementsCount: 0,
+      appliedEdits: 0,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
   invalidateLocalFileReadCache(resolvedPath);
   return {
     ok: true, resolvedPath, originalContent, proposedContent,

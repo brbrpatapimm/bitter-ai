@@ -6,6 +6,7 @@ import { scanProposedCodeQuality } from "@/lib/code-quality";
 import { reindexFileInCodeGraph } from "@/lib/code-graph";
 import { getFileDiagnostics, invalidateDiagnosticsCache } from "@/lib/lsp-diagnostics";
 import { readLocalFile, resolveLocalPath, writeLocalFile } from "@/lib/local-fs";
+import type { ExpectedFileBase } from "@/lib/local-fs/atomic-write";
 import { validateDestructiveOverwrite, validateFullFileRewriteGuard } from "@/lib/bitter-guards";
 import {
   completeFileCheckpointSnapshot,
@@ -32,10 +33,15 @@ async function writeLocalCheckedFile(params: {
   if (!snapshot.recorded && !(snapshot.reason === "already_snapshotted" && snapshot.backupValid !== false)) {
     return { finalPath, error: `Blocked write because a recoverable checkpoint snapshot could not be recorded (${snapshot.reason ?? "unknown"}).` };
   }
+  const actualOp = snapshot.validatedBaseExisted ? "edit" : "create";
+  const expectedBase: ExpectedFileBase | undefined =
+    typeof snapshot.validatedBaseExisted === "boolean"
+      ? { existed: snapshot.validatedBaseExisted, hash: snapshot.validatedBaseHash ?? null }
+      : undefined;
   try {
-    const writtenPath = writeLocalFile(finalPath, proposedContent, cwd);
+    const writtenPath = writeLocalFile(finalPath, proposedContent, cwd, expectedBase ? { expectedBase } : undefined);
     const completion = await completeFileCheckpointSnapshot({
-      checkpointId, owner, cwd, targetPath: writtenPath, operation: op,
+      checkpointId, owner, cwd, targetPath: writtenPath, operation: actualOp,
       operationId: snapshot.operationId, expectedAfterContent: proposedContent,
     });
     if (!completion.completed) {

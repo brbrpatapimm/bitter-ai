@@ -24,16 +24,20 @@ export {
   type RollbackSkipDetail,
   type RollbackStatus,
   type SnapshotRecordResult,
+  type StartupRecoveryReport,
   type WorkspaceCheckpoint,
 } from "./checkpoints/types";
 
 export {
   completeFileCheckpointSnapshot,
+  ensureStartupCheckpointRecovery,
   ensureTurnCheckpoint,
   getWorkspaceCheckpointRetention,
   listWorkspaceCheckpoints,
   markFileCheckpointFailed,
+  readStartupRecoveryLog,
   recordFileCheckpointSnapshot,
+  recoverAllWorkspaceCheckpoints,
   recoverIncompleteCheckpoints,
 } from "./checkpoints/storage";
 

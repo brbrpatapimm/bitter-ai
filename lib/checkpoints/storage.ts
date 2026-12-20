@@ -4,48 +4,27 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
-  CHECKPOINT_FORMAT_VERSION,
-  MAX_SNAPSHOT_BYTES,
-  hashExpectedContent,
-  isLegacyEntry,
-  isPathWithinWorkspace,
-  isRealPathWithinWorkspace,
-  isValidCheckpointId,
-  mapWriteErrorReason,
-  pathKey,
-  readDiskFileState,
-  toRelativePath,
-  type CheckpointFileEntry,
-  type CheckpointOperation,
-  type CheckpointOwner,
-  type CompleteSnapshotResult,
-  type SnapshotRecordResult,
-  type WorkspaceCheckpoint,
+  CHECKPOINT_FORMAT_VERSION, MAX_SNAPSHOT_BYTES, hashExpectedContent, isLegacyEntry,
+  isPathWithinWorkspace, isRealPathWithinWorkspace, isValidCheckpointId, mapWriteErrorReason,
+  pathKey, readDiskFileState, toRelativePath,
+  type CheckpointFileEntry, type CheckpointOperation, type CheckpointOwner,
+  type CompleteSnapshotResult, type SnapshotRecordResult, type WorkspaceCheckpoint,
 } from "./types";
 import {
-  getWorkspaceCheckpointDir,
-  loadBlob,
-  pruneOldCheckpoints,
-  readCheckpointJson,
-  saveBlob,
-  withCheckpointLock,
-  writeCheckpointJson,
+  getWorkspaceCheckpointDir, loadBlob, pruneOldCheckpoints, readCheckpointJson,
+  saveBlob, withCheckpointLock, writeCheckpointJson,
 } from "./fs-store";
 import { resolveCheckpointCwdForTarget } from "./recovery";
 
 export {
-  ensureTurnCheckpoint,
-  getWorkspaceCheckpointDir,
-  getWorkspaceCheckpointRetention,
-  listWorkspaceCheckpoints,
-  loadBlob,
-  readCheckpointJson,
-  readWorkspaceCheckpoints,
-  saveConflictBackup,
-  withCheckpointLock,
-  writeCheckpointJson,
+  ensureTurnCheckpoint, getWorkspaceCheckpointDir, getWorkspaceCheckpointRetention,
+  listWorkspaceCheckpoints, loadBlob, readCheckpointJson, readWorkspaceCheckpoints,
+  saveConflictBackup, withCheckpointLock, writeCheckpointJson,
 } from "./fs-store";
-export { markFileCheckpointFailed, recoverIncompleteCheckpoints } from "./recovery";
+export {
+  ensureStartupCheckpointRecovery, markFileCheckpointFailed, readStartupRecoveryLog,
+  recoverAllWorkspaceCheckpoints, recoverIncompleteCheckpoints,
+} from "./recovery";
 
 function resolveExpectedAfter(options: {
   expectedAfterExisted?: boolean;
@@ -75,36 +54,43 @@ async function handleExistingSnapshotEntry(
   }
   const disk = await readDiskFileState(resolvedTarget, { readContent: false });
   if (disk.error) return { recorded: false, reason: disk.error, backupValid: true };
-  if (entry.operationStatus === "committed" && typeof entry.afterExisted === "boolean") {
-    const matchesAfter = disk.existed === entry.afterExisted && (!disk.existed || disk.hash === entry.afterHash);
-    if (!matchesAfter) {
-      return { recorded: false, reason: "concurrent_external_edit", backupValid: true, beforeHash: entry.beforeHash ?? null, existedBefore: entry.existedBefore };
-    }
-  } else if (entry.operationStatus === "pending") {
-    const matchesBefore = disk.existed === entry.existedBefore && (!disk.existed || disk.hash === entry.beforeHash);
-    if (!matchesBefore) {
-      return { recorded: false, reason: "concurrent_external_edit", backupValid: true, beforeHash: entry.beforeHash ?? null, existedBefore: entry.existedBefore };
-    }
-  } else if (entry.operationStatus === "recovered_unknown") {
-    return { recorded: false, reason: "concurrent_external_edit", backupValid: true, beforeHash: entry.beforeHash ?? null, existedBefore: entry.existedBefore };
+
+  if (entry.operationStatus === "recovered_unknown" || entry.needsReview === true) {
+    return {
+      recorded: false, reason: "concurrent_external_edit", backupValid: true,
+      beforeHash: entry.beforeHash ?? null, existedBefore: entry.existedBefore,
+    };
   }
-  return { recorded: false, reason: "already_snapshotted", backupValid: true, beforeHash: entry.beforeHash ?? null, existedBefore: entry.existedBefore };
+
+  // Validate current disk against the last state owned by this turn (works across committed, pending, and failed retries).
+  const hasCommittedWrite = typeof entry.afterExisted === "boolean";
+  const expectedExisted = hasCommittedWrite ? Boolean(entry.afterExisted) : entry.existedBefore;
+  const expectedHash = hasCommittedWrite ? entry.afterHash : entry.beforeHash;
+  const matchesOwnedState = expectedExisted ? (disk.existed && disk.hash === expectedHash) : !disk.existed;
+  if (!matchesOwnedState) {
+    return {
+      recorded: false, reason: "concurrent_external_edit", backupValid: true,
+      beforeHash: entry.beforeHash ?? null, existedBefore: entry.existedBefore,
+    };
+  }
+
+  return {
+    recorded: false, reason: "already_snapshotted", backupValid: true,
+    beforeHash: entry.beforeHash ?? null, existedBefore: entry.existedBefore,
+    validatedBaseExisted: disk.existed, validatedBaseHash: disk.hash,
+  };
 }
 
 async function recordNewSnapshotEntry(params: {
-  dir: string;
-  cpFile: string;
-  existingCp: WorkspaceCheckpoint | null;
-  checkpointId: string;
-  checkpointCwd: string;
-  resolvedTarget: string;
-  label?: string;
-  operation?: CheckpointOperation;
-  owner?: CheckpointOwner;
-  operationId: string;
-  expected: { existed: boolean; hash: string | null } | null;
+  dir: string; cpFile: string; existingCp: WorkspaceCheckpoint | null; checkpointId: string;
+  checkpointCwd: string; resolvedTarget: string; label?: string; operation?: CheckpointOperation;
+  owner?: CheckpointOwner; operationId: string; expected: { existed: boolean; hash: string | null } | null;
+  renamedFrom?: string | null; renamedTo?: string | null;
 }): Promise<SnapshotRecordResult> {
-  const { dir, cpFile, existingCp, checkpointId, checkpointCwd, resolvedTarget, label, operation, owner, operationId, expected } = params;
+  const {
+    dir, cpFile, existingCp, checkpointId, checkpointCwd, resolvedTarget,
+    label, operation, owner, operationId, expected, renamedFrom, renamedTo,
+  } = params;
   const disk = await readDiskFileState(resolvedTarget, { maxBytes: MAX_SNAPSHOT_BYTES, readContent: true });
   if (disk.error) return { recorded: false, reason: disk.error, backupValid: false };
 
@@ -131,8 +117,12 @@ async function recordNewSnapshotEntry(params: {
     operation: operation ?? (disk.existed ? "edit" : "create"),
     operationStatus: "pending",
     pendingOperationId: operationId,
+    pendingBaseExisted: disk.existed,
+    pendingBaseHash: disk.hash,
     expectedAfterExisted: expected ? expected.existed : null,
     expectedAfterHash: expected ? expected.hash : null,
+    ...(renamedFrom ? { renamedFrom } : {}),
+    ...(renamedTo ? { renamedTo } : {}),
     existedBefore: disk.existed,
     beforeHash: disk.hash,
     beforeSizeBytes: disk.existed ? disk.sizeBytes : null,
@@ -146,7 +136,15 @@ async function recordNewSnapshotEntry(params: {
     return { recorded: false, reason: mapWriteErrorReason(err), backupValid: false };
   }
   await pruneOldCheckpoints(dir);
-  return { recorded: true, operationId, backupValid: true, beforeHash: disk.hash, existedBefore: disk.existed };
+  return {
+    recorded: true,
+    operationId,
+    backupValid: true,
+    beforeHash: disk.hash,
+    existedBefore: disk.existed,
+    validatedBaseExisted: disk.existed,
+    validatedBaseHash: disk.hash,
+  };
 }
 
 export async function recordFileCheckpointSnapshot(options: {
@@ -159,9 +157,11 @@ export async function recordFileCheckpointSnapshot(options: {
   expectedAfterExisted?: boolean;
   expectedAfterContent?: string | Buffer;
   expectedAfterHash?: string | null;
+  renamedFrom?: string | null;
+  renamedTo?: string | null;
   baseDataDir?: string;
 }): Promise<SnapshotRecordResult> {
-  const { checkpointId, cwd, targetPath, label, operation, owner, baseDataDir } = options;
+  const { checkpointId, cwd, targetPath, label, operation, owner, renamedFrom, renamedTo, baseDataDir } = options;
   if (!isValidCheckpointId(checkpointId)) return { recorded: false, reason: "invalid_checkpoint_id" };
   const resolvedTarget = path.resolve(targetPath);
   if (!isPathWithinWorkspace(resolvedTarget, cwd)) return { recorded: false, reason: "outside_workspace" };
@@ -183,6 +183,8 @@ export async function recordFileCheckpointSnapshot(options: {
       existingEntry.lastCapturedAt = performance.timeOrigin + performance.now();
       existingEntry.operationStatus = "pending";
       existingEntry.pendingOperationId = operationId;
+      existingEntry.pendingBaseExisted = reused.validatedBaseExisted ?? null;
+      existingEntry.pendingBaseHash = reused.validatedBaseHash ?? null;
       existingEntry.expectedAfterExisted = expected ? expected.existed : null;
       existingEntry.expectedAfterHash = expected ? expected.hash : null;
       try { await writeCheckpointJson(cpFile, existingCp); } catch (err) {
@@ -191,7 +193,8 @@ export async function recordFileCheckpointSnapshot(options: {
       return { ...reused, operationId };
     }
     return recordNewSnapshotEntry({
-      dir, cpFile, existingCp, checkpointId, checkpointCwd, resolvedTarget, label, operation, owner, operationId, expected,
+      dir, cpFile, existingCp, checkpointId, checkpointCwd, resolvedTarget,
+      label, operation, owner, operationId, expected, renamedFrom, renamedTo,
     });
   });
 }
@@ -205,6 +208,8 @@ function applyCompletionToEntry(params: {
   const { entry, disk, expected, operation } = params;
   const nowPerf = performance.timeOrigin + performance.now();
   entry.pendingOperationId = null;
+  entry.pendingBaseExisted = null;
+  entry.pendingBaseHash = null;
   entry.expectedAfterExisted = null;
   entry.expectedAfterHash = null;
   if (operation) entry.operation = operation;

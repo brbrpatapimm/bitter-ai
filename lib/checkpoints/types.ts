@@ -37,8 +37,12 @@ export interface CheckpointFileEntry {
   operation?: CheckpointOperation;
   operationStatus?: CheckpointOperationStatus;
   pendingOperationId?: string | null;
+  pendingBaseExisted?: boolean | null;
+  pendingBaseHash?: string | null;
   expectedAfterExisted?: boolean | null;
   expectedAfterHash?: string | null;
+  renamedFrom?: string | null;
+  renamedTo?: string | null;
   existedBefore: boolean;
   beforeHash?: string | null;
   beforeSizeBytes?: number | null;
@@ -205,6 +209,8 @@ export interface SnapshotRecordResult {
   backupValid?: boolean;
   beforeHash?: string | null;
   existedBefore?: boolean;
+  validatedBaseExisted?: boolean;
+  validatedBaseHash?: string | null;
 }
 
 export interface CompleteSnapshotResult {
@@ -222,6 +228,12 @@ export interface RecoveryReport {
   recoveredFailed: number;
   flaggedUnknown: number;
   recoveredPaths: string[];
+}
+
+export interface StartupRecoveryReport extends RecoveryReport {
+  workspacesScanned: number;
+  ranAt: string;
+  pid: number;
 }
 
 export interface DiskFileState {

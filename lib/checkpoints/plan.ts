@@ -70,7 +70,9 @@ function legacyBeforeBuffer(entry: CheckpointFileEntry): Buffer | null {
 
 function conflictReason(entry: CheckpointFileEntry, existed: boolean): string {
   if (!entry.existedBefore && existed) return "created_file_modified";
-  if (entry.operation === "delete" && existed) return "deleted_file_recreated";
+  if ((entry.operation === "delete" || entry.operation === "rename") && !entry.afterExisted && existed) {
+    return "deleted_file_recreated";
+  }
   if (entry.afterExisted && !existed) return "file_deleted_externally";
   return "external_or_manual_edit";
 }

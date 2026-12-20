@@ -1,5 +1,6 @@
 import "server-only";
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -11,7 +12,7 @@ import {
 import { reindexFileInCodeGraph } from "@/lib/code-graph";
 import { scanProposedCodeQuality } from "@/lib/code-quality";
 import { executeLocalShellCommand } from "@/lib/local-fs";
-import { writeFileAtomicSync } from "@/lib/local-fs/atomic-write";
+import { writeFileAtomicSync, type ExpectedFileBase } from "@/lib/local-fs/atomic-write";
 import { getFileDiagnostics, invalidateDiagnosticsCache } from "@/lib/lsp-diagnostics";
 import { runProjectVerification } from "@/lib/project-intel";
 import type { WorktreeDelta } from "./types";
@@ -204,97 +205,86 @@ export async function verifyAndInspectWorktree(params: {
   return { verifyExitCode, verifyOutputTail, delta, diagnosticErrors, qualityWarnings };
 }
 
-export async function applyWinningWorktreeDelta(params: {
-  winnerDelta: WorktreeDelta;
+interface WorktreeApplyContext {
   winnerModelId: string;
   gitTopLevel: string;
   cwd: string;
   checkpointId: string;
   checkpointOwner?: CheckpointOwner;
+}
+
+function canApplyWorktreeSnapshot(snap: { recorded: boolean; reason?: string; backupValid?: boolean }): boolean {
+  return snap.recorded || (snap.reason === "already_snapshotted" && snap.backupValid !== false);
+}
+
+async function applyChangedWorktreeFile(rel: string, buf: Buffer, ctx: WorktreeApplyContext): Promise<boolean> {
+  const dest = path.join(ctx.gitTopLevel, rel);
+  const snapshot = await recordFileCheckpointSnapshot({
+    checkpointId: ctx.checkpointId, owner: ctx.checkpointOwner, cwd: ctx.cwd, targetPath: dest,
+    operation: fs.existsSync(dest) ? "edit" : "create", expectedAfterContent: buf,
+    label: `Pre-tournament snapshot (${ctx.winnerModelId})`,
+  });
+  if (!canApplyWorktreeSnapshot(snapshot)) return false;
+  try {
+    const expectedBase: ExpectedFileBase | undefined = typeof snapshot.validatedBaseExisted === "boolean"
+      ? { existed: snapshot.validatedBaseExisted, hash: snapshot.validatedBaseHash ?? null } : undefined;
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    writeFileAtomicSync(dest, buf, expectedBase ? { expectedBase } : undefined);
+    const completion = await completeFileCheckpointSnapshot({
+      checkpointId: ctx.checkpointId, owner: ctx.checkpointOwner, cwd: ctx.cwd, targetPath: dest,
+      operation: snapshot.validatedBaseExisted ? "edit" : "create", operationId: snapshot.operationId, expectedAfterContent: buf,
+    });
+    if (!completion.completed) return false;
+    invalidateDiagnosticsCache(dest, ctx.cwd);
+    reindexFileInCodeGraph(ctx.cwd, dest);
+    return true;
+  } catch (err) {
+    await markFileCheckpointFailed({
+      checkpointId: ctx.checkpointId, owner: ctx.checkpointOwner, cwd: ctx.cwd, targetPath: dest,
+      operationId: snapshot.operationId, reason: err instanceof Error ? err.message : "write_failed",
+    });
+    return false;
+  }
+}
+
+async function applyDeletedWorktreeFile(rel: string, ctx: WorktreeApplyContext): Promise<boolean> {
+  const dest = path.join(ctx.gitTopLevel, rel);
+  if (!fs.existsSync(dest)) return false;
+  const snapshot = await recordFileCheckpointSnapshot({
+    checkpointId: ctx.checkpointId, owner: ctx.checkpointOwner, cwd: ctx.cwd, targetPath: dest,
+    operation: "delete", expectedAfterExisted: false, label: `Pre-tournament delete snapshot (${ctx.winnerModelId})`,
+  });
+  if (!canApplyWorktreeSnapshot(snapshot)) return false;
+  try {
+    if (snapshot.validatedBaseExisted && snapshot.validatedBaseHash) {
+      const curHash = crypto.createHash("sha256").update(fs.readFileSync(dest)).digest("hex");
+      if (curHash !== snapshot.validatedBaseHash) throw new Error("target_changed_before_delete");
+    }
+    fs.rmSync(dest, { force: true });
+    const completion = await completeFileCheckpointSnapshot({
+      checkpointId: ctx.checkpointId, owner: ctx.checkpointOwner, cwd: ctx.cwd, targetPath: dest,
+      operation: "delete", operationId: snapshot.operationId, expectedAfterExisted: false,
+    });
+    return completion.completed;
+  } catch (err) {
+    await markFileCheckpointFailed({
+      checkpointId: ctx.checkpointId, owner: ctx.checkpointOwner, cwd: ctx.cwd, targetPath: dest,
+      operationId: snapshot.operationId, reason: err instanceof Error ? err.message : "delete_failed",
+    });
+    return false;
+  }
+}
+
+export async function applyWinningWorktreeDelta(params: WorktreeApplyContext & {
+  winnerDelta: WorktreeDelta;
 }): Promise<string[]> {
   const appliedFiles: string[] = [];
   for (const rel of params.winnerDelta.changedFiles) {
-    const dest = path.join(params.gitTopLevel, rel);
     const buf = params.winnerDelta.fileContents.get(rel);
-    if (!buf) continue;
-    const op = fs.existsSync(dest) ? "edit" : "create";
-    const snapshot = await recordFileCheckpointSnapshot({
-      checkpointId: params.checkpointId,
-      owner: params.checkpointOwner,
-      cwd: params.cwd,
-      targetPath: dest,
-      operation: op,
-      expectedAfterContent: buf,
-      label: `Pre-tournament snapshot (${params.winnerModelId})`,
-    });
-    if (!snapshot.recorded && !(snapshot.reason === "already_snapshotted" && snapshot.backupValid !== false)) {
-      continue;
-    }
-    try {
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      writeFileAtomicSync(dest, buf);
-      const completion = await completeFileCheckpointSnapshot({
-        checkpointId: params.checkpointId,
-        owner: params.checkpointOwner,
-        cwd: params.cwd,
-        targetPath: dest,
-        operation: op,
-        operationId: snapshot.operationId,
-        expectedAfterContent: buf,
-      });
-      if (!completion.completed) continue;
-      appliedFiles.push(rel);
-      invalidateDiagnosticsCache(dest, params.cwd);
-      reindexFileInCodeGraph(params.cwd, dest);
-    } catch (err) {
-      await markFileCheckpointFailed({
-        checkpointId: params.checkpointId,
-        owner: params.checkpointOwner,
-        cwd: params.cwd,
-        targetPath: dest,
-        operationId: snapshot.operationId,
-        reason: err instanceof Error ? err.message : "write_failed",
-      });
-    }
+    if (buf && (await applyChangedWorktreeFile(rel, buf, params))) appliedFiles.push(rel);
   }
   for (const rel of params.winnerDelta.deletedFiles) {
-    const dest = path.join(params.gitTopLevel, rel);
-    if (!fs.existsSync(dest)) continue;
-    const snapshot = await recordFileCheckpointSnapshot({
-      checkpointId: params.checkpointId,
-      owner: params.checkpointOwner,
-      cwd: params.cwd,
-      targetPath: dest,
-      operation: "delete",
-      expectedAfterExisted: false,
-      label: `Pre-tournament delete snapshot (${params.winnerModelId})`,
-    });
-    if (!snapshot.recorded && !(snapshot.reason === "already_snapshotted" && snapshot.backupValid !== false)) {
-      continue;
-    }
-    try {
-      fs.rmSync(dest, { force: true });
-      const completion = await completeFileCheckpointSnapshot({
-        checkpointId: params.checkpointId,
-        owner: params.checkpointOwner,
-        cwd: params.cwd,
-        targetPath: dest,
-        operation: "delete",
-        operationId: snapshot.operationId,
-        expectedAfterExisted: false,
-      });
-      if (!completion.completed) continue;
-      appliedFiles.push(rel);
-    } catch (err) {
-      await markFileCheckpointFailed({
-        checkpointId: params.checkpointId,
-        owner: params.checkpointOwner,
-        cwd: params.cwd,
-        targetPath: dest,
-        operationId: snapshot.operationId,
-        reason: err instanceof Error ? err.message : "delete_failed",
-      });
-    }
+    if (await applyDeletedWorktreeFile(rel, params)) appliedFiles.push(rel);
   }
   return appliedFiles;
 }
