@@ -7,7 +7,7 @@ import {
   readAgentPreferences,
   readMemoryContent,
   writeAgentPreferences,
-  writeMemoryContent,
+  writeMemoryContentChecked,
 } from "@/lib/agent-context";
 import {
   confirmGlobalHabit,
@@ -227,14 +227,20 @@ export async function POST(request: Request) {
     });
   }
 
-  const updated = writeMemoryContent(
+  const writeRes = writeMemoryContentChecked(
     parsed.data.scope,
     parsed.data.content,
     parsed.data.workspaceKey
   );
+  if (!writeRes.ok) {
+    return NextResponse.json(
+      { ok: false, error: writeRes.reason || "Memory write rejected", redacted: writeRes.redacted },
+      { status: 400 }
+    );
+  }
   return NextResponse.json({
     ok: true,
     scope: parsed.data.scope,
-    content: updated,
+    content: writeRes.content,
   });
 }

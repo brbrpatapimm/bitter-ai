@@ -3,6 +3,11 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import {
+  normalizeWorkspaceIdentity,
+  requireWorkspaceKey,
+  sanitizeMemoryText,
+} from "@/lib/memory/workspace-identity";
 import type { EffortLevel, OutputStyle, PersonalizationConfig } from "@/lib/types";
 import {
   DEFAULT_PERSONALIZATION,
@@ -50,17 +55,15 @@ function getMemoryRootDir(): string {
   return dir;
 }
 
-function getWorkspaceMemoryPath(workspaceKey?: string): string {
+function getWorkspaceMemoryPath(workspaceKey?: string): string | null {
+  const validKey = requireWorkspaceKey(workspaceKey);
+  if (!validKey) return null;
   const wsDir = path.join(getMemoryRootDir(), "workspaces");
   if (!fs.existsSync(wsDir)) {
     fs.mkdirSync(wsDir, { recursive: true });
   }
-  const slug = (workspaceKey || "default")
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-  return path.join(wsDir, `${slug || "default"}.md`);
+  const identity = normalizeWorkspaceIdentity(validKey);
+  return path.join(wsDir, `${identity.stableId}.md`);
 }
 
 function getGlobalMemoryPath(): string {
@@ -177,9 +180,9 @@ export function readMemoryContent(
 ): string {
   const filePath =
     scope === "global" ? getGlobalMemoryPath() : getWorkspaceMemoryPath(workspaceKey);
-  if (!fs.existsSync(filePath)) return "";
+  if (!filePath || !fs.existsSync(filePath)) return "";
   try {
-    return fs.readFileSync(filePath, "utf8").trim();
+    return sanitizeMemoryText(fs.readFileSync(filePath, "utf8")).text.trim();
   } catch {
     return "";
   }
@@ -192,13 +195,48 @@ export function writeMemoryContent(
 ): string {
   const filePath =
     scope === "global" ? getGlobalMemoryPath() : getWorkspaceMemoryPath(workspaceKey);
-  const trimmed = content.trim();
-  if (!trimmed) {
+  if (!filePath) return "";
+  const sanitized = sanitizeMemoryText(content).text.trim();
+  if (!sanitized) {
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
     return "";
   }
-  fs.writeFileSync(filePath, trimmed + "\n", "utf8");
-  return trimmed;
+  fs.writeFileSync(filePath, sanitized + "\n", "utf8");
+  return sanitized;
+}
+
+export function writeMemoryContentChecked(
+  scope: "global" | "workspace",
+  content: string,
+  workspaceKey?: string
+): {
+  ok: boolean;
+  saved: boolean;
+  redacted: boolean;
+  content: string;
+  reason?: string;
+} {
+  if (scope === "workspace" && !requireWorkspaceKey(workspaceKey)) {
+    return {
+      ok: false,
+      saved: false,
+      redacted: false,
+      content: "",
+      reason: "A valid workspace key is required for workspace memory.",
+    };
+  }
+  const check = sanitizeMemoryText(content);
+  if (check.redacted) {
+    return {
+      ok: false,
+      saved: false,
+      redacted: true,
+      content: readMemoryContent(scope, workspaceKey),
+      reason: "Sensitive secret detected and blocked from memory without altering existing notes.",
+    };
+  }
+  const written = writeMemoryContent(scope, check.text, workspaceKey);
+  return { ok: true, saved: true, redacted: false, content: written };
 }
 
 export function appendMemoryNote(
@@ -206,16 +244,18 @@ export function appendMemoryNote(
   scope: "global" | "workspace",
   workspaceKey?: string
 ): string {
-  const clean = note.trim().replace(/^[-*]\s*/, "");
-  if (!clean) return readMemoryContent(scope, workspaceKey);
+  if (scope === "workspace" && !requireWorkspaceKey(workspaceKey)) {
+    return "";
+  }
+  const check = sanitizeMemoryText(note.trim().replace(/^[-*]\s*/, ""));
+  const clean = check.text.trim();
+  if (!clean || check.redacted) return readMemoryContent(scope, workspaceKey);
   const existing = readMemoryContent(scope, workspaceKey);
   const lines = existing ? existing.split(/\r?\n/) : [];
-  // Avoid exact duplicate bullets
   if (lines.some((l) => l.replace(/^[-*]\s*/, "").trim().toLowerCase() === clean.toLowerCase())) {
     return existing;
   }
   lines.push(`- ${clean}`);
-  // Cap to 80 bullets so memory stays lean and high-signal
   const capped = lines.slice(-80).join("\n");
   return writeMemoryContent(scope, capped, workspaceKey);
 }
@@ -358,7 +398,7 @@ export function buildAutoMemoryPromptBlock(workspaceKey?: string): string {
   if (!prefs.autoMemoryEnabled) return "";
 
   const globalMem = readMemoryContent("global");
-  const wsMem = readMemoryContent("workspace", workspaceKey);
+  const wsMem = requireWorkspaceKey(workspaceKey) ? readMemoryContent("workspace", workspaceKey) : "";
 
   const blocks: string[] = [];
   if (globalMem) blocks.push(`### Global Memory\n${globalMem}`);

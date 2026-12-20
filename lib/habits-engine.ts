@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { scanMemorySafety } from "@/lib/bitter-memory";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import { redactSecrets } from "@/lib/secret-mask";
 
 export type HabitSafetyLevel = "auto" | "confirm";
 export type HabitStatus = "confirmed" | "candidate";
@@ -179,8 +180,8 @@ export function readGlobalHabitsMarkdown(baseDataDir?: string): string {
 export function writeGlobalHabitsMarkdown(content: string, baseDataDir?: string): { ok: boolean; error?: string } {
   const clean = (content || "").slice(0, 24_000);
   const safety = scanMemorySafety(clean);
-  if (!safety.safe) {
-    return { ok: false, error: safety.reason || "Blocked unsafe habit content" };
+  if (!safety.safe || redactSecrets(clean) !== clean) {
+    return { ok: false, error: "Blocked unsafe or sensitive habit content." };
   }
   const filePath = getGlobalHabitsPath(baseDataDir);
   fs.writeFileSync(filePath, clean, "utf8");
@@ -209,8 +210,8 @@ export function upsertGlobalHabit(
     return { ok: false, error: "Habit action must be at least 5 characters." };
   }
   const safeCheck = scanMemorySafety(cleanAction);
-  if (!safeCheck.safe) {
-    return { ok: false, error: safeCheck.reason || "Blocked unsafe habit content" };
+  if (!safeCheck.safe || redactSecrets(cleanAction) !== cleanAction) {
+    return { ok: false, error: "Blocked unsafe or sensitive habit content." };
   }
 
   const scope = sanitizeScope(input.scope);

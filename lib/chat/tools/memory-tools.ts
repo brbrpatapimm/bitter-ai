@@ -1,6 +1,7 @@
 import { readOptionalString } from "@/lib/chat/tools/arguments";
 import { distillProceduralSkill, manageMemoryEntry, rankSessionSnippets } from "@/lib/bitter-memory";
 import { appendMemoryNote } from "@/lib/agent-context";
+import { requireWorkspaceKey, sanitizeMemoryText } from "@/lib/memory/workspace-identity";
 import { confirmGlobalHabit, deleteGlobalHabit, listGlobalHabits, normalizeProjectScopeSlug, upsertGlobalHabit } from "@/lib/habits-engine";
 
 import type { ToolExecutionContext, ToolExecutionResult } from "./context";
@@ -74,20 +75,40 @@ export function handleSaveMemory(context: ToolExecutionContext): ToolExecutionRe
     chatMessages,
     call,
    } = context;
-  const note = String(args.note ?? "").trim();
+  const rawNote = String(args.note ?? "").trim();
   const scope: "global" | "workspace" =
     args.scope === "global" ? "global" : "workspace";
-  if (note && agentPrefs.autoMemoryEnabled) {
-    appendMemoryNote(note, scope, workspaceId || localCwd);
+  const checked = sanitizeMemoryText(rawNote);
+  const preview = checked.text.slice(0, 60);
+  const targetWorkspaceKey = scope === "workspace" ? requireWorkspaceKey(workspaceId || localCwd) : undefined;
+
+  let payload: Record<string, unknown>;
+  if (!rawNote) {
+    payload = { saved: false, skipped: true, scope, reason: "Empty note." };
+  } else if (!agentPrefs.autoMemoryEnabled) {
+    payload = { saved: false, skipped: true, scope, reason: "Auto-memory is disabled in settings." };
+  } else if (scope === "workspace" && !targetWorkspaceKey) {
+    payload = { saved: false, skipped: true, scope, reason: "Workspace scope is required." };
+  } else if (checked.redacted) {
+    payload = {
+      saved: false,
+      blocked: true,
+      scope,
+      reason: "Sensitive secret detected and blocked from memory.",
+    };
+  } else {
+    appendMemoryNote(checked.text, scope, targetWorkspaceKey ?? undefined);
+    payload = { saved: true, scope };
   }
+
   send("tool_call", {
     name: "save_memory",
-    path: `${scope}: ${note.slice(0, 60)}`,
+    path: `${scope}: ${preview}`,
   });
   chatMessages.push({
     role: "tool",
     tool_call_id: call.id,
-    content: JSON.stringify({ saved: Boolean(note), scope }),
+    content: JSON.stringify(payload),
   });
 }
 
