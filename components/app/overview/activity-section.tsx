@@ -93,7 +93,11 @@ export function OverviewActivitySection({
         </div>
         <div>
           <dt className="text-muted-foreground">Verification</dt>
-          <dd className="truncate font-mono text-foreground" title={activity.verificationDetail}>
+          <dd
+            data-verification-state={activity.verificationState}
+            className="truncate font-mono text-foreground"
+            title={activity.verificationDetail}
+          >
             {activity.verificationDetail}
           </dd>
         </div>

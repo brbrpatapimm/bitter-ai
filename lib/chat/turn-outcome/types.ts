@@ -156,6 +156,7 @@ export interface UnifiedTurnOutcome {
   rateLimited?: boolean;
   noChangesReason?: NoChangesReason | null;
   partialDetails?: TurnPartialDetails | null;
+  verification?: VerificationEvidence | null;
   evidence?: TurnEvidenceManifest;
 }
 
@@ -170,5 +171,6 @@ export interface TurnOutcomeItem {
   pauseReason: string | null;
   checkpointId?: string | null;
   noChangesReason?: NoChangesReason | null;
+  verification?: VerificationEvidence | null;
   evidence?: TurnEvidenceManifest;
 }

@@ -248,21 +248,27 @@ export function evaluateCanonicalTurnOutcome(signals: TurnOutcomeDecisionInput):
   const taskKind: TurnTaskKind = signals.taskKind ?? (applied > 0 || (signals.failedEditAttempts ?? 0) > 0 ? "edit" : "question");
   const verification = signals.verification ?? signals.evidence?.verification ?? null;
   const testIntegrity = signals.testIntegrity ?? signals.evidence?.testIntegrity ?? null;
-  const meta: OutcomeBaseMeta = { taskKind, checkpointId: signals.checkpointId, evidence: signals.evidence };
+  const meta: OutcomeBaseMeta = {
+    taskKind,
+    checkpointId: signals.checkpointId,
+    evidence: signals.evidence,
+  };
 
+  let result: UnifiedTurnOutcome;
   if (signals.aborted) {
-    return makeOutcome(meta, {
+    result = makeOutcome(meta, {
       status: "cancelled", normal: false, queueAction: "pause",
       pauseReason: "aborted", pauseDetail: getCanonicalPauseLabel("aborted"),
       summary: applied > 0 ? `Stopped by user. ${applied} file(s) already modified.` : "Stopped by user.",
     });
+  } else {
+    result =
+      evaluateFailurePriority(signals, meta, verification, testIntegrity) ??
+      evaluateBlockedPriority(signals, meta, testIntegrity) ??
+      evaluatePartialPriority(signals, meta, applied) ??
+      evaluateCompletionOutcome(signals, meta, applied, verification);
   }
-  return (
-    evaluateFailurePriority(signals, meta, verification, testIntegrity) ??
-    evaluateBlockedPriority(signals, meta, testIntegrity) ??
-    evaluatePartialPriority(signals, meta, applied) ??
-    evaluateCompletionOutcome(signals, meta, applied, verification)
-  );
+  return verification ? { ...result, verification } : result;
 }
 
 export function mapOutcomeToLegacyTrace(
@@ -307,6 +313,7 @@ export function buildTurnOutcomeItem(id: string, outcome: UnifiedTurnOutcome): T
     pauseReason: outcome.pauseReason,
     ...(outcome.checkpointId ? { checkpointId: outcome.checkpointId } : {}),
     ...(outcome.noChangesReason ? { noChangesReason: outcome.noChangesReason } : {}),
+    ...(outcome.verification ? { verification: outcome.verification } : {}),
     ...(outcome.evidence ? { evidence: outcome.evidence } : {}),
   };
 }
