@@ -12,6 +12,7 @@ export interface EpisodicMemorySectionProps {
   activeWorkspace?: ActiveWorkspaceRef | null;
   scopeType: "global" | "workspace";
   items: EpisodicMemoryItem[];
+  totalCount?: number;
   saving: boolean;
   deletionNotice?: string;
   onChangeScopeType: (scopeType: "global" | "workspace") => void;
@@ -62,6 +63,7 @@ export function EpisodicMemorySection({
   activeWorkspace,
   scopeType,
   items,
+  totalCount,
   saving,
   deletionNotice,
   onChangeScopeType,
@@ -84,6 +86,7 @@ export function EpisodicMemorySection({
   const [wipeNameInput, setWipeNameInput] = React.useState("");
   const [wipeCountInput, setWipeCountInput] = React.useState("");
 
+  const effectiveTotalCount = typeof totalCount === "number" ? totalCount : items.length;
   const effectiveNotice = deletionNotice || DEFAULT_DELETION_NOTICE;
   const workspaceName = activeWorkspace?.name?.trim() || "";
   const canConfirmWipe =
@@ -91,7 +94,7 @@ export function EpisodicMemorySection({
     Boolean(activeWorkspace?.id) &&
     workspaceName.length > 0 &&
     wipeNameInput.trim().toLowerCase() === workspaceName.toLowerCase() &&
-    Number(wipeCountInput.trim()) === items.length &&
+    Number(wipeCountInput.trim()) === effectiveTotalCount &&
     wipeCountInput.trim().length > 0;
 
   const submitAdd = async () => {
@@ -172,7 +175,8 @@ export function EpisodicMemorySection({
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-mono text-[10.5px] text-muted-foreground">
-          {items.length} active {items.length === 1 ? "item" : "items"}
+          {effectiveTotalCount} active {effectiveTotalCount === 1 ? "item" : "items"}
+          {effectiveTotalCount > items.length ? ` (showing ${items.length})` : ""}
         </span>
         <div className="flex items-center gap-1.5">
           <Button
@@ -277,7 +281,7 @@ export function EpisodicMemorySection({
           className="space-y-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3"
         >
           <p className="text-xs font-medium text-foreground">
-            Confirm clearing all {items.length} memories for {workspaceName}
+            Confirm clearing all {effectiveTotalCount} memories for {workspaceName}
           </p>
           <p className="text-[11px] text-muted-foreground">{effectiveNotice}</p>
           <div className="grid gap-2 sm:grid-cols-2">
@@ -294,7 +298,7 @@ export function EpisodicMemorySection({
               aria-label="Confirm item count"
               value={wipeCountInput}
               onChange={(e) => setWipeCountInput(e.target.value)}
-              placeholder={`Type item count: ${items.length}`}
+              placeholder={`Type item count: ${effectiveTotalCount}`}
               className="rounded border border-input bg-background px-2 py-1 text-xs"
             />
           </div>

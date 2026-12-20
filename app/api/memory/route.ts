@@ -23,7 +23,7 @@ import {
   MEMORY_DELETION_SCOPE_NOTICE,
   getMemoryAndSkillStats,
   listReviewableLegacyGlobalMemories,
-  listScopedEpisodicMemories,
+  listScopedEpisodicMemoriesPage,
   migrateLegacySqliteWorkspaceScope,
 } from "@/lib/memory-index";
 import {
@@ -209,8 +209,10 @@ export async function GET(request: Request) {
   const habitsMarkdown = readGlobalHabitsMarkdown();
   const sessionDoc = conversationId ? readSessionStateDoc(conversationId) : "";
   const episodicStats = getMemoryAndSkillStats();
-  const episodicMemories = workspaceScope ? listScopedEpisodicMemories(workspaceScope) : [];
-  const globalEpisodicMemories = listScopedEpisodicMemories("global");
+  const workspacePage = workspaceScope
+    ? listScopedEpisodicMemoriesPage(workspaceScope, { limit: 100, offset: 0 })
+    : { items: [], totalCount: 0, hasMore: false };
+  const globalPage = listScopedEpisodicMemoriesPage("global", { limit: 100, offset: 0 });
   const reviewableLegacyGlobalMemories = listReviewableLegacyGlobalMemories();
 
   return NextResponse.json({
@@ -225,8 +227,12 @@ export async function GET(request: Request) {
     habitsMarkdown,
     sessionDoc,
     episodicStats,
-    episodicMemories,
-    globalEpisodicMemories,
+    episodicMemories: workspacePage.items,
+    episodicTotalCount: workspacePage.totalCount,
+    episodicHasMore: workspacePage.hasMore,
+    globalEpisodicMemories: globalPage.items,
+    globalEpisodicTotalCount: globalPage.totalCount,
+    globalEpisodicHasMore: globalPage.hasMore,
     reviewableLegacyGlobalMemories,
     deletionNotice: MEMORY_DELETION_SCOPE_NOTICE,
   });

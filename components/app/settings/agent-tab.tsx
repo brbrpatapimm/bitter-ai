@@ -21,6 +21,7 @@ import type {
 interface EpisodicControlsProps {
   scopeType: "global" | "workspace";
   items: EpisodicMemoryItem[];
+  totalCount?: number;
   deletionNotice: string;
   saving: boolean;
   setScopeType: (scopeType: "global" | "workspace") => void;
@@ -192,6 +193,7 @@ export function AgentTab({
               activeWorkspace={activeWorkspace}
               scopeType={episodic.scopeType}
               items={episodic.items}
+              totalCount={episodic.totalCount}
               saving={episodic.saving}
               deletionNotice={episodic.deletionNotice}
               onChangeScopeType={episodic.setScopeType}
