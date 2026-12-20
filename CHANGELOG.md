@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.16.0-beta.2 — Nested GitHub Skill Discovery
+
+- Fixed GitHub skill installation to discover nested `SKILL.md` files via recursive Git trees, resolve `owner/repo/skill` shorthands (such as `mattpocock/skills/grill-me`), and avoid falling back to repo-index `README.md` stubs (#34).
+
+
 ## v0.16.0-beta.1 — Reliability, Safety & Beta Release
 
 - Hardened Undo checkpoints (v2) to protect manual edits, handle conflicts, recover after crashes, and verify write ownership.
