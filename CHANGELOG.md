@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.16.0-beta.1 — Reliability, Safety & Beta Release
+
+- Hardened Undo checkpoints (v2) to protect manual edits, handle conflicts, recover after crashes, and verify write ownership.
+- Isolated tournament worktree baselines, enforced eligibility before scoring, and blocked empty/skipped test runs from passing verification.
+- Unified 7 evidence-based turn statuses across chat, queue, Agent Hub, CLI, SDK, history, and the Activity panel.
+- Added strict eval manifests/resume/budget guards, locked real-repo runner, and paired feature ablation CLI.
+- Preserved all active context restrictions with full workspace-relative path matching and per-model request budgets.
+- Isolated project-scoped auto-corrections, enforced consistent memory TTL, migrated unambiguous legacy notes with backups, separated active counts from pagination, exported all pages, and validated workspace wipes transactionally.
+- Optimized chat rendering, lazy panels, code-graph indexing, and SQLite cleanup; added T01–T16 failure-matrix tests.
+- Added MIT `LICENSE`, contributor/security/troubleshooting docs, and split CI into `verify`, `build`, and `rust-check`.
+- **Known beta limits:** Windows installer is unsigned (SmartScreen warning), files >512 KiB are safely blocked from Undo (`file_too_large`), and live model benchmarks, clean-VM NSIS tests, DPI screenshots, and 8-hour soak tests are not yet complete.
+
+
 ## v0.15.1 — Modular Architecture & Zero-Warning Codebase
 
 - Decomposed all remaining monolithic modules (>500 logical LOC) across `app/`, `components/`, `lib/`, and `packages/cli/src/` into cohesive, focused submodules.

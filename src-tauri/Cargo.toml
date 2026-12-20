@@ -1,6 +1,7 @@
 [package]
 name = "bitter-ai"
-version = "0.15.1"
+version = "0.16.0-beta.1"
+license = "MIT"
 edition = "2021"
 
 [build-dependencies]
