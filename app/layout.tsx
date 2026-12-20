@@ -3,6 +3,7 @@ import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import { ThemeProvider } from "@/components/theme-provider";
 import { DesktopWindowFrame } from "@/components/desktop-window-frame";
+import { GlobalSmoothScroll } from "@/components/global-smooth-scroll";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 
@@ -42,6 +43,7 @@ export default function RootLayout({
           disableTransitionOnChange
         >
           <TooltipProvider delayDuration={200}>
+            <GlobalSmoothScroll />
             <DesktopWindowFrame />
             {children}
             <Toaster position="bottom-right" />
