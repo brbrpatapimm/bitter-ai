@@ -26,3 +26,4 @@ Bitter AI is a Windows desktop workspace for multi-step coding tasks, built with
 - [Contributing](./CONTRIBUTING.md)
 - [Security](./SECURITY.md)
 - [Benchmarks](./docs/benchmarks/v0.15.0-comparison.md)
+- [License](./LICENSE)
