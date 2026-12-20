@@ -2,7 +2,7 @@ import "server-only";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { buildSanitizedChildEnv } from "@/lib/local-fs";
+import { buildSanitizedChildEnv, killCommandProcessTree } from "@/lib/local-fs";
 import { getLineSnippet, normalizeFileKey, STDIO_LSP_SPECS, type LspLocation } from "./types";
 
 interface PendingRpc {
@@ -27,6 +27,7 @@ export class StdioLspClient {
   private initPromise: Promise<boolean> | null = null;
   private openedVersions = new Map<string, number>();
   private alive = false;
+  public lastUsedAt = Date.now();
 
   constructor(
     private readonly bin: string,
@@ -36,6 +37,7 @@ export class StdioLspClient {
   ) {}
 
   async ensureInitialized(): Promise<boolean> {
+    this.lastUsedAt = Date.now();
     if (this.initialized && this.alive) return true;
     if (this.initPromise) return this.initPromise;
 
@@ -143,10 +145,12 @@ export class StdioLspClient {
   }
 
   notify(method: string, params: Record<string, unknown>): void {
+    this.lastUsedAt = Date.now();
     this.sendFrame({ jsonrpc: "2.0", method, params });
   }
 
   request(method: string, params: Record<string, unknown>, timeoutMs = 6_000): Promise<unknown> {
+    this.lastUsedAt = Date.now();
     if (!this.proc || !this.alive) return Promise.reject(new Error("LSP process unavailable"));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
@@ -192,7 +196,13 @@ export class StdioLspClient {
     this.initPromise = null;
     this.failAllPending("LSP client disposed");
     if (this.proc) {
-      try { this.proc.kill(); } catch { /* ignore */ }
+      const pid = this.proc.pid;
+      try {
+        if (pid) killCommandProcessTree(pid);
+        else this.proc.kill();
+      } catch {
+        try { this.proc.kill(); } catch { /* ignore */ }
+      }
       this.proc = null;
     }
   }
@@ -259,16 +269,23 @@ export function disposeStdioForWorkspace(normRoot: string): void {
   }
 }
 
-export function disposeAllStdioClients(): number {
+export function disposeIdleStdioClients(maxIdleMs: number): number {
   const pool = gLspStdio.__bitterStdioLspPool;
   if (!pool) return 0;
+  const now = Date.now();
   let disposed = 0;
   for (const [key, client] of pool.entries()) {
-    try { client.dispose(); } catch { /* ignore */ }
-    pool.delete(key);
-    disposed += 1;
+    if (maxIdleMs <= 0 || now - client.lastUsedAt >= maxIdleMs) {
+      try { client.dispose(); } catch { /* ignore */ }
+      pool.delete(key);
+      disposed += 1;
+    }
   }
   return disposed;
+}
+
+export function disposeAllStdioClients(): number {
+  return disposeIdleStdioClients(0);
 }
 
 export function getStdioClientCount(): number {

@@ -196,6 +196,7 @@ export function useChatStream(effects: ChatStreamEffects) {
       streamKey,
       pendingDeltaChunk: "",
       deltaFlushTimer: null,
+      lastBgPreviewAt: 0,
       resolvedConvId: currentConvId,
       streamErrored: false,
       streamErrorDetail: null,
@@ -209,6 +210,10 @@ export function useChatStream(effects: ChatStreamEffects) {
           window.clearTimeout(run.deltaFlushTimer);
           run.deltaFlushTimer = null;
         }
+        if (run.controller.signal.aborted || run.terminalLocked) {
+          run.pendingDeltaChunk = "";
+          return;
+        }
         if (!run.pendingDeltaChunk) return;
         const batch = run.pendingDeltaChunk;
         run.pendingDeltaChunk = "";
@@ -218,7 +223,15 @@ export function useChatStream(effects: ChatStreamEffects) {
           text: cur.text + batch,
         }));
       },
+      cancelPendingDelta() {
+        if (run.deltaFlushTimer !== null) {
+          window.clearTimeout(run.deltaFlushTimer);
+          run.deltaFlushTimer = null;
+        }
+        run.pendingDeltaChunk = "";
+      },
     };
+    controller.signal.addEventListener("abort", () => run.cancelPendingDelta(), { once: true });
 
     try {
       const body = await requestChatStream(effects, run, currentConvId, effectiveExecMode, skipAutoPlanForTurn);

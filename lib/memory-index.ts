@@ -2,6 +2,7 @@ import "server-only";
 
 export {
   closeMemoryIndexDb,
+  shrinkMemoryIndexMemory,
   normalizeMemoryTopicKey,
   type EpisodicMemoryCategory,
   type EpisodicMemoryKind,

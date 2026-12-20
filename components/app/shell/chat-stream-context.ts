@@ -37,6 +37,7 @@ export interface StreamRun {
   streamKey: string;
   pendingDeltaChunk: string;
   deltaFlushTimer: number | null;
+  lastBgPreviewAt: number;
   resolvedConvId: string | null;
   streamErrored: boolean;
   streamErrorDetail: string | null;
@@ -46,6 +47,7 @@ export interface StreamRun {
   streamTextAccum: string;
   hadDesktopControlTool: boolean;
   flushPendingDelta: () => void;
+  cancelPendingDelta: () => void;
 }
 
 export type StreamEventHandler = (payload: Record<string, unknown>) => void;

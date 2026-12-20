@@ -113,19 +113,23 @@ function writeFileIndexRows(params: {
 function collectDeltaFiles(
   root: string,
   relFiles: string[],
-  existingMap: Map<string, { mtime_ms: number; size: number }>
+  existingMap: Map<string, { mtime_ms: number; size: number }>,
+  signal?: AbortSignal
 ): {
+  aborted: boolean;
   deletedPaths: string[];
   changedFiles: Array<{ rel: string; abs: string; mtimeMs: number; size: number }>;
 } {
   const currentSet = new Set(relFiles);
   const deletedPaths: string[] = [];
   for (const oldPath of existingMap.keys()) {
+    if (signal?.aborted) return { aborted: true, deletedPaths: [], changedFiles: [] };
     if (!currentSet.has(oldPath)) deletedPaths.push(oldPath);
   }
 
   const changedFiles: Array<{ rel: string; abs: string; mtimeMs: number; size: number }> = [];
   for (const rel of relFiles) {
+    if (signal?.aborted) return { aborted: true, deletedPaths: [], changedFiles: [] };
     const abs = path.join(root, rel);
     try {
       const st = fs.statSync(abs);
@@ -139,18 +143,36 @@ function collectDeltaFiles(
       // Skip unreadable file
     }
   }
-  return { deletedPaths, changedFiles };
+  return { aborted: false, deletedPaths, changedFiles };
 }
 
 /**
  * Incrementally synchronizes the persistent SQLite AST symbol & caller graph for `cwd`.
  * Unchanged files (same `mtime_ms` + `size`) are skipped with zero disk reads or re-parsing.
+ * Supports clean mid-flight cancellation via `options.signal`.
  */
 export function syncCodeGraph(
   cwd: string,
-  options?: { force?: boolean; baseDataDir?: string }
+  options?: { force?: boolean; baseDataDir?: string; signal?: AbortSignal }
 ): CodeGraphSyncStats {
   const startedAt = Date.now();
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      aborted: true,
+      dbPath: null,
+      totalFiles: 0,
+      totalSymbols: 0,
+      totalEdges: 0,
+      totalCallRefs: 0,
+      indexedNow: 0,
+      removedNow: 0,
+      durationMs: Date.now() - startedAt,
+      usedGitDiscovery: false,
+      truncated: false,
+    };
+  }
   const root = path.resolve(cwd);
   const opened = getOrOpenCodeGraphDb(root, options?.baseDataDir);
   if (!opened) {
@@ -184,21 +206,70 @@ export function syncCodeGraph(
   }
 
   const { relFiles, usedGitDiscovery, truncated } = discoverRepoCodeFiles(root);
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      aborted: true,
+      dbPath,
+      ...getGraphCounts(db),
+      indexedNow: 0,
+      removedNow: 0,
+      durationMs: Date.now() - startedAt,
+      usedGitDiscovery,
+      truncated,
+    };
+  }
   const existingRows = db
     .prepare("SELECT path, mtime_ms, size FROM files")
     .all() as Array<{ path: string; mtime_ms: number; size: number }>;
   const existingMap = new Map(
     existingRows.map((r) => [r.path, { mtime_ms: Number(r.mtime_ms), size: Number(r.size) }])
   );
-  const { deletedPaths, changedFiles } = collectDeltaFiles(root, relFiles, existingMap);
+  const { aborted: deltaAborted, deletedPaths, changedFiles } = collectDeltaFiles(
+    root,
+    relFiles,
+    existingMap,
+    signal
+  );
+  if (deltaAborted) {
+    return {
+      ok: false,
+      aborted: true,
+      dbPath,
+      ...getGraphCounts(db),
+      indexedNow: 0,
+      removedNow: 0,
+      durationMs: Date.now() - startedAt,
+      usedGitDiscovery,
+      truncated,
+    };
+  }
 
   if (deletedPaths.length > 0 || changedFiles.length > 0) {
     const { relSet, relByStem } = buildStemLookup(relFiles);
     const stmts = prepareIndexStatements(db);
+    const useBulkFtsRebuild = changedFiles.length >= 50;
 
     db.exec("BEGIN IMMEDIATE");
     try {
+      if (useBulkFtsRebuild) {
+        db.exec("DROP TRIGGER IF EXISTS symbols_ai; DROP TRIGGER IF EXISTS symbols_ad;");
+      }
       for (const delPath of deletedPaths) {
+        if (signal?.aborted) {
+          db.exec("ROLLBACK");
+          return {
+            ok: false,
+            aborted: true,
+            dbPath,
+            ...getGraphCounts(db),
+            indexedNow: 0,
+            removedNow: 0,
+            durationMs: Date.now() - startedAt,
+            usedGitDiscovery,
+            truncated,
+          };
+        }
         stmts.delSym.run(delPath);
         stmts.delEdgesSrc.run(delPath);
         stmts.delEdgesDst.run(delPath);
@@ -207,6 +278,20 @@ export function syncCodeGraph(
       }
 
       for (const item of changedFiles) {
+        if (signal?.aborted) {
+          db.exec("ROLLBACK");
+          return {
+            ok: false,
+            aborted: true,
+            dbPath,
+            ...getGraphCounts(db),
+            indexedNow: 0,
+            removedNow: 0,
+            durationMs: Date.now() - startedAt,
+            usedGitDiscovery,
+            truncated,
+          };
+        }
         let content = "";
         try {
           content = fs.readFileSync(item.abs, "utf8");
@@ -223,6 +308,19 @@ export function syncCodeGraph(
           relSet,
           relByStem,
         });
+      }
+      if (useBulkFtsRebuild) {
+        db.exec(`
+          INSERT INTO symbols_fts(symbols_fts) VALUES('rebuild');
+          CREATE TRIGGER IF NOT EXISTS symbols_ai AFTER INSERT ON symbols BEGIN
+            INSERT INTO symbols_fts(rowid, name, qualified_name, signature, file_path)
+            VALUES (new.id, new.name, new.qualified_name, new.signature, new.file_path);
+          END;
+          CREATE TRIGGER IF NOT EXISTS symbols_ad AFTER DELETE ON symbols BEGIN
+            INSERT INTO symbols_fts(symbols_fts, rowid, name, qualified_name, signature, file_path)
+            VALUES ('delete', old.id, old.name, old.qualified_name, old.signature, old.file_path);
+          END;
+        `);
       }
       db.exec("COMMIT");
     } catch (err) {

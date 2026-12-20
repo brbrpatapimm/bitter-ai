@@ -13,6 +13,7 @@ export {
 } from "@/lib/local-fs/paths";
 export {
   invalidateLocalFileReadCache,
+  invalidateLocalFileReadCacheForWorkspace,
   getLocalFileReadCacheStats,
   readLocalFile,
   computeLineHash,

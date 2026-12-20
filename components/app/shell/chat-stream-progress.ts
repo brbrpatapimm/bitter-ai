@@ -125,12 +125,14 @@ export function createProgressEvents(effects: ChatStreamEffects, run: StreamRun)
       if (run.deltaFlushTimer === null) {
         run.deltaFlushTimer = window.setTimeout(run.flushPendingDelta, 32);
       }
-      if (run.streamTextAccum.length % 128 < chunkTxt.length) {
+      const now = Date.now();
+      if (now - run.lastBgPreviewAt >= 500) {
+        run.lastBgPreviewAt = now;
         const snapPreview = summarizePreview(run.streamTextAccum);
         setBgSessions((prev) =>
           prev.map((s) =>
             s.key === fgSessionKey
-              ? { ...s, preview: snapPreview, updatedAt: Date.now() }
+              ? { ...s, preview: snapPreview, updatedAt: now }
               : s
           )
         );

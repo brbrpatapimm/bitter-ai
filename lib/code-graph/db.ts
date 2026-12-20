@@ -208,6 +208,21 @@ export function closeCodeGraphDb(rootDir?: string, baseDataDir?: string): void {
   gCodeGraph.__bitterCodeGraphLastSync?.delete(dbPath);
 }
 
+export function shrinkCodeGraphMemory(): number {
+  const pool = gCodeGraph.__bitterCodeGraphDbs;
+  if (!pool) return 0;
+  let shrunk = 0;
+  for (const db of pool.values()) {
+    try {
+      db.exec("PRAGMA shrink_memory;");
+      shrunk += 1;
+    } catch {
+      // Non-fatal
+    }
+  }
+  return shrunk;
+}
+
 export function getLastSyncTime(dbPath: string): number {
   return gCodeGraph.__bitterCodeGraphLastSync?.get(dbPath) ?? 0;
 }

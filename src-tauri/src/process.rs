@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -198,8 +198,10 @@ pub(crate) fn pick_gateway_port() -> u16 {
 }
 
 pub(crate) fn is_gateway_http_ready(port: u16) -> bool {
-    if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(120)) {
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
         let req = format!(
             "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
             port
@@ -218,9 +220,10 @@ pub(crate) fn is_gateway_http_ready(port: u16) -> bool {
 
 pub(crate) fn wait_for_http_ready(port: u16, timeout: Duration) -> bool {
     let start = Instant::now();
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
     while start.elapsed() < timeout {
-        if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(2000)));
+        if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
             let req = format!(
                 "GET /api/health HTTP/1.1\r\nHost: localhost:{}\r\nConnection: close\r\n\r\n",
                 port
@@ -234,7 +237,15 @@ pub(crate) fn wait_for_http_ready(port: u16, timeout: Duration) -> bool {
                 }
             }
         }
-        thread::sleep(Duration::from_millis(120));
+        let elapsed_ms = start.elapsed().as_millis();
+        let sleep_ms = if elapsed_ms < 2_000 {
+            20
+        } else if elapsed_ms < 5_000 {
+            50
+        } else {
+            100
+        };
+        thread::sleep(Duration::from_millis(sleep_ms));
     }
     false
 }

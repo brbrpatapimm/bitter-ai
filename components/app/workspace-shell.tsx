@@ -135,6 +135,22 @@ export function WorkspaceShell({
   const hasRunningAgents = stream.streamingConvIds.length > 0 ||
     background.mergedBgSessions.some((s) => s.status === "running" || s.status === "queued");
 
+  // Release idle LSP & SQLite handles for the previous local workspace on switch
+  // whenever no agent stream is currently running.
+  const prevLocalCwdRef = React.useRef<string>(desktop.localCwd);
+  React.useEffect(() => {
+    const prev = prevLocalCwdRef.current;
+    const next = desktop.localCwd;
+    if (desktop.isDesktop && prev && next && prev !== next && !hasRunningAgents) {
+      void fetch("/api/intelligence", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "release_workspace", cwd: prev }),
+      }).catch(() => {});
+    }
+    prevLocalCwdRef.current = next;
+  }, [desktop.isDesktop, desktop.localCwd, hasRunningAgents]);
+
   useShellKeybinds({
     setCmdOpen: presentation.setCmdOpen,
     setSettingsOpen: presentation.setSettingsOpen,

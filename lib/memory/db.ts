@@ -269,6 +269,21 @@ export function closeMemoryIndexDb(baseDataDir?: string): void {
   }
 }
 
+export function shrinkMemoryIndexMemory(): number {
+  const pool = gMemIdx.__bitterMemoryIndexDbs;
+  if (!pool) return 0;
+  let shrunk = 0;
+  for (const db of pool.values()) {
+    try {
+      db.exec("PRAGMA shrink_memory;");
+      shrunk += 1;
+    } catch {
+      // Non-fatal
+    }
+  }
+  return shrunk;
+}
+
 const STOPWORDS = new Set([
   "yang", "dan", "untuk", "dari", "dengan", "atau", "tidak", "bisa", "akan",
   "sudah", "belum", "saya", "kamu", "anda", "kita", "ini", "itu", "pada",

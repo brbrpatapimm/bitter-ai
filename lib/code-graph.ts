@@ -12,7 +12,7 @@ export type {
   RepoMapResult,
 } from "./code-graph/types";
 
-export { closeCodeGraphDb } from "./code-graph/db";
+export { closeCodeGraphDb, shrinkCodeGraphMemory } from "./code-graph/db";
 
 export { reindexFileInCodeGraph, syncCodeGraph } from "./code-graph/indexer";
 

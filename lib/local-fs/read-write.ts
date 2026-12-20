@@ -90,6 +90,22 @@ export function invalidateLocalFileReadCache(rawPath?: string, cwd?: string): vo
   }
 }
 
+export function invalidateLocalFileReadCacheForWorkspace(workspaceRoot: string): number {
+  const cleanRoot = (workspaceRoot || "").trim();
+  if (!cleanRoot) return 0;
+  const normRoot = path.resolve(cleanRoot).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  let removed = 0;
+  for (const [key, entry] of localReadCache.entries()) {
+    const normKey = key.replace(/\\/g, "/").toLowerCase();
+    if (normKey === normRoot || normKey.startsWith(`${normRoot}/`)) {
+      localReadCacheBytes = Math.max(0, localReadCacheBytes - entry.bytes);
+      localReadCache.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 export function getLocalFileReadCacheStats(): { files: number; bytes: number } {
   return { files: localReadCache.size, bytes: localReadCacheBytes };
 }
