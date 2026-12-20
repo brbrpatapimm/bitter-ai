@@ -98,6 +98,7 @@ export function reflectAndLearnFromTurn(
     cwd?: string;
     baseDataDir?: string;
     skillsDir?: string;
+    autoMemoryEnabled?: boolean;
   }
 ): SelfLearningReflectionResult {
   const result: SelfLearningReflectionResult = {
@@ -110,6 +111,9 @@ export function reflectAndLearnFromTurn(
     habitPromoted: null,
     sessionDocUpdated: false,
   };
+  if (options.autoMemoryEnabled === false) {
+    return result;
+  }
 
   try {
     const correction = detectUserCorrection(options.userMessage);
