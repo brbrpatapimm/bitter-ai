@@ -5,6 +5,7 @@ import { scanProposedCodeQuality } from "@/lib/code-quality";
 import { executeLocalShellCommand } from "@/lib/local-fs";
 import { getFileDiagnostics } from "@/lib/lsp-diagnostics";
 import { runProjectVerification } from "@/lib/project-intel";
+import { parseVerificationOutput } from "@/lib/chat/turn-outcome/verifier";
 import { captureWorktreeStatusPaths, replicateBaselineToWorktree, runGitSync } from "./baseline";
 import type {
   PostApplyVerificationResult,
@@ -131,11 +132,23 @@ export async function runVerificationCommand(params: {
         ...(params.timeoutMs ? { timeoutMs: params.timeoutMs } : {}),
       });
       const aborted = params.signal.aborted || res.exitCode === 130;
-      const status: TournamentVerifyStatus = aborted ? "skipped" : res.exitCode === 0 ? "passed" : "failed";
+      const parsed = parseVerificationOutput(params.verifyCommand, res.output || "", res.exitCode);
+      const status: TournamentVerifyStatus = aborted
+        ? "skipped"
+        : parsed.effectiveStatus === "pending"
+          ? "skipped"
+          : parsed.effectiveStatus;
       return { ran: !aborted, passed: status === "passed", status, exitCode: res.exitCode, outputTail: (res.output || "").trim().slice(-500) };
     }
     const proj = await runProjectVerification(params.cwd, "test");
-    const status: TournamentVerifyStatus = proj.status === "unavailable" ? "unavailable" : proj.exitCode === 0 ? "passed" : "failed";
+    const status: TournamentVerifyStatus =
+      proj.status === "unavailable"
+        ? "unavailable"
+        : proj.status === "skipped"
+          ? "skipped"
+          : proj.exitCode === 0
+            ? "passed"
+            : "failed";
     return { ran: status !== "unavailable", passed: status === "passed", status, exitCode: proj.exitCode, outputTail: (proj.output || "").trim().slice(-500) };
   } catch (err) {
     const status: TournamentVerifyStatus = params.signal.aborted ? "skipped" : "failed";

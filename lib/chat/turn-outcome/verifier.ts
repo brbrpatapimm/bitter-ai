@@ -10,7 +10,7 @@ const TEST_RUNNER_CMD_RE =
   /\b(vitest|jest|pytest|mocha|ava|tap|unittest|node\s+--test|npm\s+test|npm\s+run\s+test\b|pnpm\s+test|yarn\s+test|bun\s+test|cargo\s+test|go\s+test|runtests\.py|gradlew(?:\.bat)?\s+test|mvn\s+test)\b/i;
 
 const ZERO_TESTS_RE =
-  /(?:\b(?:no\s+test\s+files?\s+found|no\s+tests?\s+(?:found|ran|executed)|collected\s+0\s+items|running\s+0\s+tests|0\s+tests?\s+ran|ran\s+0\s+tests|\[no\s+test\s+files\])\b|\bTests\s+0\b|\bTest\s+Files\s+0\b|#\s*tests\s+0\b)/i;
+  /(?:\b(?:no\s+test\s+files?\s+found|no\s+tests?\s+(?:found|ran|executed)|collected\s+0\s+items|running\s+0\s+tests|0\s+tests?\s+ran|ran\s+0\s+tests|\[no\s+test\s+files\])\b|\bTests\s+0\b|\bTest\s+Files\s+0\b|(?:[#ℹi]\s*)tests\s+0\b)/i;
 
 const TEST_FILE_PATH_RE =
   /(?:^|[\\/])(?:__tests__[\\/]|tests?[\\/].+\.(?:[cm]?[jt]sx?|py|go|rs)$|.*\.(?:test|spec)\.[cm]?[jt]sx?$|test_[^\\/]+\.py$|[^\\/]+_test\.(?:py|go|rs)$)/i;
@@ -48,37 +48,43 @@ function readFirstInt(text: string, patterns: RegExp[]): number | null {
 
 function extractTestCounts(output: string): VerificationTestCounts {
   const passed = readFirstInt(output, [
-    /#\s*pass\s+(\d+)/i,
+    /(?:#|ℹ)\s*pass\s+(\d+)/i,
     /\bTests\s+(?:[^\n]*?\b)?(\d+)\s+passed\b/i,
     /\b(\d+)\s+passed\b/i,
     /\b(\d+)\s+passing\b/i,
   ]);
   const failed = readFirstInt(output, [
-    /#\s*fail\s+(\d+)/i,
+    /(?:#|ℹ)\s*fail\s+(\d+)/i,
     /\bTests\s+(?:[^\n]*?\b)?(\d+)\s+failed\b/i,
     /\b(\d+)\s+failed\b/i,
     /\b(\d+)\s+failing\b/i,
   ]);
   const skipped = readFirstInt(output, [
-    /#\s*skipped\s+(\d+)/i,
+    /(?:#|ℹ)\s*skipped\s+(\d+)/i,
     /\b(\d+)\s+(?:skipped|ignored|pending|todo)\b/i,
   ]);
+  const todo = readFirstInt(output, [/(?:#|ℹ)\s*todo\s+(\d+)/i]) ?? 0;
+  const cancelled = readFirstInt(output, [/(?:#|ℹ)\s*cancelled\s+(\d+)/i]) ?? 0;
+  const effectiveSkipped =
+    skipped !== null || todo > 0 || cancelled > 0
+      ? (skipped ?? 0) + todo + cancelled
+      : null;
   const explicitTotal = readFirstInt(output, [
-    /#\s*tests\s+(\d+)/i,
+    /(?:#|ℹ)\s*tests\s+(\d+)/i,
     /\bTests\s+[^\n]*\((\d+)\)/i,
     /\bcollected\s+(\d+)\s+items?\b/i,
     /\brunning\s+(\d+)\s+tests?\b/i,
     /\bRan\s+(\d+)\s+tests?\b/i,
   ]);
   const derivedTotal =
-    passed !== null || failed !== null || skipped !== null
-      ? (passed ?? 0) + (failed ?? 0) + (skipped ?? 0)
+    passed !== null || failed !== null || effectiveSkipped !== null
+      ? (passed ?? 0) + (failed ?? 0) + (effectiveSkipped ?? 0)
       : null;
   return {
     total: explicitTotal ?? derivedTotal,
     passed,
     failed,
-    skipped,
+    skipped: effectiveSkipped,
   };
 }
 
