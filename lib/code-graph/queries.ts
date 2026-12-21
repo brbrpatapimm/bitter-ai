@@ -1,11 +1,53 @@
 import "server-only";
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { formatFileWithHashAnchors } from "@/lib/local-fs";
 import { getOrOpenCodeGraphDb } from "./db";
 import { syncCodeGraph } from "./indexer";
-import type { FindCallersResult, ReadSymbolResult, SqliteDatabaseLike } from "./types";
+import type {
+  FindCallersResult,
+  NavigationConfidence,
+  ReadSymbolResult,
+  SqliteDatabaseLike,
+} from "./types";
+
+function hashContent(content: string): string {
+  return crypto.createHash("sha256").update(content).digest("hex").slice(0, 16);
+}
+
+function getFileHashMap(db: SqliteDatabaseLike): Map<string, string> {
+  const rows = db
+    .prepare("SELECT path, content_hash FROM files")
+    .all() as Array<{ path: string; content_hash?: string }>;
+  return new Map(rows.map((r) => [String(r.path), String(r.content_hash ?? "")]));
+}
+
+function collectTransitiveImporters(
+  db: SqliteDatabaseLike,
+  targetFile: string,
+  maxDepth = 5
+): Set<string> {
+  const reachable = new Set<string>([targetFile]);
+  const stmt = db.prepare("SELECT src_file FROM edges WHERE dst_file = ? LIMIT 100");
+  let frontier = [targetFile];
+  for (let depth = 0; depth < maxDepth && frontier.length > 0; depth++) {
+    const nextFrontier: string[] = [];
+    for (const cur of frontier) {
+      const rows = stmt.all(cur) as Array<{ src_file: string }>;
+      for (const r of rows) {
+        const src = String(r.src_file);
+        if (!reachable.has(src)) {
+          reachable.add(src);
+          nextFrontier.push(src);
+        }
+      }
+    }
+    frontier = nextFrontier;
+  }
+  return reachable;
+}
 
 export function buildFtsQuery(raw: string): string {
   const tokens = raw
@@ -75,17 +117,24 @@ export function findSymbolCallers(
     fileHint?: string;
     limit?: number;
     baseDataDir?: string;
+    forceSync?: boolean;
   }
 ): FindCallersResult {
   const clean = symbolName.trim();
   const root = path.resolve(cwd);
-  const stats = syncCodeGraph(root, { baseDataDir: options?.baseDataDir });
+  const stats = syncCodeGraph(root, {
+    baseDataDir: options?.baseDataDir,
+    force: options?.forceSync,
+  });
   const opened = getOrOpenCodeGraphDb(root, options?.baseDataDir);
 
   if (!clean || !opened || !stats.ok) {
     return {
       ok: false,
       symbol: clean,
+      source: "ast",
+      confidence: "low",
+      writeTargetSafe: false,
       definitions: [],
       callers: [],
       totalCallers: 0,
@@ -102,12 +151,33 @@ export function findSymbolCallers(
   const maxCallers = Math.min(Math.max(options?.limit ?? 40, 1), 100);
   const fileHintNorm = options?.fileHint?.trim().replace(/\\/g, "/").toLowerCase() || "";
   const shortName = clean.includes(".") ? clean.split(".").pop() || clean : clean;
-  const defRows = lookupSymbolRows(db, clean, shortName, fileHintNorm, 20);
+  const rawDefRows = lookupSymbolRows(db, clean, shortName, fileHintNorm, 20);
+  const hashMap = getFileHashMap(db);
 
-  const importersStmt = db.prepare("SELECT src_file FROM edges WHERE dst_file = ? LIMIT 25");
-  const definitions = defRows.map((r) => {
+  const hintMatchedRows = fileHintNorm
+    ? rawDefRows.filter((r) => String(r.file_path).toLowerCase().includes(fileHintNorm))
+    : [];
+  const effectiveDefRows = hintMatchedRows.length > 0 ? hintMatchedRows : rawDefRows;
+  const distinctDefFiles = Array.from(new Set(effectiveDefRows.map((r) => String(r.file_path))));
+  const ambiguous = distinctDefFiles.length > 1;
+  const confidence: NavigationConfidence = ambiguous
+    ? "medium"
+    : distinctDefFiles.length === 1
+      ? "high"
+      : "low";
+  const clarificationPrompt = ambiguous
+    ? `Multiple definitions found for "${clean}" (${distinctDefFiles.slice(0, 5).join(", ")}). Provide file_hint or line/column before refactoring.`
+    : undefined;
+
+  const reachableByDef = new Map<string, Set<string>>();
+  for (const defFile of distinctDefFiles) {
+    reachableByDef.set(defFile, collectTransitiveImporters(db, defFile));
+  }
+
+  const definitions = effectiveDefRows.map((r) => {
     const fp = String(r.file_path);
-    const importers = (importersStmt.all(fp) as Array<{ src_file: string }>).map((x) => x.src_file);
+    const reachable = reachableByDef.get(fp) ?? new Set<string>([fp]);
+    const importers = Array.from(reachable).filter((f) => f !== fp).slice(0, 25);
     return {
       file: fp,
       qualifiedName: String(r.qualified_name),
@@ -116,35 +186,70 @@ export function findSymbolCallers(
       endLine: Number(r.end_line),
       signature: String(r.signature),
       importedBy: importers,
+      source: "ast" as const,
+      confidence,
+      contentHash: hashMap.get(fp) || undefined,
+      writeTargetSafe: !ambiguous,
     };
   });
 
-  const totalRow = db
-    .prepare("SELECT COUNT(*) as c FROM call_refs WHERE symbol_name = ?")
-    .get(shortName);
-  const totalCallers = Number(totalRow?.c ?? 0);
-
-  const callerRows = db
+  const allCallerRows = db
     .prepare(
       `SELECT caller_file, caller_symbol, line, snippet
        FROM call_refs
        WHERE symbol_name = ?
        ORDER BY caller_file ASC, line ASC
-       LIMIT ?`
+       LIMIT 400`
     )
-    .all(shortName, maxCallers) as Array<Record<string, unknown>>;
+    .all(shortName) as Array<Record<string, unknown>>;
+
+  const singleDefFile = distinctDefFiles.length === 1 ? distinctDefFiles[0] : null;
+  const filteredCallers = [];
+  for (const r of allCallerRows) {
+    const callerFile = String(r.caller_file);
+    const matchingDefs: string[] = [];
+    for (const [defFile, reachable] of reachableByDef.entries()) {
+      if (reachable.has(callerFile)) {
+        matchingDefs.push(defFile);
+      }
+    }
+    if (singleDefFile) {
+      const reachable = reachableByDef.get(singleDefFile);
+      if (reachable && !reachable.has(callerFile)) {
+        continue;
+      }
+    } else if (distinctDefFiles.length > 0 && matchingDefs.length === 0) {
+      continue;
+    }
+    const targetDef = matchingDefs.length === 1 ? matchingDefs[0] : singleDefFile ?? undefined;
+    const callerConfidence: NavigationConfidence =
+      !ambiguous && targetDef ? "high" : matchingDefs.length === 1 ? "medium" : "low";
+    filteredCallers.push({
+      callerFile,
+      callerSymbol: String(r.caller_symbol),
+      line: Number(r.line),
+      snippet: String(r.snippet),
+      source: "ast" as const,
+      confidence: callerConfidence,
+      contentHash: hashMap.get(callerFile) || undefined,
+      writeTargetSafe: !ambiguous && callerConfidence === "high",
+      ...(targetDef ? { targetDefinitionFile: targetDef } : {}),
+    });
+  }
 
   return {
     ok: true,
     symbol: clean,
+    source: "ast",
+    confidence,
+    ambiguous,
+    clarificationRequired: ambiguous,
+    ...(clarificationPrompt ? { clarificationPrompt } : {}),
+    writeTargetSafe: !ambiguous && distinctDefFiles.length === 1,
+    filesRead: stats.indexedNow,
     definitions,
-    callers: callerRows.map((r) => ({
-      callerFile: String(r.caller_file),
-      callerSymbol: String(r.caller_symbol),
-      line: Number(r.line),
-      snippet: String(r.snippet),
-    })),
-    totalCallers,
+    callers: filteredCallers.slice(0, maxCallers),
+    totalCallers: filteredCallers.length,
     stats: {
       totalFiles: stats.totalFiles,
       totalSymbols: stats.totalSymbols,
@@ -182,21 +287,31 @@ export function readSymbolSource(
   const { db } = opened;
   const shortName = clean.includes(".") ? clean.split(".").pop() || clean : clean;
   const fileHintNorm = options?.fileHint?.trim().replace(/\\/g, "/").toLowerCase() || "";
-  const rows = lookupSymbolRows(db, clean, shortName, fileHintNorm, 15);
+  const rawRows = lookupSymbolRows(db, clean, shortName, fileHintNorm, 15);
+  const hintMatches = fileHintNorm
+    ? rawRows.filter((r) => String(r.file_path).toLowerCase().includes(fileHintNorm))
+    : [];
+  const rows = hintMatches.length > 0 ? hintMatches : rawRows;
 
   if (rows.length === 0) {
     return {
       ok: false,
       symbol: clean,
+      source: "ast",
+      confidence: "low",
+      writeTargetSafe: false,
       error: `Symbol "${clean}" not found in workspace index (${stats.totalFiles} files, ${stats.totalSymbols} symbols).`,
     };
   }
 
+  const hashMap = getFileHashMap(db);
+  const distinctFiles = Array.from(new Set(rows.map((r) => String(r.file_path))));
+  const ambiguous = distinctFiles.length > 1;
   const primary = rows[0];
   const relFile = String(primary.file_path);
   const absFile = path.join(root, relFile);
   if (!fs.existsSync(absFile)) {
-    return { ok: false, symbol: clean, error: `Indexed file no longer exists: ${relFile}` };
+    return { ok: false, symbol: clean, source: "ast", confidence: "low", writeTargetSafe: false, error: `Indexed file no longer exists: ${relFile}` };
   }
 
   const startLine = Math.max(1, Number(primary.start_line));
@@ -204,19 +319,35 @@ export function readSymbolSource(
   const maxLines = Math.min(Math.max(options?.maxLines ?? 240, 20), 600);
   const endLine = Math.min(rawEnd, startLine + maxLines - 1);
   const content = fs.readFileSync(absFile, "utf8");
+  const contentHash = hashContent(content);
   const code = formatFileWithHashAnchors(content, startLine, endLine);
 
-  const otherMatches = rows.slice(1, 8).map((r) => ({
-    file: String(r.file_path),
-    qualifiedName: String(r.qualified_name),
-    kind: String(r.kind),
-    startLine: Number(r.start_line),
-    endLine: Number(r.end_line),
-  }));
+  const otherMatches = rows.slice(1, 8).map((r) => {
+    const otherFile = String(r.file_path);
+    return {
+      file: otherFile,
+      qualifiedName: String(r.qualified_name),
+      kind: String(r.kind),
+      startLine: Number(r.start_line),
+      endLine: Number(r.end_line),
+      contentHash: hashMap.get(otherFile) || undefined,
+    };
+  });
+
+  const clarificationPrompt = ambiguous
+    ? `Multiple definitions found for "${clean}" (${distinctFiles.slice(0, 5).join(", ")}). Provide file_hint before modifying.`
+    : undefined;
 
   return {
     ok: true,
     symbol: clean,
+    source: "ast",
+    confidence: ambiguous ? "medium" : "high",
+    contentHash,
+    ambiguous,
+    clarificationRequired: ambiguous,
+    ...(clarificationPrompt ? { clarificationPrompt } : {}),
+    writeTargetSafe: !ambiguous,
     file: relFile,
     resolvedPath: absFile,
     qualifiedName: String(primary.qualified_name),

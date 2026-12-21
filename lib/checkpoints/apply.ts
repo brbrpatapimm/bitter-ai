@@ -2,6 +2,8 @@ import "server-only";
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import { clearAllCodeGraphSyncTimers } from "@/lib/code-graph/db";
+import { notifyLspFileChanged } from "@/lib/lsp-engine";
 import { writeFileAtomicBuffer } from "@/lib/local-fs/atomic-write";
 import { mapWriteErrorReason, readDiskFileState, type RollbackSkipDetail } from "./types";
 import { saveConflictBackup, writeCheckpointJson } from "./storage";
@@ -124,6 +126,12 @@ function recordAppliedOutcome(params: {
   }
   if (outcome.action === "restored") summary.restored.push(action.targetPath);
   else if (outcome.action === "deleted") summary.deleted.push(action.targetPath);
+  try {
+    notifyLspFileChanged(action.targetPath, path.dirname(action.targetPath));
+    clearAllCodeGraphSyncTimers();
+  } catch {
+    // Non-fatal navigation cache invalidation
+  }
   for (const cpId of action.checkpointIds) summary.appliedCheckpoints.add(cpId);
   if (action.partialConflict) {
     pushSkipConflict(summary, action.targetPath, "conflict", action.blockedReason ?? "conflict_in_earlier_turn");

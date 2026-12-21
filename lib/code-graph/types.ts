@@ -14,6 +14,9 @@ export interface SqliteModuleLike {
   DatabaseSync: new (filePath: string) => SqliteDatabaseLike;
 }
 
+export type NavigationSource = "lsp" | "ast" | "text-hint";
+export type NavigationConfidence = "high" | "medium" | "low";
+
 export interface IndexedSymbol {
   filePath: string;
   name: string;
@@ -45,6 +48,7 @@ export interface ExtractedFileData {
 export interface CodeGraphSyncStats {
   ok: boolean;
   aborted?: boolean;
+  complete?: boolean;
   dbPath: string | null;
   totalFiles: number;
   totalSymbols: number;
@@ -75,6 +79,13 @@ export interface RepoMapResult {
 export interface FindCallersResult {
   ok: boolean;
   symbol: string;
+  source?: NavigationSource;
+  confidence?: NavigationConfidence;
+  ambiguous?: boolean;
+  clarificationRequired?: boolean;
+  clarificationPrompt?: string;
+  writeTargetSafe?: boolean;
+  filesRead?: number;
   definitions: Array<{
     file: string;
     qualifiedName: string;
@@ -83,12 +94,21 @@ export interface FindCallersResult {
     endLine: number;
     signature: string;
     importedBy: string[];
+    source?: NavigationSource;
+    confidence?: NavigationConfidence;
+    contentHash?: string;
+    writeTargetSafe?: boolean;
   }>;
   callers: Array<{
     callerFile: string;
     callerSymbol: string;
     line: number;
     snippet: string;
+    source?: NavigationSource;
+    confidence?: NavigationConfidence;
+    contentHash?: string;
+    writeTargetSafe?: boolean;
+    targetDefinitionFile?: string;
   }>;
   totalCallers: number;
   stats: Pick<CodeGraphSyncStats, "totalFiles" | "totalSymbols" | "durationMs">;
@@ -98,6 +118,13 @@ export interface FindCallersResult {
 export interface ReadSymbolResult {
   ok: boolean;
   symbol: string;
+  source?: NavigationSource;
+  confidence?: NavigationConfidence;
+  contentHash?: string;
+  ambiguous?: boolean;
+  clarificationRequired?: boolean;
+  clarificationPrompt?: string;
+  writeTargetSafe?: boolean;
   file?: string;
   resolvedPath?: string;
   qualifiedName?: string;
@@ -111,6 +138,7 @@ export interface ReadSymbolResult {
     kind: string;
     startLine: number;
     endLine: number;
+    contentHash?: string;
   }>;
   error?: string;
 }
@@ -143,7 +171,17 @@ export const SKIP_DIRS = new Set([
   ".cache",
   ".svelte-kit",
   ".nuxt",
+  "generated",
+  "__generated__",
 ]);
+
+export function isIgnoredGeneratedPath(relPath: string): boolean {
+  const norm = relPath.replace(/\\/g, "/");
+  const segments = norm.split("/");
+  if (segments.some((s) => SKIP_DIRS.has(s))) return true;
+  const base = segments[segments.length - 1] ?? "";
+  return /\.(?:generated|gen|g|pb|min)\.[^./]+$/i.test(base) || base.endsWith(".d.ts");
+}
 
 export const EXT_TO_LANG: Record<string, string> = {
   ".ts": "ts",

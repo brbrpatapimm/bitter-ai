@@ -1,6 +1,21 @@
 import "server-only";
 
-export type { LspQueryAction, LspLocation, LspQueryResult } from "./lsp/types";
-export { notifyLspFileChanged } from "./lsp/ts-service";
+export type {
+  LspQueryAction,
+  LspLocation,
+  LspQueryResult,
+  NavigationConfidence,
+  NavigationSource,
+  StdioLspClientLike,
+} from "./lsp/types";
+export { computeContentHash, computeFileContentHash } from "./lsp/types";
+export { invalidateTsServiceForWorkspace, notifyLspFileChanged } from "./lsp/ts-service";
 export { getPersistentTsDiagnostics } from "./lsp/ts-diagnostics";
-export { queryLspSymbol, disposeLspForWorkspace, disposeIdleLspServices, getActiveLspCounts } from "./lsp/query";
+export {
+  queryLspSymbol,
+  invalidateNavigationForPaths,
+  disposeLspForWorkspace,
+  disposeIdleLspServices,
+  getActiveLspCounts,
+  type LspQueryParams,
+} from "./lsp/query";

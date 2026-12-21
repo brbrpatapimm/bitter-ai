@@ -8,13 +8,15 @@ export type {
   FindCallersResult,
   IndexedCallRef,
   IndexedSymbol,
+  NavigationConfidence,
+  NavigationSource,
   ReadSymbolResult,
   RepoMapResult,
 } from "./code-graph/types";
 
-export { closeCodeGraphDb, shrinkCodeGraphMemory } from "./code-graph/db";
+export { closeCodeGraphDb, invalidateCodeGraphDb, shrinkCodeGraphMemory } from "./code-graph/db";
 
-export { reindexFileInCodeGraph, syncCodeGraph } from "./code-graph/indexer";
+export { invalidateCodeGraph, reindexFileInCodeGraph, syncCodeGraph } from "./code-graph/indexer";
 
 export { findSymbolCallers, readSymbolSource } from "./code-graph/queries";
 

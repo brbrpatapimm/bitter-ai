@@ -3,7 +3,13 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildSanitizedChildEnv, killCommandProcessTree } from "@/lib/local-fs";
-import { getLineSnippet, normalizeFileKey, STDIO_LSP_SPECS, type LspLocation } from "./types";
+import {
+  computeFileContentHash,
+  getLineSnippet,
+  normalizeFileKey,
+  STDIO_LSP_SPECS,
+  type LspLocation,
+} from "./types";
 
 interface PendingRpc {
   resolve: (val: unknown) => void;
@@ -233,26 +239,46 @@ export async function getStdioLspClient(ext: string, cwd: string): Promise<Stdio
 export function parseStdioLspLocations(raw: unknown, cwd: string): LspLocation[] {
   const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
   const out: LspLocation[] = [];
+  const hashCache = new Map<string, string | undefined>();
   for (const item of arr) {
     if (!item || typeof item !== "object") continue;
     const rec = item as {
       uri?: string;
       targetUri?: string;
-      range?: { start?: { line?: number; character?: number } };
-      targetSelectionRange?: { start?: { line?: number; character?: number } };
+      range?: {
+        start?: { line?: number; character?: number };
+        end?: { line?: number; character?: number };
+      };
+      targetSelectionRange?: {
+        start?: { line?: number; character?: number };
+        end?: { line?: number; character?: number };
+      };
     };
     const uri = rec.uri || rec.targetUri;
-    const start = rec.range?.start || rec.targetSelectionRange?.start;
+    const rangeObj = rec.range ?? rec.targetSelectionRange;
+    const start = rangeObj?.start;
     if (!uri || !start) continue;
     let filePath = uri;
     try { if (uri.startsWith("file://")) filePath = fileURLToPath(uri); } catch { /* keep raw */ }
-    const line = (start.line ?? 0) + 1;
+    const line = Math.max(1, (start.line ?? 0) + 1);
+    const col = Math.max(1, (start.character ?? 0) + 1);
+    const endLine = rangeObj?.end ? Math.max(line, (rangeObj.end.line ?? start.line ?? 0) + 1) : line;
+    const endCol = rangeObj?.end ? Math.max(1, (rangeObj.end.character ?? start.character ?? 0) + 1) : col;
+    if (!hashCache.has(filePath)) {
+      hashCache.set(filePath, computeFileContentHash(filePath));
+    }
     out.push({
       file: filePath,
       relPath: path.relative(cwd, filePath).replace(/\\/g, "/"),
       line,
-      col: (start.character ?? 0) + 1,
+      endLine,
+      col,
+      endCol,
       snippet: getLineSnippet(filePath, line),
+      source: "lsp",
+      confidence: "high",
+      contentHash: hashCache.get(filePath),
+      writeTargetSafe: true,
     });
   }
   return out;

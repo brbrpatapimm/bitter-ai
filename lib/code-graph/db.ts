@@ -78,7 +78,13 @@ const CODE_GRAPH_SCHEMA_SQL = `
     size INTEGER NOT NULL,
     lang TEXT NOT NULL,
     line_count INTEGER NOT NULL,
-    imports_json TEXT NOT NULL
+    imports_json TEXT NOT NULL,
+    content_hash TEXT NOT NULL DEFAULT ''
+  );
+
+  CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS symbols (
@@ -171,6 +177,7 @@ export function getOrOpenCodeGraphDb(
   try {
     const db = new sqlite.DatabaseSync(dbPath);
     db.exec(CODE_GRAPH_SCHEMA_SQL);
+    ensureFilesContentHashColumn(db);
 
     if (pool) {
       while (pool.size >= MAX_OPEN_CODE_GRAPH_DBS) {
@@ -229,6 +236,49 @@ export function getLastSyncTime(dbPath: string): number {
 
 export function setLastSyncTime(dbPath: string, ts: number): void {
   gCodeGraph.__bitterCodeGraphLastSync?.set(dbPath, ts);
+}
+
+export function clearLastSyncTime(dbPath: string): void {
+  gCodeGraph.__bitterCodeGraphLastSync?.delete(dbPath);
+}
+
+export function clearAllCodeGraphSyncTimers(): void {
+  gCodeGraph.__bitterCodeGraphLastSync?.clear();
+}
+
+export function invalidateCodeGraphDb(rootDir: string, baseDataDir?: string): void {
+  const dbPath = getWorkspaceDbPath(rootDir, baseDataDir);
+  clearLastSyncTime(dbPath);
+}
+
+export function getGraphMeta(db: SqliteDatabaseLike, key: string): string | null {
+  try {
+    const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key);
+    return typeof row?.value === "string" ? row.value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setGraphMeta(db: SqliteDatabaseLike, key: string, value: string): void {
+  try {
+    db.prepare(
+      "INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    ).run(key, value);
+  } catch {
+    // Non-fatal
+  }
+}
+
+function ensureFilesContentHashColumn(db: SqliteDatabaseLike): void {
+  try {
+    const cols = db.prepare("PRAGMA table_info(files)").all() as Array<{ name?: string }>;
+    if (!cols.some((c) => c.name === "content_hash")) {
+      db.exec("ALTER TABLE files ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';");
+    }
+  } catch {
+    // Ignore on fresh DBs
+  }
 }
 
 export function getGraphCounts(db: SqliteDatabaseLike): {
