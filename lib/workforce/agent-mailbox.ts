@@ -675,7 +675,7 @@ export function deliverQueuedMessages(params: {
     .prepare(
       `SELECT m.*, r.receipt_id
        FROM agent_message_receipts r
-       JOIN agent_messages m ON m.message_id = r.message_id
+       JOIN agent_messages m ON m.thread_id = r.thread_id AND m.message_id = r.message_id
        WHERE r.thread_id = ? AND r.recipient_id = ? AND r.status = 'queued'
        ORDER BY m.seq ASC`
     )
@@ -697,8 +697,8 @@ export function deliverQueuedMessages(params: {
         "UPDATE agent_message_receipts SET status = 'delivered', delivered_at = ?, updated_at = ? WHERE receipt_id = ?"
       ).run(now, now, rcptId);
       db.prepare(
-        "UPDATE agent_outbox SET status = 'flushed', flushed_at = ? WHERE message_id = ? AND status = 'queued'"
-      ).run(now, msg.messageId);
+        "UPDATE agent_outbox SET status = 'flushed', flushed_at = ? WHERE thread_id = ? AND message_id = ? AND status = 'queued'"
+      ).run(now, thread.threadId, msg.messageId);
       delivered.push(msg);
     }
     db.exec("COMMIT");
