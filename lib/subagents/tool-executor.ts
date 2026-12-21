@@ -26,6 +26,7 @@ import { runDeepResearch } from "@/lib/deep-research";
 import { scanProposedCodeQuality } from "@/lib/code-quality";
 import { runWebSearch, scrapeWebUrl } from "@/lib/web-tools";
 import { isTargetPermittedByScope } from "@/lib/subagents/delegation";
+import { evaluateDeterministicActionPolicy } from "@/lib/workforce/action-reviewer";
 
 export interface SubagentToolContext {
   canUseLocalFs: boolean;
@@ -198,6 +199,23 @@ async function formatSubagentPostWrite(targetPath: string, content: string, ctx:
 async function execEditFileTool(args: Record<string, unknown>, ctx: SubagentToolContext): Promise<string> {
   const p = String(args.path ?? "");
   ctx.onStepLabel?.(`Edit ${p.split(/[\\/]/).pop() || p}`);
+  const detPolicy = evaluateDeterministicActionPolicy({
+    ownerId: ctx.subCheckpointId || "local",
+    workspaceRoot: ctx.localCwd,
+    origin: "subagent",
+    actorId: ctx.role,
+    tool: "edit_file",
+    capability: "write",
+    targetPath: p,
+    args,
+    targetSha: "HEAD",
+    impactSummary: `Edit ${p}`,
+    allowedTargets: ctx.allowedTargets,
+    forbiddenTargets: ctx.forbiddenTargets,
+  });
+  if (detPolicy.decision === "deny") {
+    return JSON.stringify({ applied: false, blocked: true, path: p, error: detPolicy.reasonDetail });
+  }
   const scopeCheck = isTargetPermittedByScope({
     targetPath: p,
     localCwd: ctx.localCwd,
@@ -237,6 +255,23 @@ async function execWriteFileTool(args: Record<string, unknown>, ctx: SubagentToo
   const p = String(args.path ?? "");
   const content = String(args.content ?? "");
   ctx.onStepLabel?.(`Write ${p.split(/[\\/]/).pop() || p}`);
+  const detPolicy = evaluateDeterministicActionPolicy({
+    ownerId: ctx.subCheckpointId || "local",
+    workspaceRoot: ctx.localCwd,
+    origin: "subagent",
+    actorId: ctx.role,
+    tool: "write_file",
+    capability: "write",
+    targetPath: p,
+    args: { path: p },
+    targetSha: "HEAD",
+    impactSummary: `Write ${p}`,
+    allowedTargets: ctx.allowedTargets,
+    forbiddenTargets: ctx.forbiddenTargets,
+  });
+  if (detPolicy.decision === "deny") {
+    return JSON.stringify({ ok: false, blocked: true, path: p, error: detPolicy.reasonDetail });
+  }
   const scopeCheck = isTargetPermittedByScope({
     targetPath: p,
     localCwd: ctx.localCwd,
