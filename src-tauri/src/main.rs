@@ -6,13 +6,18 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
-use tauri::{Manager, RunEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 mod process;
+mod resident;
 mod window;
 mod workspace;
 
-use process::{is_gateway_http_ready, load_env_file, pick_gateway_port, pick_port, terminate_child_tree, wait_for_http_ready};
+use process::{
+    is_gateway_http_ready, load_env_file, pick_gateway_port, pick_port, terminate_child_tree,
+    wait_for_http_ready,
+};
+use resident::ResidentLifecycle;
 use window::{reveal_main_and_close_splash, set_splash_status};
 
 #[cfg(target_os = "windows")]
@@ -53,11 +58,7 @@ fn open_desktop_auth(url: String) -> Result<(), String> {
             .env("BITTER_EXT_URL", trimmed)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
-            .or_else(|_| {
-                Command::new("explorer")
-                    .arg(trimmed)
-                    .spawn()
-            })
+            .or_else(|_| Command::new("explorer").arg(trimmed).spawn())
             .or_else(|_| {
                 Command::new("rundll32")
                     .args(["url.dll,FileProtocolHandler", trimmed])
@@ -94,15 +95,12 @@ fn launch_updater_and_exit(app: tauri::AppHandle, script_path: String) -> Result
         let requested = PathBuf::from(script_path.trim());
         let canonical = fs::canonicalize(&requested)
             .map_err(|e| format!("Invalid updater script path: {}", e))?;
-        let temp_root = fs::canonicalize(std::env::temp_dir())
-            .unwrap_or_else(|_| std::env::temp_dir());
+        let temp_root =
+            fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
 
         let canonical_lc = canonical.to_string_lossy().to_lowercase();
         let temp_lc = temp_root.to_string_lossy().to_lowercase();
-        let file_name = canonical
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
+        let file_name = canonical.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
         if !canonical.is_file()
             || !canonical_lc.starts_with(&temp_lc)
@@ -165,11 +163,41 @@ fn launch_updater_and_exit(app: tauri::AppHandle, script_path: String) -> Result
     }
 }
 
+#[tauri::command]
+fn set_resident_worker_mode(app: tauri::AppHandle, enabled: bool) -> bool {
+    let state = app.state::<ResidentLifecycle>();
+    state.set_resident_enabled(enabled);
+    state.is_resident_enabled()
+}
+
+#[tauri::command]
+fn get_resident_worker_mode(app: tauri::AppHandle) -> bool {
+    app.state::<ResidentLifecycle>().is_resident_enabled()
+}
+
+#[tauri::command]
+fn request_full_exit(app: tauri::AppHandle) {
+    app.state::<ResidentLifecycle>().request_full_exit();
+    app.exit(0);
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .manage(ServerChild(Mutex::new(None)))
         .manage(GatewayChild(Mutex::new(None)))
+        .manage(ResidentLifecycle::default())
         .manage(window::SplashBoot::new())
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let lifecycle = window.app_handle().state::<ResidentLifecycle>();
+                    if lifecycle.should_hide_on_window_close() {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
         .on_page_load(|webview, payload| {
             if webview.label() != "main" {
                 return;
@@ -199,6 +227,9 @@ fn main() {
             window::window_start_dragging,
             launch_updater_and_exit,
             window::window_set_mode,
+            set_resident_worker_mode,
+            get_resident_worker_mode,
+            request_full_exit,
             workspace::get_default_local_dir,
             workspace::run_local_command,
             workspace::pick_local_folder,
@@ -398,8 +429,13 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Bitter AI");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::Exit | RunEvent::ExitRequested { .. } = event {
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, .. } => {
+            let lifecycle = app_handle.state::<ResidentLifecycle>();
+            if lifecycle.should_prevent_implicit_exit() {
+                api.prevent_exit();
+                return;
+            }
             if let Ok(mut guard) = app_handle.state::<ServerChild>().0.lock() {
                 if let Some(mut child) = guard.take() {
                     terminate_child_tree(&mut child);
@@ -411,5 +447,18 @@ fn main() {
                 }
             }
         }
+        RunEvent::Exit => {
+            if let Ok(mut guard) = app_handle.state::<ServerChild>().0.lock() {
+                if let Some(mut child) = guard.take() {
+                    terminate_child_tree(&mut child);
+                }
+            }
+            if let Ok(mut guard) = app_handle.state::<GatewayChild>().0.lock() {
+                if let Some(mut child) = guard.take() {
+                    terminate_child_tree(&mut child);
+                }
+            }
+        }
+        _ => {}
     });
 }
