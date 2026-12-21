@@ -26,6 +26,12 @@ export interface SubagentTaskSpec {
   allowedTargets?: string[];
   /** Optional forbidden relative file/folder targets that must never be modified. */
   forbiddenTargets?: string[];
+  /** Optional persistent agent profile ID (Card 22); omitted for ephemeral one-off sub-agents. */
+  agentProfileId?: string;
+  /** Optional authenticated owner ID paired with `agentProfileId`. */
+  ownerId?: string;
+  /** Optional base data dir override for isolated persistent profile tests. */
+  workforceDataDir?: string;
 }
 
 export interface AutoSubagentPlanInput {
@@ -60,6 +66,9 @@ export interface PersistedSubagentSession {
   modelChain: string[];
   messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[];
   lastUsedAt: number;
+  agentProfileId?: string;
+  ownerId?: string;
+  workforceDataDir?: string;
 }
 
 export interface RunSubagentOptions {

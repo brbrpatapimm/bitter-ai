@@ -22,6 +22,7 @@ import {
   resolveChildPermissions,
   type DelegationRole,
 } from "./delegation";
+import { resolveAgentSpawnContext } from "@/lib/workforce/agent-profiles";
 
 function presetToRole(preset: SubagentTaskSpec["preset"], allowWrite?: boolean): DelegationRole {
   if (preset === "reviewer") return "reviewer";
@@ -94,6 +95,40 @@ export async function resumeSubagentSession(params: {
       summary: `Sub-agent session "${params.subagentId}" not found or expired.`,
       error: "Session not found",
     };
+  }
+  if (sess.agentProfileId && sess.ownerId) {
+    const profileCheck = resolveAgentSpawnContext({
+      agentId: sess.agentProfileId,
+      ownerId: sess.ownerId,
+      workspaceRoot: sess.localCwd,
+      activeUserInstruction: params.message,
+      parentPolicy: {
+        allowWrite:
+          typeof params.allowMutations === "boolean"
+            ? params.allowMutations && sess.allowWrite
+            : sess.allowMutations && sess.allowWrite,
+        allowVerify: !params.isPlanMode,
+        allowShell:
+          typeof params.allowMutations === "boolean"
+            ? params.allowMutations && sess.allowWrite
+            : sess.allowMutations && sess.allowWrite,
+        isPlanOnly: Boolean(params.isPlanMode),
+        forbiddenTargets: params.forbiddenTargets,
+      },
+      requestedTargets: params.allowedTargets,
+      baseDataDir: sess.workforceDataDir,
+    });
+    if (!profileCheck.ok) {
+      return {
+        id: sess.id,
+        role: sess.role,
+        prompt: params.message,
+        status: "failed",
+        stepsCount: 0,
+        summary: `Resume rejected: ${profileCheck.error}`,
+        error: profileCheck.error,
+      };
+    }
   }
   if (params.runnerOverride) {
     const t0 = Date.now();
