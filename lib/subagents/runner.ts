@@ -16,6 +16,7 @@ import { getSubagentCapabilities, resolveSubagentPreset } from "./routing";
 import { buildSubagentTools } from "./tool-defs";
 import { executeSubagentToolCall, type SubagentToolContext } from "./tool-executor";
 import { buildInitialSubagentMessages, callSubagentModel, getAbortError, stripRawToolMarkup } from "./model-caller";
+import { resolveAgentSpawnContext } from "@/lib/workforce/agent-profiles";
 
 function resolveStepToolCalls(
   responseMsg: OpenAI.Chat.Completions.ChatCompletionMessage,
@@ -243,14 +244,55 @@ function buildSubagentRunSetup(opts: RunSubagentOptions) {
 
 export async function runSingleSubagent(opts: RunSubagentOptions): Promise<SubagentRunResult> {
   const t0 = Date.now();
-  const setup = buildSubagentRunSetup(opts);
+  let effectiveSpec = opts.spec;
+  let profileContextPrefix = "";
+  if (opts.spec.agentProfileId && opts.spec.ownerId) {
+    const resolved = resolveAgentSpawnContext({
+      agentId: opts.spec.agentProfileId,
+      ownerId: opts.spec.ownerId,
+      workspaceRoot: opts.persistLocalCwd || opts.localCwd,
+      activeUserInstruction: opts.spec.prompt,
+      parentPolicy: {
+        allowWrite: Boolean(opts.spec.allowWrite && opts.allowMutations),
+        allowVerify: !opts.disableTools,
+        allowShell: Boolean(opts.spec.allowWrite && opts.allowMutations),
+        isPlanOnly: Boolean(opts.disableTools && !opts.allowMutations),
+        forbiddenTargets: opts.spec.forbiddenTargets,
+      },
+      requestedTargets: opts.spec.allowedTargets,
+      baseDataDir: opts.spec.workforceDataDir,
+    });
+    if (!resolved.ok) {
+      const rejected: SubagentRunResult = {
+        id: opts.reuseId?.trim() || `sub_${randomUUID().slice(0, 8)}`,
+        role: opts.spec.role.trim() || "Sub-Agent",
+        prompt: opts.spec.prompt.trim(),
+        status: "failed",
+        stepsCount: 0,
+        summary: `Rejected: ${resolved.error}`,
+        error: resolved.error,
+        durationMs: Date.now() - t0,
+      };
+      opts.onProgress?.(rejected);
+      return rejected;
+    }
+    effectiveSpec = {
+      ...opts.spec,
+      role: resolved.bundle.profile.displayName,
+      preset: resolved.bundle.profile.preset,
+      allowWrite: resolved.bundle.effectivePermissions.canWrite,
+    };
+    profileContextPrefix = `${resolved.bundle.promptText}\n\n`;
+  }
+
+  const setup = buildSubagentRunSetup({ ...opts, spec: effectiveSpec });
   const { state, preset, canWrite, canVerify, tools, disableTools } = setup;
   opts.onProgress?.({ ...state });
 
   const messages = buildInitialSubagentMessages({
     existingMessages: opts.existingMessages,
     role: state.role, preset, localCwd: opts.localCwd, canWrite, canVerify,
-    systemGuidance: setup.caps.systemGuidance, prompt: state.prompt,
+    systemGuidance: `${profileContextPrefix}${setup.caps.systemGuidance}`, prompt: state.prompt,
   });
 
   const callModel = (withTools: boolean) =>
@@ -322,6 +364,9 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
       id: state.id, role: state.role, preset, allowWrite: canWrite, canUseLocalFs: opts.canUseLocalFs,
       localCwd: opts.persistLocalCwd || opts.localCwd, allowMutations: opts.allowMutations,
       modelChain: opts.modelChain, messages: trimSubagentMessagesAtomically(messages, 28), lastUsedAt: Date.now(),
+      ...(opts.spec.agentProfileId ? { agentProfileId: opts.spec.agentProfileId } : {}),
+      ...(opts.spec.ownerId ? { ownerId: opts.spec.ownerId } : {}),
+      ...(opts.spec.workforceDataDir ? { workforceDataDir: opts.spec.workforceDataDir } : {}),
     });
     opts.onProgress?.({ ...state });
     return state;

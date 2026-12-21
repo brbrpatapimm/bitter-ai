@@ -6,6 +6,7 @@ import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardRow, CardSectionHeading, CardTitle } from "@/components/ui/card";
 import { springs } from "@/lib/motion";
+import { AgentProfilesSection } from "./agent-profiles-section";
 import { EpisodicMemorySection } from "./episodic-memory-section";
 import { HabitsSection } from "./habits-section";
 import { SearchApiKeysCard } from "./search-api-keys-card";
@@ -212,6 +213,8 @@ export function AgentTab({
               onWipeWorkspace={episodic.handleWipeWorkspace}
             />
           )}
+
+          <AgentProfilesSection activeWorkspace={activeWorkspace} />
         </div>
       </Card>
 

@@ -93,6 +93,7 @@ export interface EpisodicMemoryItem {
 export interface ActiveWorkspaceRef {
   id: string;
   name: string;
+  localPath?: string | null;
 }
 
 export type SearchKeyProvider = "tavily" | "brave" | "serpapi" | "tineye";
