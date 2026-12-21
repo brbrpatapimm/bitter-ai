@@ -104,15 +104,23 @@ export function provisionTournamentWorktree(params: {
 export function cleanupTournamentWorktrees(
   createdWorktrees: Array<{ wtRoot: string; junctionPath: string | null }>,
   gitTopLevel: string,
-  tmpBase: string
+  tmpBase: string,
+  preserveWorktreeRoots?: ReadonlySet<string>
 ): void {
+  let keptAny = false;
   for (const wt of createdWorktrees) {
+    if (preserveWorktreeRoots && preserveWorktreeRoots.has(path.resolve(wt.wtRoot).toLowerCase())) {
+      keptAny = true;
+      continue;
+    }
     removeSingleTournamentWorktree(wt, gitTopLevel);
   }
-  try {
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 3, retryDelay: 80 });
-  } catch {
-    // Ignore locked temp dir on Windows
+  if (!keptAny) {
+    try {
+      fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 3, retryDelay: 80 });
+    } catch {
+      // Ignore locked temp dir on Windows
+    }
   }
 }
 

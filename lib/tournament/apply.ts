@@ -11,6 +11,7 @@ import {
 import { reindexFileInCodeGraph } from "@/lib/code-graph";
 import { writeFileAtomicSync, type ExpectedFileBase } from "@/lib/local-fs/atomic-write";
 import { invalidateDiagnosticsCache } from "@/lib/lsp-diagnostics";
+import { withGitRootMergeLock } from "@/lib/workflow/git/merge-lock";
 import { fingerprintFileOnDisk, readHeadBlobFingerprint, sha256Buffer } from "./baseline";
 import type {
   TournamentApplyConflict,
@@ -179,6 +180,8 @@ async function applySingleDeletedFile(
       targetPath: dest, operation: "delete", operationId: snapshot.operationId, expectedAfterExisted: false,
     });
     if (!completion.completed) return { ok: false, reason: completion.reason ?? "post_delete_conflict" };
+    invalidateDiagnosticsCache(dest, params.cwd);
+    reindexFileInCodeGraph(params.cwd, dest);
     return { ok: true, record: { rel, dest, existedBefore: true, beforeBuf, writtenHash: null, existedAfter: false } };
   } catch (err) {
     const msg = err instanceof Error ? err.message : "delete_failed";
@@ -193,39 +196,41 @@ async function applySingleDeletedFile(
 export async function applyWinningWorktreeDeltaDetailed(
   params: ApplyWorktreeDeltaParams
 ): Promise<WorktreeApplyOutcome> {
-  const { conflicts, expectedMap } = checkPreApplyConflicts(params.winnerDelta, params.gitTopLevel, params.startManifest);
-  if (conflicts.length > 0) {
-    return {
-      ok: false, conflict: true, conflicts, partialApply: false,
-      appliedFiles: [], rolledBackFiles: [], failedFiles: [],
-      error: `Workspace changed before applying winner (${conflicts.map((c) => c.path).join(", ")}).`,
-    };
-  }
+  return withGitRootMergeLock(params.gitTopLevel, async () => {
+    const { conflicts, expectedMap } = checkPreApplyConflicts(params.winnerDelta, params.gitTopLevel, params.startManifest);
+    if (conflicts.length > 0) {
+      return {
+        ok: false, conflict: true, conflicts, partialApply: false,
+        appliedFiles: [], rolledBackFiles: [], failedFiles: [],
+        error: `Workspace changed before applying winner (${conflicts.map((c) => c.path).join(", ")}).`,
+      };
+    }
 
-  const touched: TouchedApplyRecord[] = [];
-  const abortWithRollback = (rel: string, reason: string): WorktreeApplyOutcome => {
-    const rb = rollbackTouchedFilesSafely(touched);
-    return {
-      ok: false, conflict: false, conflicts: [], partialApply: true,
-      appliedFiles: rb.remaining, rolledBackFiles: rb.rolledBack, failedFiles: [rel],
-      error: `Partial apply failed on ${rel}: ${reason}`,
+    const touched: TouchedApplyRecord[] = [];
+    const abortWithRollback = (rel: string, reason: string): WorktreeApplyOutcome => {
+      const rb = rollbackTouchedFilesSafely(touched);
+      return {
+        ok: false, conflict: false, conflicts: [], partialApply: true,
+        appliedFiles: rb.remaining, rolledBackFiles: rb.rolledBack, failedFiles: [rel],
+        error: `Partial apply failed on ${rel}: ${reason}`,
+      };
     };
-  };
 
-  for (const rel of params.winnerDelta.changedFiles) {
-    const res = await applySingleChangedFile(rel, expectedMap.get(rel)!, params);
-    if (!res.ok) return abortWithRollback(rel, res.reason);
-    touched.push(res.record);
-  }
-  for (const rel of params.winnerDelta.deletedFiles) {
-    const res = await applySingleDeletedFile(rel, expectedMap.get(rel)!, params);
-    if (!res.ok) return abortWithRollback(rel, res.reason);
-    if (res.record) touched.push(res.record);
-  }
-  return {
-    ok: true, conflict: false, conflicts: [], partialApply: false,
-    appliedFiles: touched.map((t) => t.rel), rolledBackFiles: [], failedFiles: [],
-  };
+    for (const rel of params.winnerDelta.changedFiles) {
+      const res = await applySingleChangedFile(rel, expectedMap.get(rel)!, params);
+      if (!res.ok) return abortWithRollback(rel, res.reason);
+      touched.push(res.record);
+    }
+    for (const rel of params.winnerDelta.deletedFiles) {
+      const res = await applySingleDeletedFile(rel, expectedMap.get(rel)!, params);
+      if (!res.ok) return abortWithRollback(rel, res.reason);
+      if (res.record) touched.push(res.record);
+    }
+    return {
+      ok: true, conflict: false, conflicts: [], partialApply: false,
+      appliedFiles: touched.map((t) => t.rel), rolledBackFiles: [], failedFiles: [],
+    };
+  });
 }
 
 export async function applyWinningWorktreeDelta(params: ApplyWorktreeDeltaParams): Promise<string[]> {
