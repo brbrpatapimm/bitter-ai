@@ -2,8 +2,16 @@ import "server-only";
 
 import { updateWorkflowRun, upsertWorkflowStageRun } from "@/lib/engineering-store";
 import { runParallelSubagents, runSingleSubagent } from "@/lib/subagents";
+import { scheduleDelegationWaves } from "@/lib/subagents/delegation";
+import type { SubagentRunResult } from "@/lib/types";
 import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
-import { parseParallelSliceSpecs } from "@/lib/workflow/parsers/slice-parser";
+import { parseValidatedSliceSpecs, type ValidatedSliceSpec } from "@/lib/workflow/parsers/slice-parser";
+import {
+  completePlanTask,
+  createTaskPlanGraph,
+  getDispatchableTasks,
+  startPlanTask,
+} from "@/lib/workflow/task-plan";
 import type { MutatingExecutionContext } from "@/lib/workflow/types";
 
 export async function runImplementationStage(
@@ -31,40 +39,189 @@ export async function runImplementationStage(
   let implSteps = 0;
   let implModel: string | undefined;
   let implFailedErr: string | null = null;
+  const perSliceSummaries: string[] = [];
 
   if (isParallel) {
-    const slices = parseParallelSliceSpecs(planContext, run.prompt);
-    const sliceResults = await runParallelSubagents({
-      tasks: slices.map((s) => ({
-        role: s.role,
-        preset: "coder" as const,
-        allowWrite: true,
-        workspace: "worktree" as const,
-        ...(models.isExplicitCustomModel ? { modelChainOverride: models.effectiveSmart } : {}),
-        prompt: s.prompt,
-      })),
-      modelChain: models.effectiveSmart,
-      liveModels: models.liveModels,
-      smartModelChain: models.effectiveSmart,
-      canUseLocalFs: true,
-      localCwd: workCwd,
-      allowMutations: true,
-      fileMap: emptyFileMap,
-      signal,
-      maxSteps: 10,
-      maxConcurrency: 3,
-      perStepTimeoutMs: 75_000,
-    });
-    if (signal.aborted) return false;
-    const doneSlices = sliceResults.filter((r) => r.status === "done");
-    if (doneSlices.length === 0) {
-      implFailedErr = sliceResults[0]?.error || "All parallel slice coders failed.";
+    const parsed = parseValidatedSliceSpecs(planContext, run.prompt);
+    if (!parsed.ok) {
+      const planErr = `Invalid slice dependency plan rejected before dispatch: ${parsed.errors.join("; ")}`;
+      upsertWorkflowStageRun({
+        runId,
+        stageIndex: sIdx,
+        stageKey: sKey,
+        role: sRole,
+        status: "failed",
+        stepsCount: 0,
+        durationMs: Date.now() - tImpl,
+        finishedAt: Date.now(),
+        error: planErr,
+        handoff: {
+          scopeFiles: [],
+          summary: planErr,
+          findings: [],
+        },
+      });
+      updateWorkflowRun(runId, { error: planErr });
+      return false;
     }
-    implSummary = sliceResults
-      .map((r) => `### ${r.role} (${r.status})\n${r.summary}`)
-      .join("\n\n");
-    implSteps = sliceResults.reduce((acc, r) => acc + r.stepsCount, 0);
-    implModel = sliceResults[0]?.modelUsed;
+
+    const slices = parsed.slices;
+    const createdPlan = createTaskPlanGraph({
+      planId: `impl_${runId}`,
+      mode: "complex_plan",
+      items: slices.map((s) => ({
+        id: s.id,
+        goal: s.prompt,
+        dependsOn: s.dependsOn,
+        allowedTargets: s.files,
+        role: "implementer",
+      })),
+      limits: { maxConcurrency: 3 },
+    });
+    if (!createdPlan.ok) {
+      const planErr = `Invalid slice task graph rejected before dispatch: ${createdPlan.errors.join("; ")}`;
+      upsertWorkflowStageRun({
+        runId,
+        stageIndex: sIdx,
+        stageKey: sKey,
+        role: sRole,
+        status: "failed",
+        stepsCount: 0,
+        durationMs: Date.now() - tImpl,
+        finishedAt: Date.now(),
+        error: planErr,
+        handoff: { scopeFiles: [], summary: planErr, findings: [] },
+      });
+      updateWorkflowRun(runId, { error: planErr });
+      return false;
+    }
+
+    const plan = createdPlan.plan;
+    const sliceById = new Map<string, ValidatedSliceSpec>(slices.map((s) => [s.id, s]));
+    const completedIds = new Set<string>();
+    const failedIds = new Set<string>();
+    const allResults: Array<{ slice: ValidatedSliceSpec; result: SubagentRunResult }> = [];
+
+    while (completedIds.size + failedIds.size < slices.length && !signal.aborted) {
+      let markedBlocked = false;
+      for (const s of slices) {
+        if (completedIds.has(s.id) || failedIds.has(s.id)) continue;
+        const failedDep = s.dependsOn.find((dep) => failedIds.has(dep));
+        if (failedDep) {
+          failedIds.add(s.id);
+          markedBlocked = true;
+          perSliceSummaries.push(
+            `### ${s.role} [${s.id}] (blocked)\nHeld because dependency "${failedDep}" failed.`
+          );
+        }
+      }
+
+      const readySlices = getDispatchableTasks(plan)
+        .map((item) => sliceById.get(item.id))
+        .filter((s): s is ValidatedSliceSpec => {
+          if (!s) return false;
+          return !completedIds.has(s.id) && !failedIds.has(s.id);
+        });
+
+      if (readySlices.length === 0) {
+        if (!markedBlocked) {
+          implFailedErr = "No ready slices remaining due to unsatisfied dependencies.";
+        }
+        break;
+      }
+
+      // Schedule non-overlapping writers in parallel; serialize overlapping or unknown-scope writers
+      const wavePlan = scheduleDelegationWaves(
+        readySlices.map((s) => ({
+          taskId: s.id,
+          role: "implementer" as const,
+          allowedTargets: s.files,
+        })),
+        3
+      );
+      const currentWave = (wavePlan.waves[0] ?? [])
+        .map((w) => sliceById.get(w.taskId))
+        .filter((s): s is ValidatedSliceSpec => Boolean(s));
+
+      for (const s of currentWave) {
+        startPlanTask(plan, s.id, plan.revision);
+      }
+
+      const waveResults = await runParallelSubagents({
+        tasks: currentWave.map((s) => ({
+          role: s.role,
+          preset: "coder" as const,
+          allowWrite: true,
+          workspace: "worktree" as const,
+          ...(s.files.length > 0 ? { allowedTargets: s.files } : {}),
+          ...(models.isExplicitCustomModel ? { modelChainOverride: models.effectiveSmart } : {}),
+          prompt: [
+            s.prompt,
+            s.files.length > 0
+              ? `Owned files (do not touch other slices): ${s.files.join(", ")}`
+              : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        })),
+        modelChain: models.effectiveSmart,
+        liveModels: models.liveModels,
+        smartModelChain: models.effectiveSmart,
+        canUseLocalFs: true,
+        localCwd: workCwd,
+        allowMutations: true,
+        fileMap: emptyFileMap,
+        signal,
+        maxSteps: 10,
+        maxConcurrency: Math.min(3, Math.max(1, currentWave.length)),
+        perStepTimeoutMs: 75_000,
+      });
+
+      if (signal.aborted) return false;
+
+      for (let i = 0; i < currentWave.length; i++) {
+        const s = currentWave[i];
+        const res = waveResults[i];
+        allResults.push({ slice: s, result: res });
+        perSliceSummaries.push(
+          `### ${s.role} [${s.id}] (${res.status})\n${res.error ? `Error: ${res.error}\n` : ""}${res.summary}`
+        );
+        if (res.status === "done") {
+          completedIds.add(s.id);
+          completePlanTask({
+            plan,
+            taskId: s.id,
+            expectedRevision: plan.revision,
+            childReportedDone: true,
+            evidence: { verified: true, summary: res.summary.slice(0, 200) },
+          });
+        } else {
+          failedIds.add(s.id);
+          completePlanTask({
+            plan,
+            taskId: s.id,
+            expectedRevision: plan.revision,
+            childReportedDone: false,
+            evidence: { verified: false, summary: res.error || "Slice failed." },
+          });
+        }
+      }
+    }
+
+    if (signal.aborted) return false;
+
+    implSummary = perSliceSummaries.join("\n\n");
+    implSteps = allResults.reduce((acc, item) => acc + item.result.stepsCount, 0);
+    implModel = allResults[0]?.result.modelUsed;
+
+    if (failedIds.size > 0 || completedIds.size < slices.length) {
+      const failedList = Array.from(failedIds).join(", ");
+      const firstErr = allResults.find((x) => x.result.status !== "done")?.result.error;
+      implFailedErr =
+        firstErr
+          ? `Mandatory slice(s) failed (${failedList}): ${firstErr}`
+          : `Mandatory slice(s) did not complete (${failedList || "incomplete"}).`;
+    }
   } else {
     const implRes = await runSingleSubagent({
       spec: {
@@ -116,8 +273,14 @@ export async function runImplementationStage(
       durationMs: Date.now() - tImpl,
       finishedAt: Date.now(),
       error: implFailedErr,
+      handoff: {
+        scopeFiles: diffAfterImpl.changedFiles,
+        summary: (implSummary || implFailedErr).slice(0, 2500),
+        findings: [],
+      },
     });
-    throw new Error(implFailedErr);
+    updateWorkflowRun(runId, { error: implFailedErr });
+    return false;
   }
 
   upsertWorkflowStageRun({

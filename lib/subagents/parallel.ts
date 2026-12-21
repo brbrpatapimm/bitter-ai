@@ -17,6 +17,18 @@ import {
 import { compressSubagentOutput, getSubagentSession, saveSubagentSession } from "./sessions";
 import { resolveSubagentPreset, resolveTieredSubagentModelChain } from "./routing";
 import { runSingleSubagent } from "./runner";
+import {
+  DelegationBudgetPool,
+  resolveChildPermissions,
+  type DelegationRole,
+} from "./delegation";
+
+function presetToRole(preset: SubagentTaskSpec["preset"], allowWrite?: boolean): DelegationRole {
+  if (preset === "reviewer") return "reviewer";
+  if (preset === "verifier") return "verifier";
+  if (preset === "coder" || allowWrite) return "implementer";
+  return "explorer";
+}
 
 function runGitSafe(cwd: string, args: string[], timeoutMs = 20_000): { ok: boolean; stdout: string; stderr: string } {
   try {
@@ -60,6 +72,10 @@ export async function resumeSubagentSession(params: {
   message: string;
   fileMap: Map<string, string>;
   signal: AbortSignal;
+  allowMutations?: boolean;
+  isPlanMode?: boolean;
+  allowedTargets?: string[];
+  forbiddenTargets?: string[];
   checkpointId?: string;
   checkpointOwner?: CheckpointOwner;
   maxSteps?: number;
@@ -96,12 +112,40 @@ export async function resumeSubagentSession(params: {
     };
   }
 
+  const liveAllowMutations =
+    typeof params.allowMutations === "boolean"
+      ? params.allowMutations && sess.allowMutations
+      : sess.allowMutations;
+  const effectivePerms = resolveChildPermissions({
+    role: presetToRole(sess.preset, sess.allowWrite),
+    parent: {
+      allowWrite: liveAllowMutations && sess.allowWrite,
+      allowVerify: !params.isPlanMode,
+      allowShell: liveAllowMutations && sess.allowWrite,
+      isPlanOnly: Boolean(params.isPlanMode),
+      allowedTargets: params.allowedTargets,
+      forbiddenTargets: params.forbiddenTargets,
+    },
+    requestedTargets: params.allowedTargets,
+  });
+
   return runSingleSubagent({
-    spec: { role: sess.role, preset: sess.preset, allowWrite: sess.allowWrite, prompt: params.message },
+    spec: {
+      role: sess.role,
+      preset: sess.preset,
+      allowWrite: effectivePerms.canWrite,
+      prompt: params.message,
+      ...(effectivePerms.allowedTargets.length > 0
+        ? { allowedTargets: effectivePerms.allowedTargets }
+        : {}),
+      ...(effectivePerms.forbiddenTargets.length > 0
+        ? { forbiddenTargets: effectivePerms.forbiddenTargets }
+        : {}),
+    },
     modelChain: sess.modelChain,
     canUseLocalFs: sess.canUseLocalFs,
     localCwd: sess.localCwd,
-    allowMutations: sess.allowMutations,
+    allowMutations: effectivePerms.canWrite,
     fileMap: params.fileMap,
     signal: params.signal,
     checkpointId: params.checkpointId,
@@ -120,21 +164,86 @@ export async function runWorktreeIsolatedSubagent(
   }
 ): Promise<SubagentRunResult & { mergedBack?: boolean; patchBytes?: number; mergeConflict?: string }> {
   const t0 = Date.now();
+  const wantsWrite = Boolean(opts.spec.allowWrite && opts.allowMutations);
+  const failIsolation = (reason: string) => ({
+    id: opts.reuseId || `subwt_err_${randomUUID().slice(0, 8)}`,
+    role: opts.spec.role.trim() || "Worktree Coder",
+    prompt: opts.spec.prompt.trim(),
+    status: "failed" as const,
+    stepsCount: 0,
+    summary: `isolation_unavailable: ${reason}`,
+    error: `isolation_unavailable: ${reason}`,
+    durationMs: Date.now() - t0,
+    mergedBack: false,
+    patchBytes: 0,
+  });
+
   const topRes = runGitSafe(opts.localCwd, ["rev-parse", "--show-toplevel"]);
-  if (!topRes.ok || !topRes.stdout.trim()) return runSingleSubagent(opts);
+  if (!topRes.ok || !topRes.stdout.trim()) {
+    if (wantsWrite || opts.spec.workspace === "worktree") {
+      return failIsolation("Workspace is not a Git repository; refusing to run isolated writer in parent directory.");
+    }
+    return runSingleSubagent(opts);
+  }
 
   const repoRoot = topRes.stdout.trim();
+  const headCheck = runGitSafe(repoRoot, ["rev-parse", "--verify", "HEAD"]);
+  if (!headCheck.ok || !headCheck.stdout.trim()) {
+    if (wantsWrite || opts.spec.workspace === "worktree") {
+      return failIsolation("Git repository has no HEAD commit; refusing to run isolated writer in parent directory.");
+    }
+    return runSingleSubagent(opts);
+  }
+
   const wtId = `subwt_${randomUUID().slice(0, 8)}`;
   const wtDir = path.join(os.tmpdir(), `bitter-${wtId}`);
 
   const addRes = await withRepoGitLock(repoRoot, () =>
     runGitSafe(repoRoot, ["worktree", "add", "--detach", wtDir, "HEAD"])
   );
-  if (!addRes.ok) return runSingleSubagent(opts);
+  if (!addRes.ok) {
+    if (wantsWrite || opts.spec.workspace === "worktree") {
+      return failIsolation(
+        `Failed to create isolated Git worktree (${(addRes.stderr || "git worktree add failed").slice(0, 180)}).`
+      );
+    }
+    return runSingleSubagent(opts);
+  }
 
   const relSub = path.relative(repoRoot, path.resolve(opts.localCwd));
   const wtEffectiveCwd =
     relSub && !relSub.startsWith("..") && !path.isAbsolute(relSub) ? path.join(wtDir, relSub) : wtDir;
+
+  // Replicate parent working-tree changes into detached temp worktree so dependent waves (R3)
+  // observe prior wave edits while diffing strictly against this detached baseline snapshot.
+  const parentDiff = await withRepoGitLock(repoRoot, () => runGitSafe(repoRoot, ["diff", "--binary", "HEAD"]));
+  if (parentDiff.ok && parentDiff.stdout.trim()) {
+    const basePatchFile = path.join(os.tmpdir(), `bitter-base-${wtId}.patch`);
+    try {
+      fs.writeFileSync(basePatchFile, parentDiff.stdout, "utf8");
+      const appliedBase = runGitSafe(wtDir, ["apply", "--whitespace=nowarn", basePatchFile]);
+      if (appliedBase.ok) {
+        runGitSafe(wtDir, ["add", "-A"]);
+        runGitSafe(wtDir, [
+          "-c",
+          "user.name=Bitter Baseline",
+          "-c",
+          "user.email=baseline@bitter.local",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "-qm",
+          "worktree-baseline",
+        ]);
+      }
+    } finally {
+      try {
+        fs.rmSync(basePatchFile, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
 
   let subRes: SubagentRunResult;
   let patchText = "";
@@ -249,6 +358,7 @@ export async function runParallelSubagents(params: {
   maxSteps?: number;
   perStepTimeoutMs?: number;
   maxConcurrency?: number;
+  budgetPool?: DelegationBudgetPool;
   onGroupUpdate?: (agents: SubagentRunResult[]) => void;
 }): Promise<SubagentRunResult[]> {
   const bounded = params.tasks.slice(0, MAX_PARALLEL_SUBAGENTS);
@@ -271,6 +381,40 @@ export async function runParallelSubagents(params: {
     while (nextIdx < bounded.length) {
       const idx = nextIdx++;
       const spec = bounded[idx];
+      if (params.signal.aborted) {
+        const cancelledRes: SubagentRunResult = {
+          id: `cancelled_${idx}`,
+          role: spec.role.trim() || `Sub-Agent ${idx + 1}`,
+          prompt: spec.prompt.trim(),
+          status: "failed",
+          stepsCount: 0,
+          summary: "Cancelled before dispatch.",
+          error: "Aborted before dispatch",
+        };
+        snapshots[idx] = cancelledRes;
+        results[idx] = cancelledRes;
+        continue;
+      }
+
+      const leaseId = `child_${idx}`;
+      if (params.budgetPool) {
+        const reserveRes = params.budgetPool.reserve(leaseId, Math.max(1, params.maxSteps ?? 4));
+        if (!reserveRes.ok) {
+          const budgetRes: SubagentRunResult = {
+            id: `budget_blocked_${idx}`,
+            role: spec.role.trim() || `Sub-Agent ${idx + 1}`,
+            prompt: spec.prompt.trim(),
+            status: "failed",
+            stepsCount: 0,
+            summary: reserveRes.reason || "Parent delegation budget exhausted.",
+            error: reserveRes.reason || "Budget exhausted",
+          };
+          snapshots[idx] = budgetRes;
+          results[idx] = budgetRes;
+          continue;
+        }
+      }
+
       const preset = resolveSubagentPreset(spec.role, spec.preset);
       const wantsWrite = Boolean(spec.allowWrite && params.allowMutations);
       const effectiveChain =
@@ -303,10 +447,17 @@ export async function runParallelSubagents(params: {
         },
       };
 
-      const res =
-        spec.workspace === "worktree" && wantsWrite && params.canUseLocalFs
-          ? await runWorktreeIsolatedSubagent(commonOpts)
-          : await runSingleSubagent(commonOpts);
+      let res: SubagentRunResult;
+      try {
+        res =
+          spec.workspace === "worktree" && wantsWrite && params.canUseLocalFs
+            ? await runWorktreeIsolatedSubagent(commonOpts)
+            : await runSingleSubagent(commonOpts);
+      } finally {
+        if (params.budgetPool) {
+          params.budgetPool.release(leaseId, Math.max(0, snapshots[idx]?.stepsCount ?? 1));
+        }
+      }
       snapshots[idx] = res;
       results[idx] = res;
     }

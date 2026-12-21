@@ -47,6 +47,19 @@ function recordTournamentTurnOutcome(params: {
   };
 }
 
+import {
+  resolveChildPermissions,
+  scheduleDelegationWaves,
+  type DelegationRole,
+} from "@/lib/subagents/delegation";
+
+function mapPresetToRole(preset?: SubagentPreset, allowWrite?: boolean): DelegationRole {
+  if (preset === "reviewer") return "reviewer";
+  if (preset === "verifier") return "verifier";
+  if (preset === "coder" || allowWrite) return "implementer";
+  return "explorer";
+}
+
 export async function handleSpawnSubagents(context: ToolExecutionContext): Promise<ToolExecutionResult> {
   const {
     args,
@@ -71,15 +84,36 @@ export async function handleSpawnSubagents(context: ToolExecutionContext): Promi
     .slice(0, MAX_PARALLEL_SUBAGENTS)
     .map((t, idx) => {
       const rec = (t && typeof t === "object" ? t : {}) as Record<string, unknown>;
-      const rawPreset = readTrimmedString(rec.preset);
+      const rawPreset = readTrimmedString(rec.preset) as SubagentPreset | undefined;
       const rawWorkspace =
         rec.workspace === "worktree" ? ("worktree" as const) : ("inherit" as const);
+      const rawTargets = Array.isArray(rec.allowed_targets)
+        ? rec.allowed_targets.map(String)
+        : Array.isArray(rec.files)
+          ? rec.files.map(String)
+          : [];
+      const rawForbidden = Array.isArray(rec.forbidden_targets)
+        ? rec.forbidden_targets.map(String)
+        : [];
+      const perms = resolveChildPermissions({
+        role: mapPresetToRole(rawPreset, Boolean(rec.allow_write)),
+        parent: {
+          allowWrite: !isPlanMode && Boolean(rec.allow_write),
+          allowVerify: !isPlanMode,
+          allowShell: !isPlanMode && Boolean(rec.allow_write),
+          isPlanOnly: isPlanMode,
+          forbiddenTargets: rawForbidden,
+        },
+        requestedTargets: rawTargets,
+      });
       return {
         role: String(rec.role ?? `Sub-Agent ${idx + 1}`).trim(),
         prompt: String(rec.prompt ?? "").trim(),
-        allowWrite: Boolean(rec.allow_write),
+        allowWrite: perms.canWrite,
         workspace: rawWorkspace,
-        ...(rawPreset ? { preset: rawPreset as SubagentPreset } : {}),
+        ...(rawPreset ? { preset: rawPreset } : {}),
+        ...(perms.allowedTargets.length > 0 ? { allowedTargets: perms.allowedTargets } : {}),
+        ...(perms.forbiddenTargets.length > 0 ? { forbiddenTargets: perms.forbiddenTargets } : {}),
       };
     })
     .filter((s) => s.prompt.length > 0);
@@ -98,31 +132,50 @@ export async function handleSpawnSubagents(context: ToolExecutionContext): Promi
       count: specs.length,
     });
 
-    const results = await runParallelSubagents({
-      tasks: specs,
-      modelChain: subagentModelChain.length > 0 ? subagentModelChain : modelChain,
-      liveModels: liveCatalog.models,
-      smartModelChain: modelChain,
-      canUseLocalFs,
-      localCwd: toolTurn.currentLocalCwd,
-      allowMutations: !isPlanMode,
-      fileMap,
-      signal: request.signal,
-      checkpointId: turnCheckpointId,
-      checkpointOwner,
-      onGroupUpdate: (agents) => {
-        send("subagent_update", { id: groupId, agents });
-      },
-    });
+    const wavePlan = scheduleDelegationWaves(
+      specs.map((s, idx) => ({
+        taskId: String(idx),
+        role: s.allowWrite ? ("implementer" as const) : ("explorer" as const),
+        allowedTargets: s.allowedTargets ?? [],
+      })),
+      3
+    );
+
+    const results: SubagentGroupItem["agents"] = new Array(specs.length);
+    for (const wave of wavePlan.waves) {
+      if (request.signal.aborted) break;
+      const waveIndices = wave.map((w) => Number(w.taskId));
+      const waveSpecs = waveIndices.map((idx) => specs[idx]);
+      const waveRes = await runParallelSubagents({
+        tasks: waveSpecs,
+        modelChain: subagentModelChain.length > 0 ? subagentModelChain : modelChain,
+        liveModels: liveCatalog.models,
+        smartModelChain: modelChain,
+        canUseLocalFs,
+        localCwd: toolTurn.currentLocalCwd,
+        allowMutations: !isPlanMode,
+        fileMap,
+        signal: request.signal,
+        checkpointId: turnCheckpointId,
+        checkpointOwner,
+        onGroupUpdate: (agents) => {
+          send("subagent_update", { id: groupId, agents });
+        },
+      });
+      for (let i = 0; i < waveIndices.length; i++) {
+        results[waveIndices[i]] = waveRes[i];
+      }
+    }
+    const finalResults = results.filter(Boolean);
 
     const groupItem: SubagentGroupItem = {
       id: groupId,
       kind: "subagent_group",
-      agents: results,
+      agents: finalResults,
     };
     collectedToolItems.push(groupItem);
-    send("subagent_update", { id: groupId, agents: results });
-    if (!isPlanMode && specs.some((s) => s.allowWrite) && results.some((r) => r.status === "done")) {
+    send("subagent_update", { id: groupId, agents: finalResults });
+    if (!isPlanMode && specs.some((s) => s.allowWrite) && finalResults.some((r) => r.status === "done")) {
       toolTurn.hadEditAttempt = true;
       invalidateTurnVerification(toolTurn);
     }
@@ -131,9 +184,9 @@ export async function handleSpawnSubagents(context: ToolExecutionContext): Promi
       role: "tool",
       tool_call_id: call.id,
       content: JSON.stringify({
-        completed: results.filter((r) => r.status === "done").length,
-        total: results.length,
-        reports: results.map((r) => ({
+        completed: finalResults.filter((r) => r.status === "done").length,
+        total: finalResults.length,
+        reports: finalResults.map((r) => ({
           subagent_id: r.id,
           role: r.role,
           status: r.status,
@@ -155,6 +208,7 @@ export async function handleMessageSubagent(context: ToolExecutionContext): Prom
     call,
     send,
     fileMap,
+    isPlanMode,
     request,
     turnCheckpointId,
     checkpointOwner,
@@ -172,11 +226,21 @@ export async function handleMessageSubagent(context: ToolExecutionContext): Prom
       name: "message_subagent",
       path: subId,
     });
+    const allowedTargets = Array.isArray(args.allowed_targets)
+      ? args.allowed_targets.map(String)
+      : undefined;
+    const forbiddenTargets = Array.isArray(args.forbidden_targets)
+      ? args.forbidden_targets.map(String)
+      : undefined;
     const res = await resumeSubagentSession({
       subagentId: subId,
       message: followMsg,
       fileMap,
       signal: request.signal,
+      allowMutations: !isPlanMode,
+      isPlanMode,
+      allowedTargets,
+      forbiddenTargets,
       checkpointId: turnCheckpointId,
       checkpointOwner,
     });

@@ -1,7 +1,12 @@
 import type OpenAI from "openai";
 import { detectMonologueLoop, sanitizeHistoryAssistantText, shouldInjectResumeCheckpoint } from "@/lib/stream-guard";
 import { stabilizeSystemPromptForPrefixCache } from "@/lib/context-compactor";
-import { formatRecoveryStatusNotice, readSessionRecoverySnapshot } from "@/lib/chat/session-recovery";
+import {
+  forkSessionSnapshot,
+  formatRecoveryStatusNotice,
+  readSessionRecoverySnapshot,
+  reconcileSessionAfterRestart,
+} from "@/lib/chat/session-recovery";
 
 const legacyRefusals = [
   "menunggu konfirmasi anda",
@@ -88,7 +93,17 @@ export function prepareChatHistory({ historyRows, isLocalMode, message, systemPr
   if (conversationId) {
     try {
       const { snapshot } = readSessionRecoverySnapshot(conversationId, recoveryDataDir);
-      const notice = formatRecoveryStatusNotice(snapshot);
+      const effectiveSnapshot =
+        snapshot &&
+        snapshot.pendingOperations.some(
+          (op) => op.status === "started" || op.status === "not_started"
+        )
+          ? reconcileSessionAfterRestart({
+              conversationId,
+              baseDataDir: recoveryDataDir,
+            }).snapshot
+          : snapshot;
+      const notice = formatRecoveryStatusNotice(effectiveSnapshot);
       if (notice) recoveryNoticeBlock = `\n\n${notice}`;
     } catch {
       // Non-fatal recovery snapshot read
@@ -105,4 +120,14 @@ export function prepareChatHistory({ historyRows, isLocalMode, message, systemPr
   ];
 
   return { chatMessages };
+}
+
+export function forkConversationRecoveryState(params: {
+  sourceConversationId: string;
+  forkConversationId: string;
+  branchEventSeq: number;
+  sourceMessages: Array<{ role: "system" | "user" | "assistant" | "tool"; content: string | null; eventSeq?: number }>;
+  baseDataDir?: string;
+}) {
+  return forkSessionSnapshot(params);
 }

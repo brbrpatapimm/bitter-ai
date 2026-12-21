@@ -11,7 +11,7 @@ import { handleFindSymbol, handleRepoMap, handleFindCallers, handleReadSymbol } 
 import { handleLspQuery, handleSemanticCodeSearch, handleGetDependencyGraph, handleLspDiagnostics } from "./code-intel-tools";
 import { handleGitInspect, handleGitAction } from "./git-tools";
 import { handleRunVerification, handleListCheckpoints, handleRollbackCheckpoint } from "./verification-tools";
-import { handleEditFile } from "./edit-file-tool";
+import { handleBatchEditFiles, handleEditFile } from "./edit-file-tool";
 import { handleWriteFile } from "./write-file-tool";
 import { handleRunCommand } from "./shell-tools";
 import { handleCaptureScreenshot } from "./screenshot-tool";
@@ -56,6 +56,7 @@ const handlers = new Map<string, ToolHandler>([
   ["list_checkpoints", handleListCheckpoints],
   ["rollback_checkpoint", handleRollbackCheckpoint],
   ["edit_file", handleEditFile],
+  ["batch_edit_files", handleBatchEditFiles],
   ["write_file", handleWriteFile],
   ["run_command", handleRunCommand],
   ["capture_screenshot", handleCaptureScreenshot],

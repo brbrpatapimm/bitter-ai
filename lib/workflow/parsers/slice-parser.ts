@@ -12,7 +12,16 @@ export function parseValidatedSliceSpecs(
   rawText: string,
   fallbackPrompt: string
 ): { ok: boolean; slices: ValidatedSliceSpec[]; errors: string[] } {
-  const jsonMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(rawText || "");
+  const clean = (rawText || "").trim();
+  const jsonMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(clean);
+  const unclosedFence = !jsonMatch && /```(?:json)?\s*[\s\S]*$/i.test(clean);
+  if (unclosedFence) {
+    return {
+      ok: false,
+      slices: [],
+      errors: ["Truncated or unclosed JSON slice plan block; refusing unsafe partial dispatch."],
+    };
+  }
   if (jsonMatch) {
     try {
       const parsed = JSON.parse(jsonMatch[1]) as {
@@ -44,8 +53,19 @@ export function parseValidatedSliceSpecs(
         }
         return { ok: true, slices, errors: [] };
       }
+      if (parsed && "slices" in parsed) {
+        return {
+          ok: false,
+          slices: [],
+          errors: ["Slice plan JSON contains an empty or invalid 'slices' array."],
+        };
+      }
     } catch {
-      // Fall through to single fallback slice
+      return {
+        ok: false,
+        slices: [],
+        errors: ["Malformed JSON in slice plan block; refusing fallback dispatch."],
+      };
     }
   }
   return {
