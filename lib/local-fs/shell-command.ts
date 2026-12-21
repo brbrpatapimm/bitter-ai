@@ -53,6 +53,16 @@ function handleBuiltinCdCommand(
   return { output: `Directory not found: ${cdMatch[1]}`, exitCode: 1, cwd: activeDir };
 }
 
+export interface LocalShellCommandResult {
+  output: string;
+  exitCode: number;
+  cwd: string;
+  durationMs?: number;
+  timedOut?: boolean;
+  aborted?: boolean;
+  rawOutput?: string;
+}
+
 function runColdShellProcess(opts: {
   trimmed: string;
   effectiveCmd: string;
@@ -60,8 +70,9 @@ function runColdShellProcess(opts: {
   timeoutMs: number;
   isWin: boolean;
   signal?: AbortSignal;
-}): Promise<{ output: string; exitCode: number; cwd: string }> {
+}): Promise<LocalShellCommandResult> {
   const { trimmed, effectiveCmd, activeDir, timeoutMs, isWin, signal } = opts;
+  const startedAt = Date.now();
   const utf8PrefixedCmd = isWin
     ? `$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${effectiveCmd}`
     : effectiveCmd;
@@ -79,12 +90,24 @@ function runColdShellProcess(opts: {
     let proc: ReturnType<typeof spawn> | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const finish = (output: string, exitCode: number) => {
+    const finish = (
+      output: string,
+      exitCode: number,
+      meta?: { timedOut?: boolean; aborted?: boolean; rawOutput?: string }
+    ) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      resolve({ output, exitCode, cwd: activeDir });
+      resolve({
+        output,
+        exitCode,
+        cwd: activeDir,
+        durationMs: Date.now() - startedAt,
+        timedOut: Boolean(meta?.timedOut),
+        aborted: Boolean(meta?.aborted),
+        ...(meta?.rawOutput !== undefined ? { rawOutput: meta.rawOutput } : {}),
+      });
     };
 
     const onAbort = () => {
@@ -96,7 +119,8 @@ function runColdShellProcess(opts: {
         partial
           ? `${partial.slice(0, 12_000)}\n... (command aborted by user; child process tree terminated cleanly)`
           : "Command aborted by user (child process tree terminated cleanly).",
-        130
+        130,
+        { aborted: true, rawOutput: partial }
       );
     };
 
@@ -125,7 +149,8 @@ function runColdShellProcess(opts: {
         partial
           ? `${partial.slice(0, 24_000)}\n... (command timed out after ${secs}s; child process tree terminated cleanly)${hint}`
           : `Command timed out after ${secs}s (child process tree terminated cleanly).${hint}`,
-        124
+        124,
+        { timedOut: true, rawOutput: partial }
       );
     }, timeoutMs);
 
@@ -147,7 +172,7 @@ function runColdShellProcess(opts: {
       const combined = rawCombined
         ? distillShellOutput(rawCombined, { exitCode, maxChars: 18_000 }) || "(completed with no output)"
         : "(completed with no output)";
-      finish(combined, exitCode);
+      finish(combined, exitCode, { rawOutput: rawCombined });
     });
   });
 }
@@ -156,7 +181,7 @@ export async function executeLocalShellCommand(
   command: string,
   cwd: string,
   options?: { timeoutMs?: number; signal?: AbortSignal }
-): Promise<{ output: string; exitCode: number; cwd: string }> {
+): Promise<LocalShellCommandResult> {
   const trimmed = command.trim();
   const activeDir = cwd && fs.existsSync(cwd) ? cwd : getDefaultLocalCwd();
 
@@ -189,7 +214,15 @@ export async function executeLocalShellCommand(
       deps: { buildEnv: () => buildSanitizedChildEnv(), killTree: killCommandProcessTree },
     });
     if (warmRes) {
-      return { output: warmRes.output, exitCode: warmRes.exitCode, cwd: warmRes.cwd };
+      return {
+        output: warmRes.output,
+        exitCode: warmRes.exitCode,
+        cwd: warmRes.cwd,
+        durationMs: warmRes.durationMs,
+        timedOut: warmRes.timedOut,
+        aborted: warmRes.aborted,
+        ...(warmRes.rawOutput !== undefined ? { rawOutput: warmRes.rawOutput } : {}),
+      };
     }
   }
 

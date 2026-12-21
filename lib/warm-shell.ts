@@ -8,6 +8,10 @@ export interface WarmShellResult {
   exitCode: number;
   cwd: string;
   warm: boolean;
+  durationMs?: number;
+  timedOut?: boolean;
+  aborted?: boolean;
+  rawOutput?: string;
 }
 
 export interface WarmShellDependencies {
@@ -222,6 +226,7 @@ class WarmPowerShellManager {
           exitCode,
           cwd: job.cwd,
           warm: true,
+          rawOutput: raw,
         });
       }
     };
@@ -293,6 +298,7 @@ class WarmPowerShellManager {
       exitCode: resolvedExitCode,
       cwd: job.cwd,
       warm: true,
+      rawOutput: rawCombined,
     });
   }
 
@@ -354,8 +360,13 @@ class WarmPowerShellManager {
     const cwdB64 = Buffer.from(params.cwd, "utf8").toString("base64");
     const cmdB64 = Buffer.from(params.command, "utf8").toString("base64");
 
+    const startedAt = Date.now();
     return await new Promise<WarmShellResult>((resolve) => {
-      const finishAndReset = (output: string, exitCode: number) => {
+      const finishAndReset = (
+        output: string,
+        exitCode: number,
+        meta?: { timedOut?: boolean; aborted?: boolean; rawOutput?: string }
+      ) => {
         const job = this.activeJob;
         if (!job || job.id !== id) return;
         this.activeJob = null;
@@ -364,7 +375,16 @@ class WarmPowerShellManager {
           job.signal.removeEventListener("abort", job.onAbort);
         }
         this.destroy();
-        resolve({ output, exitCode, cwd: params.cwd, warm: true });
+        resolve({
+          output,
+          exitCode,
+          cwd: params.cwd,
+          warm: true,
+          durationMs: Date.now() - startedAt,
+          timedOut: Boolean(meta?.timedOut),
+          aborted: Boolean(meta?.aborted),
+          ...(meta?.rawOutput !== undefined ? { rawOutput: meta.rawOutput } : {}),
+        });
       };
 
       const onAbort = () => {
@@ -376,7 +396,8 @@ class WarmPowerShellManager {
           partial
             ? `${partial.slice(0, 12_000)}\n... (command aborted by user; child process tree terminated cleanly)`
             : "Command aborted by user (child process tree terminated cleanly).",
-          130
+          130,
+          { aborted: true, rawOutput: partial }
         );
       };
 
@@ -390,7 +411,8 @@ class WarmPowerShellManager {
           partial
             ? `${partial.slice(0, 24_000)}\n... (command timed out after ${secs}s; child process tree terminated cleanly)${params.slowGitHint || ""}`
             : `Command timed out after ${secs}s (child process tree terminated cleanly).${params.slowGitHint || ""}`,
-          124
+          124,
+          { timedOut: true, rawOutput: partial }
         );
       }, params.timeoutMs);
 

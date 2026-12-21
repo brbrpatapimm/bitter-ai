@@ -206,13 +206,27 @@ function trimOversizedTailOutputs<T extends ChatCompressionMessage>(
     if (m.content.length <= cap) continue;
     if (m.content.startsWith("{")) {
       try {
-        const parsed = JSON.parse(m.content) as { command?: unknown; exitCode?: unknown; output?: unknown };
+        const parsed = JSON.parse(m.content) as {
+          command?: unknown;
+          exitCode?: unknown;
+          output?: unknown;
+          failureKind?: unknown;
+          testName?: unknown;
+          firstRepoFrame?: unknown;
+          originalLines?: unknown;
+          spillId?: unknown;
+        };
         if (typeof parsed.output === "string" && (typeof parsed.command === "string" || typeof parsed.exitCode === "number")) {
           const compacted = compactTerminalLog({
             command: typeof parsed.command === "string" ? parsed.command : "run_command",
             exitCode: typeof parsed.exitCode === "number" ? parsed.exitCode : isErr ? 1 : 0,
             output: parsed.output,
             maxChars: Math.min(cap, 1200),
+            failureKind: typeof parsed.failureKind === "string" ? parsed.failureKind : undefined,
+            testName: typeof parsed.testName === "string" ? parsed.testName : undefined,
+            firstRepoFrame: typeof parsed.firstRepoFrame === "string" ? parsed.firstRepoFrame : undefined,
+            originalLines: typeof parsed.originalLines === "number" ? parsed.originalLines : undefined,
+            spillId: typeof parsed.spillId === "string" ? parsed.spillId : undefined,
           });
           compressed[i] = { ...m, content: compacted.summary };
           continue;

@@ -11,6 +11,7 @@ import { executeLocalShellCommand } from "@/lib/local-fs";
 import { formatTestFailureDigestBlock, parseTestFailureDigest } from "@/lib/swe-diagnostics";
 import { inspectTurnPatchEvidence } from "@/lib/chat/turn-diff";
 import { parseVerificationOutput } from "@/lib/chat/turn-outcome/verifier";
+import { extractTerminalEvidence } from "@/lib/terminal-evidence";
 import type { CommandRequest } from "@/lib/types";
 
 import type { ToolExecutionContext, ToolExecutionResult } from "./context";
@@ -87,7 +88,11 @@ export async function handleRunCommand(context: ToolExecutionContext): Promise<T
     });
   } else {
     let output = "";
+    let rawOutputForEvidence = "";
     let exitCode = 0;
+    let timedOut = false;
+    let aborted = false;
+    const cmdStartedAt = Date.now();
 
     if (canUseLocalFs) {
       const explicitTimeoutMs =
@@ -109,7 +114,12 @@ export async function handleRunCommand(context: ToolExecutionContext): Promise<T
               signal: request.signal,
             });
       output = res.output;
+      rawOutputForEvidence = "rawOutput" in res && typeof res.rawOutput === "string" && res.rawOutput
+        ? res.rawOutput
+        : res.output;
       exitCode = res.exitCode;
+      timedOut = "timedOut" in res ? Boolean(res.timedOut) : exitCode === 124;
+      aborted = "aborted" in res ? Boolean(res.aborted) : exitCode === 130;
       toolTurn.currentLocalCwd = res.cwd;
     } else {
       const filesList = Array.from(fileMap.entries()).map(([p, c]) => ({
@@ -118,10 +128,23 @@ export async function handleRunCommand(context: ToolExecutionContext): Promise<T
       }));
       const res = executeWorkspaceCommand(workspaceName, command, filesList);
       output = res.output;
+      rawOutputForEvidence = res.output;
       exitCode = res.exitCode;
     }
 
-    const safeOutput = redactSecrets(output, knownSecrets);
+    const durationMs = Date.now() - cmdStartedAt;
+    const terminalEvidence = extractTerminalEvidence({
+      command,
+      cwd: canUseLocalFs ? toolTurn.currentLocalCwd : process.cwd(),
+      rawOutput: rawOutputForEvidence || output,
+      exitCode,
+      durationMs,
+      timedOut,
+      aborted,
+      knownSecrets,
+      saveSpillIfTruncated: canUseLocalFs,
+    });
+    const safeOutput = terminalEvidence.summaryText || redactSecrets(output, knownSecrets);
     const executedReq: CommandRequest = {
       id: call.id,
       kind: "run_command",
@@ -271,7 +294,16 @@ export async function handleRunCommand(context: ToolExecutionContext): Promise<T
         executed: true,
         command: safeCommand,
         exitCode,
+        durationMs,
+        failureKind: terminalEvidence.failureKind,
+        ...(terminalEvidence.failureSignature ? { failureSignature: terminalEvidence.failureSignature } : {}),
+        ...(terminalEvidence.testName ? { testName: terminalEvidence.testName } : {}),
+        ...(terminalEvidence.firstRepoFrame ? { firstRepoFrame: terminalEvidence.firstRepoFrame } : {}),
+        originalLines: terminalEvidence.originalLines,
+        truncated: terminalEvidence.truncated,
+        ...(terminalEvidence.spillId ? { spillId: terminalEvidence.spillId } : {}),
         cwd: canUseLocalFs ? toolTurn.currentLocalCwd : undefined,
+        relativeCwd: terminalEvidence.relativeCwd,
         output: safeOutput,
         ...(testDigestBlock ? { testDigest: testDigestBlock } : {}),
         ...(tournamentEscalationHint ? { tournamentEscalationHint } : {}),
