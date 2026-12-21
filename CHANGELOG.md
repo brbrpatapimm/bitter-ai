@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.16.0-beta.6 — Universal GitHub Skills & Multi-Round Question Dock
+
+- Added a universal skill runtime bridge mapping Claude Code, Codex, and Antigravity tool names (`Skill`, `AskUserQuestion`, `Bash`, `TodoWrite`, etc.) and auto-resolving wrapper skill delegations (#44).
+- Unlocked multi-round interactive interviews (`QuestionDock`) with one-question-at-a-time guidance when context is not yet established (#44).
+- Added flexible `ask_user` payload normalization and multi-question fallback parsing for `Q1..Qn` and bulleted decision rounds, respected `disable-model-invocation`, and prevented false `systematic-debugging` triggers (#44).
+
+
 ## v0.16.0-beta.5 — Joined Workspace Shell & Clean Sidebar Tree
 
 - Joined titlebar and sidebar into one seamless shell and fused chat and overview panels across a 1px divider (#42).
