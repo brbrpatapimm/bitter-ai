@@ -8,6 +8,9 @@ import {
   canonicalWorkspaceEpisodicScope,
   legacyDisplaySlug,
   normalizeWorkspaceIdentity,
+  readLegacyOwnershipRegistry,
+  recordAmbiguousLegacyOwnership,
+  resolveLegacyOwnershipRecord,
 } from "@/lib/memory/workspace-identity";
 
 export interface LegacySqliteMigrationResult {
@@ -81,6 +84,9 @@ export function migrateLegacySqliteWorkspaceScope(params: {
     };
   }
 
+  const memoryRootDir = path.join(params.baseDataDir ?? getBitterDataDir(), "memory");
+  const registry = readLegacyOwnershipRegistry(memoryRootDir);
+  const recorded = registry[`sqlite:${legacySlug}`];
   const ambiguous = findAmbiguousSqliteCandidates(
     db,
     rawKey,
@@ -88,16 +94,26 @@ export function migrateLegacySqliteWorkspaceScope(params: {
     targetScope,
     params.knownWorkspaceKeys
   );
-  if (ambiguous && params.chosenOwnerKey?.trim() !== rawKey) {
+  const explicitOwnerMatch = params.chosenOwnerKey?.trim() === rawKey;
+  if ((recorded?.status === "needs_owner" || Boolean(ambiguous)) && !explicitOwnerMatch) {
+    const candidates = ambiguous ?? Array.from(new Set([...(recorded?.candidates ?? []), rawKey]));
+    const firstRow = legacyRows[0] as { title?: unknown; content?: unknown } | undefined;
+    const preview = firstRow ? `${String(firstRow.title ?? "")}: ${String(firstRow.content ?? "")}`.trim() : undefined;
+    recordAmbiguousLegacyOwnership(memoryRootDir, {
+      kind: "sqlite",
+      legacySlug,
+      candidates,
+      preview,
+    });
     return {
       status: "ambiguous",
       targetScope,
       migratedCount: 0,
-      candidates: ambiguous,
+      candidates,
     };
   }
 
-  const backupsDir = path.join(params.baseDataDir ?? getBitterDataDir(), "memory", "backups");
+  const backupsDir = path.join(memoryRootDir, "backups");
   fs.mkdirSync(backupsDir, { recursive: true });
   const backupPath = path.join(backupsDir, `sqlite-${legacySlug}.${Date.now()}.bak.json`);
   fs.writeFileSync(backupPath, JSON.stringify({ targetScope, legacyScopes, rows: legacyRows }, null, 2), "utf8");
@@ -109,6 +125,7 @@ export function migrateLegacySqliteWorkspaceScope(params: {
       .run(targetScope, ...legacyScopes) as { changes?: number };
     db.exec("COMMIT;");
     rebuildMemoryFtsIndex(params.baseDataDir);
+    resolveLegacyOwnershipRecord(memoryRootDir, "sqlite", legacySlug, rawKey);
     return {
       status: "migrated",
       targetScope,

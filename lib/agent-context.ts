@@ -178,18 +178,23 @@ export function writeAgentPreferences(patch: Partial<AgentPreferences>): AgentPr
 export function readMemoryContent(
   scope: "global" | "workspace",
   workspaceKey?: string,
-  options?: { knownWorkspaceKeys?: string[]; chosenOwnerKey?: string }
+  options?: {
+    knownWorkspaceKeys?: string[];
+    chosenOwnerKey?: string;
+    allowLegacyMigration?: boolean;
+  }
 ): string {
   const filePath =
     scope === "global" ? getGlobalMemoryPath() : getWorkspaceMemoryPath(workspaceKey);
   if (!filePath) return "";
-  if (scope === "workspace" && !fs.existsSync(filePath)) {
+  if (scope === "workspace" && !fs.existsSync(filePath) && options?.allowLegacyMigration !== false) {
     const validKey = requireWorkspaceKey(workspaceKey);
     if (validKey) {
       const memRoot = getMemoryRootDir();
       migrateLegacyWorkspaceMemory({
         workspacesDir: path.join(memRoot, "workspaces"),
         backupsDir: path.join(memRoot, "backups"),
+        memoryRootDir: memRoot,
         workspaceKey: validKey,
         knownWorkspaceKeys: options?.knownWorkspaceKeys,
         chosenOwnerKey: options?.chosenOwnerKey,
@@ -247,7 +252,7 @@ export function writeMemoryContentChecked(
       ok: false,
       saved: false,
       redacted: true,
-      content: readMemoryContent(scope, workspaceKey),
+      content: readMemoryContent(scope, workspaceKey, { allowLegacyMigration: false }),
       reason: "Sensitive secret detected and blocked from memory without altering existing notes.",
     };
   }
@@ -265,8 +270,10 @@ export function appendMemoryNote(
   }
   const check = sanitizeMemoryText(note.trim().replace(/^[-*]\s*/, ""));
   const clean = check.text.trim();
-  if (!clean || check.redacted) return readMemoryContent(scope, workspaceKey);
-  const existing = readMemoryContent(scope, workspaceKey);
+  if (!clean || check.redacted) {
+    return readMemoryContent(scope, workspaceKey, { allowLegacyMigration: false });
+  }
+  const existing = readMemoryContent(scope, workspaceKey, { allowLegacyMigration: false });
   const lines = existing ? existing.split(/\r?\n/) : [];
   if (lines.some((l) => l.replace(/^[-*]\s*/, "").trim().toLowerCase() === clean.toLowerCase())) {
     return existing;
@@ -414,7 +421,11 @@ export function buildAutoMemoryPromptBlock(workspaceKey?: string): string {
   if (!prefs.autoMemoryEnabled) return "";
 
   const globalMem = readMemoryContent("global");
-  const wsMem = requireWorkspaceKey(workspaceKey) ? readMemoryContent("workspace", workspaceKey) : "";
+  // Chat prompt construction does not carry full workspace ownership lists, so it
+  // must stay strictly read-only and never auto-claim unverified/ambiguous legacy files.
+  const wsMem = requireWorkspaceKey(workspaceKey)
+    ? readMemoryContent("workspace", workspaceKey, { allowLegacyMigration: false })
+    : "";
 
   const blocks: string[] = [];
   if (globalMem) blocks.push(`### Global Memory\n${globalMem}`);

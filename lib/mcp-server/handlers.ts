@@ -130,7 +130,7 @@ const MCP_TOOL_HANDLERS: Record<string, HandlerFn> = {
     return {
       payload: {
         preferences: readAgentPreferences(), globalMemory: readMemoryContent("global"),
-        workspaceMemory: readMemoryContent("workspace", wsKey),
+        workspaceMemory: readMemoryContent("workspace", wsKey, { allowLegacyMigration: false }),
         curatedMemoryBlock: buildBitterMemoryPromptBlock(wsKey),
         searchApiKeys: getMaskedSearchKeysStatus(),
       },
