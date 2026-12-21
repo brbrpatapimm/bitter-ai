@@ -95,6 +95,7 @@ export type EpisodicControlAction =
       newContent: string;
       newTitle?: string;
       newMemoryKind?: EpisodicMemoryKind;
+      expectedVersionHash?: string;
     }
   | {
       action: "episodic_delete";
@@ -199,19 +200,37 @@ export async function handleEpisodicControlPost(
         newContent: payload.newContent,
         newTitle: payload.newTitle,
         newMemoryKind: payload.newMemoryKind,
+        expectedVersionHash: payload.expectedVersionHash,
       });
       if (!res.ok) {
+        if (res.conflict) {
+          const page = listScopedEpisodicMemoriesPage(resolved.scope, { limit: 100, offset: 0 });
+          return NextResponse.json(
+            {
+              ok: false,
+              conflict: true,
+              error: res.reason || "Revision conflict detected. Refresh to load the latest memory.",
+              scope: resolved.scope,
+              items: page.items,
+              totalCount: page.totalCount,
+              hasMore: page.hasMore,
+            },
+            { status: 409 }
+          );
+        }
         const status = res.reason?.includes("not found") ? 404 : 400;
         return NextResponse.json(
           { ok: false, error: res.reason || "Correction rejected" },
           { status }
         );
       }
+      rebuildMemoryFtsIndex();
       const page = listScopedEpisodicMemoriesPage(resolved.scope, { limit: 100, offset: 0 });
       return NextResponse.json({
         ok: true,
         id: res.id,
         supersededId: res.supersededId,
+        versionHash: res.versionHash,
         scope: resolved.scope,
         items: page.items,
         totalCount: page.totalCount,
@@ -308,6 +327,8 @@ async function handleWorkspaceWipe(
     actualCount: wiped.actualActiveCount,
     deletedCount: wiped.deletedActiveCount,
     purgedRows: wiped.purgedRows,
+    scopeGeneration: wiped.scopeGeneration,
+    remainingSummary: wiped.remainingSummary,
     totalCount: 0,
     items: [],
     deletionNotice: MEMORY_DELETION_SCOPE_NOTICE,

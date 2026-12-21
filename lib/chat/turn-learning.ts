@@ -46,7 +46,7 @@ export function learnFromChatTurn({
       ...(turnOutcome && !turnOutcome.normal ? { errorSummary: turnOutcome.summary } : {}),
     });
     persistTurnTrace(finalTrace);
-    if (agentPrefs.autoMemoryEnabled && message.trim()) {
+    if (agentPrefs.autoMemoryEnabled && legacyOutcome !== "aborted" && message.trim()) {
       const prevSkillsUsed = (historyRows ?? [])
         .slice(1)
         .find((r) => r.role === "assistant");

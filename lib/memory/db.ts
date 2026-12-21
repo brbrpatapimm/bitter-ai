@@ -36,6 +36,8 @@ export interface EpisodicMemoryRecord {
   expiresAt: number | null;
   filePath: string | null;
   fileHash: string | null;
+  versionHash?: string;
+  needsReview?: boolean;
   score?: number;
   recallReason?: string;
 }
@@ -206,6 +208,26 @@ const MEMORY_SCHEMA_SQL = `
     distilled_skill TEXT,
     created_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS episodic_scope_generations (
+    scope TEXT PRIMARY KEY,
+    generation INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS episodic_deletion_tombstones (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL,
+    topic_hash TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    scope_generation INTEGER NOT NULL DEFAULT 1,
+    deleted_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_ep_tombstones_scope_topic
+    ON episodic_deletion_tombstones (scope, topic_hash);
+  CREATE INDEX IF NOT EXISTS idx_ep_tombstones_scope_content
+    ON episodic_deletion_tombstones (scope, content_hash);
 `;
 
 function getDbPath(baseDataDir?: string): string {

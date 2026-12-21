@@ -103,6 +103,7 @@ export function reflectAndLearnFromTurn(
     baseDataDir?: string;
     skillsDir?: string;
     autoMemoryEnabled?: boolean;
+    expectedScopeGeneration?: number;
   }
 ): SelfLearningReflectionResult {
   const result: SelfLearningReflectionResult = {
@@ -115,7 +116,7 @@ export function reflectAndLearnFromTurn(
     habitPromoted: null,
     sessionDocUpdated: false,
   };
-  if (options.autoMemoryEnabled === false) {
+  if (options.autoMemoryEnabled === false || trace.outcome === "aborted") {
     return result;
   }
 

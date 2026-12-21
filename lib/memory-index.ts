@@ -14,6 +14,8 @@ export {
 export {
   MEMORY_DELETION_SCOPE_NOTICE,
   MEMORY_TTL_MS,
+  computeMemoryVersionHash,
+  getMemoryScopeGeneration,
   upsertEpisodicMemory,
   recallRelevantMemories,
   countScopedActiveMemories,
