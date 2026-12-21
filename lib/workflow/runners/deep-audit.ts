@@ -207,10 +207,12 @@ export async function runDeepAuditWorkflow(params: {
       const deduped = deduplicateFindings(fromDomains.findings);
       parsedAudit = {
         summary:
-          parsedAudit.summary && !/^Review completed/i.test(parsedAudit.summary)
+          parsedAudit.summary && !/^Review (completed|incomplete)/i.test(parsedAudit.summary)
             ? parsedAudit.summary
             : `Aggregated ${deduped.length} finding(s) across ${succeededDomains.length} domain auditors.`,
         findings: deduped.slice(0, 20),
+        reviewIncomplete: fromDomains.reviewIncomplete,
+        parseReason: fromDomains.parseReason,
       };
     }
   }

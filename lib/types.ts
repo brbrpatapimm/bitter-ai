@@ -392,6 +392,12 @@ export interface WorkflowReviewFinding {
   issue: string;
   fix: string;
   resolved?: boolean;
+  category?: string;
+  impact?: string;
+  evidence?: string;
+  repro?: string;
+  doneCriteria?: string;
+  verifiedLocation?: boolean;
 }
 
 export interface WorkflowStageHandoff {
@@ -400,6 +406,11 @@ export interface WorkflowStageHandoff {
   findings: WorkflowReviewFinding[];
   /** Full readable stage output preserved so detailed reports are never lost on parser fallback. */
   rawReport?: string | null;
+  reviewIncomplete?: boolean;
+  sameModelWarning?: boolean;
+  patchFingerprint?: string | null;
+  rejectedClaimsCount?: number;
+  loopStopReason?: string | null;
   verification?: {
     command: string;
     exitCode: number;

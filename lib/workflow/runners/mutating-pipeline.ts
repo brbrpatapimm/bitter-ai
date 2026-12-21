@@ -7,6 +7,12 @@ import { resolveGitRoot } from "@/lib/workflow/git/git-exec";
 import { createWorkflowWorktree, removeWorkflowWorktree } from "@/lib/workflow/git/worktree";
 import { hasBlockingReviewFindings } from "@/lib/workflow/parsers/findings-parser";
 import { MAX_WORKFLOW_AUTOFIX_ROUNDS } from "@/lib/workflow/presets";
+import {
+  buildFailureSignature,
+  computePatchFingerprint,
+  ReviewFixLoopTracker,
+} from "@/lib/workflow/review-loop-guard";
+import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
 import { finalizeApprovalGateStage } from "@/lib/workflow/stages/approval";
 import { runAutoFixStage } from "@/lib/workflow/stages/auto-fix";
 import {
@@ -60,6 +66,10 @@ async function ensureIsolatedWorktree(
 interface LoopSummary {
   aborted: boolean;
   reviewSucceeded: boolean;
+  reviewIncomplete: boolean;
+  reviewedPatchFingerprint: string | null;
+  verifiedPatchFingerprint: string | null;
+  loopStopReason: string | null;
   latestReviewSummary: string;
   latestFindings: WorkflowReviewFinding[];
   autoFixRounds: number;
@@ -73,7 +83,7 @@ async function runReviewFixVerifyLoop(
   initialAutoFixRounds: number,
   userFeedback?: string
 ): Promise<LoopSummary> {
-  const { runId, signal, stageIdxOf } = ctx;
+  const { runId, gitRoot, workCwd, signal, stageIdxOf } = ctx;
   const reviewIdx = stageIdxOf("review");
   const fixIdx = stageIdxOf("autofix");
   const verifyIdx = stageIdxOf("verify");
@@ -82,10 +92,17 @@ async function runReviewFixVerifyLoop(
   let latestFindings: WorkflowReviewFinding[] = [];
   let latestReviewSummary = "";
   let reviewSucceeded = false;
+  let reviewIncomplete = false;
+  let reviewedPatchFingerprint: string | null = null;
+  let verifiedPatchFingerprint: string | null = null;
+  let loopStopReason: string | null = null;
   let verifyStatus: "pending" | "passed" | "failed" | "skipped" = "pending";
   let verifyCommand: string | null = null;
   let verifyOutput: string | null = null;
-  let localFixLoops = 0;
+
+  const tracker = new ReviewFixLoopTracker({
+    maxRounds: MAX_WORKFLOW_AUTOFIX_ROUNDS,
+  });
 
   while (!signal.aborted) {
     const revOut = await runIndependentReviewStage(ctx, reviewIdx);
@@ -93,6 +110,10 @@ async function runReviewFixVerifyLoop(
       return {
         aborted: true,
         reviewSucceeded,
+        reviewIncomplete,
+        reviewedPatchFingerprint,
+        verifiedPatchFingerprint,
+        loopStopReason,
         latestReviewSummary,
         latestFindings,
         autoFixRounds,
@@ -102,11 +123,30 @@ async function runReviewFixVerifyLoop(
       };
     }
     reviewSucceeded = revOut.reviewSucceeded;
+    reviewIncomplete = revOut.reviewIncomplete;
+    reviewedPatchFingerprint = revOut.patchFingerprint || null;
     latestFindings = revOut.findings;
     latestReviewSummary = revOut.summary;
 
-    if (hasBlockingReviewFindings(latestFindings) && localFixLoops < MAX_WORKFLOW_AUTOFIX_ROUNDS) {
-      localFixLoops += 1;
+    if (reviewIncomplete || !reviewSucceeded) {
+      loopStopReason = "review_incomplete";
+      break;
+    }
+
+    if (hasBlockingReviewFindings(latestFindings)) {
+      const decision = tracker.evaluateRound({
+        patchFingerprint: revOut.patchFingerprint,
+        failureSignature: "review:blocking_findings",
+        findings: latestFindings,
+        reviewIncomplete: false,
+        verifyPassed: false,
+      });
+      loopStopReason = decision.stopReason;
+      if (!decision.shouldContinue) {
+        latestReviewSummary = `${latestReviewSummary} [${decision.message}]`.trim();
+        break;
+      }
+
       autoFixRounds += 1;
       const blockingList = latestFindings
         .filter((f) => f.severity === "critical" || f.severity === "high")
@@ -119,30 +159,53 @@ async function runReviewFixVerifyLoop(
         fixIdx,
         autoFixRounds,
         agentRole: "Auto-Fixer",
-        prompt: `Fix ALL critical/high findings reported by the Independent Reviewer (round ${localFixLoops}/${MAX_WORKFLOW_AUTOFIX_ROUNDS}):\n${blockingList}\n\nKeep changes minimal and exact.`,
+        prompt: `Fix ALL critical/high findings reported by the Independent Reviewer (round ${decision.autoFixRounds}/${MAX_WORKFLOW_AUTOFIX_ROUNDS}):\n${blockingList}\n\nKeep changes minimal and exact.`,
         fallbackError: "Auto-Fixer failed.",
       });
       if (!ok || signal.aborted) break;
+      // New patch invalidates previous review and verification decisions
+      reviewedPatchFingerprint = null;
+      verifiedPatchFingerprint = null;
       continue;
     }
 
+    const verDiffBefore = await inspectWorktreeDiff(workCwd, gitRoot);
     const verOut = await runVerificationGateStage(ctx, verifyIdx);
     if (verOut.aborted || signal.aborted) break;
     verifyStatus = verOut.verifyStatus;
     verifyCommand = verOut.verifyCommand;
     verifyOutput = verOut.verifyOutput;
+    verifiedPatchFingerprint = computePatchFingerprint({
+      changedFiles: verDiffBefore.changedFiles,
+      diffPreview: verDiffBefore.diffPreview,
+    });
 
-    if (verifyStatus === "failed" && localFixLoops < MAX_WORKFLOW_AUTOFIX_ROUNDS) {
-      localFixLoops += 1;
+    const failureSignature = buildFailureSignature({
+      verifyStatus,
+      verifyCommand,
+      verifyOutput,
+    });
+    const verDecision = tracker.evaluateRound({
+      patchFingerprint: verifiedPatchFingerprint,
+      failureSignature,
+      findings: latestFindings,
+      reviewIncomplete: false,
+      verifyPassed: verifyStatus === "passed",
+    });
+    loopStopReason = verDecision.stopReason;
+
+    if (verifyStatus === "failed" && verDecision.shouldContinue) {
       autoFixRounds += 1;
       const ok = await runAutoFixStage(ctx, {
         fixIdx,
         autoFixRounds,
         agentRole: "Auto-Fixer (Verification)",
-        prompt: `Verification failed (${verifyCommand}, exit ${verOut.exitCode}). Fix the root cause cleanly (round ${localFixLoops}/${MAX_WORKFLOW_AUTOFIX_ROUNDS}):\n\n${verifyOutput}`,
+        prompt: `Verification failed (${verifyCommand}, exit ${verOut.exitCode}). Fix the root cause cleanly (round ${verDecision.autoFixRounds}/${MAX_WORKFLOW_AUTOFIX_ROUNDS}):\n\n${verifyOutput}`,
         fallbackError: "Auto-Fixer failed on verification fix.",
       });
       if (!ok || signal.aborted) break;
+      reviewedPatchFingerprint = null;
+      verifiedPatchFingerprint = null;
       continue;
     }
 
@@ -163,6 +226,10 @@ async function runReviewFixVerifyLoop(
   return {
     aborted: signal.aborted,
     reviewSucceeded,
+    reviewIncomplete,
+    reviewedPatchFingerprint,
+    verifiedPatchFingerprint,
+    loopStopReason,
     latestReviewSummary,
     latestFindings,
     autoFixRounds,
@@ -230,6 +297,10 @@ export async function runMutatingWorkflow(params: {
   await finalizeApprovalGateStage(ctx, {
     mergeIdx: stageIdxOf("merge_gate"),
     reviewSucceeded: loop.reviewSucceeded,
+    reviewIncomplete: loop.reviewIncomplete,
+    reviewedPatchFingerprint: loop.reviewedPatchFingerprint,
+    verifiedPatchFingerprint: loop.verifiedPatchFingerprint,
+    loopStopReason: loop.loopStopReason,
     latestReviewSummary: loop.latestReviewSummary,
     latestFindings: loop.latestFindings,
     autoFixRounds: loop.autoFixRounds,

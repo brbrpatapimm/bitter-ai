@@ -5,11 +5,18 @@ import { runSingleSubagent } from "@/lib/subagents";
 import type { WorkflowReviewFinding, WorkflowStageHandoff } from "@/lib/types";
 import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
 import { parseReviewerFindingsFromText } from "@/lib/workflow/parsers/findings-parser";
+import {
+  buildIndependentReviewPrompt,
+  validateStructuredReviewFindings,
+} from "@/lib/workflow/review-loop-guard";
 import type { MutatingExecutionContext } from "@/lib/workflow/types";
 
 export interface ReviewStageOutcome {
   aborted: boolean;
   reviewSucceeded: boolean;
+  reviewIncomplete: boolean;
+  patchFingerprint: string;
+  sameModelWarning: boolean;
   summary: string;
   findings: WorkflowReviewFinding[];
 }
@@ -21,8 +28,24 @@ export async function runIndependentReviewStage(
   const { run, runId, gitRoot, workCwd, models, emptyFileMap, signal } = ctx;
   const diffSnap = await inspectWorktreeDiff(workCwd, gitRoot);
   if (signal.aborted) {
-    return { aborted: true, reviewSucceeded: false, summary: "", findings: [] };
+    return {
+      aborted: true,
+      reviewSucceeded: false,
+      reviewIncomplete: true,
+      patchFingerprint: "",
+      sameModelWarning: false,
+      summary: "",
+      findings: [],
+    };
   }
+
+  const promptSpec = buildIndependentReviewPrompt({
+    taskPrompt: run.prompt,
+    changedFiles: diffSnap.changedFiles,
+    diffPreview: diffSnap.diffPreview,
+    coderModel: models.effectiveSmart[0] ?? null,
+    reviewerModel: models.reviewerChain[0] ?? null,
+  });
 
   const tRev = Date.now();
   updateWorkflowRun(runId, {
@@ -44,15 +67,7 @@ export async function runIndependentReviewStage(
       role: "Independent Reviewer",
       preset: "reviewer",
       allowWrite: false,
-      prompt: [
-        `Perform an independent, adversarial review of the changes made for this task:`,
-        `Task: ${run.prompt}`,
-        `Changed files (${diffSnap.changedFiles.length}): ${diffSnap.changedFiles.join(", ") || "(none)"}`,
-        `Diff:\n\`\`\`diff\n${diffSnap.diffPreview.slice(0, 14_000)}\n\`\`\``,
-        `Report ONLY real bugs, security flaws, broken edge cases, or type/logic regressions (zero style nits).`,
-        `Return a concise summary plus a fenced \`\`\`json block:`,
-        `{"summary":"...","findings":[{"severity":"critical|high|medium|low","file":"path","line":10,"issue":"...","fix":"..."}]}`,
-      ].join("\n\n"),
+      prompt: promptSpec.prompt,
     },
     modelChain: models.reviewerChain,
     canUseLocalFs: true,
@@ -63,12 +78,20 @@ export async function runIndependentReviewStage(
     maxSteps: 5,
   });
   if (signal.aborted) {
-    return { aborted: true, reviewSucceeded: false, summary: "", findings: [] };
+    return {
+      aborted: true,
+      reviewSucceeded: false,
+      reviewIncomplete: true,
+      patchFingerprint: promptSpec.patchFingerprint,
+      sameModelWarning: promptSpec.sameModelWarning,
+      summary: "",
+      findings: [],
+    };
   }
 
   if (revRes.status !== "done") {
-    const revErr = revRes.error || revRes.summary || "Independent Reviewer failed.";
-    const failedSummary = `Review failed: ${revErr}`;
+    const revErr = revRes.error || revRes.summary || "Independent Reviewer failed or timed out.";
+    const failedSummary = `Review incomplete: ${revErr}`;
     upsertWorkflowStageRun({
       runId,
       stageIndex: reviewIdx,
@@ -80,16 +103,92 @@ export async function runIndependentReviewStage(
       durationMs: Date.now() - tRev,
       finishedAt: Date.now(),
       error: revErr,
+      handoff: {
+        scopeFiles: diffSnap.changedFiles,
+        summary: failedSummary,
+        findings: [],
+        reviewIncomplete: true,
+        sameModelWarning: promptSpec.sameModelWarning,
+        patchFingerprint: promptSpec.patchFingerprint,
+      },
     });
     updateWorkflowRun(runId, { reviewSummary: failedSummary });
-    throw new Error(`Independent Review failed: ${revErr}`);
+    return {
+      aborted: false,
+      reviewSucceeded: false,
+      reviewIncomplete: true,
+      patchFingerprint: promptSpec.patchFingerprint,
+      sameModelWarning: promptSpec.sameModelWarning,
+      summary: failedSummary,
+      findings: [],
+    };
   }
 
   const parsedRev = parseReviewerFindingsFromText(revRes.summary);
+  const validated = validateStructuredReviewFindings({
+    findings: parsedRev.findings,
+    changedFiles: diffSnap.changedFiles,
+    workCwd,
+    reviewIncomplete: parsedRev.reviewIncomplete,
+    incompleteReason:
+      parsedRev.parseReason === "ok" || parsedRev.parseReason === "markdown_fallback"
+        ? null
+        : `Reviewer returned ${parsedRev.parseReason}.`,
+  });
+
+  if (validated.reviewIncomplete) {
+    const incSummary =
+      validated.incompleteReason ||
+      parsedRev.summary ||
+      "Review incomplete: malformed or empty reviewer output.";
+    upsertWorkflowStageRun({
+      runId,
+      stageIndex: reviewIdx,
+      stageKey: "review",
+      role: "Independent Review",
+      status: "failed",
+      modelUsed: revRes.modelUsed,
+      stepsCount: revRes.stepsCount,
+      durationMs: Date.now() - tRev,
+      finishedAt: Date.now(),
+      error: incSummary,
+      handoff: {
+        scopeFiles: diffSnap.changedFiles,
+        summary: incSummary,
+        findings: parsedRev.findings,
+        reviewIncomplete: true,
+        sameModelWarning: promptSpec.sameModelWarning,
+        patchFingerprint: promptSpec.patchFingerprint,
+      },
+    });
+    updateWorkflowRun(runId, {
+      reviewSummary: incSummary,
+      reviewFindings: parsedRev.findings,
+    });
+    return {
+      aborted: false,
+      reviewSucceeded: false,
+      reviewIncomplete: true,
+      patchFingerprint: promptSpec.patchFingerprint,
+      sameModelWarning: promptSpec.sameModelWarning,
+      summary: incSummary,
+      findings: parsedRev.findings,
+    };
+  }
+
+  const sameModelNote = promptSpec.sameModelWarning
+    ? " [Note: coder and reviewer shared the same model.]"
+    : "";
+  const finalSummary = `${parsedRev.summary}${sameModelNote}`.trim();
+
   const revHandoff: WorkflowStageHandoff = {
     scopeFiles: diffSnap.changedFiles,
-    summary: parsedRev.summary,
-    findings: parsedRev.findings,
+    summary: finalSummary,
+    findings: validated.findings,
+    reviewIncomplete: false,
+    sameModelWarning: promptSpec.sameModelWarning,
+    patchFingerprint: promptSpec.patchFingerprint,
+    rejectedClaimsCount: validated.rejectedClaims.length,
   };
   upsertWorkflowStageRun({
     runId,
@@ -104,14 +203,17 @@ export async function runIndependentReviewStage(
     handoff: revHandoff,
   });
   updateWorkflowRun(runId, {
-    reviewSummary: parsedRev.summary,
-    reviewFindings: parsedRev.findings,
+    reviewSummary: finalSummary,
+    reviewFindings: validated.findings,
   });
 
   return {
     aborted: false,
     reviewSucceeded: true,
-    summary: parsedRev.summary,
-    findings: parsedRev.findings,
+    reviewIncomplete: false,
+    patchFingerprint: promptSpec.patchFingerprint,
+    sameModelWarning: promptSpec.sameModelWarning,
+    summary: finalSummary,
+    findings: validated.findings,
   };
 }
