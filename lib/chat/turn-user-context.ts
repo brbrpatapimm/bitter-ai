@@ -2,6 +2,10 @@ import type OpenAI from "openai";
 import { extractDocumentFromBuffer, saveAttachmentToLocalCache } from "@/lib/doc-extract";
 import { extractVideoKeyframes, isVideoFileName } from "@/lib/visual-doc";
 import { isReadmeInstallStubSkill } from "@/lib/skills-store";
+import {
+  formatInvokedSkillBlock,
+  isInteractiveQuestionSkill,
+} from "@/lib/skills/runtime-bridge";
 import { listLocalEntries, readLocalFile } from "@/lib/local-fs";
 import { QUEUED_PROMPT_INTERNAL_NOTE } from "@/lib/prompt-queue";
 
@@ -18,6 +22,7 @@ interface PrepareUserContextInput {
   chatMessages: import("openai/resources/chat/completions/completions").ChatCompletionMessageParam[];
   message: string;
   directInvokedSkill: import("@/lib/skills-store").InstalledSkill | null;
+  enabledSkills?: import("@/lib/skills-store").InstalledSkill[];
   canUseLocalFs: boolean;
   localCwd: string;
   fileMap: Map<string, string>;
@@ -32,6 +37,7 @@ export function prepareUserContext({
     chatMessages,
     message,
     directInvokedSkill,
+    enabledSkills = [],
     canUseLocalFs,
     localCwd,
     fileMap,
@@ -80,12 +86,20 @@ export function prepareUserContext({
             const stubNotice = isStubReadme
               ? `[NOTE: The installed file for "/${invokedSkill.slug}" is a repository README/CLI install guide rather than an active design/workflow skill. Do NOT get stuck running \`npx ... install\` unless the user explicitly asked to install that CLI package — directly build the requested workspace files with high-craft non-generic UI and verify via \`preview_web\`.]\n\n`
               : "";
-            extraContextBlocks.push(
-              `<invoked_skill name="${invokedSkill.name}" slug="${invokedSkill.slug}">\n${stubNotice}${invokedSkill.content.slice(0, 14_000)}\n</invoked_skill>`
+            const { block, delegatedSkills } = formatInvokedSkillBlock(
+              invokedSkill,
+              enabledSkills,
+              { stubNotice }
             );
+            extraContextBlocks.push(block);
+            const isInteractive =
+              isInteractiveQuestionSkill(invokedSkill) ||
+              delegatedSkills.some((s) => isInteractiveQuestionSkill(s));
             effectiveUserText =
               restPrompt ||
-              `Apply the "${invokedSkill.name}" skill instructions to help with this workspace.`;
+              (isInteractive
+                ? `User invoked "/${invokedSkill.slug}" without giving a specific topic or plan yet. Ask ONLY ONE short opening question via \`ask_user\` to clarify what they want to work on, then continue 1 focused question at a time.`
+                : `Apply the "${invokedSkill.name}" skill instructions to help with this workspace.`);
           }
         }
       }

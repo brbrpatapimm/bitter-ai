@@ -136,14 +136,130 @@ function extractActionConfirmationQuestion(
   return [{ question: cleanQ, options: buildConfirmationOptions(cleanQ, isIndonesian), isMultiSelect: false }];
 }
 
+function cleanInlineMarkdown(text: string): string {
+  return text
+    .replace(/\*\*/g, "")
+    .replace(/`/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function stripQuestionHeadingPrefix(line: string): string {
+  return cleanInlineMarkdown(
+    line
+      .replace(/^#+\s*/, "")
+      .replace(/^(?:❓|❔|\?)\s*/, "")
+      .replace(/^(?:\*{0,2})?(?:Q\d+|Question\s+\d+)(?:\*{0,2})?\s*[:\-–—.]\s*/i, "")
+  );
+}
+
+function buildRecommendedPairOptions(recRaw: string | null, isIndonesian: boolean): string[] {
+  if (recRaw) {
+    const cleanRec = cleanInlineMarkdown(recRaw)
+      .replace(/^(?:➡️|->|→|recommended\s*:|rekomendasi\s*:)\s*/i, "")
+      .trim()
+      .slice(0, 110);
+    if (cleanRec.length >= 2) {
+      const labeledRec = /\(recommended\)/i.test(cleanRec)
+        ? cleanRec
+        : `${cleanRec} (Recommended)`;
+      return [
+        labeledRec,
+        isIndonesian ? "Tidak — pilih pendekatan lain" : "No — choose a different option",
+      ];
+    }
+  }
+  return isIndonesian
+    ? ["Ya, setuju (Recommended)", "Tidak — pilih opsi lain"]
+    : ["Yes, proceed with default (Recommended)", "No — choose a different option"];
+}
+
+function extractMultiQuestionBlocks(
+  lines: string[],
+  isIndonesian: boolean
+): DetectedUserQuestion[] | null {
+  const startPattern = /^(?:#+\s*)?(?:(?:❓|❔)\s*)?(?:\*{0,2})?(?:Q\d+|Question\s+\d+)(?:\*{0,2})?\s*[:\-–—.]/i;
+  const starts: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (startPattern.test(lines[i])) starts.push(i);
+  }
+  if (starts.length === 0) return null;
+
+  const parsed: DetectedUserQuestion[] = [];
+  for (let idx = 0; idx < starts.length && parsed.length < 6; idx++) {
+    const begin = starts[idx];
+    const end = idx + 1 < starts.length ? starts[idx + 1] : lines.length;
+    const blockLines = lines.slice(begin, end);
+    const qText = stripQuestionHeadingPrefix(blockLines[0]).slice(0, 220);
+    if (qText.length < 6) continue;
+
+    let recLine: string | null = null;
+    const subChoices: string[] = [];
+    for (const rawLine of blockLines.slice(1)) {
+      if (/^(?:---+|\*\*\*+)$/.test(rawLine)) break;
+      if (/^(?:➡️|->|→|recommended\s*:|rekomendasi\s*:)/i.test(rawLine)) {
+        recLine = rawLine;
+        continue;
+      }
+      const optMatch = /^(?:[a-eA-E][.)]|[-*•])\s+(.+)$/.exec(rawLine);
+      if (optMatch) {
+        const cleaned = cleanInlineMarkdown(optMatch[1]).slice(0, 110);
+        if (cleaned.length >= 2) subChoices.push(cleaned);
+      }
+    }
+
+    const options =
+      subChoices.length >= 2
+        ? subChoices.slice(0, 5)
+        : buildRecommendedPairOptions(recLine, isIndonesian);
+    parsed.push({ question: qText, options, isMultiSelect: false });
+  }
+
+  return parsed.length > 0 ? parsed : null;
+}
+
+function extractBulletedDecisionQuestions(
+  lines: string[],
+  prose: string,
+  isIndonesian: boolean
+): DetectedUserQuestion[] | null {
+  if (!/\b(pilih|balas|keputusan|jawab|reply\s+with|choose|select|answer|clarify|decide)\b/i.test(prose)) {
+    return null;
+  }
+
+  const parsed: DetectedUserQuestion[] = [];
+  for (const line of lines) {
+    const m = /^[-*•]\s+\*\*([^*]{2,60})\*\*\s*[:\-–—]\s*(.+\?)\s*$/.exec(line);
+    if (!m) continue;
+    const title = cleanInlineMarkdown(m[1]);
+    const body = cleanInlineMarkdown(m[2]);
+    const qText = `${title}: ${body}`.slice(0, 220);
+    // Split clean comma/or/atau candidate lists if present inside the question body
+    const strippedBody = body.replace(/\?$/, "").trim();
+    const rawParts = strippedBody
+      .split(/\s*(?:,|\batau\b|\bor\b)\s*/i)
+      .map((p) => p.replace(/^(?:apakah|mau|pilih|seperti|misalnya)\s+/i, "").trim())
+      .filter((p) => p.length >= 3 && p.length <= 70);
+    const options =
+      rawParts.length >= 2 && rawParts.length <= 5
+        ? rawParts.map((opt, idx) => (idx === 0 ? `${opt} (Recommended)` : opt))
+        : buildRecommendedPairOptions(null, isIndonesian);
+    parsed.push({ question: qText, options, isMultiSelect: false });
+    if (parsed.length >= 4) break;
+  }
+
+  return parsed.length >= 2 ? parsed : null;
+}
+
 /**
  * Fallback detector: extracts a structured interactive question card when an LLM ends
- * its response with a clear confirmation question or numbered choice list without calling `ask_user`.
+ * its response with a clear confirmation question, numbered choice list, or multi-question
+ * interview round without calling `ask_user`.
  */
 export function extractImplicitUserQuestion(assistantText: string): DetectedUserQuestion[] | null {
   if (!assistantText || assistantText.trim().length < 8) return null;
   const prose = assistantText.replace(/```[\s\S]*?```/g, "").trim();
-  if (!prose || prose.length > 2000) return null;
+  if (!prose || prose.length > 6500) return null;
 
   const isLockedCapabilityRefusal =
     /\/control-device/i.test(prose) &&
@@ -158,13 +274,22 @@ export function extractImplicitUserQuestion(assistantText: string): DetectedUser
     .filter(Boolean);
   if (lines.length === 0) return null;
 
+  const isIndonesian =
+    /\b(apakah|konfirmasi|mau|pilih|lanjutkan|lanjut|tutup|hapus|batal|kamu|anda|yang mana|silakan|ingin|balas|keputusan)\b/i.test(
+      prose
+    );
+
+  const multiQ = extractMultiQuestionBlocks(lines, isIndonesian);
+  if (multiQ) return multiQ;
+
+  if (prose.length > 2500) return null;
+
   const numbered = extractNumberedOptionsQuestion(lines, prose);
   if (numbered) return numbered;
 
-  const isIndonesian =
-    /\b(apakah|konfirmasi|mau|pilih|lanjutkan|lanjut|tutup|hapus|batal|kamu|anda|yang mana|silakan|ingin)\b/i.test(
-      prose
-    );
+  const bulleted = extractBulletedDecisionQuestions(lines, prose, isIndonesian);
+  if (bulleted) return bulleted;
+
   return extractActionConfirmationQuestion(lines, isIndonesian);
 }
 

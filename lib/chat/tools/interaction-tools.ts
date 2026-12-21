@@ -4,6 +4,37 @@ import type { UiReferenceOption, UiReferenceShowcaseItem, UserQuestionItem, User
 
 import type { ToolExecutionContext, ToolExecutionResult } from "./context";
 
+function extractOptionText(raw: unknown): string {
+  if (typeof raw === "string") return raw.trim();
+  if (raw && typeof raw === "object") {
+    const rec = raw as Record<string, unknown>;
+    const label = String(rec.label ?? rec.title ?? rec.text ?? rec.value ?? "").trim();
+    const desc = String(rec.description ?? "").trim();
+    if (label && desc && label.length + desc.length <= 120) {
+      return `${label} — ${desc}`;
+    }
+    return label;
+  }
+  return String(raw ?? "").trim();
+}
+
+function normalizeRawQuestionList(args: Record<string, unknown>): unknown[] {
+  let rawQs: unknown = args.questions;
+  if (typeof rawQs === "string") {
+    const cleaned = rawQs
+      .trim()
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```\s*$/i, "");
+    const parsed = parseLenientJson(cleaned);
+    rawQs = parsed.ok ? parsed.value : [];
+  }
+  if (Array.isArray(rawQs) && rawQs.length > 0) return rawQs;
+  if (typeof args.question === "string" && args.question.trim()) {
+    return [args];
+  }
+  return [];
+}
+
 export function handleAskUser(context: ToolExecutionContext): ToolExecutionResult {
   const {
     args,
@@ -13,19 +44,22 @@ export function handleAskUser(context: ToolExecutionContext): ToolExecutionResul
     chatMessages,
     toolStep,
    } = context;
-  const rawQs = Array.isArray(args.questions) ? args.questions : [];
+  const rawQs = normalizeRawQuestionList(args);
   const normalizedQs: UserQuestionSpec[] = rawQs
-    .slice(0, 4)
+    .slice(0, 6)
     .map((q) => {
       const rec = (q && typeof q === "object" ? q : {}) as Record<string, unknown>;
-      const question = String(rec.question ?? "").trim();
-      const options = Array.isArray(rec.options)
+      const question = String(rec.question ?? rec.prompt ?? rec.header ?? "").trim();
+      const rawOpts = Array.isArray(rec.options)
         ? rec.options
-            .map((o) => String(o ?? "").trim())
-            .filter((o) => o.length > 0 && !/^other\b/i.test(o))
-            .slice(0, 6)
-        : [];
-      const isMultiSelect = Boolean(rec.is_multi_select ?? rec.isMultiSelect);
+        : Array.isArray(rec.choices)
+          ? rec.choices
+          : [];
+      const options = rawOpts
+        .map(extractOptionText)
+        .filter((o) => o.length > 0 && !/^other\b/i.test(o))
+        .slice(0, 6);
+      const isMultiSelect = Boolean(rec.is_multi_select ?? rec.isMultiSelect ?? rec.multiSelect);
       return { question, options, isMultiSelect };
     })
     .filter((q) => q.question.length > 0 && q.options.length >= 2);
@@ -62,7 +96,7 @@ export function handleAskUser(context: ToolExecutionContext): ToolExecutionResul
       tool_call_id: call.id,
       content: JSON.stringify({
         ok: false,
-        error: "Provide 1-4 questions each with at least 2 options.",
+        error: "Provide 1-6 questions each with at least 2 options in `questions: [{ question, options: [...] }]`.",
       }),
     });
   }

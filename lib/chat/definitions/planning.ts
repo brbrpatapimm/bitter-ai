@@ -117,20 +117,20 @@ export const ASK_USER_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   function: {
     name: "ask_user",
     description:
-      "Display an interactive multiple-choice question card ONLY when a complex request is genuinely ambiguous and cannot proceed without a user design/architecture choice. NEVER call ask_user for simple direct commands (git clone, npm install, build, run, read/edit a specific file) or optional add-ons ('mau sekalian npm install?') — execute the exact command immediately instead. Put the recommended choice first with '(Recommended)'. Do NOT add an 'Other' option.",
+      "Display Bitter AI's interactive floating Question Dock whenever a complex request is genuinely ambiguous OR whenever an active skill instructs you to interview, clarify, confirm choices, or run a questionnaire with the user (even if the skill's markdown template shows Q1/Q2 or numbered lists). Prefer asking 1 focused question at a time (especially when context is not yet established or during multi-round interviews like `/grill-me` — never dump 4-5 premature questions before establishing the topic!). NEVER call ask_user for simple direct commands (git clone, npm install, build, run, read/edit a specific file) or optional add-ons ('mau sekalian npm install?') — execute the exact command immediately instead. Put the recommended choice first with '(Recommended)'. Do NOT add an 'Other' option.",
     parameters: {
       type: "object",
       properties: {
         questions: {
           type: "array",
-          description: "1 to 4 concise questions to present to the user",
+          description: "1 to 6 concise questions to present to the user (prefer 1 focused question at a time during interviews)",
           items: {
             type: "object",
             properties: {
               question: { type: "string", description: "Clear question text in the user's language" },
               options: {
                 type: "array",
-                description: "2 to 5 clickable answer options (unnumbered, no 'Other' option)",
+                description: "2 to 5 clickable answer options as plain strings (unnumbered, no 'Other' option)",
                 items: { type: "string" },
               },
               is_multi_select: {
