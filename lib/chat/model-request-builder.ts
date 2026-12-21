@@ -92,6 +92,7 @@ export function createModelRequestBuilder({
       messages: reqPayload.messages,
       contextWindow: candidateMeta?.contextWindow ?? undefined,
       tools: reqPayload.tools,
+      supportsTools: modelSupportsTools && !stepProgress.omitToolsForRetry,
     });
     reqPayload.messages = fitted.messages;
     if (targetModel.startsWith("antigravity::")) {
