@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.16.0-beta.4 — Midnight Glass Theme & Rounded 3-Panel Workspace
+
+- Adopted the soft Midnight Glass palette (`#090a0a` outer shell, `#131415` left sidebar, `#0f1010` chat workspace, `#151718` composer, `#1a1c1d` user bubbles) with matching soft light mode and whisper-fine borders (#40).
+- Wrapped the left sidebar and center chat workspace in smooth `16px` rounded floating cards with subtle top-rim lighting (#40).
+- Styled the right Overview panel with Apple-style frosted glass (`blur(26px) saturate(175%)`, specular sheen, and subtle ambient frost glow) (#40).
+
+
 ## v0.16.0-beta.3 — Quiet Floating Sheet, Spacious Files & Interactive Terminal
 
 - Rebuilt the Open Editor right panel as a floating rounded sheet (`03 · Quiet Floating Sheet`) with a seamless `Overview` header, compact collapsible `Activity`, soft count pills, and no duplicate action buttons (#38).
