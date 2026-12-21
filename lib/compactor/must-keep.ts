@@ -441,9 +441,15 @@ interface CachedReadEntry {
 export class VersionedReadCache {
   private readonly entries = new Map<string, CachedReadEntry>();
 
-  private keyFor(workspaceId: string, relPath: string, startLine: number, endLine: number): string {
+  private keyFor(
+    workspaceId: string,
+    relPath: string,
+    startLine: number,
+    endLine: number,
+    format = "default"
+  ): string {
     const norm = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
-    return `${workspaceId}|${norm}|${startLine}:${endLine}`;
+    return `${workspaceId}|${norm}|${startLine}:${endLine}|${format}`;
   }
 
   private matchesPath(key: string, workspaceId: string, relPath: string): boolean {
@@ -456,9 +462,10 @@ export class VersionedReadCache {
     relPath: string,
     startLine: number,
     endLine: number,
-    currentContentHash: string
+    currentContentHash: string,
+    format = "default"
   ): string | null {
-    const key = this.keyFor(workspaceId, relPath, startLine, endLine);
+    const key = this.keyFor(workspaceId, relPath, startLine, endLine, format);
     const entry = this.entries.get(key);
     if (!entry) return null;
     if (entry.contentHash !== currentContentHash) {
@@ -474,9 +481,10 @@ export class VersionedReadCache {
     startLine: number,
     endLine: number,
     contentHash: string,
-    content: string
+    content: string,
+    format = "default"
   ): void {
-    this.entries.set(this.keyFor(workspaceId, relPath, startLine, endLine), {
+    this.entries.set(this.keyFor(workspaceId, relPath, startLine, endLine, format), {
       contentHash,
       content,
     });

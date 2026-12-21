@@ -348,10 +348,20 @@ export class SerialToolBatchTracker {
 }
 
 interface CachedFileReadEntry {
+  workspace: string;
+  format: string;
   step: number;
   toolCallId: string;
   contentHash: string;
   lineCount: number;
+}
+
+export interface FileReadDedupStats {
+  hits: number;
+  misses: number;
+  staleContentRejects: number;
+  reReadsAfterCompaction: number;
+  activeEntries: number;
 }
 
 function fastContentHash(text: string): string {
@@ -395,62 +405,131 @@ export function collectUncompactedToolCallIds(
 }
 
 /**
- * Disk-verified `read_file` deduplication cache for long multi-step turns.
- * Prevents the model from injecting the exact same unchanged file slice 5-15x into
- * conversation history while always returning fresh content if even 1 byte changed
- * on disk or if the prior read was compacted away.
+ * Disk-verified `read_file` context-deduplication cache for long multi-step turns.
+ * Identity includes workspace, normalized path, line range, fresh content hash, and format.
+ * Distinguishes disk-read caching from model-context suppression: if compaction pruned
+ * the previous read from active messages or even 1 byte changed on disk, re-read is forced.
  */
 export class FileReadDedupCache {
   private readonly entries = new Map<string, CachedFileReadEntry>();
+  private hits = 0;
+  private misses = 0;
+  private staleContentRejects = 0;
+  private reReadsAfterCompaction = 0;
 
   private normPath(filePath: string): string {
     return filePath.replace(/\\/g, "/").trim().toLowerCase();
   }
 
-  private makeKey(filePath: string, startLine?: number, endLine?: number): string {
-    return `${this.normPath(filePath)}|${startLine ?? 1}|${endLine ?? "end"}`;
+  private normWorkspace(workspace?: string): string {
+    return (workspace || "default").replace(/\\/g, "/").trim().toLowerCase();
+  }
+
+  private normFormat(format?: string): string {
+    return (format || "hash-anchored").trim().toLowerCase();
+  }
+
+  private makeKey(
+    workspace: string,
+    filePath: string,
+    startLine: number | undefined,
+    endLine: number | undefined,
+    format: string
+  ): string {
+    return `${workspace}|${this.normPath(filePath)}|${startLine ?? 1}|${endLine ?? "end"}|${format}`;
   }
 
   checkAndRecord(params: {
+    workspace?: string;
     filePath: string;
     startLine?: number;
     endLine?: number;
+    format?: string;
     content: string;
     step: number;
     toolCallId: string;
     activeFullToolCallIds: Set<string>;
-  }): { hit: boolean; previousStep?: number; lineCount: number; stub?: string } {
-    const key = this.makeKey(params.filePath, params.startLine, params.endLine);
+  }): {
+    hit: boolean;
+    previousStep?: number;
+    lineCount: number;
+    contentHash: string;
+    reason: "hit" | "miss" | "content_changed" | "compacted_away" | "expired";
+    stub?: string;
+  } {
+    const workspace = this.normWorkspace(params.workspace);
+    const format = this.normFormat(params.format);
+    const key = this.makeKey(workspace, params.filePath, params.startLine, params.endLine, format);
     const contentHash = fastContentHash(params.content);
     const lineCount = params.content ? params.content.split(/\r?\n/).length : 0;
     const prev = this.entries.get(key);
 
-    if (
-      prev &&
-      prev.contentHash === contentHash &&
-      params.activeFullToolCallIds.has(prev.toolCallId) &&
-      params.step - prev.step <= 12
-    ) {
-      const rangeLabel = `L${params.startLine ?? 1}-${params.endLine ?? lineCount}`;
-      return {
-        hit: true,
-        previousStep: prev.step,
-        lineCount,
-        stub: `[read_file cache hit] ${params.filePath} (${rangeLabel}, ${lineCount} lines) is UNCHANGED on disk since step ${prev.step} and is still in your active context above. Proceed directly with edit_file or request a different start_line/end_line.`,
-      };
+    if (prev) {
+      if (prev.contentHash !== contentHash) {
+        this.staleContentRejects += 1;
+        this.misses += 1;
+        this.entries.set(key, {
+          workspace,
+          format,
+          step: params.step,
+          toolCallId: params.toolCallId,
+          contentHash,
+          lineCount,
+        });
+        return { hit: false, lineCount, contentHash, reason: "content_changed" };
+      }
+      if (!params.activeFullToolCallIds.has(prev.toolCallId)) {
+        this.reReadsAfterCompaction += 1;
+        this.misses += 1;
+        this.entries.set(key, {
+          workspace,
+          format,
+          step: params.step,
+          toolCallId: params.toolCallId,
+          contentHash,
+          lineCount,
+        });
+        return { hit: false, lineCount, contentHash, reason: "compacted_away" };
+      }
+      if (params.step - prev.step <= 12) {
+        this.hits += 1;
+        const rangeLabel = `L${params.startLine ?? 1}-${params.endLine ?? lineCount}`;
+        return {
+          hit: true,
+          previousStep: prev.step,
+          lineCount,
+          contentHash,
+          reason: "hit",
+          stub: `[read_file cache hit] ${params.filePath} (${rangeLabel}, ${lineCount} lines, format=${format}, hash=${contentHash}) is UNCHANGED on disk since step ${prev.step} and is still in your active context above. Proceed directly with edit_file or request a different start_line/end_line.`,
+        };
+      }
     }
 
+    this.misses += 1;
     this.entries.set(key, {
+      workspace,
+      format,
       step: params.step,
       toolCallId: params.toolCallId,
       contentHash,
       lineCount,
     });
-    return { hit: false, lineCount };
+    return { hit: false, lineCount, contentHash, reason: prev ? "expired" : "miss" };
   }
 
-  invalidatePath(filePath: string): void {
-    const prefix = `${this.normPath(filePath)}|`;
+  invalidatePath(filePath: string, workspace?: string): void {
+    const normFile = this.normPath(filePath);
+    const wsPrefix = workspace ? `${this.normWorkspace(workspace)}|${normFile}|` : null;
+    const pathMarker = `|${normFile}|`;
+    for (const key of Array.from(this.entries.keys())) {
+      if (wsPrefix ? key.startsWith(wsPrefix) : key.includes(pathMarker)) {
+        this.entries.delete(key);
+      }
+    }
+  }
+
+  invalidateWorkspace(workspace: string): void {
+    const prefix = `${this.normWorkspace(workspace)}|`;
     for (const key of Array.from(this.entries.keys())) {
       if (key.startsWith(prefix)) {
         this.entries.delete(key);
@@ -460,5 +539,15 @@ export class FileReadDedupCache {
 
   invalidateAll(): void {
     this.entries.clear();
+  }
+
+  getStats(): FileReadDedupStats {
+    return {
+      hits: this.hits,
+      misses: this.misses,
+      staleContentRejects: this.staleContentRejects,
+      reReadsAfterCompaction: this.reReadsAfterCompaction,
+      activeEntries: this.entries.size,
+    };
   }
 }

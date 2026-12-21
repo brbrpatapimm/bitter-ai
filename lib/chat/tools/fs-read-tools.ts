@@ -103,9 +103,11 @@ export function handleReadFile(
     if (!readRes.error) {
       fileTimeTracker.recordRead(readRes.resolvedPath);
       const dedup = fileReadDedupCache.checkAndRecord({
+        workspace: toolTurn.currentLocalCwd,
         filePath: readRes.resolvedPath,
         startLine,
         endLine,
+        format: "hash-anchored",
         content: readRes.content ?? "",
         step,
         toolCallId: call.id,
@@ -131,9 +133,11 @@ export function handleReadFile(
       const content = fileMap.get(norm);
       if (content !== undefined) {
         const dedup = fileReadDedupCache.checkAndRecord({
+          workspace: "virtual",
           filePath: norm,
           startLine,
           endLine,
+          format: "hash-anchored",
           content,
           step,
           toolCallId: call.id,
