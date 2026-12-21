@@ -46,7 +46,7 @@ export function WorkspaceTitlebar({
   return (
     <header
       data-tauri-drag-region="deep"
-      className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-sidebar px-3 select-none"
+      className="flex h-10 shrink-0 items-center justify-between gap-2 bg-[var(--shell)] px-3 select-none"
     >
       <div className="flex min-w-0 items-center gap-2">
         <Button

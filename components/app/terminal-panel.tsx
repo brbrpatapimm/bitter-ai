@@ -108,7 +108,7 @@ export function TerminalPanel({
         fontFamily: "var(--font-jetbrains-mono), Consolas, monospace",
         theme: isDark
           ? {
-              background: "#131315",
+              background: "#121315",
               foreground: "#e4e4e7",
               cursor: "#e4e4e7",
               selectionBackground: "rgba(255,255,255,0.14)",
@@ -381,7 +381,7 @@ export function TerminalPanel({
 
   return (
     <div
-      className="flex h-full min-h-0 flex-col bg-[#f8f8f9] dark:bg-[#131315]"
+      className="flex h-full min-h-0 flex-col bg-[#f8f9fb]/75 dark:bg-[#121315]/85"
       onClick={() => termRef.current?.focus()}
     >
       <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-foreground/[0.06] px-3.5 text-xs">

@@ -89,7 +89,7 @@ export function ShellMainPane({
   return (
     <>
       {activeWorkspace ? (
-        <div className="h-full min-h-0">
+        <div className="bitter-surface-card h-full min-h-0 overflow-hidden bg-background">
           {viewMode === "explore" ? (
             <ExplorePane
               workspaceName={activeWorkspace.name}

@@ -163,7 +163,7 @@ export function WorkspaceShell({
   });
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
+    <div className="flex h-screen flex-col overflow-hidden bg-[var(--shell)] text-foreground">
       <ShellTitlebar
         updater={updater}
         workspace={workspace}

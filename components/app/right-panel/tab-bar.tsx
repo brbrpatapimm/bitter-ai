@@ -41,7 +41,7 @@ export function RightPanelHeader({
   return (
     <header
       className={cn(
-        "flex shrink-0 items-center justify-between gap-2 px-4",
+        "relative z-10 flex shrink-0 items-center justify-between gap-2 px-4",
         isOverview
           ? "pt-3 pb-1.5"
           : "h-11 border-b border-foreground/[0.06]"
