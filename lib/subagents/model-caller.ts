@@ -6,6 +6,7 @@ import {
   markModelTemporarilyUnavailable,
 } from "@/lib/llm";
 import { sanitizeHistoryAssistantText } from "@/lib/stream-guard";
+import { fitMessagesToModelBudget } from "@/lib/chat/request-budget";
 
 export function stripRawToolMarkup(text: string): string {
   return sanitizeHistoryAssistantText(text)
@@ -27,6 +28,8 @@ export async function callSubagentModel(params: {
   tools: OpenAI.Chat.Completions.ChatCompletionTool[];
   withTools: boolean;
   maxTokens: number;
+  contextWindow?: number;
+  contextWindowByModel?: ReadonlyMap<string, number>;
   perStepTimeoutMs: number;
   signal: AbortSignal;
   onModelUsed: (id: string) => void;
@@ -44,12 +47,25 @@ export async function callSubagentModel(params: {
     }, params.perStepTimeoutMs);
 
     try {
+      const candidateWindow = params.contextWindowByModel?.get(candidate) ?? params.contextWindow;
+      const fitted = fitMessagesToModelBudget({
+        model: candidate,
+        messages: params.messages,
+        contextWindow: candidateWindow,
+        tools: params.withTools ? params.tools : undefined,
+        supportsTools: params.withTools,
+        requestedMaxOutputTokens: params.maxTokens,
+      });
+      const effectiveMaxTokens =
+        fitted.effectiveMaxOutputTokens !== null
+          ? Math.min(params.maxTokens, fitted.effectiveMaxOutputTokens)
+          : params.maxTokens;
       const resp = await client.chat.completions.create(
         {
           model: upstreamModel,
-          messages: params.messages,
-          ...(params.withTools ? { tools: params.tools } : {}),
-          max_tokens: params.maxTokens,
+          messages: fitted.messages,
+          ...(params.withTools && fitted.tools ? { tools: fitted.tools } : {}),
+          max_tokens: effectiveMaxTokens,
         },
         { signal: attemptAbort.signal }
       );

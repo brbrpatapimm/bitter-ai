@@ -11,6 +11,7 @@ export interface AvailableModel {
   id: string;
   name: string;
   contextWindow?: number | null;
+  maxOutputTokens?: number | null;
   supportsTools?: boolean;
   supportsReasoning?: boolean;
   available?: boolean;

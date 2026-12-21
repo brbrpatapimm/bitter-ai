@@ -93,8 +93,18 @@ export function createModelRequestBuilder({
       contextWindow: candidateMeta?.contextWindow ?? undefined,
       tools: reqPayload.tools,
       supportsTools: modelSupportsTools && !stepProgress.omitToolsForRetry,
+      requestedMaxOutputTokens: candidateMeta?.maxOutputTokens ?? undefined,
     });
     reqPayload.messages = fitted.messages;
+    if (fitted.tools !== undefined) {
+      reqPayload.tools = fitted.tools;
+    }
+    if (
+      fitted.effectiveMaxOutputTokens !== null &&
+      !/^(?:antigravity|gemini-cli|claude-cli|codex-cli)::/i.test(targetModel)
+    ) {
+      reqPayload.max_tokens = fitted.effectiveMaxOutputTokens;
+    }
     if (targetModel.startsWith("antigravity::")) {
       const acpReq = reqPayload as unknown as Record<string, unknown>;
       acpReq._bitter_conversation_id = conversationId;
