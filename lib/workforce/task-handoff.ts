@@ -520,12 +520,12 @@ export function acceptTaskHandoff(params: {
       "UPDATE task_handoff_offers SET status = 'accepted', resolved_at = ? WHERE offer_id = ?"
     ).run(now, offer.offerId);
 
-    // Cancel any sibling pending offers for the same old revision so only 1 wins!
+    // Cancel any sibling pending offers for the same old revision within this workspace so only 1 wins!
     db.prepare(
       `UPDATE task_handoff_offers
        SET status = 'cancelled', reason = 'superseded_by_accepted_offer', resolved_at = ?
-       WHERE task_id = ? AND status = 'pending' AND offer_id != ?`
-    ).run(now, offer.taskId, offer.offerId);
+       WHERE owner_id = ? AND workspace_key = ? AND task_id = ? AND status = 'pending' AND offer_id != ?`
+    ).run(now, offer.ownerId, offer.workspaceKey, offer.taskId, offer.offerId);
 
     db.exec("COMMIT");
   } catch (err) {

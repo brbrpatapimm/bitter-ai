@@ -343,4 +343,67 @@ describe("Card 24 · Cross-agent direct & group mailbox threads (WF24A–WF24C)"
     });
     expect(afterStop.ok).toBe(false);
   });
+
+  test("Card 24 isolation: identical messageId across two workspaces never leaks across threads during delivery", () => {
+    const threadA = createTeamThread({
+      ownerId: fx.profiles.p1,
+      workspaceRoot: fx.projectARoot,
+      taskId: "task-shared-id",
+      members: [
+        { agentId: "reader", role: "researcher" },
+        { agentId: "checker", role: "verifier" },
+      ],
+      nowMs: WORKFORCE_SIMULATED_NOW_MS,
+      baseDataDir: fx.dataDir,
+    });
+    const threadB = createTeamThread({
+      ownerId: fx.profiles.p1,
+      workspaceRoot: fx.projectBRoot,
+      taskId: "task-shared-id",
+      members: [
+        { agentId: "reader", role: "researcher" },
+        { agentId: "checker", role: "verifier" },
+      ],
+      nowMs: WORKFORCE_SIMULATED_NOW_MS,
+      baseDataDir: fx.dataDir,
+    });
+
+    const sentA = sendAgentMessage({
+      threadId: threadA.threadId,
+      ownerId: fx.profiles.p1,
+      workspaceRoot: fx.projectARoot,
+      messageId: "shared-msg-id",
+      runtimeSenderId: "reader",
+      recipientIds: ["checker"],
+      content: "CANARY_PROJECT_A_ONLY",
+      nowMs: WORKFORCE_SIMULATED_NOW_MS + 10,
+      baseDataDir: fx.dataDir,
+    });
+    const sentB = sendAgentMessage({
+      threadId: threadB.threadId,
+      ownerId: fx.profiles.p1,
+      workspaceRoot: fx.projectBRoot,
+      messageId: "shared-msg-id",
+      runtimeSenderId: "reader",
+      recipientIds: ["checker"],
+      content: "PROJECT_B_PAYLOAD",
+      nowMs: WORKFORCE_SIMULATED_NOW_MS + 20,
+      baseDataDir: fx.dataDir,
+    });
+    expect(sentA.ok).toBe(true);
+    expect(sentB.ok).toBe(true);
+
+    const delivB = deliverQueuedMessages({
+      threadId: threadB.threadId,
+      ownerId: fx.profiles.p1,
+      workspaceRoot: fx.projectBRoot,
+      recipientId: "checker",
+      nowMs: WORKFORCE_SIMULATED_NOW_MS + 30,
+      baseDataDir: fx.dataDir,
+    });
+    expect(delivB.delivered).toHaveLength(1);
+    expect(delivB.delivered[0].threadId).toBe(threadB.threadId);
+    expect(delivB.delivered[0].content).toBe("PROJECT_B_PAYLOAD");
+    expect(JSON.stringify(delivB.delivered)).not.toContain("CANARY_PROJECT_A_ONLY");
+  });
 });
