@@ -6,6 +6,7 @@ import { extractCodeSymbolManifest } from "@/lib/efficiency-engine";
 import {
   type DeadEndEntry,
   type SemanticCompactResult,
+  type SemanticCompactTelemetry,
   buildToolCallMetaMap,
   extractContentText,
   getMsgName,
@@ -19,6 +20,12 @@ import {
   extractMustKeepFacts,
   formatMustKeepBlock,
 } from "@/lib/compactor/must-keep";
+import {
+  type ActiveContextState,
+  formatActiveContextStateBlock,
+  reduceActiveContextState,
+  validateSemanticSummaryOutput,
+} from "@/lib/compactor/context-state";
 export { buildFastSemanticSummarizer } from "@/lib/compactor/summarizer";
 
 interface AtomicGroup<T extends ChatCompressionMessage> {
@@ -248,22 +255,67 @@ function trimOversizedTailOutputs<T extends ChatCompressionMessage>(
 async function resolveSummaryBlock<T extends ChatCompressionMessage>(
   droppedMessages: T[],
   deterministicDraft: string,
-  llmSummarize?: (transcriptText: string, deterministicDraft: string) => Promise<string | null>
-): Promise<{ summaryBlock: string; usedLlm: boolean }> {
-  if (!llmSummarize) return { summaryBlock: deterministicDraft, usedLlm: false };
-  try {
-    const llmOut = await llmSummarize(buildCompactTranscript(droppedMessages), deterministicDraft);
-    const trimmed = llmOut?.trim() || "";
-    if (trimmed.length >= 80) {
-      const wrapped = trimmed.includes("<context_summary")
-        ? trimmed
-        : `<context_summary tier="semantic-llm">\n${trimmed}\n</context_summary>`;
-      return { summaryBlock: wrapped, usedLlm: true };
-    }
-  } catch {
-    // Fall back cleanly to deterministic summary
+  activeState: ActiveContextState,
+  llmSummarize?: (transcriptText: string, deterministicDraft: string) => Promise<string | null>,
+  timeoutMs = 10_000
+): Promise<{
+  summaryBlock: string;
+  usedLlm: boolean;
+  llmDurationMs: number;
+  fallbackReason: string | null;
+  transcriptChars: number;
+}> {
+  if (!llmSummarize) {
+    return {
+      summaryBlock: deterministicDraft,
+      usedLlm: false,
+      llmDurationMs: 0,
+      fallbackReason: null,
+      transcriptChars: 0,
+    };
   }
-  return { summaryBlock: deterministicDraft, usedLlm: false };
+  const transcript = buildCompactTranscript(droppedMessages);
+  const startedAt = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const boundedTimeout = Math.max(50, Math.min(timeoutMs, 30_000));
+    const llmOut = await Promise.race<string | null>([
+      llmSummarize(transcript, deterministicDraft),
+      new Promise<string | null>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("llm_summary_timeout")), boundedTimeout);
+      }),
+    ]);
+    const llmDurationMs = Date.now() - startedAt;
+    const validation = validateSemanticSummaryOutput(llmOut, activeState);
+    if (validation.valid) {
+      return {
+        summaryBlock: validation.sanitized,
+        usedLlm: true,
+        llmDurationMs,
+        fallbackReason: null,
+        transcriptChars: transcript.length,
+      };
+    }
+    return {
+      summaryBlock: deterministicDraft,
+      usedLlm: false,
+      llmDurationMs,
+      fallbackReason: validation.reason,
+      transcriptChars: transcript.length,
+    };
+  } catch (err) {
+    const llmDurationMs = Date.now() - startedAt;
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      summaryBlock: deterministicDraft,
+      usedLlm: false,
+      llmDurationMs,
+      fallbackReason: msg.includes("llm_summary_timeout") ? "llm_summary_timeout" : "llm_summary_error",
+      transcriptChars: transcript.length,
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function assembleCompressedMessages<T extends ChatCompressionMessage>(
@@ -296,6 +348,7 @@ export async function semanticCompactConversationHistory<T extends ChatCompressi
     force?: boolean;
     keepRecentGroups?: number;
     llmSummarize?: (transcriptText: string, deterministicDraft: string) => Promise<string | null>;
+    llmTimeoutMs?: number;
   }
 ): Promise<SemanticCompactResult<T>> {
   const maxChars = options?.maxChars ?? 72_000;
@@ -307,42 +360,140 @@ export async function semanticCompactConversationHistory<T extends ChatCompressi
   const working = micro.messages;
   const beforeChars = totalConversationChars(messages);
 
-  const noSemanticChange = (): SemanticCompactResult<T> => ({
-    messages: working, compacted: micro.compactedCount > 0, usedLlm: false, droppedGroups: 0,
-    beforeChars, afterChars: totalConversationChars(working), savedPct: micro.savedPct,
-    deadEndsCount: 0, summaryBlock: "",
+  const buildNoOpTelemetry = (skippedNoReduction: boolean, fallbackReason: string | null = null): SemanticCompactTelemetry => ({
+    layerSizes: {
+      systemHeadChars: working[0]?.role === "system" ? totalConversationChars([working[0]]) : 0,
+      activeStateChars: 0,
+      summaryChars: 0,
+      recentTailChars: totalConversationChars(working.slice(working[0]?.role === "system" ? 1 : 0)),
+    },
+    costTokensEst: 0,
+    llmDurationMs: 0,
+    fallbackReason,
+    skippedNoReduction,
+    activeFactsCount: 0,
+    runningJobsCount: 0,
+    checkpointsCount: 0,
   });
 
-  if (!options?.force && totalConversationChars(working) <= maxChars) return noSemanticChange();
+  const noSemanticChange = (skippedNoReduction = false, fallbackReason: string | null = null): SemanticCompactResult<T> => ({
+    messages: working,
+    compacted: micro.compactedCount > 0,
+    usedLlm: false,
+    droppedGroups: 0,
+    beforeChars,
+    afterChars: totalConversationChars(working),
+    savedPct: micro.savedPct,
+    deadEndsCount: 0,
+    summaryBlock: "",
+    telemetry: buildNoOpTelemetry(skippedNoReduction, fallbackReason),
+  });
+
+  if (!options?.force && totalConversationChars(working) <= maxChars) return noSemanticChange(false);
 
   const systemHead = working[0]?.role === "system" ? [working[0]] : [];
   const groups = buildAtomicGroups(working.slice(systemHead.length));
-  if (groups.length <= keepRecentGroups) return noSemanticChange();
+  if (groups.length <= keepRecentGroups) return noSemanticChange(true);
 
   const keptTail = groups.slice(-keepRecentGroups);
   while (keptTail.length > 1 && keptTail[0].items[0]?.role === "tool") keptTail.shift();
   const droppedCount = groups.length - keptTail.length;
-  if (droppedCount <= 0) return noSemanticChange();
+  if (droppedCount <= 0) return noSemanticChange(true);
 
   const droppedMessages = groups.slice(0, droppedCount).flatMap((g) => g.items);
-  const deadEnds = extractDeadEndLedger(droppedMessages, 10);
-  const mustKeepFacts = extractMustKeepFacts([...systemHead, ...droppedMessages]);
+  const droppedHasNonSystemTurn = droppedMessages.some(
+    (m) => m.role === "user" || m.role === "assistant" || m.role === "tool"
+  );
+  // Never re-compact if the only dropped item is a prior system summary message with no new turns.
+  if (!droppedHasNonSystemTurn) {
+    return noSemanticChange(true);
+  }
+  const keptTailMessages = keptTail.flatMap((g) => g.items);
+  const fullMessages = [...systemHead, ...droppedMessages, ...keptTailMessages];
+  const deadEnds = extractDeadEndLedger(fullMessages, 10);
+
+  // Compute canonical active state across ALL messages including keptTail so
+  // latest corrections, partial permission lifts, task completions, and running jobs
+  // are reflected immediately without resurrecting superseded rules.
+  const activeState = reduceActiveContextState(fullMessages, { deadEnds });
+  const mustKeepFacts = extractMustKeepFacts(fullMessages);
   const mustKeepBlock = formatMustKeepBlock(mustKeepFacts);
+  const activeStateBlock = formatActiveContextStateBlock(activeState);
+  const authoritativePrefix = [mustKeepBlock, activeStateBlock].filter(Boolean).join("\n\n");
+
   const deterministicDraft = buildDeterministicSemanticSummary(droppedMessages, deadEnds);
-  const { summaryBlock: rawSummaryBlock, usedLlm } = await resolveSummaryBlock(
+  const {
+    summaryBlock: rawSummaryBlock,
+    usedLlm,
+    llmDurationMs,
+    fallbackReason,
+    transcriptChars,
+  } = await resolveSummaryBlock(
     droppedMessages,
     deterministicDraft,
-    options?.llmSummarize
+    activeState,
+    options?.llmSummarize,
+    options?.llmTimeoutMs
   );
-  // Strip any duplicate <must_keep_facts> from freeform summary and re-attach authoritative block once
-  const cleanSummary = rawSummaryBlock.replace(/<must_keep_facts[\s\S]*?<\/must_keep_facts>\s*/gi, "").trim();
-  const summaryBlock = mustKeepBlock ? `${mustKeepBlock}\n\n${cleanSummary}` : cleanSummary;
+
+  // Strip any duplicate <must_keep_facts> or <active_context_state> from freeform summary
+  // and re-attach authoritative deterministic blocks once outside free text.
+  const cleanSummary = rawSummaryBlock
+    .replace(/<must_keep_facts[\s\S]*?<\/must_keep_facts>\s*/gi, "")
+    .replace(/<active_context_state[\s\S]*?<\/active_context_state>\s*/gi, "")
+    .trim();
+  const summaryBlock = authoritativePrefix ? `${authoritativePrefix}\n\n${cleanSummary}` : cleanSummary;
 
   const compressed = assembleCompressedMessages(systemHead, droppedMessages, keptTail, summaryBlock, maxChars);
   const afterChars = totalConversationChars(compressed);
+  const hasPriorSummary = working.some(
+    (m) =>
+      m.role === "system" &&
+      typeof m.content === "string" &&
+      (m.content.includes("<context_summary") || m.content.includes("<must_keep_facts"))
+  );
+
+  // Guard against repeated compaction thrashing with no real context reduction:
+  // Auto compaction never applies if it does not strictly shrink context.
+  if (!options?.force && afterChars >= beforeChars) {
+    return noSemanticChange(true, fallbackReason);
+  }
+  if (hasPriorSummary && afterChars >= beforeChars && droppedCount <= 1) {
+    return noSemanticChange(true, fallbackReason);
+  }
+
   const savedPct = beforeChars > 0 ? Math.max(0, Math.round(((beforeChars - afterChars) / beforeChars) * 100)) : 0;
+  const activeFactsCount =
+    activeState.userInstructions.constraints.length +
+    activeState.userInstructions.corrections.length +
+    activeState.agentConclusions.openTasks.length +
+    activeState.agentConclusions.decisions.length;
+  const telemetry: SemanticCompactTelemetry = {
+    layerSizes: {
+      systemHeadChars: totalConversationChars(systemHead),
+      activeStateChars: authoritativePrefix.length,
+      summaryChars: cleanSummary.length,
+      recentTailChars: totalConversationChars(keptTailMessages),
+    },
+    costTokensEst: usedLlm ? Math.ceil((transcriptChars + cleanSummary.length) / 4) : 0,
+    llmDurationMs,
+    fallbackReason,
+    skippedNoReduction: false,
+    activeFactsCount,
+    runningJobsCount: activeState.toolEvidence.runningJobs.length,
+    checkpointsCount: activeState.agentConclusions.checkpoints.length,
+  };
+
   return {
-    messages: compressed, compacted: true, usedLlm, droppedGroups: droppedCount,
-    beforeChars, afterChars, savedPct, deadEndsCount: deadEnds.length, summaryBlock,
+    messages: compressed,
+    compacted: true,
+    usedLlm,
+    droppedGroups: droppedCount,
+    beforeChars,
+    afterChars,
+    savedPct,
+    deadEndsCount: deadEnds.length,
+    summaryBlock,
+    telemetry,
   };
 }

@@ -113,6 +113,7 @@ export async function prepareStepContext({
           afterChars: semRes.afterChars,
           savedPct: semRes.savedPct,
           deadEndsCount: semRes.deadEndsCount,
+          telemetry: semRes.telemetry,
         });
       }
     }
