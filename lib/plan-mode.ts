@@ -66,6 +66,39 @@ export function parseManualPlanSlash(raw: string): {
  * large, multi-module, architectural, or risky build request — NEVER interrupts
  * normal edits, quick bugfixes, Q&A, commands, or "langsung aja" directives.
  */
+const PLAN_MODE_MUTATING_TOOLS = new Set([
+  "write_file",
+  "edit_file",
+  "delete_file",
+  "apply_patch",
+  "apply_file_batch",
+  "rollback_checkpoint",
+  "schedule_automation",
+  "control_app",
+]);
+
+const PLAN_MODE_MUTATING_SHELL_RE =
+  /\b(?:git\s+(?:commit|push|merge|rebase|reset|checkout|clean|cherry-pick|apply)|rm\s+-|del\s+|remove-item|set-content|out-file|mv\s+|move-item|npm\s+(?:install|publish|uninstall)|pnpm\s+(?:add|remove)|yarn\s+(?:add|remove)|chmod|chown)\b/i;
+
+/**
+ * Shared read-only enforcement for plan-only mode across parent turns, child subagents,
+ * and background jobs. Blocks mutating file/shell/automation tools consistently.
+ */
+export function isMutatingToolBlockedInPlanMode(
+  toolName: string,
+  args?: Record<string, unknown>
+): boolean {
+  const norm = (toolName || "").trim().toLowerCase();
+  if (!norm) return false;
+  if (PLAN_MODE_MUTATING_TOOLS.has(norm)) return true;
+  if (norm === "run_command" || norm === "shell") {
+    const cmd = typeof args?.command === "string" ? args.command : "";
+    if (!cmd.trim()) return true;
+    return PLAN_MODE_MUTATING_SHELL_RE.test(cmd) || /[>]{1,2}\s*\S/.test(cmd);
+  }
+  return false;
+}
+
 export function shouldAutoTriggerPlanMode(opts: {
   message: string;
   skipAutoPlan?: boolean;
