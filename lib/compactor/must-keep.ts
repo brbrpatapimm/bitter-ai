@@ -453,10 +453,14 @@ export class VersionedReadCache {
 
 const LOG_ERROR_LINE_RE =
   /\b(?:error|exception|traceback|assertionerror|typeerror|referenceerror|syntaxerror|enoent|eaddrinuse|fail(?:ed)?)\b/i;
+const LOG_FRAME_LINE_RE =
+  /(?:^\s*frame:\s*|(?:\bat\s+|\()[^\s()]*\.(?:[cm]?[jt]sx?|py|rs|go):\d+)/i;
+const LOG_META_LINE_RE = /^(?:kind|test|error|frame|lines|spill):\s+/i;
 
 /**
- * Compacts long terminal output while keeping command, exit code, any unique error
- * line from the middle of the log, and redacting secrets BEFORE truncation.
+ * Compacts long terminal output while keeping command, exit code, failure kind,
+ * test name, any unique error line & repo frame from the middle of the log, and
+ * redacting secrets BEFORE truncation. Idempotent across multiple compactions.
  */
 export function compactTerminalLog(params: {
   command: string;
@@ -464,20 +468,68 @@ export function compactTerminalLog(params: {
   output: string;
   maxChars?: number;
   extraSecrets?: Iterable<string>;
+  failureKind?: string;
+  failureSignature?: string | null;
+  testName?: string | null;
+  firstRepoFrame?: string | null;
+  originalLines?: number;
+  spillId?: string;
 }): CompactedTerminalLog {
-  const maxChars = Math.max(240, params.maxChars ?? 600);
+  const maxChars = Math.max(240, params.maxChars ?? 640);
   const redacted = redactSecrets(params.output || "", params.extraSecrets);
   const lines = redacted.split(/\r?\n/);
+
+  const existingMeta = (prefix: string): string | null => {
+    const hit = lines.find((l) => l.trim().toLowerCase().startsWith(prefix));
+    return hit ? hit.trim().slice(prefix.length).trim() : null;
+  };
+
+  const isMarkerLine = (trimmed: string) =>
+    trimmed.startsWith("... [distilled ") || trimmed.startsWith("... [Compaction ");
+
   const errorLine =
-    lines.find((line) => LOG_ERROR_LINE_RE.test(line) && line.trim().length > 0)?.trim().slice(0, 220) ??
+    (params.failureSignature ? redactSecrets(params.failureSignature, params.extraSecrets).slice(0, 220) : null) ??
+    existingMeta("error:") ??
+    lines
+      .find((line) => {
+        const t = line.trim();
+        return t.length > 0 && !LOG_META_LINE_RE.test(t) && !isMarkerLine(t) && LOG_ERROR_LINE_RE.test(t);
+      })
+      ?.trim()
+      .slice(0, 220) ??
     null;
 
+  const frameLine =
+    params.firstRepoFrame ??
+    existingMeta("frame:") ??
+    lines
+      .find((line) => LOG_FRAME_LINE_RE.test(line) && !/node_modules|node:internal/i.test(line))
+      ?.trim()
+      .slice(0, 140) ??
+    null;
+
+  const testLine = params.testName ?? existingMeta("test:");
+  const kindLine =
+    params.failureKind ??
+    existingMeta("kind:") ??
+    (params.exitCode === 124 ? "timeout" : params.exitCode === 130 ? "aborted" : undefined);
+  const spillLine = params.spillId ?? existingMeta("spill:");
+  const linesCount = params.originalLines ?? (existingMeta("lines:") ? Number(existingMeta("lines:")) : lines.length);
+
   const safeCmd = redactSecrets(params.command, params.extraSecrets);
-  const header = `[cmd: ${safeCmd} | exit=${params.exitCode}]`;
+  const header = `[cmd: ${safeCmd} | exit=${params.exitCode}${kindLine ? ` | kind=${kindLine}` : ""}${Number.isFinite(linesCount) && linesCount > 0 ? ` | lines=${linesCount}` : ""}]`;
   const parts = [header];
+  if (testLine) parts.push(`test: ${testLine.slice(0, 120)}`);
   if (errorLine) parts.push(`error: ${errorLine}`);
+  if (frameLine) parts.push(`frame: ${frameLine}`);
+  if (spillLine) parts.push(`spill: ${spillLine}`);
+
   const tail = redacted.slice(-140).replace(/\s+/g, " ").trim();
-  if (tail && (!errorLine || !errorLine.includes(tail.slice(0, 40)))) {
+  if (
+    tail &&
+    !redacted.trimStart().startsWith("[cmd: ") &&
+    (!errorLine || !errorLine.includes(tail.slice(0, 40)))
+  ) {
     parts.push(`tail: ${tail}`);
   }
   const summary = parts.join("\n").slice(0, maxChars);
