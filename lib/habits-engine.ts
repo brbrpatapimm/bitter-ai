@@ -6,14 +6,24 @@ import path from "node:path";
 import { scanMemorySafety } from "@/lib/bitter-memory";
 import { getBitterDataDir } from "@/lib/mcp-store";
 import { redactSecrets } from "@/lib/secret-mask";
+import {
+  EXPLICIT_GLOBAL_SCOPE_RE,
+  PROJECT_ONLY_SCOPE_RE,
+  canonicalWorkspaceEpisodicScope,
+  canonicalWorkspaceRootHash,
+  normalizeCanonicalRootPath,
+  resolveCorrectionScope,
+} from "@/lib/memory/workspace-identity";
 
 export type HabitSafetyLevel = "auto" | "confirm";
 export type HabitStatus = "confirmed" | "candidate";
 
 export interface UserHabit {
   id: string;
-  /** "global", "project:<slug>", or "stack:<gradle|node|rust|python|tauri>" */
+  /** "global", "ws:<stableId>", "project:<slug>", or "stack:<gradle|node|rust|python|tauri>" */
   scope: string;
+  /** Canonical 8-hex hash of resolved workspace root to prevent basename collisions (e.g. two `app` dirs). */
+  rootHash?: string;
   /** "always" | "after_build" | "after_bugfix" | "on_release" | "ui_design" | "before_edit" | "smoke_test" */
   trigger: string;
   action: string;
@@ -26,6 +36,7 @@ export interface UserHabit {
 export interface HabitCandidateObservation {
   key: string;
   scope: string;
+  rootHash?: string;
   trigger: string;
   action: string;
   safety: HabitSafetyLevel;
@@ -51,6 +62,56 @@ function getHabitCandidatesPath(baseDataDir?: string): string {
     fs.mkdirSync(dir, { recursive: true });
   }
   return path.join(dir, "habit-candidates.json");
+}
+
+function getHabitRootsPath(baseDataDir?: string): string {
+  const dir = path.join(baseDataDir ?? getBitterDataDir(), "memory");
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return path.join(dir, "habit-roots.json");
+}
+
+function readSeenHabitRoots(baseDataDir?: string): Record<string, string[]> {
+  const filePath = getHabitRootsPath(baseDataDir);
+  if (!fs.existsSync(filePath)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function recordSeenHabitRoot(cwd: string | undefined, baseDataDir?: string): void {
+  const projectScope = normalizeProjectScopeSlug(cwd);
+  const canonicalRoot = normalizeCanonicalRootPath(cwd);
+  if (!projectScope || !canonicalRoot) return;
+  try {
+    const store = readSeenHabitRoots(baseDataDir);
+    const existing = Array.isArray(store[projectScope]) ? store[projectScope] : [];
+    if (!existing.includes(canonicalRoot)) {
+      store[projectScope] = [...existing, canonicalRoot].slice(-20);
+      fs.writeFileSync(getHabitRootsPath(baseDataDir), JSON.stringify(store, null, 2), "utf8");
+    }
+  } catch {
+    // Non-fatal root registry update
+  }
+}
+
+function isLegacyProjectScopeAmbiguous(
+  projectScope: string,
+  baseDataDir?: string,
+  knownWorkspaceRoots?: string[]
+): boolean {
+  const roots = new Set<string>(readSeenHabitRoots(baseDataDir)[projectScope] ?? []);
+  for (const rawRoot of knownWorkspaceRoots ?? []) {
+    if (normalizeProjectScopeSlug(rawRoot) === projectScope) {
+      const normalized = normalizeCanonicalRootPath(rawRoot);
+      if (normalized) roots.add(normalized);
+    }
+  }
+  return roots.size > 1;
 }
 
 export function normalizeProjectScopeSlug(cwd?: string): string | null {
@@ -79,9 +140,80 @@ export function detectWorkspaceStacks(cwd?: string): string[] {
 function sanitizeScope(raw: string | undefined): string {
   const clean = (raw || "global").trim().toLowerCase();
   if (clean === "global") return "global";
-  if (/^(?:project|stack):[a-z0-9_-]{1,48}$/.test(clean)) return clean;
+  if (/^ws:[a-z0-9_-]{1,80}$/.test(clean)) return clean;
+  if (/^(?:project|stack):[a-z0-9_-]{1,64}$/.test(clean)) return clean;
   const slug = clean.replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
   return slug ? `project:${slug}` : "global";
+}
+
+function sanitizeRootHash(raw: string | undefined): string | undefined {
+  const clean = (raw || "").trim().toLowerCase();
+  if (/^[0-9a-f]{8,16}$/.test(clean)) return clean.slice(0, 8);
+  return undefined;
+}
+
+function normalizeOptionalWorkspaceScope(raw?: string): string | undefined {
+  const clean = (raw || "").trim();
+  if (!clean || clean === "global") return undefined;
+  return canonicalWorkspaceEpisodicScope(clean);
+}
+
+/**
+ * Unified server-side scope decision for both automatic habit observation and
+ * manual `manage_habits(action="save")` calls.
+ */
+export function resolveHabitScopeForSave(options: {
+  text: string;
+  requestedScope?: string;
+  workspaceScope?: string;
+  cwd?: string;
+}): { scope: string; rootHash?: string } | null {
+  const cleanText = (options.text || "").trim();
+  const reqScope = (options.requestedScope || "").trim().toLowerCase();
+  const wsScope = normalizeOptionalWorkspaceScope(options.workspaceScope);
+  const projectScope = normalizeProjectScopeSlug(options.cwd);
+  const rootHash = canonicalWorkspaceRootHash(options.cwd) ?? undefined;
+  const isProjectOnly = PROJECT_ONLY_SCOPE_RE.test(cleanText);
+  const isExplicitGlobal = EXPLICIT_GLOBAL_SCOPE_RE.test(cleanText) && !isProjectOnly;
+
+  if (reqScope) {
+    if (reqScope.startsWith("stack:")) {
+      return { scope: sanitizeScope(reqScope) };
+    }
+    if (reqScope === "global") {
+      if (isProjectOnly) {
+        if (wsScope) return { scope: wsScope, ...(rootHash ? { rootHash } : {}) };
+        if (projectScope) return { scope: projectScope, ...(rootHash ? { rootHash } : {}) };
+        return null;
+      }
+      return { scope: "global" };
+    }
+    return { scope: sanitizeScope(reqScope), ...(rootHash ? { rootHash } : {}) };
+  }
+
+  if (wsScope) {
+    const resolved = resolveCorrectionScope(cleanText, wsScope);
+    if (!resolved) return null;
+    if (resolved === "global") return { scope: "global" };
+    return { scope: resolved, ...(rootHash ? { rootHash } : {}) };
+  }
+
+  if (isProjectOnly) {
+    if (projectScope) return { scope: projectScope, ...(rootHash ? { rootHash } : {}) };
+    return null;
+  }
+
+  if (isExplicitGlobal) {
+    return { scope: "global" };
+  }
+
+  const isProjectSpecificKeyword = /\b(mod|mods|jar|gradlew|minecraft|tauri|installer)\b/i.test(cleanText);
+  if (isProjectSpecificKeyword) {
+    if (projectScope) return { scope: projectScope, ...(rootHash ? { rootHash } : {}) };
+    return null;
+  }
+
+  return { scope: "global" };
 }
 
 function sanitizeTrigger(raw: string | undefined): string {
@@ -90,7 +222,7 @@ function sanitizeTrigger(raw: string | undefined): string {
 }
 
 const HABIT_LINE_RE =
-  /^-\s*\[([^|\]]+?)\s*\|\s*trigger:([^|\]]+?)\s*\|\s*safety:(auto|confirm)(?:\s*\|\s*status:(confirmed|candidate))?(?:\s*\|\s*id:([a-zA-Z0-9_-]+))?\s*\]\s*(.+)$/;
+  /^-\s*\[([^|\]]+?)(?:\s*\|\s*root:([0-9a-fA-F]{8,16}))?\s*\|\s*trigger:([^|\]]+?)\s*\|\s*safety:(auto|confirm)(?:\s*\|\s*status:(confirmed|candidate))?(?:\s*\|\s*id:([a-zA-Z0-9_-]+))?\s*\]\s*(.+)$/;
 
 export function parseHabitsMarkdown(md: string): UserHabit[] {
   const habits: UserHabit[] = [];
@@ -102,16 +234,18 @@ export function parseHabitsMarkdown(md: string): UserHabit[] {
     if (!line.startsWith("- ")) continue;
     const m = line.match(HABIT_LINE_RE);
     if (m) {
-      const action = m[6].trim();
+      const action = m[7].trim();
       if (!action) continue;
+      const parsedRootHash = sanitizeRootHash(m[2]);
       habits.push({
-        id: m[5]?.trim() || `h_parsed_${++fallbackIdx}`,
+        id: m[6]?.trim() || `h_parsed_${++fallbackIdx}`,
         scope: sanitizeScope(m[1]),
-        trigger: sanitizeTrigger(m[2]),
-        safety: m[3] === "confirm" ? "confirm" : "auto",
-        status: m[4] === "candidate" ? "candidate" : "confirmed",
+        ...(parsedRootHash ? { rootHash: parsedRootHash } : {}),
+        trigger: sanitizeTrigger(m[3]),
+        safety: m[4] === "confirm" ? "confirm" : "auto",
+        status: m[5] === "candidate" ? "candidate" : "confirmed",
         action,
-        evidenceCount: m[4] === "candidate" ? 2 : 3,
+        evidenceCount: m[5] === "candidate" ? 2 : 3,
         updatedAt: new Date().toISOString(),
       });
       continue;
@@ -138,18 +272,21 @@ export function serializeHabitsMarkdown(habits: UserHabit[]): string {
   const confirmed = habits.filter((h) => h.status === "confirmed").slice(0, MAX_HABITS_TOTAL);
   const candidates = habits.filter((h) => h.status === "candidate").slice(0, 10);
 
+  const formatLine = (h: UserHabit) => {
+    const rootSegment = h.rootHash ? ` | root:${h.rootHash}` : "";
+    return `- [${h.scope}${rootSegment} | trigger:${h.trigger} | safety:${h.safety} | status:${h.status} | id:${h.id}] ${h.action}`;
+  };
+
   const lines: string[] = [
     "# Bitter AI — Global User Habits",
-    "<!-- Format: - [scope | trigger:<event> | safety:auto|confirm | status:confirmed|candidate | id:<id>] Action -->",
+    "<!-- Format: - [scope | root:<hash>? | trigger:<event> | safety:auto|confirm | status:confirmed|candidate | id:<id>] Action -->",
     "",
   ];
 
   if (confirmed.length > 0) {
     lines.push("## Active Habits");
     for (const h of confirmed) {
-      lines.push(
-        `- [${h.scope} | trigger:${h.trigger} | safety:${h.safety} | status:confirmed | id:${h.id}] ${h.action}`
-      );
+      lines.push(formatLine(h));
     }
     lines.push("");
   }
@@ -157,9 +294,7 @@ export function serializeHabitsMarkdown(habits: UserHabit[]): string {
   if (candidates.length > 0) {
     lines.push("## Suggested Habits (Detected 2x — Awaiting Confirmation)");
     for (const h of candidates) {
-      lines.push(
-        `- [${h.scope} | trigger:${h.trigger} | safety:${h.safety} | status:candidate | id:${h.id}] ${h.action}`
-      );
+      lines.push(formatLine(h));
     }
     lines.push("");
   }
@@ -198,6 +333,8 @@ export function upsertGlobalHabit(
   input: {
     id?: string;
     scope?: string;
+    rootHash?: string;
+    cwd?: string;
     trigger?: string;
     action: string;
     safety?: HabitSafetyLevel;
@@ -215,9 +352,17 @@ export function upsertGlobalHabit(
   }
 
   const scope = sanitizeScope(input.scope);
+  const effectiveRootHash =
+    scope === "global" || scope.startsWith("stack:")
+      ? undefined
+      : sanitizeRootHash(input.rootHash) ?? canonicalWorkspaceRootHash(input.cwd) ?? undefined;
   const trigger = sanitizeTrigger(input.trigger);
   const safety: HabitSafetyLevel = input.safety === "confirm" ? "confirm" : "auto";
   const status: HabitStatus = input.status === "candidate" ? "candidate" : "confirmed";
+
+  if (input.cwd) {
+    recordSeenHabitRoot(input.cwd, baseDataDir);
+  }
 
   const existing = listGlobalHabits(baseDataDir);
   const normAction = cleanAction.toLowerCase();
@@ -225,6 +370,7 @@ export function upsertGlobalHabit(
     (h) =>
       (input.id && h.id === input.id) ||
       (h.scope === scope &&
+        (h.rootHash ?? "") === (effectiveRootHash ?? "") &&
         h.trigger === trigger &&
         (h.action.toLowerCase() === normAction ||
           h.action.toLowerCase().includes(normAction.slice(0, 36))))
@@ -238,6 +384,7 @@ export function upsertGlobalHabit(
           ? input.id
           : `h_${crypto.randomUUID().slice(0, 8)}`,
     scope,
+    ...(effectiveRootHash ? { rootHash: effectiveRootHash } : {}),
     trigger,
     action: cleanAction,
     safety,
@@ -306,6 +453,7 @@ function writeCandidatesStore(
 interface DetectedHabitSignal {
   key: string;
   scope: string;
+  rootHash?: string;
   trigger: string;
   action: string;
   safety: HabitSafetyLevel;
@@ -324,22 +472,32 @@ const EXPLICIT_HABIT_RE =
 export function detectBehavioralHabitSignal(options: {
   userMessage: string;
   cwd?: string;
+  workspaceScope?: string;
 }): DetectedHabitSignal | null {
   const msg = (options.userMessage || "").replace(/\s+/g, " ").trim();
   if (msg.length < 8 || msg.length > 500) return null;
   if (!scanMemorySafety(msg).safe) return null;
 
-  const projectScope = normalizeProjectScopeSlug(options.cwd) ?? "global";
+  const wsScope = normalizeOptionalWorkspaceScope(options.workspaceScope);
+  const projectScope = normalizeProjectScopeSlug(options.cwd);
+  const rootHash = canonicalWorkspaceRootHash(options.cwd) ?? undefined;
+  const implicitScope = wsScope ?? projectScope ?? (PROJECT_ONLY_SCOPE_RE.test(msg) ? null : "global");
+  const implicitKeySuffix = rootHash ? `:${rootHash}` : "";
 
-  // 1. Explicit habit rule from user
+  // 1. Explicit habit rule from user — uses the single server scope policy
   const expMatch = msg.match(EXPLICIT_HABIT_RE);
   if (expMatch) {
     const actionText = expMatch[1].replace(/[.!?]+$/, "").trim();
     if (actionText.length >= 8) {
+      const resolvedScope = resolveHabitScopeForSave({
+        text: msg,
+        workspaceScope: options.workspaceScope,
+        cwd: options.cwd,
+      });
+      if (!resolvedScope) return null;
       const isPublicOrIrreversible = /\b(push|release|publish|delete|hapus|force|deploy\s+prod)\b/i.test(
         actionText
       );
-      const isProjectSpecific = /\b(mod|mods|jar|gradlew|minecraft|tauri|installer)\b/i.test(actionText);
       const trigger = /\b(build|compile|gradle|jar)\b/i.test(actionText)
         ? "after_build"
         : /\b(release|rilis|commit|push)\b/i.test(actionText)
@@ -349,9 +507,11 @@ export function detectBehavioralHabitSignal(options: {
             : /\b(ui|ux|design|desain|referensi|tampilan)\b/i.test(actionText)
               ? "ui_design"
               : "always";
+      const keyRoot = resolvedScope.rootHash ? `:${resolvedScope.rootHash}` : "";
       return {
-        key: `explicit:${isProjectSpecific ? projectScope : "global"}:${trigger}:${actionText.toLowerCase().slice(0, 42)}`,
-        scope: isProjectSpecific ? projectScope : "global",
+        key: `explicit:${resolvedScope.scope}${keyRoot}:${trigger}:${actionText.toLowerCase().slice(0, 42)}`,
+        scope: resolvedScope.scope,
+        ...(resolvedScope.rootHash ? { rootHash: resolvedScope.rootHash } : {}),
         trigger,
         action: actionText.slice(0, 180),
         safety: isPublicOrIrreversible ? "confirm" : "auto",
@@ -362,9 +522,11 @@ export function detectBehavioralHabitSignal(options: {
 
   // 2. Implicit recurring workflow patterns (require 2x observations before promoting to candidate)
   if (/\b(?:replace|copy|salin|pindah(?:kan)?)\s+(?:mod|jar)\b|\bke\s+folder\s+mods?\b|\budah\s+(?:kamu|kmau)\s+replace\b/i.test(msg)) {
+    if (!implicitScope) return null;
     return {
-      key: `${projectScope}:after_build:replace_mod_jar`,
-      scope: projectScope,
+      key: `${implicitScope}${implicitKeySuffix}:after_build:replace_mod_jar`,
+      scope: implicitScope,
+      ...(implicitScope !== "global" && rootHash ? { rootHash } : {}),
       trigger: "after_build",
       action: "After building the mod JAR successfully, automatically copy/replace the built JAR into the mods folder (unless locked by a running game client).",
       safety: "auto",
@@ -373,9 +535,11 @@ export function detectBehavioralHabitSignal(options: {
   }
 
   if (/\bcommit\b.*\bpush\b.*\b(?:rilis|release)\b|\b(?:rilis|release)\b.*\binstall\s+local/i.test(msg)) {
+    if (!implicitScope) return null;
     return {
-      key: `${projectScope}:on_release:commit_push_release`,
-      scope: projectScope,
+      key: `${implicitScope}${implicitKeySuffix}:on_release:commit_push_release`,
+      scope: implicitScope,
+      ...(implicitScope !== "global" && rootHash ? { rootHash } : {}),
       trigger: "on_release",
       action: "When releasing, bump version files, commit, push to origin, build installer/artifact, and publish GitHub release end-to-end.",
       safety: "confirm",
@@ -384,9 +548,17 @@ export function detectBehavioralHabitSignal(options: {
   }
 
   if (/\bspawn\s+sub[\s-]?agent\b.*\b(?:review|riview|audit)\b|\bfix\s+bug\s+logika\b.*\bsub[\s-]?agent\b/i.test(msg)) {
+    const reviewScope = resolveHabitScopeForSave({
+      text: msg,
+      workspaceScope: options.workspaceScope,
+      cwd: options.cwd,
+    });
+    if (!reviewScope) return null;
+    const keyRoot = reviewScope.rootHash ? `:${reviewScope.rootHash}` : "";
     return {
-      key: `global:after_bugfix:subagent_code_review`,
-      scope: "global",
+      key: `${reviewScope.scope}${keyRoot}:after_bugfix:subagent_code_review`,
+      scope: reviewScope.scope,
+      ...(reviewScope.rootHash ? { rootHash: reviewScope.rootHash } : {}),
       trigger: "after_bugfix",
       action: "After fixing multi-file logic bugs, spawn a read-only sub-agent to audit the diff for regressions before concluding.",
       safety: "auto",
@@ -395,9 +567,11 @@ export function detectBehavioralHabitSignal(options: {
   }
 
   if (/\bsmoke\s*test\b/i.test(msg)) {
+    if (!implicitScope) return null;
     return {
-      key: `${projectScope}:after_bugfix:run_smoke_test`,
-      scope: projectScope,
+      key: `${implicitScope}${implicitKeySuffix}:after_bugfix:run_smoke_test`,
+      scope: implicitScope,
+      ...(implicitScope !== "global" && rootHash ? { rootHash } : {}),
       trigger: "after_bugfix",
       action: "After applying fixes and building, run an end-to-end smoke test against the live/compiled artifact to confirm zero runtime regressions.",
       safety: "auto",
@@ -411,6 +585,7 @@ export function detectBehavioralHabitSignal(options: {
 export function observeTurnForHabits(options: {
   userMessage: string;
   cwd?: string;
+  workspaceScope?: string;
   baseDataDir?: string;
 }): { promotedHabit: UserHabit | null; candidateCount: number } {
   const signal = detectBehavioralHabitSignal(options);
@@ -420,6 +595,8 @@ export function observeTurnForHabits(options: {
     const saved = upsertGlobalHabit(
       {
         scope: signal.scope,
+        rootHash: signal.rootHash,
+        cwd: options.cwd,
         trigger: signal.trigger,
         action: signal.action,
         safety: signal.safety,
@@ -436,6 +613,7 @@ export function observeTurnForHabits(options: {
   store[signal.key] = {
     key: signal.key,
     scope: signal.scope,
+    ...(signal.rootHash ? { rootHash: signal.rootHash } : {}),
     trigger: signal.trigger,
     action: signal.action,
     safety: signal.safety,
@@ -449,6 +627,8 @@ export function observeTurnForHabits(options: {
     const saved = upsertGlobalHabit(
       {
         scope: signal.scope,
+        rootHash: signal.rootHash,
+        cwd: options.cwd,
         trigger: signal.trigger,
         action: signal.action,
         safety: signal.safety,
@@ -496,27 +676,60 @@ function isTriggerRelevantForTurn(
  */
 export function buildRelevantHabitsPromptBlock(options: {
   cwd?: string;
+  workspaceScope?: string;
+  knownWorkspaceRoots?: string[];
   userMessage: string;
   toolProfile: string;
   baseDataDir?: string;
-}): { promptBlock: string; activeCount: number; candidateCount: number } {
+}): { promptBlock: string; activeCount: number; candidateCount: number; ambiguousLegacyHabits: UserHabit[] } {
+  if (options.cwd) {
+    recordSeenHabitRoot(options.cwd, options.baseDataDir);
+  }
   const allHabits = listGlobalHabits(options.baseDataDir);
   if (allHabits.length === 0) {
-    return { promptBlock: "", activeCount: 0, candidateCount: 0 };
+    return { promptBlock: "", activeCount: 0, candidateCount: 0, ambiguousLegacyHabits: [] };
   }
 
   const projectScope = normalizeProjectScopeSlug(options.cwd);
+  const currentRootHash = canonicalWorkspaceRootHash(options.cwd);
+  const currentWsScope = normalizeOptionalWorkspaceScope(options.workspaceScope);
   const workspaceStacks = new Set(detectWorkspaceStacks(options.cwd));
+  const ambiguousLegacyHabits: UserHabit[] = [];
+  const seenAmbiguousIds = new Set<string>();
 
-  const scopeMatches = (scope: string) =>
-    scope === "global" ||
-    (Boolean(projectScope) && scope === projectScope) ||
-    workspaceStacks.has(scope);
+  const scopeMatches = (habit: UserHabit): boolean => {
+    const scope = habit.scope;
+    if (scope === "global") return true;
+    if (scope.startsWith("stack:")) return workspaceStacks.has(scope);
+    if (scope.startsWith("ws:")) {
+      if (currentWsScope) {
+        return scope === currentWsScope;
+      }
+      return Boolean(habit.rootHash && currentRootHash && habit.rootHash === currentRootHash);
+    }
+    if (scope.startsWith("project:")) {
+      if (habit.rootHash) {
+        return Boolean(currentRootHash && habit.rootHash === currentRootHash);
+      }
+      if (projectScope && scope === projectScope) {
+        if (isLegacyProjectScopeAmbiguous(scope, options.baseDataDir, options.knownWorkspaceRoots)) {
+          if (!seenAmbiguousIds.has(habit.id)) {
+            seenAmbiguousIds.add(habit.id);
+            ambiguousLegacyHabits.push(habit);
+          }
+          return false;
+        }
+        return true;
+      }
+      return false;
+    }
+    return false;
+  };
 
   const matchedActive = allHabits.filter(
     (h) =>
       h.status === "confirmed" &&
-      scopeMatches(h.scope) &&
+      scopeMatches(h) &&
       isTriggerRelevantForTurn(h.trigger, options.userMessage, options.toolProfile)
   );
 
@@ -524,13 +737,13 @@ export function buildRelevantHabitsPromptBlock(options: {
     .filter(
       (h) =>
         h.status === "candidate" &&
-        scopeMatches(h.scope) &&
+        scopeMatches(h) &&
         isTriggerRelevantForTurn(h.trigger, options.userMessage, options.toolProfile)
     )
     .slice(0, 1);
 
   if (matchedActive.length === 0 && matchedCandidates.length === 0) {
-    return { promptBlock: "", activeCount: 0, candidateCount: 0 };
+    return { promptBlock: "", activeCount: 0, candidateCount: 0, ambiguousLegacyHabits };
   }
 
   const lines: string[] = ["<user_habits source=\"~/.bitter-ai/HABITS.md\">"];
@@ -558,5 +771,6 @@ export function buildRelevantHabitsPromptBlock(options: {
     promptBlock: `\n\n${lines.join("\n")}`,
     activeCount: matchedActive.length,
     candidateCount: matchedCandidates.length,
+    ambiguousLegacyHabits,
   };
 }

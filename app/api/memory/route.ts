@@ -1,7 +1,13 @@
+import path from "node:path";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveAuth } from "@/lib/auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { getBitterDataDir } from "@/lib/mcp-store";
+import {
+  listPendingLegacyOwnership,
+  migrateLegacyWorkspaceMemory,
+} from "@/lib/memory/workspace-identity";
 import {
   loadProjectInstructions,
   readAgentPreferences,
@@ -147,6 +153,11 @@ const postSchema = z.discriminatedUnion("action", [
     confirmWorkspaceName: z.string().trim().min(1).max(120),
     expectedCount: z.number().int().min(0),
   }),
+  z.object({
+    action: z.literal("resolve_legacy_owner"),
+    workspaceId: z.string().trim().min(1).max(128),
+    kind: z.enum(["markdown", "sqlite", "both"]).optional(),
+  }),
 ]);
 
 export async function GET(request: Request) {
@@ -166,6 +177,7 @@ export async function GET(request: Request) {
   let workspaceScope = "";
   let workspaceName = "";
   let ownedWorkspaceKeys: string[] = [];
+  let workspaceListVerified = false;
   if (requestedWorkspaceId) {
     const owned = await resolveOwnedMemoryScope(auth, "workspace", requestedWorkspaceId);
     if (!owned.ok) {
@@ -178,26 +190,37 @@ export async function GET(request: Request) {
         .from("workspaces")
         .select("id")
         .eq("user_id", auth.userId);
-      if (Array.isArray(listRes?.data)) {
+      if (!listRes?.error && Array.isArray(listRes?.data)) {
         ownedWorkspaceKeys = listRes.data
           .map((row: { id?: unknown }) => (typeof row?.id === "string" ? row.id : ""))
           .filter(Boolean);
+        workspaceListVerified = true;
       }
     } catch {
-      ownedWorkspaceKeys = [requestedWorkspaceId];
+      // Never assume a single workspace owner when workspace listing fails.
+      ownedWorkspaceKeys = [];
+      workspaceListVerified = false;
     }
-    migrateLegacySqliteWorkspaceScope({
-      workspaceKey: requestedWorkspaceId,
-      knownWorkspaceKeys: ownedWorkspaceKeys,
-    });
+    if (workspaceListVerified) {
+      migrateLegacySqliteWorkspaceScope({
+        workspaceKey: requestedWorkspaceId,
+        knownWorkspaceKeys: ownedWorkspaceKeys,
+      });
+    }
   }
 
   const workspaceKey = requestedWorkspaceId || cwd || "";
   const preferences = readAgentPreferences();
   const globalMemory = readMemoryContent("global");
   const workspaceMemory = workspaceKey
-    ? readMemoryContent("workspace", workspaceKey, { knownWorkspaceKeys: ownedWorkspaceKeys })
+    ? readMemoryContent("workspace", workspaceKey, {
+        knownWorkspaceKeys: workspaceListVerified ? ownedWorkspaceKeys : undefined,
+        allowLegacyMigration: Boolean(requestedWorkspaceId && workspaceListVerified),
+      })
     : "";
+  const pendingLegacyOwnership = listPendingLegacyOwnership(
+    path.join(getBitterDataDir(), "memory")
+  );
   const { files: instructionFiles } = loadProjectInstructions(cwd);
   const projectDocs = discoverWorkspaceContextDocs(cwd).map((d) => ({
     kind: d.kind,
@@ -234,6 +257,7 @@ export async function GET(request: Request) {
     globalEpisodicTotalCount: globalPage.totalCount,
     globalEpisodicHasMore: globalPage.hasMore,
     reviewableLegacyGlobalMemories,
+    pendingLegacyOwnership,
     deletionNotice: MEMORY_DELETION_SCOPE_NOTICE,
   });
 }
@@ -334,6 +358,56 @@ export async function POST(request: Request) {
       ok,
       habits: listGlobalHabits(),
       habitsMarkdown: readGlobalHabitsMarkdown(),
+    });
+  }
+
+  if (parsed.data.action === "resolve_legacy_owner") {
+    const chosenId = parsed.data.workspaceId;
+    const owned = await resolveOwnedMemoryScope(auth, "workspace", chosenId);
+    if (!owned.ok) {
+      return NextResponse.json({ error: owned.error }, { status: owned.status });
+    }
+    let knownKeys: string[] = [chosenId];
+    try {
+      const listRes = await auth.db
+        .from("workspaces")
+        .select("id")
+        .eq("user_id", auth.userId);
+      if (!listRes?.error && Array.isArray(listRes?.data)) {
+        knownKeys = listRes.data
+          .map((row: { id?: unknown }) => (typeof row?.id === "string" ? row.id : ""))
+          .filter(Boolean);
+      }
+    } catch {
+      // Explicit owner selection already verified by resolveOwnedMemoryScope.
+    }
+    const kind = parsed.data.kind ?? "both";
+    const memRoot = path.join(getBitterDataDir(), "memory");
+    const markdown =
+      kind === "markdown" || kind === "both"
+        ? migrateLegacyWorkspaceMemory({
+            workspacesDir: path.join(memRoot, "workspaces"),
+            backupsDir: path.join(memRoot, "backups"),
+            memoryRootDir: memRoot,
+            workspaceKey: chosenId,
+            knownWorkspaceKeys: knownKeys,
+            chosenOwnerKey: chosenId,
+          })
+        : null;
+    const sqlite =
+      kind === "sqlite" || kind === "both"
+        ? migrateLegacySqliteWorkspaceScope({
+            workspaceKey: chosenId,
+            knownWorkspaceKeys: knownKeys,
+            chosenOwnerKey: chosenId,
+          })
+        : null;
+    return NextResponse.json({
+      ok: true,
+      workspaceId: chosenId,
+      markdown,
+      sqlite,
+      pendingLegacyOwnership: listPendingLegacyOwnership(memRoot),
     });
   }
 

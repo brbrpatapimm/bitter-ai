@@ -19,35 +19,8 @@ export interface DetectedUserCorrection {
   rule: string;
 }
 
-const PROJECT_ONLY_SCOPE_RE =
-  /\b(?:di\s+(?:proyek|project|repo|repository|workspace)\s+ini|untuk\s+(?:proyek|project|repo|repository|workspace)\s+ini|khusus\s+(?:proyek|project|repo|repository|workspace)\s+ini|in\s+this\s+(?:project|repo|repository|workspace)|for\s+this\s+(?:project|repo|repository|workspace)|project[- ]only)\b/i;
-
-const EXPLICIT_GLOBAL_SCOPE_RE =
-  /\b(?:di\s+semua\s+(?:proyek|project|repo|workspace)|untuk\s+semua\s+(?:proyek|project|repo|workspace)|lintas\s+(?:proyek|project|repo|workspace)|semua\s+proyek|across\s+all\s+(?:projects|repos|repositories|workspaces)|in\s+all\s+(?:projects|repos|workspaces)|for\s+all\s+(?:projects|repos|workspaces)|globally)\b/i;
-
-/**
- * Resolves the target episodic scope for an automatically detected user correction.
- * Defaults to the active project/workspace scope so project-specific rules never
- * leak across projects. Only promotes to `"global"` when explicitly cross-project
- * (or when no active project scope exists and the message is not project-only).
- */
-export function resolveCorrectionScope(
-  userMessage: string,
-  workspaceScope?: string
-): string | null {
-  const cleanMsg = (userMessage || "").trim();
-  const wsScope = (workspaceScope || "").trim();
-  const isProjectOnly = PROJECT_ONLY_SCOPE_RE.test(cleanMsg);
-  const isExplicitGlobal = EXPLICIT_GLOBAL_SCOPE_RE.test(cleanMsg) && !isProjectOnly;
-
-  if (wsScope && wsScope !== "global") {
-    return isExplicitGlobal ? "global" : wsScope;
-  }
-  if (isProjectOnly) {
-    return null;
-  }
-  return "global";
-}
+import { resolveCorrectionScope } from "@/lib/memory/workspace-identity";
+export { resolveCorrectionScope };
 
 const CORRECTION_PATTERNS: Array<{
   re: RegExp;
@@ -373,10 +346,12 @@ export function reflectAndLearnFromTurn(
     result.repoRulesSaved = repoLearning.savedCount;
 
     // 6. Global 2-Tier Behavioral Habit Observation (~/.bitter-ai/HABITS.md):
-    // Detects explicit habits immediately & promotes implicit repeated workflows at 2x repeats.
+    // Detects explicit habits immediately & promotes implicit repeated workflows at 2x repeats,
+    // sharing the same server-side workspace scope policy as episodic corrections.
     const habitObs = observeTurnForHabits({
       userMessage: options.userMessage,
       cwd: options.cwd,
+      workspaceScope: trace.workspaceScope,
       baseDataDir: options.baseDataDir,
     });
     if (habitObs.promotedHabit) {

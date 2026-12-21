@@ -53,20 +53,21 @@ export function loadTurnContextBlocks({
       loadedLazyKinds: [],
       savedCharsEstimate: 0,
     };
-  const relevantHabits =
-    isLocalMode && agentPrefs.autoMemoryEnabled
-      ? buildRelevantHabitsPromptBlock({
-        cwd: localCwd,
-        userMessage: message,
-        toolProfile: classifiedToolProfile,
-      })
-      : { promptBlock: "", activeCount: 0, candidateCount: 0 };
-  const dynamicSessionStateBlock =
-    isLocalMode && conversationId ? buildDynamicSessionDocsBlock(conversationId) : "";
   const rawWorkspaceScope = (workspaceId || localCwd || "").trim();
   const workspaceMemoryScope = rawWorkspaceScope
     ? canonicalWorkspaceEpisodicScope(rawWorkspaceScope)
     : "global";
+  const relevantHabits =
+    isLocalMode && agentPrefs.autoMemoryEnabled
+      ? buildRelevantHabitsPromptBlock({
+        cwd: localCwd,
+        workspaceScope: workspaceMemoryScope,
+        userMessage: message,
+        toolProfile: classifiedToolProfile,
+      })
+      : { promptBlock: "", activeCount: 0, candidateCount: 0, ambiguousLegacyHabits: [] };
+  const dynamicSessionStateBlock =
+    isLocalMode && conversationId ? buildDynamicSessionDocsBlock(conversationId) : "";
   const autoMemoryBlock = buildAutoMemoryPromptBlock(workspaceId || localCwd);
   const bitterMemoryBlock = buildBitterMemoryPromptBlock();
   const episodicMemoryRecall =

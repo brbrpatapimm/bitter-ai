@@ -1,8 +1,18 @@
 import { readOptionalString } from "@/lib/chat/tools/arguments";
 import { distillProceduralSkill, manageMemoryEntry, rankSessionSnippets } from "@/lib/bitter-memory";
 import { appendMemoryNote } from "@/lib/agent-context";
-import { requireWorkspaceKey, sanitizeMemoryText } from "@/lib/memory/workspace-identity";
-import { confirmGlobalHabit, deleteGlobalHabit, listGlobalHabits, normalizeProjectScopeSlug, upsertGlobalHabit } from "@/lib/habits-engine";
+import {
+  canonicalWorkspaceEpisodicScope,
+  requireWorkspaceKey,
+  sanitizeMemoryText,
+} from "@/lib/memory/workspace-identity";
+import {
+  confirmGlobalHabit,
+  deleteGlobalHabit,
+  listGlobalHabits,
+  resolveHabitScopeForSave,
+  upsertGlobalHabit,
+} from "@/lib/habits-engine";
 
 import type { ToolExecutionContext, ToolExecutionResult } from "./context";
 
@@ -34,13 +44,25 @@ export function handleManageHabits(context: ToolExecutionContext): ToolExecution
     const saveHabit = () => {
       const actionText = String(args.action_text ?? args.actionText ?? "").trim();
       const rawScope = typeof args.scope === "string" ? args.scope.trim() : "";
-      const resolvedScope =
-        rawScope ||
-        (/\b(mod|mods|jar|gradlew|minecraft)\b/i.test(actionText)
-          ? normalizeProjectScopeSlug(toolTurn.currentLocalCwd) || "global"
-          : "global");
+      const activeCwd = toolTurn?.currentLocalCwd || context.localCwd || "";
+      const activeWsKey = requireWorkspaceKey(context.workspaceId || context.activeWorkspaceId);
+      const workspaceScope = activeWsKey ? canonicalWorkspaceEpisodicScope(activeWsKey) : undefined;
+      const resolved = resolveHabitScopeForSave({
+        text: actionText,
+        requestedScope: rawScope || undefined,
+        workspaceScope,
+        cwd: activeCwd || undefined,
+      });
+      if (!resolved) {
+        return {
+          ok: false,
+          error: "A trusted workspace is required before saving a project-only habit.",
+        };
+      }
       const saved = upsertGlobalHabit({
-        scope: resolvedScope,
+        scope: resolved.scope,
+        rootHash: resolved.rootHash,
+        cwd: activeCwd || undefined,
         trigger: typeof args.trigger === "string" ? args.trigger : "always",
         action: actionText,
         safety: args.safety === "confirm" ? "confirm" : "auto",

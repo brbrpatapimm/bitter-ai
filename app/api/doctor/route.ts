@@ -30,7 +30,7 @@ export async function GET(request: Request) {
   const { files: instructionFiles } = loadProjectInstructions(cwd);
   const prefs = readAgentPreferences();
   const globalMem = readMemoryContent("global");
-  const wsMem = readMemoryContent("workspace", workspaceId);
+  const wsMem = readMemoryContent("workspace", workspaceId, { allowLegacyMigration: false });
   const skills = listAllSkills(cwd);
   const enabledSkills = skills.filter((s) => s.enabled);
   const mcpServers = readMcpServers();
