@@ -40,8 +40,17 @@ function summarizeFileCounts(tools: AgentToolItem[]): {
 function summarizeVerificationEvidence(
   v: VerificationEvidence
 ): { state: OverviewActivitySummary["verificationState"]; detail: string } {
+  if (v.modifiedDuringRun) {
+    return { state: "skipped", detail: "Verification stale (edited during checks)" };
+  }
   if (v.stale) {
     return { state: "skipped", detail: "Verification stale (edited after checks)" };
+  }
+  if (v.helpOrMetaOutputDetected) {
+    return { state: "skipped", detail: "Unverified (runner help/listing only)" };
+  }
+  if (v.unparseableTestOutput) {
+    return { state: "skipped", detail: "Unverified (unparseable test output)" };
   }
   if (v.zeroTestsDetected) {
     return { state: "skipped", detail: "Unverified (0 tests executed)" };
@@ -59,21 +68,28 @@ function summarizeVerificationEvidence(
   }
   if (v.status === "passed") {
     const passedCount = v.testCounts?.passed;
+    if (v.kind === "build" || v.kind === "lint" || v.kind === "typecheck") {
+      const label = v.kind === "build" ? "Build" : v.kind === "lint" ? "Lint" : "Typecheck";
+      return { state: "passed", detail: `${label} passed (unit tests not run)` };
+    }
     const detail =
       typeof passedCount === "number" && passedCount > 0
         ? `${passedCount} test(s) passed`
         : "Verified by evidence";
     return { state: "passed", detail };
   }
-  return { state: "not_run", detail: "Not run" };
+  return { state: "not_run", detail: "Unknown / not run" };
 }
 
 function summarizeVerification(
   currentTurnTools: AgentToolItem[],
   outcome: TurnOutcomeItem | null
 ): { state: OverviewActivitySummary["verificationState"]; detail: string } {
+  if (outcome?.status === "cancelled") {
+    return { state: "skipped", detail: "Cancelled by user" };
+  }
   const evidence = outcome?.evidence?.verification ?? outcome?.verification ?? null;
-  if (evidence) {
+  if (evidence && typeof evidence === "object" && typeof evidence.status === "string") {
     return summarizeVerificationEvidence(evidence);
   }
   if (outcome?.status === "completed_unverified") {

@@ -10,7 +10,7 @@ import { executeSandboxedCommand, type SandboxMode } from "@/lib/sandbox-exec";
 import { executeLocalShellCommand } from "@/lib/local-fs";
 import { formatTestFailureDigestBlock, parseTestFailureDigest } from "@/lib/swe-diagnostics";
 import { inspectTurnPatchEvidence } from "@/lib/chat/turn-diff";
-import { parseVerificationOutput } from "@/lib/chat/turn-outcome/verifier";
+import { computeVerificationStepLists, parseVerificationOutput } from "@/lib/chat/turn-outcome/verifier";
 import { extractTerminalEvidence } from "@/lib/terminal-evidence";
 import type { CommandRequest } from "@/lib/types";
 
@@ -87,6 +87,12 @@ export async function handleRunCommand(context: ToolExecutionContext): Promise<T
       }),
     });
   } else {
+    const preRunPatchSnap = inspectTurnPatchEvidence(
+      collectedToolItems,
+      toolTurn.currentLocalCwd,
+      canUseLocalFs
+    );
+    const startedFingerprint = preRunPatchSnap.manifest.contentFingerprint;
     let output = "";
     let rawOutputForEvidence = "";
     let exitCode = 0;
@@ -196,28 +202,64 @@ export async function handleRunCommand(context: ToolExecutionContext): Promise<T
           toolTurn.currentLocalCwd,
           canUseLocalFs
         );
-        if (parsedVer.effectiveStatus === "passed") {
+        const completedFingerprint = patchSnap.manifest.contentFingerprint;
+        const modifiedDuringRun = Boolean(
+          startedFingerprint && completedFingerprint && startedFingerprint !== completedFingerprint
+        );
+        const verKind = parsedVer.commandCategory === "shell" ? "command" : parsedVer.commandCategory;
+        const stepLists = computeVerificationStepLists(
+          parsedVer.commandCategory,
+          parsedVer.effectiveStatus === "passed" && !modifiedDuringRun
+        );
+        if (parsedVer.effectiveStatus === "passed" && !modifiedDuringRun) {
           toolTurn.verification = { status: "passed" };
           toolTurn.verificationEvidence = {
             status: "passed",
             command: safeCommand,
             exitCode,
             ranAt: new Date().toISOString(),
-            kind: parsedVer.isTestCommand ? "test" : "command",
+            kind: verKind,
             reason: null,
             testCounts: parsedVer.testCounts,
             zeroTestsDetected: false,
             allTestsSkipped: false,
-            verifiedFingerprint: patchSnap.manifest.contentFingerprint,
-            currentFingerprint: patchSnap.manifest.contentFingerprint,
+            helpOrMetaOutputDetected: false,
+            unparseableTestOutput: false,
+            startedFingerprint,
+            verifiedFingerprint: completedFingerprint,
+            currentFingerprint: completedFingerprint,
+            modifiedDuringRun: false,
             stale: false,
             reproductionVerified: toolTurn.hadPreEditVerificationFailure,
             regressionOnly: !toolTurn.hadPreEditVerificationFailure,
+            stepsPassed: stepLists.stepsPassed,
+            stepsNotRun: stepLists.stepsNotRun,
           };
           toolTurn.unrecoveredLoopBreaker = false;
           toolTurn.unrecoveredStuckDetector = false;
           toolTurn.unrecoveredTestStuckDetector = false;
           toolTurn.consecutivePostEditTestFailures = 0;
+        } else if (parsedVer.effectiveStatus === "passed" && modifiedDuringRun) {
+          const staleReason = "Files changed during verification run; re-run checks.";
+          toolTurn.verification = { status: "skipped", reason: staleReason };
+          toolTurn.verificationEvidence = {
+            status: "passed",
+            command: safeCommand,
+            exitCode,
+            ranAt: new Date().toISOString(),
+            kind: verKind,
+            reason: staleReason,
+            testCounts: parsedVer.testCounts,
+            zeroTestsDetected: false,
+            allTestsSkipped: false,
+            startedFingerprint,
+            verifiedFingerprint: completedFingerprint,
+            currentFingerprint: completedFingerprint,
+            modifiedDuringRun: true,
+            stale: true,
+            stepsPassed: [],
+            stepsNotRun: ["test", "lint", "typecheck", "build"],
+          };
         } else if (parsedVer.effectiveStatus === "skipped") {
           const skipReason = parsedVer.reason || "No passing tests executed.";
           toolTurn.verification = { status: "skipped", reason: skipReason };
@@ -226,14 +268,20 @@ export async function handleRunCommand(context: ToolExecutionContext): Promise<T
             command: safeCommand,
             exitCode,
             ranAt: new Date().toISOString(),
-            kind: "test",
+            kind: verKind,
             reason: skipReason,
             testCounts: parsedVer.testCounts,
             zeroTestsDetected: parsedVer.zeroTestsDetected,
             allTestsSkipped: parsedVer.allTestsSkipped,
-            verifiedFingerprint: patchSnap.manifest.contentFingerprint,
-            currentFingerprint: patchSnap.manifest.contentFingerprint,
-            stale: false,
+            helpOrMetaOutputDetected: parsedVer.helpOrMetaOutputDetected,
+            unparseableTestOutput: parsedVer.unparseableTestOutput,
+            startedFingerprint,
+            verifiedFingerprint: completedFingerprint,
+            currentFingerprint: completedFingerprint,
+            modifiedDuringRun,
+            stale: modifiedDuringRun,
+            stepsPassed: [],
+            stepsNotRun: ["test", "lint", "typecheck", "build"],
           };
         } else {
           toolTurn.verification = { status: "failed" };
@@ -242,14 +290,18 @@ export async function handleRunCommand(context: ToolExecutionContext): Promise<T
             command: safeCommand,
             exitCode,
             ranAt: new Date().toISOString(),
-            kind: parsedVer.isTestCommand ? "test" : "command",
+            kind: verKind,
             reason: parsedVer.reason || `Command failed with exit code ${exitCode}.`,
             testCounts: parsedVer.testCounts,
             zeroTestsDetected: false,
             allTestsSkipped: false,
-            verifiedFingerprint: patchSnap.manifest.contentFingerprint,
-            currentFingerprint: patchSnap.manifest.contentFingerprint,
+            startedFingerprint,
+            verifiedFingerprint: completedFingerprint,
+            currentFingerprint: completedFingerprint,
+            modifiedDuringRun,
             stale: false,
+            stepsPassed: [],
+            stepsNotRun: ["test", "lint", "typecheck", "build"],
           };
           if (!toolTurn.hadFileEdits) {
             toolTurn.hadPreEditVerificationFailure = true;

@@ -43,14 +43,22 @@ export interface VerificationEvidence {
   ranAt: string | null;
   kind: VerificationRunKind | null;
   reason?: string | null;
+  runId?: string | null;
+  workspaceId?: string | null;
   testCounts?: VerificationTestCounts;
   zeroTestsDetected?: boolean;
   allTestsSkipped?: boolean;
+  helpOrMetaOutputDetected?: boolean;
+  unparseableTestOutput?: boolean;
   verifiedFingerprint?: string | null;
+  startedFingerprint?: string | null;
   currentFingerprint?: string | null;
+  modifiedDuringRun?: boolean;
   stale?: boolean;
   reproductionVerified?: boolean;
   regressionOnly?: boolean;
+  stepsPassed?: string[];
+  stepsNotRun?: string[];
 }
 
 export interface PatchEvidenceManifest {
@@ -67,6 +75,7 @@ export type TestIntegritySignal =
   | "assertion_removed"
   | "skip_added"
   | "assertion_weakened"
+  | "test_deleted"
   | "evaluator_modified";
 
 export interface TestIntegrityReport {

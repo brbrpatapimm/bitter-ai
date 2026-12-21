@@ -9,6 +9,17 @@ import type {
 const TEST_RUNNER_CMD_RE =
   /\b(vitest|jest|pytest|mocha|ava|tap|unittest|node\s+--test|npm\s+test|npm\s+run\s+test\b|pnpm\s+test|yarn\s+test|bun\s+test|cargo\s+test|go\s+test|runtests\.py|gradlew(?:\.bat)?\s+test|mvn\s+test)\b/i;
 
+const LINT_CMD_RE = /\b(eslint|npm\s+run\s+lint\b|pnpm\s+lint\b|yarn\s+lint\b|ruff\s+check|flake8|biome\s+check|cargo\s+clippy)\b/i;
+const TYPECHECK_CMD_RE = /\b(tsc\b|typecheck|npm\s+run\s+typecheck\b|mypy\b|pyright\b|basedpyright\b|cargo\s+check)\b/i;
+const BUILD_CMD_RE = /\b(npm\s+run\s+build\b|pnpm\s+build\b|yarn\s+build\b|next\s+build|vite\s+build|cargo\s+build|go\s+build|gradlew(?:\.bat)?\s+build|mvn\s+(?:compile|package))\b/i;
+
+const RUNNER_HELP_OR_LIST_CMD_RE =
+  /(?:^|\s)(?:--help|-h|--version|-v|--list-tests|--collect-only|--listTests)\b/i;
+const RUNNER_HELP_OUTPUT_RE =
+  /(?:^\s*Usage:\s+|\bOptions:\s*[\r\n]+\s+--|\bDisplay\s+help\s+for\s+command\b)/im;
+const POSITIVE_TEST_EVIDENCE_RE =
+  /(?:(?:#|ℹ)\s*pass\s+[1-9]\d*|\b[1-9]\d*\s+(?:passed|passing)\b|\bPASS\s+\S|\bok\s+\d+\s+-|\bRan\s+[1-9]\d*\s+tests?[\s\S]*\bOK\b|\btest\s+result:\s*ok\.\s*[1-9]\d*\s+passed|\bok\s+\S+\s+\d|\b[✓✔]\s+\S)/i;
+
 const ZERO_TESTS_RE =
   /(?:\b(?:no\s+test\s+files?\s+found|no\s+tests?\s+(?:found|ran|executed)|collected\s+0\s+items|running\s+0\s+tests|0\s+tests?\s+ran|ran\s+0\s+tests|\[no\s+test\s+files\])\b|\bTests\s+0\b|\bTest\s+Files\s+0\b|(?:[#ℹi]\s*)tests\s+0\b)/i;
 
@@ -26,13 +37,18 @@ const TAUTOLOGY_ASSERT_RE =
 
 const EMPTY_CATCH_SWALLOW_RE = /catch\s*(?:\([^)]*\))?\s*\{\s*(?:\/\/[^\n]*)?\s*\}/;
 
+export type VerificationCommandCategory = "test" | "lint" | "typecheck" | "build" | "shell";
+
 export interface ParsedVerificationOutput {
   isTestCommand: boolean;
+  commandCategory: VerificationCommandCategory;
   effectiveStatus: VerificationStatusKind;
   reason: string | null;
   testCounts: VerificationTestCounts;
   zeroTestsDetected: boolean;
   allTestsSkipped: boolean;
+  helpOrMetaOutputDetected: boolean;
+  unparseableTestOutput: boolean;
 }
 
 function readFirstInt(text: string, patterns: RegExp[]): number | null {
@@ -92,23 +108,69 @@ export function isTestRunnerCommand(command: string): boolean {
   return TEST_RUNNER_CMD_RE.test(command || "");
 }
 
+export function classifyVerificationCommand(command: string): VerificationCommandCategory {
+  const cmd = command || "";
+  if (TEST_RUNNER_CMD_RE.test(cmd)) return "test";
+  if (TYPECHECK_CMD_RE.test(cmd)) return "typecheck";
+  if (LINT_CMD_RE.test(cmd)) return "lint";
+  if (BUILD_CMD_RE.test(cmd)) return "build";
+  return "shell";
+}
+
+export function computeVerificationStepLists(
+  category: VerificationCommandCategory,
+  passed: boolean
+): { stepsPassed: string[]; stepsNotRun: string[] } {
+  const allSteps: Array<Exclude<VerificationCommandCategory, "shell">> = ["test", "lint", "typecheck", "build"];
+  if (!passed || category === "shell") {
+    return { stepsPassed: [], stepsNotRun: allSteps };
+  }
+  return {
+    stepsPassed: [category],
+    stepsNotRun: allSteps.filter((s) => s !== category),
+  };
+}
+
 export function parseVerificationOutput(
   command: string,
   output: string,
   exitCode: number
 ): ParsedVerificationOutput {
   const text = output || "";
-  const isTestCmd = isTestRunnerCommand(command);
+  const commandCategory = classifyVerificationCommand(command);
+  const isTestCmd = commandCategory === "test";
   const testCounts = extractTestCounts(text);
 
   if (exitCode !== 0) {
     return {
       isTestCommand: isTestCmd,
+      commandCategory,
       effectiveStatus: "failed",
       reason: `Verification command exited with code ${exitCode}.`,
       testCounts,
       zeroTestsDetected: false,
       allTestsSkipped: false,
+      helpOrMetaOutputDetected: false,
+      unparseableTestOutput: false,
+    };
+  }
+
+  const helpOrMetaOutputDetected =
+    (isTestCmd || commandCategory !== "shell") &&
+    (RUNNER_HELP_OR_LIST_CMD_RE.test(command || "") ||
+      (isTestCmd && RUNNER_HELP_OUTPUT_RE.test(text) && (testCounts.passed ?? 0) === 0));
+
+  if (helpOrMetaOutputDetected) {
+    return {
+      isTestCommand: isTestCmd,
+      commandCategory,
+      effectiveStatus: "skipped",
+      reason: "Verification command printed runner help/version/listing instead of running checks.",
+      testCounts,
+      zeroTestsDetected: false,
+      allTestsSkipped: false,
+      helpOrMetaOutputDetected: true,
+      unparseableTestOutput: false,
     };
   }
 
@@ -126,32 +188,61 @@ export function parseVerificationOutput(
   if (zeroTestsDetected) {
     return {
       isTestCommand: isTestCmd,
+      commandCategory,
       effectiveStatus: "skipped",
       reason: "Verification command exited 0 but executed 0 tests.",
       testCounts,
       zeroTestsDetected: true,
       allTestsSkipped: false,
+      helpOrMetaOutputDetected: false,
+      unparseableTestOutput: false,
     };
   }
 
   if (allTestsSkipped) {
     return {
       isTestCommand: isTestCmd,
+      commandCategory,
       effectiveStatus: "skipped",
       reason: `Verification command exited 0 but all ${testCounts.skipped} test(s) were skipped.`,
       testCounts,
       zeroTestsDetected: false,
       allTestsSkipped: true,
+      helpOrMetaOutputDetected: false,
+      unparseableTestOutput: false,
+    };
+  }
+
+  const unparseableTestOutput =
+    isTestCmd &&
+    (testCounts.passed ?? 0) === 0 &&
+    testCounts.total === null &&
+    !POSITIVE_TEST_EVIDENCE_RE.test(text);
+
+  if (unparseableTestOutput) {
+    return {
+      isTestCommand: isTestCmd,
+      commandCategory,
+      effectiveStatus: "skipped",
+      reason: "Test runner exited 0 with unparseable output and no verifiable passing test count.",
+      testCounts,
+      zeroTestsDetected: false,
+      allTestsSkipped: false,
+      helpOrMetaOutputDetected: false,
+      unparseableTestOutput: true,
     };
   }
 
   return {
     isTestCommand: isTestCmd,
+    commandCategory,
     effectiveStatus: "passed",
     reason: null,
     testCounts,
     zeroTestsDetected: false,
     allTestsSkipped: false,
+    helpOrMetaOutputDetected: false,
+    unparseableTestOutput: false,
   };
 }
 
@@ -205,6 +296,11 @@ function inspectSingleTestDiff(
     !removedLines.some((l) => EMPTY_CATCH_SWALLOW_RE.test(l));
 
   let suspicious = false;
+  if (entry.originalContent.trim().length > 0 && entry.proposedContent.trim().length === 0) {
+    signals.add("test_deleted");
+    details.push(`${entry.path}: deleted or emptied existing test file.`);
+    suspicious = true;
+  }
   if (addedSkips > removedSkips) {
     signals.add("skip_added");
     details.push(`${entry.path}: added ${addedSkips - removedSkips} test skip/todo/ignore marker(s).`);

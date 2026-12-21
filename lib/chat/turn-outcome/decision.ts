@@ -91,7 +91,66 @@ function makeOutcome(
 }
 
 function isFreshVerificationPass(v?: VerificationEvidence | null): boolean {
-  return Boolean(v && v.status === "passed" && !v.stale && !v.zeroTestsDetected && !v.allTestsSkipped);
+  return Boolean(
+    v &&
+      v.status === "passed" &&
+      !v.stale &&
+      !v.modifiedDuringRun &&
+      !v.zeroTestsDetected &&
+      !v.allTestsSkipped &&
+      !v.helpOrMetaOutputDetected &&
+      !v.unparseableTestOutput
+  );
+}
+
+export function validateVerificationEvidenceScope(
+  v: VerificationEvidence | null | undefined,
+  expected: { runId?: string | null; workspaceId?: string | null; currentFingerprint?: string | null }
+): VerificationEvidence | null {
+  if (!v) return null;
+  const runMismatch = Boolean(expected.runId && v.runId && v.runId !== expected.runId);
+  const wsMismatch = Boolean(expected.workspaceId && v.workspaceId && v.workspaceId !== expected.workspaceId);
+  const fpMismatch = Boolean(
+    v.status === "passed" &&
+      expected.currentFingerprint &&
+      v.verifiedFingerprint &&
+      v.verifiedFingerprint !== expected.currentFingerprint
+  );
+  const midRunMismatch = Boolean(
+    v.startedFingerprint && v.verifiedFingerprint && v.startedFingerprint !== v.verifiedFingerprint
+  );
+  if (!runMismatch && !wsMismatch && !fpMismatch && !midRunMismatch) return v;
+  const reason = runMismatch
+    ? "Verification evidence came from a different turn/run."
+    : wsMismatch
+      ? "Verification evidence came from a different workspace."
+      : midRunMismatch
+        ? "Files changed during verification run."
+        : "Files changed after verification completed.";
+  return {
+    ...v,
+    stale: true,
+    modifiedDuringRun: Boolean(v.modifiedDuringRun || midRunMismatch),
+    currentFingerprint: expected.currentFingerprint ?? v.currentFingerprint ?? null,
+    reason,
+  };
+}
+
+export function partitionDiagnosticRegressions<T extends { file?: string; line?: number; message: string }>(
+  baseline: readonly T[],
+  current: readonly T[]
+): { preExisting: T[]; newRegressions: T[]; resolved: T[] } {
+  const keyOf = (d: T) => `${(d.file ?? "").replace(/\\/g, "/").toLowerCase()}:${d.line ?? 0}:${d.message.trim()}`;
+  const baseKeys = new Set(baseline.map(keyOf));
+  const curKeys = new Set(current.map(keyOf));
+  const preExisting: T[] = [];
+  const newRegressions: T[] = [];
+  for (const item of current) {
+    if (baseKeys.has(keyOf(item))) preExisting.push(item);
+    else newRegressions.push(item);
+  }
+  const resolved = baseline.filter((item) => !curKeys.has(keyOf(item)));
+  return { preExisting, newRegressions, resolved };
 }
 
 function evaluateFailurePriority(
@@ -180,7 +239,10 @@ function evaluatePartialPriority(
 }
 
 function describeUnverifiedReason(verification: VerificationEvidence | null): string {
-  if (verification?.stale) return "Verification evidence is stale after the latest edit.";
+  if (verification?.modifiedDuringRun) return "Files were modified during verification run.";
+  if (verification?.stale) return verification.reason || "Verification evidence is stale after the latest edit.";
+  if (verification?.helpOrMetaOutputDetected) return verification.reason || "Verification command printed help/listing instead of running tests.";
+  if (verification?.unparseableTestOutput) return verification.reason || "Test output could not be verified as passing.";
   if (verification?.zeroTestsDetected) return "Verification ran 0 tests.";
   if (verification?.allTestsSkipped) return "All verification tests were skipped.";
   return verification?.reason || "Verification was skipped or runner is unavailable.";
