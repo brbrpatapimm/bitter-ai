@@ -34,3 +34,21 @@ export {
   runWorktreeIsolatedSubagent,
   runParallelSubagents,
 } from "./subagents/parallel";
+
+export {
+  buildIsolatedDelegationPacket,
+  DelegationBudgetPool,
+  DelegationStopTree,
+  evaluateDelegationReports,
+  isTargetPermittedByScope,
+  resolveChildPermissions,
+  scheduleDelegationWaves,
+  selectDelegationModels,
+  type DelegationBatchPlan,
+  type DelegationChildReport,
+  type DelegationContextPacket,
+  type DelegationRole,
+  type EffectiveChildPermissions,
+  type ParentDelegationPolicy,
+  type ScheduledDelegationTask,
+} from "./subagents/delegation";

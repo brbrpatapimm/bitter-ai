@@ -22,6 +22,10 @@ export interface SubagentTaskSpec {
   workspace?: "inherit" | "worktree";
   /** Optional explicit model chain override (used by Tiered Routing & Multi-Model Tournament). */
   modelChainOverride?: string[];
+  /** Optional least-privilege allowed relative file/folder targets for write isolation. */
+  allowedTargets?: string[];
+  /** Optional forbidden relative file/folder targets that must never be modified. */
+  forbiddenTargets?: string[];
 }
 
 export interface AutoSubagentPlanInput {

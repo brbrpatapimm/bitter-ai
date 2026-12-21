@@ -268,7 +268,10 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
     const toolCtx: SubagentToolContext = {
       canUseLocalFs: opts.canUseLocalFs, canWrite, canVerify, localCwd: opts.localCwd,
       fileMap: opts.fileMap, role: state.role, subCheckpointId: setup.subCheckpointId,
-      checkpointOwner: opts.checkpointOwner, signal: opts.signal, onStepLabel: opts.onStepLabel,
+      checkpointOwner: opts.checkpointOwner,
+      allowedTargets: opts.spec.allowedTargets,
+      forbiddenTargets: opts.spec.forbiddenTargets,
+      signal: opts.signal, onStepLabel: opts.onStepLabel,
       onFileEdited: () => {
         editedAnyFile = true;
         verifiedProject = false;
