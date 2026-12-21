@@ -37,10 +37,22 @@ function collectJsonCandidates(clean: string): string[] {
   return candidates;
 }
 
+export type ReviewParseReason =
+  | "ok"
+  | "empty_response"
+  | "corrupted_json"
+  | "truncated_json"
+  | "markdown_fallback";
+
 function tryParseJsonCandidates(
   clean: string,
   candidates: string[]
-): { summary: string; findings: WorkflowReviewFinding[] } | null {
+): {
+  summary: string;
+  findings: WorkflowReviewFinding[];
+  reviewIncomplete: boolean;
+  parseReason: ReviewParseReason;
+} | null {
   for (let i = candidates.length - 1; i >= 0; i--) {
     const rawCandidate = candidates[i].replace(/,\s*([}\]])/g, "$1");
     try {
@@ -77,6 +89,8 @@ function tryParseJsonCandidates(
               ? extractReadableSummary(clean, 0)
               : `Found ${normalized.length} verified issue(s).`),
           findings: normalized,
+          reviewIncomplete: false,
+          parseReason: "ok",
         };
       }
     } catch {
@@ -87,6 +101,8 @@ function tryParseJsonCandidates(
             salvaged.summary?.trim() ||
             extractReadableSummary(clean, salvaged.findings.length),
           findings: salvaged.findings.slice(0, 25),
+          reviewIncomplete: true,
+          parseReason: "truncated_json",
         };
       }
     }
@@ -166,17 +182,43 @@ function parseMarkdownFindings(clean: string): WorkflowReviewFinding[] {
 export function parseReviewerFindingsFromText(rawText: string): {
   summary: string;
   findings: WorkflowReviewFinding[];
+  reviewIncomplete: boolean;
+  parseReason: ReviewParseReason;
 } {
   const clean = (rawText || "").trim();
-  if (!clean) return { summary: "Review completed with no findings.", findings: [] };
+  if (!clean) {
+    return {
+      summary: "Review incomplete — no findings reported (empty reviewer response).",
+      findings: [],
+      reviewIncomplete: true,
+      parseReason: "empty_response",
+    };
+  }
 
-  const jsonResult = tryParseJsonCandidates(clean, collectJsonCandidates(clean));
+  const candidates = collectJsonCandidates(clean);
+  const jsonResult = tryParseJsonCandidates(clean, candidates);
   if (jsonResult) return jsonResult;
 
   const findings = parseMarkdownFindings(clean);
+  const looksLikeBrokenJson =
+    candidates.length > 0 ||
+    /```json/i.test(clean) ||
+    clean.startsWith("{") ||
+    clean.startsWith("[");
+  if (findings.length === 0 && looksLikeBrokenJson) {
+    return {
+      summary: "Review incomplete — malformed JSON output from reviewer.",
+      findings: [],
+      reviewIncomplete: true,
+      parseReason: "corrupted_json",
+    };
+  }
+
   return {
     summary: extractReadableSummary(clean, findings.length),
     findings,
+    reviewIncomplete: false,
+    parseReason: "markdown_fallback",
   };
 }
 

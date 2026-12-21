@@ -29,6 +29,21 @@ export function normalizeFindingItem(
   ).trim();
   if (!issue) return null;
   const line = normalizeLineNumber(item);
+  const category = typeof item.category === "string" && item.category.trim() ? item.category.trim() : undefined;
+  const impact = typeof item.impact === "string" && item.impact.trim() ? item.impact.trim() : undefined;
+  const evidence = typeof item.evidence === "string" && item.evidence.trim() ? item.evidence.trim() : undefined;
+  const repro =
+    typeof item.repro === "string" && item.repro.trim()
+      ? item.repro.trim()
+      : typeof item.reproduction === "string" && item.reproduction.trim()
+        ? item.reproduction.trim()
+        : undefined;
+  const doneCriteria =
+    typeof item.doneCriteria === "string" && item.doneCriteria.trim()
+      ? item.doneCriteria.trim()
+      : typeof item.done_criteria === "string" && item.done_criteria.trim()
+        ? item.done_criteria.trim()
+        : undefined;
   return {
     severity: normalizeSeverity(item),
     file: String(item.file ?? item.path ?? item.location ?? "workspace").trim() || "workspace",
@@ -37,6 +52,11 @@ export function normalizeFindingItem(
     fix: String(
       item.fix ?? item.suggestion ?? item.recommendation ?? "Apply surgical fix and verify."
     ).trim(),
+    ...(category ? { category } : {}),
+    ...(impact ? { impact } : {}),
+    ...(evidence ? { evidence } : {}),
+    ...(repro ? { repro } : {}),
+    ...(doneCriteria ? { doneCriteria } : {}),
   };
 }
 

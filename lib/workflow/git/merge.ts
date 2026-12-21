@@ -13,6 +13,7 @@ import { resolveGitRoot, runGit } from "@/lib/workflow/git/git-exec";
 import { withGitRootMergeLock } from "@/lib/workflow/git/merge-lock";
 import { removeWorkflowWorktree } from "@/lib/workflow/git/worktree";
 import { getWorkflowRuntimeState } from "@/lib/workflow/registry";
+import { computePatchFingerprint } from "@/lib/workflow/review-loop-guard";
 import type { WorkflowActionResult } from "@/lib/workflow/types";
 
 async function getMergeBranchError(gitRoot: string, targetBranch: string | null): Promise<string | null> {
@@ -28,7 +29,7 @@ async function getMergeBranchError(gitRoot: string, targetBranch: string | null)
 
 export async function approveAndMergeWorkflowRun(
   runId: string,
-  options?: { allowFromInternalAutoMerge?: boolean }
+  options?: { allowFromInternalAutoMerge?: boolean; expectedPatchFingerprint?: string | null }
 ): Promise<WorkflowActionResult> {
   const orchState = getWorkflowRuntimeState();
   const run = getWorkflowRun(runId);
@@ -68,6 +69,33 @@ export async function approveAndMergeWorkflowRun(
       !freshRun.worktreeBranch
     ) {
       return { ok: false, message: "Workflow state changed before merge started.", run: freshRun };
+    }
+
+    const mergeStage = freshRun.stages.find((s) => s.stageKey === "merge_gate");
+    if (mergeStage?.handoff?.reviewIncomplete) {
+      return {
+        ok: false,
+        message: "Cannot merge: independent review is incomplete. Re-run review before approving.",
+        run: freshRun,
+      };
+    }
+
+    const expectedFingerprint =
+      options?.expectedPatchFingerprint ?? mergeStage?.handoff?.patchFingerprint ?? null;
+    if (expectedFingerprint) {
+      const liveDiff = await inspectWorktreeDiff(freshRun.worktreePath, gitRoot);
+      const liveFingerprint = computePatchFingerprint({
+        changedFiles: liveDiff.changedFiles,
+        diffPreview: liveDiff.diffPreview,
+      });
+      if (liveFingerprint !== expectedFingerprint) {
+        return {
+          ok: false,
+          message:
+            "Approval is stale: worktree patch changed after review/verification. Re-run review and verification before merging.",
+          run: freshRun,
+        };
+      }
     }
 
     const branchError = await getMergeBranchError(gitRoot, freshRun.targetBranch);

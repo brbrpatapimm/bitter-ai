@@ -9,6 +9,10 @@ import type { WorkflowReviewFinding } from "@/lib/types";
 import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
 import { approveAndMergeWorkflowRun } from "@/lib/workflow/git/merge";
 import { hasBlockingReviewFindings } from "@/lib/workflow/parsers/findings-parser";
+import {
+  computePatchFingerprint,
+  evaluateApprovalValidity,
+} from "@/lib/workflow/review-loop-guard";
 import { evaluateTurnOutcome } from "@/lib/prompt-queue";
 import type { MutatingExecutionContext } from "@/lib/workflow/types";
 
@@ -17,6 +21,10 @@ export async function finalizeApprovalGateStage(
   params: {
     mergeIdx: number;
     reviewSucceeded: boolean;
+    reviewIncomplete?: boolean;
+    reviewedPatchFingerprint?: string | null;
+    verifiedPatchFingerprint?: string | null;
+    loopStopReason?: string | null;
     latestReviewSummary: string;
     latestFindings: WorkflowReviewFinding[];
     autoFixRounds: number;
@@ -29,23 +37,34 @@ export async function finalizeApprovalGateStage(
   const finalDiff = await inspectWorktreeDiff(workCwd, gitRoot);
   if (signal.aborted) return;
 
+  const currentFingerprint = computePatchFingerprint({
+    changedFiles: finalDiff.changedFiles,
+    diffPreview: finalDiff.diffPreview,
+  });
   const hasBlockingFindings = hasBlockingReviewFindings(params.latestFindings);
-  const canAutoMerge =
-    run.autonomy === "full_auto" &&
-    params.reviewSucceeded &&
-    params.verifyStatus === "passed" &&
-    !hasBlockingFindings;
+  const approvalCheck = evaluateApprovalValidity({
+    reviewSucceeded: params.reviewSucceeded,
+    reviewIncomplete: params.reviewIncomplete,
+    hasBlockingFindings,
+    verifyStatus: params.verifyStatus,
+    currentPatchFingerprint: currentFingerprint,
+    reviewedPatchFingerprint: params.reviewedPatchFingerprint,
+    verifiedPatchFingerprint: params.verifiedPatchFingerprint,
+  });
+  const canAutoMerge = run.autonomy === "full_auto" && approvalCheck.allowed;
+
+  const blockedReason = !approvalCheck.allowed
+    ? approvalCheck.reasons[0] || "Review or verification evidence is incomplete or stale."
+    : !canAutoMerge
+      ? "Waiting for human approval before merge."
+      : null;
 
   const stageOutcome = evaluateTurnOutcome({
     taskKind: "edit",
     effectiveAppliedCount: finalDiff.changedFiles.length,
     verificationFailed: params.verifyStatus === "failed",
     awaitingApproval: !canAutoMerge && params.verifyStatus !== "failed" && !hasBlockingFindings,
-    blockedReason: hasBlockingFindings
-      ? "Blocking review findings require fixes before merge."
-      : !canAutoMerge
-        ? "Waiting for human approval before merge."
-        : null,
+    blockedReason,
     verification: {
       status: params.verifyStatus,
       command: params.verifyCommand,
@@ -53,7 +72,7 @@ export async function finalizeApprovalGateStage(
       ranAt: new Date().toISOString(),
       kind: "auto",
       reason: params.verifyStatus === "skipped" ? "Verification skipped or unavailable." : null,
-      stale: false,
+      stale: approvalCheck.staleVerification,
     },
   });
 
@@ -68,6 +87,9 @@ export async function finalizeApprovalGateStage(
       scopeFiles: finalDiff.changedFiles,
       summary: stageOutcome.summary,
       findings: params.latestFindings,
+      reviewIncomplete: Boolean(params.reviewIncomplete || !params.reviewSucceeded),
+      patchFingerprint: currentFingerprint,
+      loopStopReason: params.loopStopReason ?? null,
       turnOutcome: stageOutcome as unknown as Record<string, unknown>,
     },
   });
@@ -93,6 +115,7 @@ export async function finalizeApprovalGateStage(
   if (canAutoMerge) {
     const mergeOutcome = await approveAndMergeWorkflowRun(runId, {
       allowFromInternalAutoMerge: true,
+      expectedPatchFingerprint: currentFingerprint,
     });
     if (!mergeOutcome.ok) {
       updateWorkflowRun(runId, { error: mergeOutcome.message });
