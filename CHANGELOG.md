@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.16.0-beta.5 — Joined Workspace Shell & Clean Sidebar Tree
+
+- Joined titlebar and sidebar into one seamless shell and fused chat and overview panels across a 1px divider (#42).
+- Fixed sidebar workspace action buttons shifting horizontally when expanding or collapsing sessions (#42).
+- Removed redundant chevron and chat bubble icons from sidebar workspace items for cleaner alignment (#42).
+
+
 ## v0.16.0-beta.4 — Midnight Glass Theme & Rounded 3-Panel Workspace
 
 - Adopted the soft Midnight Glass palette (`#090a0a` outer shell, `#131415` left sidebar, `#0f1010` chat workspace, `#151718` composer, `#1a1c1d` user bubbles) with matching soft light mode and whisper-fine borders (#40).
