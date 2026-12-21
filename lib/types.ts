@@ -224,9 +224,16 @@ export interface ScheduledAutomationItem {
   workspaceCwd?: string;
   createdAt: string;
   lastRunAt?: string | null;
-  lastStatus?: "idle" | "running" | "ok" | "error";
+  lastStatus?: "idle" | "running" | "ok" | "error" | "awaiting_approval" | "stopped";
   lastOutput?: string | null;
   runCount: number;
+  timezone?: string;
+  missedRunPolicy?: "skip" | "catch_up_one";
+  paused?: boolean;
+  nextRunAt?: string | null;
+  requiresApproval?: boolean;
+  runtimeScope?: "while_app_open";
+  activeJobId?: string | null;
 }
 
 export type AgentToolItem =

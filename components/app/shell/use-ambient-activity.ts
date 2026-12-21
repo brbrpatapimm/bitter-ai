@@ -34,10 +34,16 @@ export function useAmbientActivity({
     return () => window.clearTimeout(t);
   }, []);
 
-  // Quiet 60s background heartbeat for Scheduled Automations
+  // Explicit authorized tick for Scheduled Automations (GET remains strictly read-only)
   React.useEffect(() => {
-    const loadCount = () => {
-      fetch("/api/automations?tick=1", { cache: "no-store" })
+    const tickSchedules = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      fetch("/api/automations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "tick" }),
+        cache: "no-store",
+      })
         .then((r) => (r.ok ? r.json() : null))
         .then((d: { automations?: Array<{ enabled: boolean; name: string }>; ranIds?: string[] } | null) => {
           if (Array.isArray(d?.automations)) {
@@ -49,8 +55,8 @@ export function useAmbientActivity({
         })
         .catch(() => { });
     };
-    const initTimer = window.setTimeout(loadCount, 5000);
-    const interval = window.setInterval(loadCount, 60_000);
+    const initTimer = window.setTimeout(tickSchedules, 5000);
+    const interval = window.setInterval(tickSchedules, 60_000);
     return () => {
       window.clearTimeout(initTimer);
       window.clearInterval(interval);

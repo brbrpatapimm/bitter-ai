@@ -9,6 +9,15 @@ import { runDeepResearch, isDeepResearchPrompt } from "@/lib/deep-research";
 import { runWebSearch } from "@/lib/web-tools";
 import { runGitInspect } from "@/lib/project-intel";
 import type { ScheduledAutomationItem } from "@/lib/types";
+import {
+  claimScheduleOccurrence,
+  evaluateScheduleDue,
+  normalizeTimezone,
+  previewUpcomingRuns,
+  SCHEDULE_RUNTIME_SCOPE,
+  updateScheduleOccurrenceState,
+  type MissedRunPolicy,
+} from "@/lib/automations/scheduler-engine";
 
 function getAutomationsPath(): string {
   const dir = getBitterDataDir();
@@ -58,20 +67,39 @@ export function createAutomation(input: {
   prompt: string;
   intervalMinutes: number;
   workspaceCwd?: string;
+  timezone?: string;
+  missedRunPolicy?: MissedRunPolicy;
+  requiresApproval?: boolean;
+  createdAt?: string;
 }): ScheduledAutomationItem {
   const list = listAutomations();
+  const createdAt = input.createdAt || new Date().toISOString();
+  const intervalMinutes = Math.max(5, Math.min(10080, Math.round(input.intervalMinutes || 60)));
+  const timezone = normalizeTimezone(input.timezone);
+  const missedRunPolicy: MissedRunPolicy =
+    input.missedRunPolicy === "catch_up_one" ? "catch_up_one" : "skip";
+  const nowMs = Date.parse(createdAt) || Date.now();
+  const nextRunAt = new Date(nowMs + intervalMinutes * 60_000).toISOString();
+
   const item: ScheduledAutomationItem = {
     id: `auto_${randomUUID().slice(0, 10)}`,
     name: input.name.trim().slice(0, 80) || "Scheduled Routine",
     prompt: input.prompt.trim().slice(0, 1500),
-    intervalMinutes: Math.max(5, Math.min(10080, Math.round(input.intervalMinutes || 60))),
+    intervalMinutes,
     enabled: true,
+    paused: false,
+    timezone,
+    missedRunPolicy,
+    requiresApproval: Boolean(input.requiresApproval),
+    runtimeScope: SCHEDULE_RUNTIME_SCOPE,
     workspaceCwd: input.workspaceCwd?.trim() || undefined,
-    createdAt: new Date().toISOString(),
+    createdAt,
     lastRunAt: null,
+    nextRunAt,
     lastStatus: "idle",
     lastOutput: null,
     runCount: 0,
+    activeJobId: null,
   };
   list.unshift(item);
   saveAutomations(list.slice(0, 30));
@@ -80,7 +108,12 @@ export function createAutomation(input: {
 
 export function updateAutomation(
   id: string,
-  patch: Partial<Pick<ScheduledAutomationItem, "name" | "prompt" | "intervalMinutes" | "enabled">>
+  patch: Partial<
+    Pick<
+      ScheduledAutomationItem,
+      "name" | "prompt" | "intervalMinutes" | "enabled" | "paused" | "timezone" | "missedRunPolicy" | "requiresApproval"
+    >
+  >
 ): ScheduledAutomationItem | null {
   const list = listAutomations();
   const idx = list.findIndex((i) => i.id === id);
@@ -93,9 +126,54 @@ export function updateAutomation(
       ? { intervalMinutes: Math.max(5, Math.min(10080, Math.round(patch.intervalMinutes))) }
       : {}),
     ...(typeof patch.enabled === "boolean" ? { enabled: patch.enabled } : {}),
+    ...(typeof patch.paused === "boolean" ? { paused: patch.paused } : {}),
+    ...(typeof patch.timezone === "string" ? { timezone: normalizeTimezone(patch.timezone) } : {}),
+    ...(patch.missedRunPolicy ? { missedRunPolicy: patch.missedRunPolicy } : {}),
+    ...(typeof patch.requiresApproval === "boolean"
+      ? { requiresApproval: patch.requiresApproval }
+      : {}),
   };
   saveAutomations(list);
   return list[idx];
+}
+
+export function pauseAutomation(id: string): ScheduledAutomationItem | null {
+  return updateAutomation(id, { paused: true });
+}
+
+export function resumeAutomation(id: string): ScheduledAutomationItem | null {
+  return updateAutomation(id, { paused: false, enabled: true });
+}
+
+export function stopAutomation(id: string): ScheduledAutomationItem | null {
+  activeAutomationIds.delete(id);
+  return recordAutomationState(id, {
+    lastStatus: "stopped",
+    activeJobId: null,
+  });
+}
+
+export function previewAutomationRuns(
+  id: string,
+  count = 3,
+  nowMs = Date.now()
+): Array<{ utcIso: string; localFormatted: string }> {
+  const item = listAutomations().find((a) => a.id === id);
+  if (!item) return [];
+  return previewUpcomingRuns({
+    schedule: {
+      id: item.id,
+      intervalMinutes: item.intervalMinutes,
+      timezone: item.timezone,
+      enabled: item.enabled,
+      paused: item.paused,
+      createdAt: item.createdAt,
+      lastRunAt: item.lastRunAt ?? null,
+      missedRunPolicy: item.missedRunPolicy,
+    },
+    nowMs,
+    count,
+  });
 }
 
 export function deleteAutomation(id: string): boolean {
@@ -106,24 +184,149 @@ export function deleteAutomation(id: string): boolean {
   return true;
 }
 
-export function getDueAutomations(): ScheduledAutomationItem[] {
-  const now = Date.now();
+export function getDueAutomations(nowMs = Date.now()): ScheduledAutomationItem[] {
   return listAutomations().filter((item) => {
-    if (!item.enabled || item.lastStatus === "running" || activeAutomationIds.has(item.id)) {
+    if (!item.enabled || item.paused || item.lastStatus === "running" || activeAutomationIds.has(item.id)) {
       return false;
     }
-    // Wait one interval after creation (if never run) or after lastRunAt
     const anchorIso = item.lastRunAt || item.createdAt;
     if (!anchorIso) return false;
-    const anchorMs = Date.parse(anchorIso);
-    if (Number.isNaN(anchorMs)) return false;
-    return now - anchorMs >= item.intervalMinutes * 60_000;
+    const evalRes = evaluateScheduleDue({
+      schedule: {
+        id: item.id,
+        intervalMinutes: item.intervalMinutes,
+        timezone: item.timezone,
+        enabled: item.enabled,
+        paused: item.paused,
+        createdAt: item.createdAt,
+        lastRunAt: item.lastRunAt ?? null,
+        missedRunPolicy: item.missedRunPolicy,
+      },
+      nowMs,
+    });
+    return Boolean(evalRes.dueOccurrenceIso);
   });
+}
+
+/**
+ * Explicit authorized scheduler tick that atomically claims each due
+ * `(ownerId, scheduleId, scheduledOccurrenceIso)` slot in SQLite so multiple
+ * tabs or processes never execute the same occurrence twice.
+ */
+export async function tickDueAutomations(params: {
+  ownerId: string;
+  nowMs?: number;
+  dryRun?: boolean;
+  maxPerTick?: number;
+}): Promise<{
+  ranIds: string[];
+  awaitingApprovalIds: string[];
+  skippedDuplicateIds: string[];
+}> {
+  const nowMs = params.nowMs ?? Date.now();
+  const maxPerTick = Math.max(1, Math.min(10, params.maxPerTick ?? 2));
+  const ranIds: string[] = [];
+  const awaitingApprovalIds: string[] = [];
+  const skippedDuplicateIds: string[] = [];
+
+  for (const item of listAutomations()) {
+    if (ranIds.length + awaitingApprovalIds.length >= maxPerTick) break;
+    if (!item.enabled || item.paused || item.lastStatus === "running" || activeAutomationIds.has(item.id)) {
+      continue;
+    }
+    const evalRes = evaluateScheduleDue({
+      schedule: {
+        id: item.id,
+        intervalMinutes: item.intervalMinutes,
+        timezone: item.timezone,
+        enabled: item.enabled,
+        paused: item.paused,
+        createdAt: item.createdAt,
+        lastRunAt: item.lastRunAt ?? null,
+        missedRunPolicy: item.missedRunPolicy,
+        requiresApproval: item.requiresApproval,
+        workspaceCwd: item.workspaceCwd,
+      },
+      nowMs,
+    });
+    if (!evalRes.dueOccurrenceIso) continue;
+
+    const claim = claimScheduleOccurrence({
+      schedule: {
+        id: item.id,
+        intervalMinutes: item.intervalMinutes,
+        timezone: item.timezone,
+        enabled: item.enabled,
+        paused: item.paused,
+        createdAt: item.createdAt,
+        lastRunAt: item.lastRunAt ?? null,
+        missedRunPolicy: item.missedRunPolicy,
+        requiresApproval: item.requiresApproval,
+        workspaceCwd: item.workspaceCwd,
+      },
+      ownerId: params.ownerId,
+      scheduledForIso: evalRes.dueOccurrenceIso,
+      nowMs,
+    });
+
+    if (!claim.claimed) {
+      skippedDuplicateIds.push(item.id);
+      continue;
+    }
+
+    if (claim.occurrence.state === "awaiting_approval") {
+      recordAutomationState(item.id, {
+        lastStatus: "awaiting_approval",
+        nextRunAt: new Date(evalRes.nextRunAtMs).toISOString(),
+        activeJobId: claim.occurrence.jobId,
+      });
+      awaitingApprovalIds.push(item.id);
+      continue;
+    }
+
+    if (params.dryRun) {
+      updateScheduleOccurrenceState({
+        occurrenceKey: claim.occurrence.occurrenceKey,
+        state: "completed",
+        nowMs,
+      });
+      recordAutomationState(item.id, {
+        lastRunAt: new Date(nowMs).toISOString(),
+        nextRunAt: new Date(evalRes.nextRunAtMs).toISOString(),
+        lastStatus: "ok",
+        lastOutput: "Dry-run occurrence claimed.",
+        runCount: (item.runCount || 0) + 1,
+        activeJobId: null,
+      });
+      ranIds.push(item.id);
+      continue;
+    }
+
+    recordAutomationState(item.id, {
+      activeJobId: claim.occurrence.jobId,
+      nextRunAt: new Date(evalRes.nextRunAtMs).toISOString(),
+    });
+    const executed = await executeAutomationById(item.id);
+    updateScheduleOccurrenceState({
+      occurrenceKey: claim.occurrence.occurrenceKey,
+      state: executed?.lastStatus === "ok" ? "completed" : "failed",
+      error: executed?.lastStatus === "error" ? executed.lastOutput ?? "Failed" : null,
+      nowMs: Date.now(),
+    });
+    ranIds.push(item.id);
+  }
+
+  return { ranIds, awaitingApprovalIds, skippedDuplicateIds };
 }
 
 function recordAutomationState(
   id: string,
-  patch: Partial<Pick<ScheduledAutomationItem, "lastRunAt" | "lastStatus" | "lastOutput" | "runCount">>
+  patch: Partial<
+    Pick<
+      ScheduledAutomationItem,
+      "lastRunAt" | "lastStatus" | "lastOutput" | "runCount" | "nextRunAt" | "activeJobId"
+    >
+  >
 ): ScheduledAutomationItem | null {
   const list = listAutomations();
   const idx = list.findIndex((i) => i.id === id);
