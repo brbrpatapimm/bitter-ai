@@ -35,6 +35,7 @@ export interface SubagentToolContext {
   role: string;
   subCheckpointId: string;
   checkpointOwner?: CheckpointOwner;
+  signal?: AbortSignal;
   onStepLabel?: (label: string) => void;
   onFileEdited: () => void;
   onProjectVerified: () => void;
@@ -275,7 +276,15 @@ async function execRunVerification(args: Record<string, unknown>, ctx: SubagentT
   const kind = raw === "typecheck" || raw === "lint" || raw === "test" || raw === "build" ? raw : "auto";
   ctx.onStepLabel?.(`Verify (${kind})`);
   const res = await runProjectVerification(ctx.localCwd, kind);
-  if (res.exitCode === 0) ctx.onProjectVerified();
+  if (
+    !ctx.signal?.aborted &&
+    res.exitCode === 0 &&
+    res.status === "passed" &&
+    res.ok !== false &&
+    !res.zeroTestsDetected
+  ) {
+    ctx.onProjectVerified();
+  }
   return JSON.stringify(res);
 }
 
@@ -284,7 +293,9 @@ async function execRunCommand(args: Record<string, unknown>, ctx: SubagentToolCo
   const policy = evaluateLocalCommandPolicy(cmd);
   if (!policy.allowed) return JSON.stringify({ ok: false, blocked: true, reason: policy.reason });
   ctx.onStepLabel?.(`Run ${cmd.slice(0, 32)}`);
-  return JSON.stringify(await executeLocalShellCommand(cmd, ctx.localCwd));
+  return JSON.stringify(
+    await executeLocalShellCommand(cmd, ctx.localCwd, ctx.signal ? { signal: ctx.signal } : undefined)
+  );
 }
 
 const WRITE_TOOL_HANDLERS: Record<string, ToolHandler> = {

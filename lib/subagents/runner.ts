@@ -73,21 +73,49 @@ async function processSubagentToolCalls(params: {
   }
 }
 
+function isStrictVerificationPass(ver: {
+  exitCode: number;
+  status?: string;
+  ok?: boolean;
+  zeroTestsDetected?: boolean;
+}): boolean {
+  return (
+    ver.exitCode === 0 &&
+    ver.status === "passed" &&
+    ver.ok !== false &&
+    !ver.zeroTestsDetected
+  );
+}
+
 async function tryAutoVerifyAfterEdits(params: {
   localCwd: string;
   contentText: string;
+  signal: AbortSignal;
   messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[];
+  appendFeedback: boolean;
   onStepLabel?: (label: string) => void;
-}): Promise<boolean> {
+}): Promise<{ passed: boolean; reason: string | null }> {
+  if (params.signal.aborted) throw getAbortError(params.signal);
   params.onStepLabel?.("Running automatic verification...");
   const ver = await runProjectVerification(params.localCwd, "auto");
-  if (ver.exitCode === 0) return true;
-  params.messages.push({ role: "assistant", content: params.contentText || "Applied edits." });
-  params.messages.push({
-    role: "user",
-    content: `Verification failed (${ver.command}, exit ${ver.exitCode}). Fix ALL errors below with edit_file and re-run run_verification:\n${(ver.output || "").slice(0, 4000)}`,
-  });
-  return false;
+  if (params.signal.aborted) throw getAbortError(params.signal);
+  if (isStrictVerificationPass(ver)) {
+    return { passed: true, reason: null };
+  }
+  const statusLabel = ver.zeroTestsDetected
+    ? "zero tests executed"
+    : ver.status && ver.status !== "passed"
+      ? ver.status
+      : `exit ${ver.exitCode}`;
+  const reason = `Verification failed (${ver.command || "auto"}, ${statusLabel}).`;
+  if (params.appendFeedback) {
+    params.messages.push({ role: "assistant", content: params.contentText || "Applied edits." });
+    params.messages.push({
+      role: "user",
+      content: `${reason} Fix ALL errors below with edit_file and re-run run_verification:\n${(ver.output || "").slice(0, 4000)}`,
+    });
+  }
+  return { passed: false, reason };
 }
 
 async function runSubagentStepLoop(params: {
@@ -102,14 +130,15 @@ async function runSubagentStepLoop(params: {
   loopBreaker: ToolLoopBreaker;
   toolCtx: SubagentToolContext;
   callModel: (withTools: boolean) => Promise<OpenAI.Chat.Completions.ChatCompletionMessage>;
-  getEditFlags: () => { editedAnyFile: boolean; verifiedProject: boolean };
+  getEditFlags: () => { editedAnyFile: boolean; verifiedProject: boolean; editGeneration: number };
   markVerified: () => void;
   onProgress?: (u: SubagentRunResult) => void;
   onStepLabel?: (label: string) => void;
-}): Promise<{ finalSummary: string; endedOnToolCalls: boolean }> {
+}): Promise<{ finalSummary: string; endedOnToolCalls: boolean; verificationFailure: string | null }> {
   let finalSummary = "";
   let endedOnToolCalls = false;
-  let autoVerifyRan = false;
+  let lastVerifiedAttemptGen = -1;
+  let verificationFailure: string | null = null;
 
   for (let step = 0; step < params.boundedMaxSteps; step++) {
     if (params.signal.aborted) throw getAbortError(params.signal);
@@ -119,19 +148,36 @@ async function runSubagentStepLoop(params: {
     }
 
     const responseMsg = await params.callModel(!params.disableTools && params.toolsCount > 0);
+    if (params.signal.aborted) throw getAbortError(params.signal);
     const contentText = (responseMsg.content || "").trim();
     const toolCalls = resolveStepToolCalls(responseMsg, contentText, params.disableTools);
     const cleanedText = stripRawToolMarkup(contentText);
     if (cleanedText) finalSummary = cleanedText;
 
     if (toolCalls.length === 0) {
-      const { editedAnyFile, verifiedProject } = params.getEditFlags();
-      const shouldVerify = params.canWrite && editedAnyFile && !verifiedProject && !autoVerifyRan && step < params.boundedMaxSteps - 1;
-      if (shouldVerify) {
-        autoVerifyRan = true;
-        const ok = await tryAutoVerifyAfterEdits({ localCwd: params.localCwd, contentText, messages: params.messages, onStepLabel: params.onStepLabel });
-        if (!ok) continue;
-        params.markVerified();
+      const { editedAnyFile, verifiedProject, editGeneration } = params.getEditFlags();
+      const needsAutoVerify = params.canWrite && editedAnyFile && !verifiedProject;
+      if (needsAutoVerify) {
+        const alreadyTriedThisGen = lastVerifiedAttemptGen === editGeneration;
+        if (!alreadyTriedThisGen) {
+          lastVerifiedAttemptGen = editGeneration;
+          const canRetryFix = step < params.boundedMaxSteps - 1;
+          const check = await tryAutoVerifyAfterEdits({
+            localCwd: params.localCwd,
+            contentText,
+            signal: params.signal,
+            messages: params.messages,
+            appendFeedback: canRetryFix,
+            onStepLabel: params.onStepLabel,
+          });
+          if (check.passed) {
+            params.markVerified();
+            verificationFailure = null;
+          } else {
+            verificationFailure = check.reason;
+            if (canRetryFix) continue;
+          }
+        }
       }
       endedOnToolCalls = false;
       break;
@@ -142,8 +188,30 @@ async function runSubagentStepLoop(params: {
     await processSubagentToolCalls({
       toolCalls, messages: params.messages, state: params.state, loopBreaker: params.loopBreaker, toolCtx: params.toolCtx, onProgress: params.onProgress,
     });
+    if (params.signal.aborted) throw getAbortError(params.signal);
   }
-  return { finalSummary, endedOnToolCalls };
+
+  // Final gate: if step limit ended with unverified edits, run one mandatory check
+  // so unchecked edits can never be published as done.
+  const finalFlags = params.getEditFlags();
+  if (!params.signal.aborted && params.canWrite && finalFlags.editedAnyFile && !finalFlags.verifiedProject && lastVerifiedAttemptGen !== finalFlags.editGeneration) {
+    const check = await tryAutoVerifyAfterEdits({
+      localCwd: params.localCwd,
+      contentText: finalSummary,
+      signal: params.signal,
+      messages: params.messages,
+      appendFeedback: false,
+      onStepLabel: params.onStepLabel,
+    });
+    if (check.passed) {
+      params.markVerified();
+      verificationFailure = null;
+    } else {
+      verificationFailure = check.reason;
+    }
+  }
+
+  return { finalSummary, endedOnToolCalls, verificationFailure };
 }
 
 function buildSubagentRunSetup(opts: RunSubagentOptions) {
@@ -193,25 +261,45 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
     });
 
   try {
+    if (opts.signal.aborted) throw getAbortError(opts.signal);
     let editedAnyFile = false;
     let verifiedProject = false;
+    let editGeneration = 0;
     const toolCtx: SubagentToolContext = {
       canUseLocalFs: opts.canUseLocalFs, canWrite, canVerify, localCwd: opts.localCwd,
       fileMap: opts.fileMap, role: state.role, subCheckpointId: setup.subCheckpointId,
-      checkpointOwner: opts.checkpointOwner, onStepLabel: opts.onStepLabel,
-      onFileEdited: () => { editedAnyFile = true; },
-      onProjectVerified: () => { verifiedProject = true; },
+      checkpointOwner: opts.checkpointOwner, signal: opts.signal, onStepLabel: opts.onStepLabel,
+      onFileEdited: () => {
+        editedAnyFile = true;
+        verifiedProject = false;
+        editGeneration += 1;
+      },
+      onProjectVerified: () => {
+        verifiedProject = true;
+      },
     };
 
     const loopRes = await runSubagentStepLoop({
       boundedMaxSteps: setup.boundedMaxSteps, disableTools, toolsCount: tools.length,
       canWrite, localCwd: opts.localCwd, signal: opts.signal, messages, state,
       loopBreaker: new ToolLoopBreaker(3, 5), toolCtx, callModel,
-      getEditFlags: () => ({ editedAnyFile, verifiedProject }),
+      getEditFlags: () => ({ editedAnyFile, verifiedProject, editGeneration }),
       markVerified: () => { verifiedProject = true; },
       onProgress: opts.onProgress, onStepLabel: opts.onStepLabel,
     });
+    if (opts.signal.aborted) throw getAbortError(opts.signal);
     let finalSummary = loopRes.finalSummary;
+
+    if (canWrite && editedAnyFile && !verifiedProject) {
+      state.status = "failed";
+      state.durationMs = Date.now() - t0;
+      state.error = loopRes.verificationFailure || "Sub-agent edits failed or lacked passing verification.";
+      state.summary = compressSubagentOutput(
+        finalSummary ? `${finalSummary}\n[Blocked: ${state.error}]` : `Failed: ${state.error}`
+      );
+      opts.onProgress?.({ ...state });
+      return state;
+    }
 
     if ((loopRes.endedOnToolCalls || !finalSummary) && !opts.signal.aborted) {
       messages.push({
@@ -219,9 +307,11 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
         content: "You have reached your tool budget. Synthesize everything you gathered above into a concise, high-signal factual report for the coordinator agent.",
       });
       const synthText = stripRawToolMarkup((await callModel(false)).content || "");
+      if (opts.signal.aborted) throw getAbortError(opts.signal);
       if (synthText) finalSummary = synthText;
     }
 
+    if (opts.signal.aborted) throw getAbortError(opts.signal);
     state.status = "done";
     state.summary = compressSubagentOutput(finalSummary || "Sub-agent completed its inspection.");
     state.durationMs = Date.now() - t0;
