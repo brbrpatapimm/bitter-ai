@@ -1,6 +1,7 @@
 import type OpenAI from "openai";
 import { detectMonologueLoop, sanitizeHistoryAssistantText, shouldInjectResumeCheckpoint } from "@/lib/stream-guard";
 import { stabilizeSystemPromptForPrefixCache } from "@/lib/context-compactor";
+import { formatRecoveryStatusNotice, readSessionRecoverySnapshot } from "@/lib/chat/session-recovery";
 
 const legacyRefusals = [
   "menunggu konfirmasi anda",
@@ -21,9 +22,11 @@ interface PrepareChatHistoryInput {
   isLocalMode: boolean;
   message: string;
   systemPrompt: string;
+  conversationId?: string;
+  recoveryDataDir?: string;
 }
 
-export function prepareChatHistory({ historyRows, isLocalMode, message, systemPrompt }: PrepareChatHistoryInput) {
+export function prepareChatHistory({ historyRows, isLocalMode, message, systemPrompt, conversationId, recoveryDataDir }: PrepareChatHistoryInput) {
   const filteredHistory = [...(historyRows ?? [])]
     .reverse()
     .filter((r) => r.role === "user" || r.role === "assistant")
@@ -81,8 +84,19 @@ export function prepareChatHistory({ historyRows, isLocalMode, message, systemPr
         ].join("\n")
       : "";
 
+  let recoveryNoticeBlock = "";
+  if (conversationId) {
+    try {
+      const { snapshot } = readSessionRecoverySnapshot(conversationId, recoveryDataDir);
+      const notice = formatRecoveryStatusNotice(snapshot);
+      if (notice) recoveryNoticeBlock = `\n\n${notice}`;
+    } catch {
+      // Non-fatal recovery snapshot read
+    }
+  }
+
   const stabilizedSystemPrompt = stabilizeSystemPromptForPrefixCache(
-    systemPrompt + resumeCheckpointBlock
+    systemPrompt + resumeCheckpointBlock + recoveryNoticeBlock
   ).prompt;
 
   const chatMessages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [

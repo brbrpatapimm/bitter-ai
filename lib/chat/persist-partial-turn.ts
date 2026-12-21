@@ -1,6 +1,7 @@
 import { buildPartialAssistantContent, compactToolItemsForDb, hasSubstantiveProgress } from "@/lib/model-failover";
 import { recordLocalSessionMessage } from "@/lib/local-sessions";
 import { buildTurnOutcomeItem } from "@/lib/chat/turn-outcome/decision";
+import { applyIncomingSessionEvent, readSessionRecoverySnapshot } from "@/lib/chat/session-recovery";
 import type { TurnCompletionOutcome } from "@/lib/prompt-queue";
 import type { AgentToolItem } from "@/lib/types";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
@@ -178,6 +179,21 @@ export function createPartialPersistence({
             createdAt: savedPartial?.created_at,
           },
         });
+        try {
+          const { snapshot } = readSessionRecoverySnapshot(activeConversationId);
+          const nextSeq = snapshot.lastCommittedEventSeq + 1;
+          applyIncomingSessionEvent({
+            conversationId: activeConversationId,
+            event: {
+              id: savedPartial?.id ? `interrupt_${savedPartial.id}` : `interrupt_${Date.now()}`,
+              seq: nextSeq,
+              kind: interruptReason === "Stopped by user." ? "turn_stopped" : "operation_failed",
+              note: interruptReason,
+            },
+          });
+        } catch {
+          // Non-fatal recovery snapshot update
+        }
       }
 
       return savedPartial ?? null;

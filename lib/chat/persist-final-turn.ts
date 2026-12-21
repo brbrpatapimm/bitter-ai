@@ -10,6 +10,7 @@ import {
   reconcileFinalReplyWithOutcome,
 } from "@/lib/chat/turn-outcome/decision";
 import { buildPersistedTurnOutcome } from "@/lib/chat/turn-outcome/persist-helper";
+import { applyIncomingSessionEvent, readSessionRecoverySnapshot } from "@/lib/chat/session-recovery";
 import type { AgentToolItem, TurnOutcomeItem } from "@/lib/types";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
 
@@ -216,6 +217,34 @@ export async function persistFinalReply(
     fromQueue,
     queueItemId,
   });
+
+  if (activeConversationId) {
+    try {
+      const { snapshot } = readSessionRecoverySnapshot(activeConversationId);
+      const baseSeq = snapshot.lastCommittedEventSeq + 1;
+      if (turnCheckpointId) {
+        applyIncomingSessionEvent({
+          conversationId: activeConversationId,
+          event: {
+            id: `cp_${turnCheckpointId}`,
+            seq: baseSeq,
+            kind: "checkpoint_saved",
+            checkpointId: turnCheckpointId,
+          },
+        });
+      }
+      applyIncomingSessionEvent({
+        conversationId: activeConversationId,
+        event: {
+          id: turnProgress.savedMsg?.id ? `done_${turnProgress.savedMsg.id}` : `done_${Date.now()}`,
+          seq: baseSeq + 1,
+          kind: "turn_completed",
+        },
+      });
+    } catch {
+      // Non-fatal recovery snapshot update
+    }
+  }
 
   if (request?.signal.aborted) {
     return {
