@@ -169,6 +169,17 @@ export async function runWorktreeIsolatedSubagent(
     }
   }
 
+  if (opts.signal.aborted) {
+    return {
+      ...subRes,
+      status: "failed",
+      error: subRes.error || "Sub-agent aborted before applying worktree patch",
+      summary: compressSubagentOutput(`${subRes.summary || "Sub-agent stopped."}\n[Aborted before worktree apply]`),
+      mergedBack: false,
+      patchBytes: 0,
+    };
+  }
+
   if (!patchText || subRes.status !== "done") {
     return { ...subRes, mergedBack: false, patchBytes: 0 };
   }
@@ -177,10 +188,19 @@ export async function runWorktreeIsolatedSubagent(
   try {
     fs.writeFileSync(patchFile, patchText, "utf8");
     const applyOutcome = await withRepoGitLock(repoRoot, () => {
-      const applyRes = runGitSafe(repoRoot, ["apply", "--3way", "--whitespace=nowarn", patchFile]);
-      if (applyRes.ok) return { ok: true as const, stderr: "" };
-      const fallbackApply = runGitSafe(repoRoot, ["apply", "--whitespace=nowarn", patchFile]);
-      return fallbackApply.ok ? { ok: true as const, stderr: "" } : { ok: false as const, stderr: fallbackApply.stderr };
+      if (opts.signal.aborted) {
+        return { ok: false as const, aborted: true as const, stderr: "Aborted before patch apply" };
+      }
+      // Atomic preflight: check clean applicability first without mutating parent index or working tree.
+      // Never use `git apply --3way`, which pollutes staged index entries with unmerged conflict markers.
+      const checkRes = runGitSafe(repoRoot, ["apply", "--check", "--whitespace=nowarn", patchFile]);
+      if (!checkRes.ok) {
+        return { ok: false as const, aborted: false as const, stderr: checkRes.stderr || "Patch conflict against parent workspace" };
+      }
+      const applyRes = runGitSafe(repoRoot, ["apply", "--whitespace=nowarn", patchFile]);
+      return applyRes.ok
+        ? { ok: true as const, aborted: false as const, stderr: "" }
+        : { ok: false as const, aborted: false as const, stderr: applyRes.stderr || "Patch apply failed" };
     });
     if (applyOutcome.ok) {
       return {
@@ -192,11 +212,17 @@ export async function runWorktreeIsolatedSubagent(
     }
     return {
       ...subRes,
+      status: "failed",
+      error: applyOutcome.aborted
+        ? "Sub-agent aborted before applying worktree patch"
+        : `Worktree merge conflict: ${applyOutcome.stderr.slice(0, 220)}`,
       mergedBack: false,
       patchBytes: patchText.length,
-      mergeConflict: applyOutcome.stderr.slice(0, 300),
+      ...(applyOutcome.aborted ? {} : { mergeConflict: applyOutcome.stderr.slice(0, 300) }),
       summary: compressSubagentOutput(
-        `${subRes.summary}\n[Worktree merge conflict — apply manually or re-run sequentially: ${applyOutcome.stderr.slice(0, 220)}]`
+        applyOutcome.aborted
+          ? `${subRes.summary}\n[Aborted before worktree apply]`
+          : `${subRes.summary}\n[Worktree merge conflict — parent workspace preserved untouched: ${applyOutcome.stderr.slice(0, 220)}]`
       ),
     };
   } finally {
