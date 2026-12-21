@@ -5,6 +5,7 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import { getBitterDataDir } from "@/lib/mcp-store";
 import type { BackgroundAgentSession } from "@/lib/types";
+import type { JobInterruptScope } from "@/lib/background-jobs/job-lease-coordinator";
 
 const execFileAsync = promisify(execFile);
 
@@ -19,6 +20,7 @@ export interface InternalBackgroundJob extends BackgroundAgentSession {
 interface BgJobsGlobalState {
   initialized: boolean;
   controllers: Map<string, AbortController>;
+  scopes: Map<string, JobInterruptScope>;
   runningIds: Set<string>;
 }
 
@@ -27,8 +29,12 @@ if (!gJobs.__bitterBgJobsState) {
   gJobs.__bitterBgJobsState = {
     initialized: false,
     controllers: new Map(),
+    scopes: new Map(),
     runningIds: new Set(),
   };
+}
+if (!gJobs.__bitterBgJobsState.scopes) {
+  gJobs.__bitterBgJobsState.scopes = new Map();
 }
 export const runtimeState = gJobs.__bitterBgJobsState;
 
@@ -61,8 +67,12 @@ export function ensureInitialized(): InternalBackgroundJob[] {
     for (const j of jobs) {
       if (j.status === "running" && !runtimeState.runningIds.has(j.key)) {
         j.status = "stopped";
+        j.lifecycleState = j.worktreeState === "active" ? "awaiting_confirmation" : "interrupted";
         j.finishedAt = j.finishedAt ?? Date.now();
-        j.error = "Interrupted by app restart";
+        j.error =
+          j.worktreeState === "active"
+            ? "Interrupted by app restart (worktree changes awaiting confirmation)"
+            : "Interrupted by app restart";
         mutated = true;
       }
     }
