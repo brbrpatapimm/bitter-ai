@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "crypto";
 import { evaluateTurnOutcome, type TurnCompletionOutcome } from "@/lib/prompt-queue";
-import { classifyTurnTaskKind } from "@/lib/chat/turn-outcome/decision";
+import { classifyTurnTaskKind, validateVerificationEvidenceScope } from "@/lib/chat/turn-outcome/decision";
 import { inspectTurnPatchEvidence } from "@/lib/chat/turn-outcome/evidence";
 import { analyzeTestIntegrity } from "@/lib/chat/turn-outcome/verifier";
 import type { TurnEvidenceManifest, TurnPartialDetails, VerificationEvidence } from "@/lib/chat/turn-outcome/types";
@@ -15,7 +15,8 @@ const ALREADY_SATISFIED_RE =
 
 function resolveVerificationEvidence(
   toolTurn: ToolTurnState,
-  currentFingerprint: string | null
+  currentFingerprint: string | null,
+  expectedRunId?: string | null
 ): VerificationEvidence {
   const base = toolTurn.verificationEvidence;
   const fallbackStatus = toolTurn.verification.status;
@@ -26,16 +27,15 @@ function resolveVerificationEvidence(
       kind: null, reason: fallbackReason, currentFingerprint, stale: false,
     };
   }
-  const mismatch =
-    base.status === "passed" &&
-    currentFingerprint !== null &&
-    Boolean(base.verifiedFingerprint) &&
-    base.verifiedFingerprint !== currentFingerprint;
-  return {
-    ...base,
-    status: fallbackStatus === "pending" && base.status === "passed" ? "pending" : base.status,
+  const scoped = validateVerificationEvidenceScope(base, {
+    runId: expectedRunId ?? null,
     currentFingerprint,
-    stale: Boolean(base.stale || mismatch),
+  }) ?? base;
+  return {
+    ...scoped,
+    status: fallbackStatus === "pending" && scoped.status === "passed" ? "pending" : scoped.status,
+    currentFingerprint,
+    stale: Boolean(scoped.stale),
   };
 }
 
@@ -150,7 +150,7 @@ export function buildPersistedTurnOutcome(params: {
   } = params;
   const patchInspect = inspectTurnPatchEvidence(collectedToolItems, toolTurn.currentLocalCwd, canUseLocalFs);
   const testIntegrity = analyzeTestIntegrity(patchInspect.effectiveDiffs);
-  const verification = resolveVerificationEvidence(toolTurn, patchInspect.manifest.contentFingerprint);
+  const verification = resolveVerificationEvidence(toolTurn, patchInspect.manifest.contentFingerprint, traceTurnId ?? null);
   const appliedCount = patchInspect.manifest.effectiveAppliedPaths.length;
   const failedEdits = toolTurn.failedEditAttempts ?? 0;
   const { awaitingApproval, effectiveLoopBreaker, effectiveStuck } = resolveTurnGuardFlags(

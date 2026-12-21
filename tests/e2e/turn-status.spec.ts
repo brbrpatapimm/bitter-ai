@@ -363,4 +363,119 @@ test.describe("Stage 03 — Real Browser Turn Outcome, Stop & 429 Flows (03.01, 
     await expect(activity).not.toContainText(/Checks passed/i);
     expect(externalRequests).toEqual([]);
   });
+
+  test("Card 08: two turns with distinct verification outcomes (build-only vs test-verified) persist accurately across browser reload", async ({ page, request }) => {
+    test.setTimeout(90_000);
+    const localDir = createWorkspaceDir("bitter-e2e-ad08-");
+    const convId = crypto.randomUUID();
+    const seedRes = await request.post(`${fixtureOrigin}/test/seed`, {
+      data: {
+        mockLlmScenario: "question_ok",
+        conversations: [
+          {
+            id: convId,
+            user_id: userId,
+            workspace_id: workspaceId,
+            title: "Card 08 Two-Turn Outcomes",
+            model_preset: "gemini-fixture",
+            created_at: TIMESTAMP,
+            updated_at: TIMESTAMP,
+          },
+        ],
+        messages: [
+          {
+            id: crypto.randomUUID(),
+            conversation_id: convId,
+            role: "user",
+            content: "Run help check",
+            tool_calls: null,
+            model_used: null,
+            created_at: "2026-01-01T00:00:01.000Z",
+          },
+          {
+            id: crypto.randomUUID(),
+            conversation_id: convId,
+            role: "assistant",
+            content: "Turn 1 ran runner help only.",
+            model_used: "gemini-fixture",
+            created_at: "2026-01-01T00:00:02.000Z",
+            tool_calls: [
+              {
+                id: "out-turn-1",
+                kind: "turn_outcome",
+                status: "completed_unverified",
+                taskKind: "verify",
+                normal: true,
+                queueAction: "continue",
+                pauseReason: null,
+                summary: "Verification unverified: runner help/listing only",
+                verification: {
+                  status: "skipped",
+                  command: "npx vitest --help",
+                  ranAt: "2026-01-01T00:00:02.000Z",
+                  kind: "test",
+                  exitCode: 0,
+                  helpOrMetaOutputDetected: true,
+                },
+              },
+            ],
+          },
+          {
+            id: crypto.randomUUID(),
+            conversation_id: convId,
+            role: "user",
+            content: "Build project",
+            tool_calls: null,
+            model_used: null,
+            created_at: "2026-01-01T00:00:03.000Z",
+          },
+          {
+            id: crypto.randomUUID(),
+            conversation_id: convId,
+            role: "assistant",
+            content: "Turn 2 build succeeded.",
+            model_used: "gemini-fixture",
+            created_at: "2026-01-01T00:00:04.000Z",
+            tool_calls: [
+              {
+                id: "out-turn-2",
+                kind: "turn_outcome",
+                status: "verified",
+                taskKind: "verify",
+                normal: true,
+                queueAction: "continue",
+                pauseReason: null,
+                summary: "Build passed cleanly.",
+                verification: {
+                  status: "passed",
+                  command: "npm run build",
+                  ranAt: "2026-01-01T00:00:04.000Z",
+                  kind: "build",
+                  exitCode: 0,
+                  stepsPassed: ["build"],
+                  stepsNotRun: ["test", "lint", "typecheck"],
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(seedRes.ok()).toBe(true);
+
+    const { externalRequests } = await setupBrowserSession(page, localDir);
+    await openSeededConversation(page, convId, "Card 08 Two-Turn Outcomes");
+
+    await expect(page.locator('[data-turn-outcome="completed_unverified"]')).toHaveCount(1);
+    await expect(page.locator('[data-turn-outcome="verified"]')).toHaveCount(1);
+    const activity = page.locator('section[aria-label="Agent activity"]');
+    await expect(activity).toContainText(/Build passed \(unit tests not run\)/i);
+
+    await page.reload();
+    await page.getByText("Card 08 Two-Turn Outcomes").first().click();
+    await expect(page.locator('[data-turn-outcome="completed_unverified"]')).toHaveCount(1);
+    await expect(page.locator('[data-turn-outcome="verified"]')).toHaveCount(1);
+    await expect(activity).toContainText(/Build passed \(unit tests not run\)/i);
+    expect(externalRequests).toEqual([]);
+  });
 });
