@@ -25,6 +25,7 @@ import { evaluateLocalCommandPolicy } from "@/lib/command-policy";
 import { runDeepResearch } from "@/lib/deep-research";
 import { scanProposedCodeQuality } from "@/lib/code-quality";
 import { runWebSearch, scrapeWebUrl } from "@/lib/web-tools";
+import { isTargetPermittedByScope } from "@/lib/subagents/delegation";
 
 export interface SubagentToolContext {
   canUseLocalFs: boolean;
@@ -35,6 +36,8 @@ export interface SubagentToolContext {
   role: string;
   subCheckpointId: string;
   checkpointOwner?: CheckpointOwner;
+  allowedTargets?: string[];
+  forbiddenTargets?: string[];
   signal?: AbortSignal;
   onStepLabel?: (label: string) => void;
   onFileEdited: () => void;
@@ -195,6 +198,15 @@ async function formatSubagentPostWrite(targetPath: string, content: string, ctx:
 async function execEditFileTool(args: Record<string, unknown>, ctx: SubagentToolContext): Promise<string> {
   const p = String(args.path ?? "");
   ctx.onStepLabel?.(`Edit ${p.split(/[\\/]/).pop() || p}`);
+  const scopeCheck = isTargetPermittedByScope({
+    targetPath: p,
+    localCwd: ctx.localCwd,
+    allowedTargets: ctx.allowedTargets,
+    forbiddenTargets: ctx.forbiddenTargets,
+  });
+  if (!scopeCheck.allowed) {
+    return JSON.stringify({ applied: false, blocked: true, path: p, error: scopeCheck.reason });
+  }
   const resolvedTarget = resolveLocalPath(p, ctx.localCwd);
   const cpOpts = { checkpointId: ctx.subCheckpointId, owner: ctx.checkpointOwner, cwd: ctx.localCwd, operation: "edit" as const };
   const snapshot = await recordFileCheckpointSnapshot({ ...cpOpts, targetPath: resolvedTarget, label: `Sub-agent (${ctx.role}) snapshot` });
@@ -225,6 +237,15 @@ async function execWriteFileTool(args: Record<string, unknown>, ctx: SubagentToo
   const p = String(args.path ?? "");
   const content = String(args.content ?? "");
   ctx.onStepLabel?.(`Write ${p.split(/[\\/]/).pop() || p}`);
+  const scopeCheck = isTargetPermittedByScope({
+    targetPath: p,
+    localCwd: ctx.localCwd,
+    allowedTargets: ctx.allowedTargets,
+    forbiddenTargets: ctx.forbiddenTargets,
+  });
+  if (!scopeCheck.allowed) {
+    return JSON.stringify({ ok: false, blocked: true, path: p, error: scopeCheck.reason });
+  }
   const resolvedTarget = resolveLocalPath(p, ctx.localCwd);
   const existing = readLocalFile(resolvedTarget, ctx.localCwd);
   const check = validateDestructiveOverwrite({ targetPath: resolvedTarget, existingContent: existing.content ?? "", proposedContent: content });
