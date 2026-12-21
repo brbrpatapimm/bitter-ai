@@ -251,17 +251,44 @@ export function distillShellOutput(
   return distilled;
 }
 
-const MIDDLE_SPOTLIGHT_RE =
-  /\b(?:AssertionError|TypeError|ReferenceError|SyntaxError|RangeError|UnhandledPromiseRejection|Traceback|FAIL\b|not ok \d+|error TS\d{4}:)/i;
+const MIDDLE_TEST_HEADER_RE = /\b(?:FAIL\b|not ok \d+)/i;
+const MIDDLE_EXCEPTION_RE =
+  /\b(?:AssertionError|TypeError|ReferenceError|SyntaxError|RangeError|UnhandledPromiseRejection|Traceback|error TS\d{4}:)/i;
+const MIDDLE_STACK_FRAME_RE =
+  /(?:\bat\s+|\()[^\s()]*\.(?:[cm]?[jt]sx?|py|rs|go):\d+/i;
 
 function extractMiddleErrorSpotlight(middleSlice: string, budgetChars: number): string {
   if (!middleSlice || budgetChars < 120) return "";
   const lines = middleSlice.split("\n");
-  const hitIdx = lines.findIndex((l) => MIDDLE_SPOTLIGHT_RE.test(l));
-  if (hitIdx === -1) return "";
-  const start = Math.max(0, hitIdx - 2);
-  const end = Math.min(lines.length, hitIdx + 6);
-  return lines.slice(start, end).join("\n").slice(0, budgetChars).trim();
+  const pickedIndices = new Set<number>();
+
+  const addWindow = (idx: number, before: number, after: number) => {
+    const start = Math.max(0, idx - before);
+    const end = Math.min(lines.length - 1, idx + after);
+    for (let i = start; i <= end; i++) pickedIndices.add(i);
+  };
+
+  const testHeaderIdx = lines.findIndex((l) => MIDDLE_TEST_HEADER_RE.test(l));
+  if (testHeaderIdx !== -1) addWindow(testHeaderIdx, 1, 2);
+
+  const exceptionIdx = lines.findIndex((l) => MIDDLE_EXCEPTION_RE.test(l));
+  if (exceptionIdx !== -1) addWindow(exceptionIdx, 1, 4);
+
+  const frameIdx = lines.findIndex(
+    (l, i) => i >= Math.max(0, exceptionIdx) && MIDDLE_STACK_FRAME_RE.test(l) && !/node_modules|node:internal/i.test(l)
+  );
+  if (frameIdx !== -1) addWindow(frameIdx, 0, 1);
+
+  if (pickedIndices.size === 0) return "";
+  const sorted = Array.from(pickedIndices).sort((a, b) => a - b);
+  const out: string[] = [];
+  let prev = -1;
+  for (const idx of sorted) {
+    if (prev !== -1 && idx > prev + 1) out.push("...");
+    out.push(lines[idx]);
+    prev = idx;
+  }
+  return out.join("\n").slice(0, budgetChars).trim();
 }
 
 export interface AdaptiveEffortInput {

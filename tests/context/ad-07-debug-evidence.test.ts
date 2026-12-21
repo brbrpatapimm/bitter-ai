@@ -196,6 +196,29 @@ describe("Card 07 · Reproducible debugging and long terminal output evidence", 
     const nonRepro = compareDebugEvidence(afterEv, afterEv);
     expect(nonRepro.status).toBe("non_reproducible");
 
+    // Interleaved stdout/stderr: test header separated from AssertionError + stack frame by 80 noisy lines
+    const interleavedLines = [
+      ...Array.from({ length: 120 }, (_, i) => `[head ${i}] padding line with extra text ${"x".repeat(30)}`),
+      "not ok 1 - interleaved/test header",
+      ...Array.from({ length: 80 }, (_, i) => `[interleaved ${i}] stdout noise ${"y".repeat(30)}`),
+      "AssertionError [ERR_ASSERTION]: INTERLEAVED_ERR_9912 expected true got false",
+      ...Array.from({ length: 40 }, (_, i) => `[between ${i}] more stdout noise ${"z".repeat(30)}`),
+      "    at checkOrder (src/order.ts:88:12)",
+      ...Array.from({ length: 120 }, (_, i) => `[tail ${i}] trailing noise ${"w".repeat(30)}`),
+    ].join("\n");
+    const interleavedEv = extractTerminalEvidence({
+      command: "node interleaved.mjs",
+      cwd,
+      rawOutput: interleavedLines,
+      exitCode: 1,
+      durationMs: 25,
+      maxPromptChars: 3_500,
+      saveSpillIfTruncated: false,
+    });
+    expect(interleavedEv.summaryText).toContain("not ok 1 - interleaved/test header");
+    expect(interleavedEv.summaryText).toContain("INTERLEAVED_ERR_9912");
+    expect(interleavedEv.summaryText).toContain("src/order.ts:88:12");
+
     // TTL pruning cleans expired spill artifacts
     const oldTime = new Date(Date.now() - 10_000);
     fs.utimesSync(spillPath, oldTime, oldTime);
