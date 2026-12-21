@@ -42,11 +42,12 @@ export const APPEARANCE_EVENT = "bitter:appearance-changed";
 
 export const BUILTIN_THEME_PRESETS: readonly AppearanceThemePreset[] = [
   {
-    id: "dark", name: "Dark", mode: "dark", swatches: ["#141415", "#1c1c1e", "#2b2b2f", "#ededed"],
+    id: "dark", name: "Dark", mode: "dark", swatches: ["#0f1010", "#131415", "#1b1d1e", "#ececf0"],
     vars: {
-      background: "#141415", card: "#19191b", sidebar: "#0f0f10", secondary: "#232325",
-      muted: "#1d1d20", accent: "#232325", primary: "#ededed", primaryForeground: "#141415",
-      foreground: "#ededed", textSecondary: "#a1a1a6", mutedForeground: "#9c9ca4", border: "#262626", ring: "#8e8e96",
+      background: "#0f1010", card: "#151718", sidebar: "#131415", secondary: "#1a1c1d",
+      muted: "#141617", accent: "#1d2022", primary: "#ececf0", primaryForeground: "#0f1010",
+      foreground: "#ececf0", textSecondary: "#a1a1aa", mutedForeground: "#9595a0",
+      border: "rgba(255, 255, 255, 0.075)", ring: "rgba(255, 255, 255, 0.22)",
     },
   },
   {

@@ -69,7 +69,7 @@ export function WorkspacePanels({
   }, [wideEditor, mountEditor, closingEditor]);
 
   return (
-    <div className={cn("min-h-0 flex-1 overflow-hidden", settingsOpen && "hidden")}>
+    <div className={cn("min-h-0 flex-1 overflow-hidden bg-[var(--shell)] px-2.5 pb-2.5", settingsOpen && "hidden")}>
       <ResizablePanelGroup
         id="bitter-workspace-panels"
         direction="horizontal"
@@ -87,7 +87,10 @@ export function WorkspacePanels({
             >
               {sidebar}
             </ResizablePanel>
-            <ResizableHandle id="bitter-handle-sidebar" />
+            <ResizableHandle
+              id="bitter-handle-sidebar"
+              className="w-2.5 bg-transparent after:w-2.5 hover:bg-transparent"
+            />
           </>
         )}
 
@@ -105,7 +108,7 @@ export function WorkspacePanels({
           <>
             <ResizableHandle
               id="bitter-handle-editor"
-              className="bg-transparent after:w-2 hover:bg-foreground/[0.08]"
+              className="w-2.5 bg-transparent after:w-2.5 hover:bg-transparent"
             />
             <ResizablePanel
               ref={editorPanelRef}

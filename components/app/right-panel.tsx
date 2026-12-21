@@ -314,8 +314,9 @@ export const RightPanel = React.memo(function RightPanel(props: RightPanelProps)
   }, [activeTab, activeDocId, onTabChange]);
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background p-2.5">
-      <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden rounded-2xl border border-foreground/[0.08] bg-sidebar">
+    <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded-2xl">
+      <div aria-hidden="true" className="bitter-glass-ambient" />
+      <div className="bitter-apple-glass relative z-10 flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden">
         <RightPanelHeader
           activeTab={activeTab}
           runningSubagentsCount={runningSubagentsCount}
@@ -346,7 +347,7 @@ export const RightPanel = React.memo(function RightPanel(props: RightPanelProps)
           animate={{ opacity: 1, x: 0 }}
           transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.8 }}
           style={{ willChange: "transform, opacity" }}
-          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden"
         >
           <RightPanelTabContent
             props={props}

@@ -116,7 +116,7 @@ export const Sidebar = React.memo(function Sidebar(props: SidebarProps) {
   const initials = displayName.slice(0, 2).toUpperCase();
 
   return (
-    <aside className="flex h-full min-h-0 flex-col overflow-hidden bg-sidebar text-sidebar-foreground select-none">
+    <aside className="bitter-surface-card flex h-full min-h-0 flex-col overflow-hidden bg-sidebar text-sidebar-foreground select-none">
       <div className="space-y-2.5 p-3">
         <motion.button
           type="button"
