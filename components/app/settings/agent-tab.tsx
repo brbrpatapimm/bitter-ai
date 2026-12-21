@@ -22,9 +22,13 @@ interface EpisodicControlsProps {
   scopeType: "global" | "workspace";
   items: EpisodicMemoryItem[];
   totalCount?: number;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  loadError?: string | null;
   deletionNotice: string;
   saving: boolean;
   setScopeType: (scopeType: "global" | "workspace") => void;
+  handleLoadMore?: (scopeType: "global" | "workspace") => Promise<void>;
   handleAdd: (input: {
     scopeType: "global" | "workspace";
     category: "preference" | "fact" | "episode";
@@ -194,9 +198,13 @@ export function AgentTab({
               scopeType={episodic.scopeType}
               items={episodic.items}
               totalCount={episodic.totalCount}
+              hasMore={episodic.hasMore}
+              loadingMore={episodic.loadingMore}
+              loadError={episodic.loadError}
               saving={episodic.saving}
               deletionNotice={episodic.deletionNotice}
               onChangeScopeType={episodic.setScopeType}
+              onLoadMore={episodic.handleLoadMore}
               onAdd={episodic.handleAdd}
               onCorrect={episodic.handleCorrect}
               onDelete={episodic.handleDelete}

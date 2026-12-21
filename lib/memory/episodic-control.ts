@@ -72,6 +72,9 @@ export type EpisodicControlAction =
       action: "episodic_list";
       scopeType: "global" | "workspace";
       workspaceId?: string;
+      offset?: number;
+      limit?: number;
+      cursor?: string;
     }
   | {
       action: "episodic_add";
@@ -126,7 +129,22 @@ export async function handleEpisodicControlPost(
 
   switch (payload.action) {
     case "episodic_list": {
-      const page = listScopedEpisodicMemoriesPage(resolved.scope, { limit: 100, offset: 0 });
+      const limit =
+        typeof payload.limit === "number" && Number.isFinite(payload.limit)
+          ? Math.min(100, Math.max(1, Math.floor(payload.limit)))
+          : 100;
+      const offset =
+        typeof payload.offset === "number" && Number.isFinite(payload.offset)
+          ? Math.max(0, Math.floor(payload.offset))
+          : 0;
+      const page = listScopedEpisodicMemoriesPage(resolved.scope, {
+        limit,
+        offset,
+        cursor: payload.cursor,
+      });
+      if (page.cursorError) {
+        return NextResponse.json({ ok: false, error: page.cursorError }, { status: 400 });
+      }
       return NextResponse.json({
         ok: true,
         scope: resolved.scope,
@@ -134,6 +152,10 @@ export async function handleEpisodicControlPost(
         items: page.items,
         totalCount: page.totalCount,
         hasMore: page.hasMore,
+        limit: page.limit,
+        offset: page.offset,
+        nextOffset: page.nextOffset,
+        nextCursor: page.nextCursor,
         deletionNotice: MEMORY_DELETION_SCOPE_NOTICE,
       });
     }
@@ -165,6 +187,8 @@ export async function handleEpisodicControlPost(
         items: page.items,
         totalCount: page.totalCount,
         hasMore: page.hasMore,
+        nextOffset: page.nextOffset,
+        nextCursor: page.nextCursor,
       });
     }
 
@@ -192,6 +216,8 @@ export async function handleEpisodicControlPost(
         items: page.items,
         totalCount: page.totalCount,
         hasMore: page.hasMore,
+        nextOffset: page.nextOffset,
+        nextCursor: page.nextCursor,
       });
     }
 
@@ -212,6 +238,8 @@ export async function handleEpisodicControlPost(
         items: page.items,
         totalCount: page.totalCount,
         hasMore: page.hasMore,
+        nextOffset: page.nextOffset,
+        nextCursor: page.nextCursor,
         deletionNotice: MEMORY_DELETION_SCOPE_NOTICE,
       });
     }
