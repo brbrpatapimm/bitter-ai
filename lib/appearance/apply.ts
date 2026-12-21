@@ -119,13 +119,14 @@ export function applyAppearanceToDocument(
   if (active.id === "dark" || active.id === "light") {
     for (const k of CSS_VAR_KEYS) root.style.removeProperty(toCssVarName(k));
     for (const extra of [
-      "--popover", "--surface", "--canvas", "--sidebar-accent", "--sidebar-border",
+      "--shell", "--popover", "--surface", "--canvas", "--sidebar-accent", "--sidebar-border",
       "--card-foreground", "--popover-foreground", "--sidebar-foreground",
     ]) {
       root.style.removeProperty(extra);
     }
   } else {
     for (const k of CSS_VAR_KEYS) root.style.setProperty(toCssVarName(k), active.vars[k]);
+    root.style.setProperty("--shell", active.vars.sidebar);
     root.style.setProperty("--popover", active.vars.card);
     root.style.setProperty("--surface", active.vars.card);
     root.style.setProperty("--canvas", active.vars.background);

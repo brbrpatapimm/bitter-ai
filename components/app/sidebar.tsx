@@ -116,8 +116,8 @@ export const Sidebar = React.memo(function Sidebar(props: SidebarProps) {
   const initials = displayName.slice(0, 2).toUpperCase();
 
   return (
-    <aside className="bitter-surface-card flex h-full min-h-0 flex-col overflow-hidden bg-sidebar text-sidebar-foreground select-none">
-      <div className="space-y-2.5 p-3">
+    <aside className="flex h-full min-h-0 flex-col overflow-hidden bg-sidebar text-sidebar-foreground select-none">
+      <div className="space-y-2.5 px-3 pt-1 pb-2.5">
         <motion.button
           type="button"
           {...press}
@@ -259,7 +259,7 @@ export const Sidebar = React.memo(function Sidebar(props: SidebarProps) {
 
       <Separator />
 
-      <div className="p-3">
+      <div className="px-3 py-2">
         <div className="flex items-center gap-2.5 rounded-lg px-2 py-1.5">
           <Avatar className="size-7 shrink-0 border border-border">
             {profile.avatar_url && <AvatarImage src={profile.avatar_url} alt={displayName} />}

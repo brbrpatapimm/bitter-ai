@@ -3,12 +3,11 @@
 import * as React from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  ChevronRight,
   ExternalLink,
   Folder,
+  FolderOpen,
   FolderSearch,
   Loader2,
-  MessageSquare,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -86,18 +85,19 @@ export function SidebarWorkspaceTree({
   };
 
   return (
-    <SmoothScrollArea className="px-3">
+    <SmoothScrollArea viewportClassName="pl-3 pr-1.5 [scrollbar-gutter:stable]">
       <div className="relative space-y-3 pb-4">
         {workspaces.map((ws) => {
           const isOpen = expanded[ws.id] ?? true;
           const isActiveWs = ws.id === activeWorkspaceId;
           const wsChats = conversations.filter((c) => c.workspace_id === ws.id);
+          const FolderIcon = isOpen ? FolderOpen : Folder;
 
           return (
             <div key={ws.id} className="space-y-0.5">
               <div
                 className={cn(
-                  "group flex h-8 items-center justify-between rounded-lg px-2 text-[13px] transition-colors duration-150",
+                  "group flex h-8 items-center justify-between gap-1 rounded-lg px-2 text-[13px] transition-colors duration-150",
                   isActiveWs
                     ? "text-foreground"
                     : "text-text-secondary hover:bg-secondary/40 hover:text-foreground"
@@ -112,13 +112,7 @@ export function SidebarWorkspaceTree({
                   }}
                   className="flex min-w-0 flex-1 items-center gap-2 text-left font-medium"
                 >
-                  <ChevronRight
-                    className={cn(
-                      "size-3.5 shrink-0 stroke-[1.5] text-muted-foreground transition-transform duration-180 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                      isOpen && "rotate-90"
-                    )}
-                  />
-                  <Folder
+                  <FolderIcon
                     className={cn(
                       "size-4 shrink-0 stroke-[1.5] transition-colors duration-150",
                       isActiveWs ? "text-foreground/85" : "text-muted-foreground"
@@ -130,7 +124,7 @@ export function SidebarWorkspaceTree({
                   )}
                 </button>
 
-                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+                <div className="flex w-[50px] shrink-0 items-center justify-end gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
                   <Button
                     type="button"
                     variant="ghost"
@@ -197,9 +191,9 @@ export function SidebarWorkspaceTree({
               <AnimatePresence initial={false}>
                 {isOpen && (
                   <motion.div {...presets.collapse} className="overflow-hidden">
-                    <div className="space-y-0.5 pt-0.5 pl-4">
+                    <div className="space-y-0.5 pt-0.5 pl-6">
                       {wsChats.length === 0 ? (
-                        <div className="flex h-7 items-center px-2.5 text-xs text-muted-foreground">
+                        <div className="flex h-7 items-center px-2 text-xs text-muted-foreground">
                           No conversations yet
                         </div>
                       ) : (
@@ -217,7 +211,7 @@ export function SidebarWorkspaceTree({
                               animate={{ opacity: 1, x: 0 }}
                               transition={{ ...springs.smooth, delay: staggerDelay(chatIdx, 0.02, 0.18) }}
                               className={cn(
-                                "group relative flex h-8 items-center justify-between rounded-lg px-2.5 text-[13px] transition-colors duration-150",
+                                "group relative flex h-8 items-center justify-between rounded-lg px-2 text-[13px] transition-colors duration-150",
                                 isSelected
                                   ? "font-medium text-foreground"
                                   : "text-text-secondary hover:bg-secondary/50 hover:text-foreground"
@@ -257,9 +251,8 @@ export function SidebarWorkspaceTree({
                                       setRenamingId(conv.id);
                                       setRenameDraft(conv.title);
                                     }}
-                                    className="relative z-10 flex min-w-0 flex-1 items-center gap-2 text-left"
+                                    className="relative z-10 flex min-w-0 flex-1 items-center text-left"
                                   >
-                                    <MessageSquare className="size-3.5 shrink-0 stroke-[1.5] text-muted-foreground" />
                                     <span className="truncate">{conv.title}</span>
                                   </button>
 

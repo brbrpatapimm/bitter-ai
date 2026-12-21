@@ -60,16 +60,26 @@ export function WorkspacePanels({
     if (!mountEditor || closingEditor) return;
     const panel = editorPanelRef.current;
     if (!panel) return;
-    const current = panel.getSize();
-    if (wideEditor && current < 42) {
-      panel.resize(46);
-    } else if (!wideEditor && current > 34) {
-      panel.resize(27);
+    try {
+      const current = panel.getSize();
+      if (wideEditor && current < 42) {
+        panel.resize(46);
+      } else if (!wideEditor && current > 34) {
+        panel.resize(27);
+      }
+    } catch {
+      // Panel layout may not be registered yet on initial mount
     }
   }, [wideEditor, mountEditor, closingEditor]);
 
   return (
-    <div className={cn("min-h-0 flex-1 overflow-hidden bg-[var(--shell)] px-2.5 pb-2.5", settingsOpen && "hidden")}>
+    <div
+      className={cn(
+        "min-h-0 flex-1 overflow-hidden bg-[var(--shell)] pb-2 pr-2",
+        !showSidebar && "pl-2",
+        settingsOpen && "hidden"
+      )}
+    >
       <ResizablePanelGroup
         id="bitter-workspace-panels"
         direction="horizontal"
@@ -89,7 +99,7 @@ export function WorkspacePanels({
             </ResizablePanel>
             <ResizableHandle
               id="bitter-handle-sidebar"
-              className="w-2.5 bg-transparent after:w-2.5 hover:bg-transparent"
+              className="w-px bg-transparent after:w-2.5 hover:bg-foreground/15"
             />
           </>
         )}
@@ -99,6 +109,7 @@ export function WorkspacePanels({
           order={2}
           defaultSize={mountEditor ? (wideEditor ? 45 : 58) : 81}
           minSize={28}
+          data-joined-right={mountEditor ? "true" : undefined}
           className="h-full min-h-0 overflow-hidden"
         >
           {main}
@@ -108,7 +119,7 @@ export function WorkspacePanels({
           <>
             <ResizableHandle
               id="bitter-handle-editor"
-              className="w-2.5 bg-transparent after:w-2.5 hover:bg-transparent"
+              className="w-px bg-border after:w-2.5 hover:bg-foreground/25"
             />
             <ResizablePanel
               ref={editorPanelRef}
@@ -117,22 +128,21 @@ export function WorkspacePanels({
               defaultSize={wideEditor ? 46 : 27}
               minSize={22}
               maxSize={62}
+              data-joined-left="true"
               className="h-full min-h-0 overflow-hidden"
             >
               <motion.div
-                initial={{ opacity: 0, x: 34, scale: 0.985 }}
+                initial={{ opacity: 0, x: 24 }}
                 animate={
                   closingEditor
                     ? {
                         opacity: 0,
-                        x: 22,
-                        scale: 0.99,
+                        x: 16,
                         transition: { duration: 0.16, ease: [0.4, 0, 1, 1] },
                       }
                     : {
                         opacity: 1,
                         x: 0,
-                        scale: 1,
                         transition: EDITOR_SPRING_SNAP,
                       }
                 }
