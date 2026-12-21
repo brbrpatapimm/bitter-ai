@@ -56,6 +56,7 @@ export async function compactOnRequest({
       afterChars: compactRes.afterChars,
       savedPct: compactRes.savedPct,
       deadEndsCount: compactRes.deadEndsCount,
+      telemetry: compactRes.telemetry,
     });
     send(
       "context_stats",

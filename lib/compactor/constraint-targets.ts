@@ -172,6 +172,45 @@ export function splitConstraintClauses(raw: string): string[] {
   return clauses;
 }
 
+export function compactLongClausePreservingImportant(
+  clause: string,
+  maxLen = 280,
+  importantTerms: string[] = []
+): string {
+  const safe = redactSecrets(clause).replace(/\s+/g, " ").trim();
+  if (safe.length <= maxLen) return safe;
+
+  const lower = safe.toLowerCase();
+  const focusSnippets: string[] = [];
+  for (const term of importantTerms) {
+    const norm = term.trim();
+    if (!norm) continue;
+    const idx = lower.indexOf(norm.toLowerCase());
+    if (idx < 0) continue;
+    const start = Math.max(0, idx - 36);
+    const end = Math.min(safe.length, idx + norm.length + 36);
+    focusSnippets.push(safe.slice(start, end).trim());
+  }
+
+  if (focusSnippets.length > 0) {
+    const joinedFocus = Array.from(new Set(focusSnippets)).join(" ... ");
+    if (joinedFocus.length <= maxLen - 30) {
+      const headBudget = Math.max(24, maxLen - joinedFocus.length - 6);
+      const head = safe.slice(0, headBudget).trimEnd();
+      if (!joinedFocus.toLowerCase().includes(head.toLowerCase().slice(0, 20))) {
+        return `${head} ... ${joinedFocus}`.slice(0, maxLen);
+      }
+      return joinedFocus.slice(0, maxLen);
+    }
+    return joinedFocus.slice(0, maxLen);
+  }
+
+  // Keep both head and tail so directive/target clauses after long background survive
+  const headLen = Math.floor((maxLen - 5) * 0.45);
+  const tailLen = maxLen - 5 - headLen;
+  return `${safe.slice(0, headLen).trimEnd()} ... ${safe.slice(-tailLen).trimStart()}`;
+}
+
 function buildSingleTargetClauseText(safeClause: string, target: ParsedConstraintTarget): string {
   const leadMatch = safeClause.match(PROHIBITION_LEAD_RE);
   const lead = leadMatch ? leadMatch[1].trim() : "Jangan edit";
@@ -183,9 +222,16 @@ export function expandConstraintClauseToUnits(
   clause: string,
   clauseIndex: number
 ): ExpandedConstraintUnit[] {
-  const safeClause = redactSecrets(clause).slice(0, 280);
-  const operation = detectConstraintOperation(safeClause);
-  const targets = extractScopedTargets(safeClause);
+  // Always extract targets and operations BEFORE any length compaction so targets
+  // appearing past 280 characters of preamble are never dropped.
+  const fullSafe = redactSecrets(clause).replace(/\s+/g, " ").trim();
+  const operation = detectConstraintOperation(fullSafe);
+  const targets = extractScopedTargets(fullSafe);
+  const safeClause = compactLongClausePreservingImportant(
+    fullSafe,
+    280,
+    targets.map((t) => t.raw)
+  );
 
   if (targets.length === 0) {
     return [
@@ -202,13 +248,16 @@ export function expandConstraintClauseToUnits(
 
   if (targets.length === 1) {
     const t = targets[0];
+    const displayText = safeClause.toLowerCase().includes(t.normalized)
+      ? safeClause
+      : buildSingleTargetClauseText(fullSafe, t);
     return [
       {
         id: `c:${operation}:${t.kind}:${t.normalized}`,
         target: t.normalized,
         targetKind: t.kind,
         operation,
-        text: safeClause,
+        text: displayText,
         sourceText: safeClause,
         clauseIndex,
       },
@@ -220,7 +269,7 @@ export function expandConstraintClauseToUnits(
     target: t.normalized,
     targetKind: t.kind,
     operation,
-    text: buildSingleTargetClauseText(safeClause, t),
+    text: buildSingleTargetClauseText(fullSafe, t),
     sourceText: safeClause,
     clauseIndex,
   }));

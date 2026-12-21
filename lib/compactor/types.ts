@@ -17,6 +17,24 @@ export interface MicroCompactResult<T extends ChatCompressionMessage> {
   savedPct: number;
 }
 
+export interface SemanticCompactLayerSizes {
+  systemHeadChars: number;
+  activeStateChars: number;
+  summaryChars: number;
+  recentTailChars: number;
+}
+
+export interface SemanticCompactTelemetry {
+  layerSizes: SemanticCompactLayerSizes;
+  costTokensEst: number;
+  llmDurationMs: number;
+  fallbackReason: string | null;
+  skippedNoReduction: boolean;
+  activeFactsCount: number;
+  runningJobsCount: number;
+  checkpointsCount: number;
+}
+
 export interface SemanticCompactResult<T extends ChatCompressionMessage> {
   messages: T[];
   compacted: boolean;
@@ -27,6 +45,7 @@ export interface SemanticCompactResult<T extends ChatCompressionMessage> {
   savedPct: number;
   deadEndsCount: number;
   summaryBlock: string;
+  telemetry?: SemanticCompactTelemetry;
 }
 
 export interface ContextBudgetStats {

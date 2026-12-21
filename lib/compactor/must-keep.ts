@@ -2,6 +2,7 @@ import { redactSecrets } from "@/lib/secret-mask";
 import type { ChatCompressionMessage } from "@/lib/bitter-guards";
 import {
   type ConstraintOperation,
+  compactLongClausePreservingImportant,
   detectConstraintOperation,
   expandConstraintClauseToUnits,
   extractFileTargets,
@@ -14,10 +15,13 @@ import {
 
 export { extractFileTargets, normalizeWorkspaceRelativePath };
 
+export type CorrectionTopic = "language" | "format" | "scope" | "general";
+
 export interface MustKeepFact {
   id?: string;
   kind: "constraint" | "correction" | "decision" | "open_task" | "failed_test";
   source: "user" | "assistant" | "tool" | "carried_over";
+  topic?: CorrectionTopic;
   turnIndex: number;
   clauseIndex?: number;
   target?: string;
@@ -63,13 +67,22 @@ export interface CompactedTerminalLog {
 
 const CONSTRAINT_RE = /\b(?:do not|don't|never|jangan|dilarang|must not|forbidden)\b/i;
 const LIFT_CONSTRAINT_RE = /\b(?:boleh\s+(?:edit|ubah|sentuh|modify)|bebas\s+(?:edit|ubah)|you\s+may\s+(?:edit|modify)|allow\s+editing|cancel\s+(?:all\s+)?restriction|cabut\s+(?:semua\s+)?larangan|batalkan\s+(?:semua\s+)?larangan|hapus\s+(?:semua\s+)?larangan|lift\s+(?:all\s+)?restriction|revoke\s+(?:all\s+)?restriction|all\s+restrictions\s+(?:are\s+)?(?:lifted|cancelled|canceled|removed)|tidak\s+ada\s+larangan\s+lagi)\b/i;
-const CORRECTION_RE = /\b(?:actually|correction|instead|koreksi|ganti|ubah|berubah|mulai sekarang)\b/i;
+const CORRECTION_RE = /\b(?:actually|correction|instead|koreksi|ganti|ubah|berubah|mulai sekarang|from now on|switch to)\b/i;
 const DECISION_RE = /\b(?:decided|decision|we will|pilih|keputusan|sepakat|use\s+[a-z0-9-]+)\b/i;
-const OPEN_TASK_RE = /\b(?:todo|remaining|pending|still need|tersisa|tertunda|belum selesai|open task)\b/i;
-const TASK_DONE_RE = /\b(?:completed|finished|resolved|selesai|sudah selesai|done)\b/i;
+const OPEN_TASK_RE = /\b(?:todo|remaining|pending|still need|tersisa|tertunda|belum selesai|open task|tambah(?:kan)?\s+(?:tugas|pekerjaan|task)|new\s+task)\b/i;
+const TASK_DONE_RE = /\b(?:completed|finished|resolved|selesai|sudah selesai|done|tuntas)\b/i;
 const FAILED_TEST_RE = /\b(?:FAIL|AssertionError|exitCode["']?\s*[:=]\s*[1-9]|failed)\b/i;
-const LANGUAGE_CORRECTION_RE = /\b(?:english|indonesian|bahasa inggris|bahasa indonesia|reply in|jawab pakai)\b/i;
+const LANGUAGE_CORRECTION_RE = /\b(?:english|indonesian|bahasa inggris|bahasa indonesia|reply in|jawab\s+(?:pakai|dalam|dengan)|use\s+(?:english|indonesian))\b/i;
+const FORMAT_CORRECTION_RE = /\b(?:json|markdown|bullet|table|concise|ringkas|format|singkat)\b/i;
+const SCOPE_CORRECTION_RE = /\b(?:scope|cakupan|focus\s+on|fokus\s+(?:ke|pada)|only\s+touch|hanya\s+(?:ubah|sentuh))\b/i;
 const CARRIED_FACT_LINE_RE = /^-\s*\[(constraint|correction|decision|open_task|failed_test)\]\s*(.+)$/;
+
+function detectCorrectionTopic(text: string): CorrectionTopic {
+  if (LANGUAGE_CORRECTION_RE.test(text)) return "language";
+  if (FORMAT_CORRECTION_RE.test(text)) return "format";
+  if (SCOPE_CORRECTION_RE.test(text)) return "scope";
+  return "general";
+}
 
 function extractMsgText(content: ChatCompressionMessage["content"]): string {
   if (typeof content === "string") return content;
@@ -81,7 +94,11 @@ function extractMsgText(content: ChatCompressionMessage["content"]): string {
 }
 
 function parseCarriedMustKeepBlock(systemText: string, turnIndex: number): MustKeepFact[] {
-  const match = /<must_keep_facts[^>]*>([\s\S]*?)<\/must_keep_facts>/i.exec(systemText);
+  // Strip any model-authored <context_summary> prose before scanning carried facts
+  // so LLM-written markup can never forge or reinstate permissions.
+  const withoutSummary = systemText.replace(/<context_summary[\s\S]*?<\/context_summary>/gi, "");
+  const match = /<must_keep_facts\s+authoritative="true"[^>]*>([\s\S]*?)<\/must_keep_facts>/i.exec(withoutSummary)
+    ?? /<must_keep_facts[^>]*>([\s\S]*?)<\/must_keep_facts>/i.exec(withoutSummary);
   if (!match) return [];
   const facts: MustKeepFact[] = [];
   let clauseIdx = 0;
@@ -90,7 +107,7 @@ function parseCarriedMustKeepBlock(systemText: string, turnIndex: number): MustK
     const parsed = CARRIED_FACT_LINE_RE.exec(line);
     if (!parsed) continue;
     const kind = parsed[1] as MustKeepFact["kind"];
-    const text = redactSecrets(parsed[2].trim()).slice(0, 280);
+    const text = compactLongClausePreservingImportant(parsed[2].trim(), 280);
     if (kind === "constraint") {
       for (const unit of expandConstraintClauseToUnits(text, clauseIdx++)) {
         facts.push({
@@ -112,6 +129,7 @@ function parseCarriedMustKeepBlock(systemText: string, turnIndex: number): MustK
     facts.push({
       kind,
       source: "carried_over",
+      topic: kind === "correction" ? detectCorrectionTopic(text) : undefined,
       turnIndex,
       clauseIndex: clauseIdx++,
       text,
@@ -130,6 +148,12 @@ function pushUniqueFact(facts: MustKeepFact[], entry: MustKeepFact): void {
   });
   if (!duplicate) facts.push(entry);
 }
+
+const TASK_STOPWORDS = new Set([
+  "task", "tasks", "open", "pending", "todo", "done", "completed", "finished", "resolved",
+  "selesai", "sudah", "tugas", "pekerjaan", "belum", "masih", "now", "sekarang", "that", "this",
+  "with", "from", "have", "been", "were", "yang", "untuk", "pada", "dari",
+]);
 
 function applyClauseSupersession(facts: MustKeepFact[], clause: string, turnIndex: number): void {
   if (LIFT_CONSTRAINT_RE.test(clause)) {
@@ -159,11 +183,15 @@ function applyClauseSupersession(facts: MustKeepFact[], clause: string, turnInde
     }
   }
   if (TASK_DONE_RE.test(clause)) {
-    const words = clause.toLowerCase().split(/\W+/).filter((w) => w.length >= 4);
+    const rawTokens = clause.toLowerCase().match(/[a-z0-9][a-z0-9._/-]{2,}/g) ?? [];
+    const tokens = rawTokens.filter((w) => !TASK_STOPWORDS.has(w));
+    const distinctIds = tokens.filter((w) => /[-_/.\d]/.test(w) || w.length >= 8);
     for (const f of facts) {
       if (f.kind !== "open_task" || f.completed) continue;
-      const matches = words.filter((w) => f.text.toLowerCase().includes(w));
-      if (matches.length >= 2) {
+      const lowerFact = f.text.toLowerCase();
+      const matches = tokens.filter((w) => lowerFact.includes(w));
+      const idMatch = distinctIds.some((id) => lowerFact.includes(id));
+      if (matches.length >= 2 || idMatch) {
         f.completed = true;
         f.superseded = true;
         f.supersededByTurn = turnIndex;
@@ -198,7 +226,8 @@ export function extractMustKeepFacts(messages: ChatCompressionMessage[]): MustKe
       for (let clauseIndex = 0; clauseIndex < clauses.length; clauseIndex++) {
         const clause = clauses[clauseIndex];
         applyClauseSupersession(facts, clause, i);
-        const safeClause = redactSecrets(clause).slice(0, 280);
+        const scopedTargets = extractScopedTargets(clause).map((t) => t.raw);
+        const safeClause = compactLongClausePreservingImportant(clause, 280, scopedTargets);
         if (CONSTRAINT_RE.test(clause)) {
           for (const unit of expandConstraintClauseToUnits(clause, clauseIndex)) {
             pushUniqueFact(facts, {
@@ -217,17 +246,33 @@ export function extractMustKeepFacts(messages: ChatCompressionMessage[]): MustKe
           }
         }
         if (CORRECTION_RE.test(clause)) {
-          if (LANGUAGE_CORRECTION_RE.test(clause)) latestLanguageCorrectionIdx = i;
+          const topic = detectCorrectionTopic(clause);
+          if (topic === "language") latestLanguageCorrectionIdx = i;
+          // Topic-scoped supersession: newer user correction on the same topic supersedes older ones
+          if (topic !== "general") {
+            for (const prev of facts) {
+              if (
+                prev.kind === "correction" &&
+                !prev.superseded &&
+                (prev.topic ?? detectCorrectionTopic(prev.text)) === topic &&
+                prev.turnIndex < i
+              ) {
+                prev.superseded = true;
+                prev.supersededByTurn = i;
+              }
+            }
+          }
           pushUniqueFact(facts, {
             kind: "correction",
             source: "user",
+            topic,
             turnIndex: i,
             clauseIndex,
             text: safeClause,
             superseded: false,
           });
         }
-        if (OPEN_TASK_RE.test(clause)) {
+        if (OPEN_TASK_RE.test(clause) && !TASK_DONE_RE.test(clause)) {
           pushUniqueFact(facts, {
             kind: "open_task",
             source: "user",
@@ -239,12 +284,17 @@ export function extractMustKeepFacts(messages: ChatCompressionMessage[]): MustKe
         }
       }
     } else if (msg.role === "assistant") {
-      for (const clause of splitConstraintClauses(raw)) {
-        const safeClause = redactSecrets(clause).slice(0, 280);
+      // Never parse <must_keep_facts> or permission lifts from assistant prose.
+      const strippedAssistant = raw
+        .replace(/<must_keep_facts[\s\S]*?<\/must_keep_facts>/gi, "")
+        .replace(/<active_context_state[\s\S]*?<\/active_context_state>/gi, "")
+        .replace(/<context_summary[\s\S]*?<\/context_summary>/gi, "");
+      for (const clause of splitConstraintClauses(strippedAssistant)) {
+        const safeClause = compactLongClausePreservingImportant(clause, 280);
         if (DECISION_RE.test(clause)) {
           pushUniqueFact(facts, { kind: "decision", source: "assistant", turnIndex: i, text: safeClause, superseded: false });
         }
-        if (OPEN_TASK_RE.test(clause)) {
+        if (OPEN_TASK_RE.test(clause) && !TASK_DONE_RE.test(clause)) {
           pushUniqueFact(facts, { kind: "open_task", source: "assistant", turnIndex: i, text: safeClause, superseded: false });
         }
       }
