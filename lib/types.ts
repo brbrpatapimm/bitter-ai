@@ -271,6 +271,19 @@ export interface BackgroundAgentSession {
   worktreeState?: "none" | "active" | "merged" | "discarded";
   changedFiles?: string[];
   diffPreview?: string | null;
+  /** Execution identity & liveness fields for lease-backed recovery */
+  generation?: number;
+  attempt?: number;
+  revision?: number;
+  lifecycleState?:
+    | "queued"
+    | "active"
+    | "interrupted"
+    | "awaiting_confirmation"
+    | "failed"
+    | "completed";
+  userCancelled?: boolean;
+  lastHeartbeatAt?: number | null;
 }
 
 export interface StreamingToolTrace {

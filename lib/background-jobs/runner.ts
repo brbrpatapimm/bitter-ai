@@ -20,6 +20,18 @@ import {
   updateJobInStore,
   writeJobsRaw,
 } from "@/lib/background-jobs/store-and-git";
+import {
+  claimJobAtomically,
+  heartbeatJobLease,
+  JobInterruptScope,
+  transitionJobTerminal,
+} from "@/lib/background-jobs/job-lease-coordinator";
+
+const PROCESS_WORKER_ID = `bg_worker_${process.pid}`;
+
+function isTerminalJobStatus(status: BackgroundAgentSession["status"]): boolean {
+  return status === "completed" || status === "error" || status === "stopped";
+}
 
 export function listBackgroundJobs(): BackgroundAgentSession[] {
   return ensureInitialized().map((j) => ({
@@ -32,6 +44,24 @@ export function listBackgroundJobs(): BackgroundAgentSession[] {
     worktreePath: j.worktreePath, worktreeBranch: j.worktreeBranch,
     worktreeState: j.worktreeState ?? "none",
     changedFiles: j.changedFiles ?? [], diffPreview: j.diffPreview ?? null,
+    generation: j.generation ?? 1,
+    attempt: j.attempt ?? 1,
+    revision: j.revision ?? 1,
+    lifecycleState:
+      j.lifecycleState ??
+      (j.status === "queued"
+        ? "queued"
+        : j.status === "running"
+          ? "active"
+          : j.status === "completed"
+            ? "completed"
+            : j.status === "stopped"
+              ? j.userCancelled
+                ? "failed"
+                : "interrupted"
+              : "failed"),
+    userCancelled: Boolean(j.userCancelled),
+    lastHeartbeatAt: j.lastHeartbeatAt ?? j.updatedAt,
   }));
 }
 
@@ -74,12 +104,39 @@ export function pumpBackgroundJobQueue(): void {
       .reverse()
       .find((j) => j.status === "queued" && !runtimeState.runningIds.has(j.key));
     if (!queued) break;
+
+    let generation = queued.generation ?? 1;
+    let attempt = (queued.attempt ?? 0) + 1;
+    try {
+      const claim = claimJobAtomically({
+        jobId: queued.key,
+        workerId: PROCESS_WORKER_ID,
+        domain: "background_job",
+      });
+      if (!claim.claimed || !claim.lease) {
+        break;
+      }
+      generation = claim.lease.generation;
+      attempt = claim.lease.attempt;
+    } catch {
+      // Fallback when SQLite unavailable in minimal mock environments
+    }
+
     runtimeState.runningIds.add(queued.key);
+    const now = Date.now();
     updateJobInStore(queued.key, (j) => ({
-      ...j, status: "running", startedAt: Date.now(), updatedAt: Date.now(),
+      ...j,
+      status: "running",
+      lifecycleState: "active",
+      generation,
+      attempt,
+      revision: (j.revision ?? 0) + 1,
+      startedAt: now,
+      updatedAt: now,
+      lastHeartbeatAt: now,
       latestStep: "Starting autonomous background agent...",
     }));
-    void runJobInternal(queued.key);
+    void runJobInternal(queued.key, generation);
   }
 }
 
@@ -124,13 +181,20 @@ async function setupJobWorktree(
   return { aborted: false, effectiveCwd, gitRoot, worktreePath: wt.worktreePath, worktreeBranch: wt.branch };
 }
 
-async function runJobInternal(jobId: string): Promise<void> {
+async function runJobInternal(jobId: string, generation = 1): Promise<void> {
+  const scope = new JobInterruptScope();
   const ac = new AbortController();
+  scope.signal.addEventListener("abort", () => ac.abort(scope.signal.reason), { once: true });
+  runtimeState.scopes.set(jobId, scope);
   runtimeState.controllers.set(jobId, ac);
+
+  const isStaleGeneration = (j: InternalBackgroundJob): boolean =>
+    (typeof j.generation === "number" && j.generation !== generation) ||
+    isTerminalJobStatus(j.status);
 
   try {
     const job = ensureInitialized().find((j) => j.key === jobId);
-    if (!job) return;
+    if (!job || isStaleGeneration(job)) return;
 
     const canUseLocalFs = isLocalDesktopRuntime() && Boolean(job.localCwd && fs.existsSync(job.localCwd));
     const wtInfo = canUseLocalFs
@@ -153,12 +217,35 @@ async function runJobInternal(jobId: string): Promise<void> {
       canUseLocalFs, localCwd: effectiveCwd, allowMutations: canUseLocalFs,
       fileMap: new Map(), signal: ac.signal, maxSteps: 14,
       onProgress: (prog) => {
-        updateJobInStore(jobId, (j) => ({
-          ...j, stepsCount: prog.stepsCount, modelUsed: prog.modelUsed || j.modelUsed, updatedAt: Date.now(),
-        }));
+        const now = Date.now();
+        try {
+          heartbeatJobLease({
+            jobId,
+            workerId: PROCESS_WORKER_ID,
+            generation,
+            madeProgress: true,
+            nowMs: now,
+          });
+        } catch {
+          // Non-fatal in mock runtime
+        }
+        updateJobInStore(jobId, (j) => {
+          if (isStaleGeneration(j)) return j;
+          return {
+            ...j,
+            stepsCount: prog.stepsCount,
+            modelUsed: prog.modelUsed || j.modelUsed,
+            updatedAt: now,
+            lastHeartbeatAt: now,
+          };
+        });
       },
       onStepLabel: (stepLabel) => {
-        updateJobInStore(jobId, (j) => ({ ...j, latestStep: stepLabel, updatedAt: Date.now() }));
+        const now = Date.now();
+        updateJobInStore(jobId, (j) => {
+          if (isStaleGeneration(j)) return j;
+          return { ...j, latestStep: stepLabel, updatedAt: now, lastHeartbeatAt: now };
+        });
       },
     });
 
@@ -180,29 +267,86 @@ async function runJobInternal(jobId: string): Promise<void> {
 
     const cleanSummary = (res.summary || "").trim();
     const wasAborted = ac.signal.aborted;
-    updateJobInStore(jobId, (j) => ({
-      ...j,
-      status: wasAborted ? "stopped" : res.status === "done" ? "completed" : "error",
-      finishedAt: Date.now(), updatedAt: Date.now(),
-      modelUsed: res.modelUsed || j.modelUsed, stepsCount: res.stepsCount,
-      latestStep: wasAborted
-        ? "Stopped by user"
-        : res.status === "done"
-          ? changedFiles.length > 0 ? `Ready for review (${changedFiles.length} files changed)` : "Completed"
-          : res.error || "Failed",
-      preview: cleanSummary.replace(/\s+/g, " ").slice(0, 180),
-      fullOutput: cleanSummary.slice(0, 24_000),
-      error: wasAborted ? null : res.status === "failed" ? res.error || "Background job failed" : null,
-      unread: !wasAborted, worktreePath, worktreeBranch, worktreeState: finalWtState, changedFiles, diffPreview,
-    }));
+    const now = Date.now();
+    try {
+      transitionJobTerminal({
+        jobId,
+        workerId: PROCESS_WORKER_ID,
+        generation,
+        targetStatus: wasAborted ? "cancelled" : res.status === "done" ? "completed" : "failed",
+        userCancelled: wasAborted,
+        error: wasAborted ? null : res.status === "failed" ? res.error || "Background job failed" : null,
+        nowMs: now,
+      });
+    } catch {
+      // Non-fatal in mock runtime
+    }
+    updateJobInStore(jobId, (j) => {
+      if (isStaleGeneration(j)) return j;
+      return {
+        ...j,
+        status: wasAborted ? "stopped" : res.status === "done" ? "completed" : "error",
+        lifecycleState: wasAborted
+          ? "failed"
+          : res.status === "done"
+            ? changedFiles.length > 0
+              ? "awaiting_confirmation"
+              : "completed"
+            : "failed",
+        userCancelled: wasAborted || j.userCancelled,
+        finishedAt: now,
+        updatedAt: now,
+        lastHeartbeatAt: now,
+        modelUsed: res.modelUsed || j.modelUsed,
+        stepsCount: res.stepsCount,
+        latestStep: wasAborted
+          ? "Stopped by user"
+          : res.status === "done"
+            ? changedFiles.length > 0 ? `Ready for review (${changedFiles.length} files changed)` : "Completed"
+            : res.error || "Failed",
+        preview: cleanSummary.replace(/\s+/g, " ").slice(0, 180),
+        fullOutput: cleanSummary.slice(0, 24_000),
+        error: wasAborted ? null : res.status === "failed" ? res.error || "Background job failed" : null,
+        unread: !wasAborted,
+        worktreePath,
+        worktreeBranch,
+        worktreeState: finalWtState,
+        changedFiles,
+        diffPreview,
+      };
+    });
   } catch (err) {
     const aborted = ac.signal.aborted;
-    updateJobInStore(jobId, (j) => ({
-      ...j, status: aborted ? "stopped" : "error", finishedAt: Date.now(), updatedAt: Date.now(),
-      error: aborted ? null : err instanceof Error ? err.message : "Background job failed",
-      latestStep: aborted ? "Stopped" : "Failed", unread: !aborted,
-    }));
+    const now = Date.now();
+    try {
+      transitionJobTerminal({
+        jobId,
+        workerId: PROCESS_WORKER_ID,
+        generation,
+        targetStatus: aborted ? "cancelled" : "failed",
+        userCancelled: aborted,
+        error: aborted ? null : err instanceof Error ? err.message : "Background job failed",
+        nowMs: now,
+      });
+    } catch {
+      // Non-fatal
+    }
+    updateJobInStore(jobId, (j) => {
+      if (isStaleGeneration(j)) return j;
+      return {
+        ...j,
+        status: aborted ? "stopped" : "error",
+        lifecycleState: "failed",
+        userCancelled: aborted || j.userCancelled,
+        finishedAt: now,
+        updatedAt: now,
+        error: aborted ? null : err instanceof Error ? err.message : "Background job failed",
+        latestStep: aborted ? "Stopped" : "Failed",
+        unread: !aborted,
+      };
+    });
   } finally {
+    runtimeState.scopes.delete(jobId);
     runtimeState.controllers.delete(jobId);
     runtimeState.runningIds.delete(jobId);
     pumpBackgroundJobQueue();
@@ -210,10 +354,32 @@ async function runJobInternal(jobId: string): Promise<void> {
 }
 
 export function stopBackgroundJob(jobId: string): BackgroundAgentSession | null {
+  runtimeState.scopes.get(jobId)?.cancel("Stopped by user");
   runtimeState.controllers.get(jobId)?.abort();
-  const updated = updateJobInStore(jobId, (j) => ({
-    ...j, status: "stopped", finishedAt: Date.now(), updatedAt: Date.now(), latestStep: "Stopped by user",
-  }));
+  const now = Date.now();
+  try {
+    transitionJobTerminal({
+      jobId,
+      targetStatus: "cancelled",
+      userCancelled: true,
+      error: "Stopped by user",
+      nowMs: now,
+    });
+  } catch {
+    // Non-fatal
+  }
+  const updated = updateJobInStore(jobId, (j) => {
+    if (isTerminalJobStatus(j.status)) return j;
+    return {
+      ...j,
+      status: "stopped",
+      lifecycleState: "failed",
+      userCancelled: true,
+      finishedAt: now,
+      updatedAt: now,
+      latestStep: "Stopped by user",
+    };
+  });
   pumpBackgroundJobQueue();
   return updated;
 }
