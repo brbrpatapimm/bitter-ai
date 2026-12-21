@@ -2,6 +2,11 @@ import { buildAgentTools } from "@/lib/chat/tool-definitions";
 import { isDirectSimpleCommand } from "@/lib/prompt-master";
 import { buildUnifiedStaticToolCatalog, LAZY_MCP_TOOL_THRESHOLD, measureToolCatalogChars, selectToolCatalogStrategy } from "@/lib/token-optimizer";
 import { buildBitterSelfHelpBlock, buildSlashCommandCliHintBlock, matchSkillBySlashCommand } from "@/lib/complexity-router";
+import {
+  hasMultiRoundInterviewContext,
+  isExplicitInterviewExit,
+  isInteractiveQuestionSkill,
+} from "@/lib/skills/runtime-bridge";
 
 interface PrepareTurnCatalogInput {
   mcpBindings: import("@/lib/mcp-client").ActiveMcpToolBinding[];
@@ -45,22 +50,6 @@ export function prepareTurnCatalog({
   );
 
   const CONTROL_DEVICE_GATED_TOOLS = new Set(["control_app", "inspect_app_ui"]);
-  const lastAssistantHadAskUser = (historyRows ?? []).slice(0, 2).some((row) => {
-    if (row.role !== "assistant") return false;
-    const rawTools = (row as { tool_calls?: unknown }).tool_calls;
-    if (!Array.isArray(rawTools)) return false;
-    return rawTools.some(
-      (t) => t && typeof t === "object" && (t as { kind?: string }).kind === "ask_user"
-    );
-  });
-  const looksLikeQuestionAnswer =
-    /^\s*1\.\s+[\s\S]*?(?:→|->)/m.test(message) ||
-    /\b(?:approved\.\s*execute|lanjut eksekusi)\b/i.test(message);
-  const lockSecondInterview =
-    !isDesktopControlTurn && (looksLikeQuestionAnswer || lastAssistantHadAskUser);
-  const noSecondInterviewBlock = lockSecondInterview
-    ? "\n<no_second_interview>\nThe user ALREADY answered your clarifying questions above. DO NOT ask another round of questions — proceed IMMEDIATELY with execution (or output a concise bullet-only plan <=220 words if in Plan Mode).\n</no_second_interview>"
-    : "";
 
   // Pre-detect direct `/<skill>` invocation so we don't bloat the system prompt with unrelated skills
   const preSlashMatch = /^\/([a-zA-Z0-9_:-]+)(?:\s+([\s\S]*))?$/.exec(message.trim());
@@ -79,6 +68,31 @@ export function prepareTurnCatalog({
     directInvokedSkill
   );
   const bitterSelfHelpBlock = buildBitterSelfHelpBlock(message);
+
+  const lastAssistantHadAskUser = (historyRows ?? []).slice(0, 2).some((row) => {
+    if (row.role !== "assistant") return false;
+    const rawTools = (row as { tool_calls?: unknown }).tool_calls;
+    if (!Array.isArray(rawTools)) return false;
+    return rawTools.some(
+      (t) => t && typeof t === "object" && (t as { kind?: string }).kind === "ask_user"
+    );
+  });
+  const looksLikeQuestionAnswer =
+    /^\s*1\.\s+[\s\S]*?(?:→|->)/m.test(message) ||
+    /\b(?:approved\.\s*execute|lanjut eksekusi)\b/i.test(message);
+  const isActiveInteractiveSkill =
+    !isExplicitInterviewExit(message) &&
+    (isInteractiveQuestionSkill(directInvokedSkill) ||
+      hasMultiRoundInterviewContext(historyRows ?? [], enabledSkills));
+  const lockSecondInterview =
+    !isDesktopControlTurn &&
+    !isActiveInteractiveSkill &&
+    (looksLikeQuestionAnswer || lastAssistantHadAskUser);
+  const noSecondInterviewBlock = lockSecondInterview
+    ? "\n<no_second_interview>\nThe user ALREADY answered your clarifying questions above. DO NOT ask another round of questions — proceed IMMEDIATELY with execution (or output a concise bullet-only plan <=220 words if in Plan Mode).\n</no_second_interview>"
+    : isActiveInteractiveSkill
+      ? "\n<active_interview_mode>\nAn interactive interview/clarification skill is active. Ask **1 focused question at a time** by calling `ask_user` with 2-5 clickable options (recommended option first with `(Recommended)`) so the floating Question Dock opens. NEVER dump 3-5 questions in plain text at once; wait for the user's answer before moving to the next decision, and only implement once the user confirms.\n</active_interview_mode>"
+      : "";
 
   const isSimpleDirectTurn = !isDesktopControlTurn && isDirectSimpleCommand(message);
   const authorizedFullTools = fullAgentTools.filter((t) => {

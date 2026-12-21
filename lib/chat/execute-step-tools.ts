@@ -1,5 +1,6 @@
 import { resolveToolHandler } from "@/lib/chat/tools/registry";
 import { withToolRecovery } from "@/lib/harness-iq";
+import { resolveSkillToolAlias } from "@/lib/skills/runtime-bridge";
 import { isToolAllowedForTurn } from "./tool-access";
 import { resolveLocalPath } from "@/lib/local-fs";
 import { parseLenientJson } from "@/lib/stream-guard";
@@ -94,8 +95,13 @@ export async function executeStepTools(context: ExecuteStepToolsInput) {
   traceRecorder.transition("execute_tools");
   const stepToolStartIdx = traceRecorder.getToolCount();
   const pendingSystemNudges: string[] = [];
-  for (const call of calls) {
+  for (const rawCall of calls) {
     if (request.signal.aborted) break;
+    const canonicalToolName = resolveSkillToolAlias(rawCall.name);
+    const call =
+      canonicalToolName !== rawCall.name
+        ? { ...rawCall, name: canonicalToolName }
+        : rawCall;
     if (!isToolAllowedForTurn(call.name, allowedAgentToolNames, agentPrefs.localOnlyPrivacyMode)) {
       toolStep.blockedCallsInStep += 1;
       chatMessages.push({

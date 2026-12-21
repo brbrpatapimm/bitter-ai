@@ -1,6 +1,7 @@
 import "server-only";
 import { BUILTIN_BITTER_SKILLS } from "./builtins";
 import { isReadmeInstallStubSkill } from "./parser";
+import { hasDisableModelInvocationFrontmatter } from "./runtime-bridge";
 import type { InstalledSkill } from "./types";
 
 const SKILL_STOPWORDS = new Set([
@@ -128,6 +129,12 @@ function shouldSkipSkill(skill: InstalledSkill, ctx: MatchContext): boolean {
   if (ctx.pickedSlugs.has(slugLower) || slugLower === "caveman" || slugLower === "bitter-concise") return true;
   if (isReadmeInstallStubSkill(skill)) return true;
   if (
+    hasDisableModelInvocationFrontmatter(skill.content) &&
+    ctx.explicitSlashSlug !== slugLower
+  ) {
+    return true;
+  }
+  if (
     ctx.explicitSlashSlug &&
     slugLower !== ctx.explicitSlashSlug &&
     /^(unslop|hallmark|impeccable|apple-design|ui-ux-pro-max|frontend-design)/.test(slugLower)
@@ -150,6 +157,13 @@ function scoreBuiltinTriggers(slugLower: string, ctx: MatchContext): number {
   const triggers = ctx.builtinTriggerMap.get(slugLower);
   if (!triggers) return 0;
   if (triggers.some((rx) => rx.test(ctx.cleanMsg))) return 34;
+  // Never false-trigger debugging skills from stale context words on QuestionDock replies or ask_user turns
+  if (
+    slugLower === "systematic-debugging" &&
+    (/^\s*1\.\s+[\s\S]*?(?:→|->)/m.test(ctx.cleanMsg) || /\bask_user\b/i.test(ctx.cleanMsg))
+  ) {
+    return 0;
+  }
   if (ctx.cleanCtx.length > 0 && ctx.cleanMsg.length <= 140 && triggers.some((rx) => rx.test(ctx.cleanCtx))) return 24;
   return 0;
 }

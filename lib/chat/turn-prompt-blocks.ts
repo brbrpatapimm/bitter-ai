@@ -1,6 +1,11 @@
 import { getCompactLiveBrowserContext } from "@/lib/browser-cdp";
 import { buildDeepCodingContextBlock } from "@/lib/code-quality";
 import { matchAutoTriggeredSkills } from "@/lib/skills-store";
+import {
+  extractSkillDir,
+  hasDisableModelInvocationFrontmatter,
+  SKILL_RUNTIME_BRIDGE_BLOCK,
+} from "@/lib/skills/runtime-bridge";
 import { inspectWorkspaceStack } from "@/lib/project-intel";
 import { buildLiveScreenContextPrompt } from "@/lib/screen-monitor";
 import { buildRepoOperationalBrief } from "@/lib/repo-learning";
@@ -59,14 +64,22 @@ export async function buildTurnPromptBlocks({
       ? buildRepoOperationalBrief(workspaceMemoryScope, { cwd: localCwd })
       : { block: "", count: 0, chars: 0 };
 
+  const orderedAvailableSkills = [
+    ...enabledSkills.filter(
+      (s) => s.sourceKind !== "external" && !hasDisableModelInvocationFrontmatter(s.content)
+    ),
+    ...enabledSkills.filter(
+      (s) => s.sourceKind === "external" && !hasDisableModelInvocationFrontmatter(s.content)
+    ),
+  ];
   const skillsPromptBlock =
-    enabledSkills.length > 0 && !directInvokedSkill
+    orderedAvailableSkills.length > 0 && !directInvokedSkill
       ? [
           "",
           "<available_skills>",
           "Installed skills (call read_skill(name) only when clearly needed):",
-          ...enabledSkills
-            .slice(0, 24)
+          ...orderedAvailableSkills
+            .slice(0, 60)
             .map(
               (s) =>
                 `- ${s.slug} (${s.name}): ${s.description.replace(/\s+/g, " ").slice(0, 100)}`
@@ -186,10 +199,12 @@ export async function buildTurnPromptBlocks({
       autoTriggeredSkills.length > 0
         ? [
             "",
-            ...autoTriggeredSkills.map(
-              (s) =>
-                `<auto_triggered_skill name="${s.name}" slug="${s.slug}">\n${s.content.slice(0, 3_800)}\n</auto_triggered_skill>`
-            ),
+            SKILL_RUNTIME_BRIDGE_BLOCK,
+            ...autoTriggeredSkills.map((s) => {
+              const skillDir = extractSkillDir(s.filePath);
+              const dirAttr = skillDir ? ` skill_dir="${skillDir}"` : "";
+              return `<auto_triggered_skill name="${s.name}" slug="${s.slug}"${dirAttr}>\n${s.content.slice(0, 3_800)}\n</auto_triggered_skill>`;
+            }),
           ].join("\n")
         : "";
     return { autoTriggeredSkills, autoSkillsBlock };
