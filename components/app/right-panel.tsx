@@ -314,7 +314,7 @@ export const RightPanel = React.memo(function RightPanel(props: RightPanelProps)
   }, [activeTab, activeDocId, onTabChange]);
 
   return (
-    <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded-2xl">
+    <div className="bitter-glass-shell relative flex h-full min-h-0 w-full flex-col overflow-hidden">
       <div aria-hidden="true" className="bitter-glass-ambient" />
       <div className="bitter-apple-glass relative z-10 flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden">
         <RightPanelHeader

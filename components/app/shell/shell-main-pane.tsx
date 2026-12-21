@@ -291,7 +291,7 @@ export function ShellMainPane({
           )}
         </div>
       ) : (
-        <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+        <div className="bitter-surface-card flex h-full flex-col items-center justify-center gap-3 overflow-hidden bg-background p-6 text-center">
           <p className="text-sm text-muted-foreground">No workspaces yet</p>
           <Button size="sm" onClick={() => handleCreateWorkspace("Default")}>
             Create workspace
