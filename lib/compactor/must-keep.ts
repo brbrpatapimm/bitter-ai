@@ -1,14 +1,34 @@
 import { redactSecrets } from "@/lib/secret-mask";
 import type { ChatCompressionMessage } from "@/lib/bitter-guards";
+import {
+  type ConstraintOperation,
+  detectConstraintOperation,
+  expandConstraintClauseToUnits,
+  extractFileTargets,
+  extractScopedTargets,
+  isExplicitRevokeAllClause,
+  matchConstraintsForLift,
+  normalizeWorkspaceRelativePath,
+  splitConstraintClauses,
+} from "@/lib/compactor/constraint-targets";
+
+export { extractFileTargets, normalizeWorkspaceRelativePath };
 
 export interface MustKeepFact {
+  id?: string;
   kind: "constraint" | "correction" | "decision" | "open_task" | "failed_test";
   source: "user" | "assistant" | "tool" | "carried_over";
   turnIndex: number;
+  clauseIndex?: number;
+  target?: string;
+  targetKind?: "file" | "folder" | "global";
+  operation?: ConstraintOperation;
+  sourceText?: string;
   text: string;
   superseded: boolean;
   supersededByTurn?: number;
   completed?: boolean;
+  needsClarification?: boolean;
 }
 
 export interface ContextCandidateBlock {
@@ -42,7 +62,7 @@ export interface CompactedTerminalLog {
 }
 
 const CONSTRAINT_RE = /\b(?:do not|don't|never|jangan|dilarang|must not|forbidden)\b/i;
-const LIFT_CONSTRAINT_RE = /\b(?:boleh\s+edit|you\s+may\s+edit|cancel\s+restriction|cabut\s+larangan|lift\s+restriction)\b/i;
+const LIFT_CONSTRAINT_RE = /\b(?:boleh\s+(?:edit|ubah|sentuh|modify)|bebas\s+(?:edit|ubah)|you\s+may\s+(?:edit|modify)|allow\s+editing|cancel\s+(?:all\s+)?restriction|cabut\s+(?:semua\s+)?larangan|batalkan\s+(?:semua\s+)?larangan|hapus\s+(?:semua\s+)?larangan|lift\s+(?:all\s+)?restriction|revoke\s+(?:all\s+)?restriction|all\s+restrictions\s+(?:are\s+)?(?:lifted|cancelled|canceled|removed)|tidak\s+ada\s+larangan\s+lagi)\b/i;
 const CORRECTION_RE = /\b(?:actually|correction|instead|koreksi|ganti|ubah|berubah|mulai sekarang)\b/i;
 const DECISION_RE = /\b(?:decided|decision|we will|pilih|keputusan|sepakat|use\s+[a-z0-9-]+)\b/i;
 const OPEN_TASK_RE = /\b(?:todo|remaining|pending|still need|tersisa|tertunda|belum selesai|open task)\b/i;
@@ -50,49 +70,6 @@ const TASK_DONE_RE = /\b(?:completed|finished|resolved|selesai|sudah selesai|don
 const FAILED_TEST_RE = /\b(?:FAIL|AssertionError|exitCode["']?\s*[:=]\s*[1-9]|failed)\b/i;
 const LANGUAGE_CORRECTION_RE = /\b(?:english|indonesian|bahasa inggris|bahasa indonesia|reply in|jawab pakai)\b/i;
 const CARRIED_FACT_LINE_RE = /^-\s*\[(constraint|correction|decision|open_task|failed_test)\]\s*(.+)$/;
-const QUOTED_PATH_RE = /[`"']([^`"'\n]+\.[a-zA-Z0-9]{1,10})[`"']/g;
-const VERB_SPACED_PATH_RE =
-  /\b(?:edit|ubah|sentuh|touch|modify|larangan(?:\s+pada)?|restriction(?:\s+on)?)\s+((?:\.?[\\/])?(?:[a-zA-Z0-9_.-]+(?:[ \t][a-zA-Z0-9_.-]+)*[\\/])+[a-zA-Z0-9_.-]+(?:[ \t][a-zA-Z0-9_.-]+)*\.[a-zA-Z0-9]{1,10})/gi;
-const UNQUOTED_PATH_RE =
-  /(?<![a-zA-Z0-9_./\\-])(?:\.?[\\/])?(?:[a-zA-Z0-9_.-]+[\\/])*[a-zA-Z0-9_.-]+\.[a-zA-Z0-9]{1,10}(?![a-zA-Z0-9_/\\-])(?!\.[a-zA-Z0-9])/g;
-
-export function normalizeWorkspaceRelativePath(raw: string): string {
-  return raw
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^\.\//, "")
-    .replace(/^\/+/, "")
-    .replace(/[.,;:!?]+$/, "")
-    .replace(/\s+/g, " ")
-    .toLowerCase();
-}
-
-export function extractFileTargets(text: string): string[] {
-  const targets = new Set<string>();
-  const add = (raw: string) => {
-    const norm = normalizeWorkspaceRelativePath(raw);
-    if (norm && /\.[a-z0-9]{1,10}$/.test(norm)) targets.add(norm);
-  };
-
-  for (const m of text.matchAll(QUOTED_PATH_RE)) add(m[1]);
-  for (const m of text.matchAll(VERB_SPACED_PATH_RE)) add(m[1]);
-  // Only add unquoted tokens not already covered as a suffix of a spaced/quoted path
-  const spacedOrQuoted = Array.from(targets);
-  for (const m of text.matchAll(UNQUOTED_PATH_RE)) {
-    const norm = normalizeWorkspaceRelativePath(m[0]);
-    if (!norm) continue;
-    const subsumed = spacedOrQuoted.some(
-      (existing) => existing !== norm && (existing.endsWith(`/${norm}`) || existing.endsWith(` ${norm}`))
-    );
-    if (!subsumed) add(norm);
-  }
-  return Array.from(targets);
-}
-
-function getPathBasename(normalizedPath: string): string {
-  const idx = normalizedPath.lastIndexOf("/");
-  return idx >= 0 ? normalizedPath.slice(idx + 1) : normalizedPath;
-}
 
 function extractMsgText(content: ChatCompressionMessage["content"]): string {
   if (typeof content === "string") return content;
@@ -103,26 +80,41 @@ function extractMsgText(content: ChatCompressionMessage["content"]): string {
     .join(" ");
 }
 
-function splitClauses(raw: string): string[] {
-  return raw
-    .split(/(?<=[.!?\n])\s+|\r?\n+/)
-    .map((c) => c.replace(/\s+/g, " ").trim())
-    .filter(Boolean);
-}
-
 function parseCarriedMustKeepBlock(systemText: string, turnIndex: number): MustKeepFact[] {
   const match = /<must_keep_facts[^>]*>([\s\S]*?)<\/must_keep_facts>/i.exec(systemText);
   if (!match) return [];
   const facts: MustKeepFact[] = [];
+  let clauseIdx = 0;
   for (const rawLine of match[1].split(/\r?\n/)) {
     const line = rawLine.trim();
     const parsed = CARRIED_FACT_LINE_RE.exec(line);
     if (!parsed) continue;
+    const kind = parsed[1] as MustKeepFact["kind"];
+    const text = redactSecrets(parsed[2].trim()).slice(0, 280);
+    if (kind === "constraint") {
+      for (const unit of expandConstraintClauseToUnits(text, clauseIdx++)) {
+        facts.push({
+          id: unit.id,
+          kind: "constraint",
+          source: "carried_over",
+          turnIndex,
+          clauseIndex: unit.clauseIndex,
+          target: unit.target,
+          targetKind: unit.targetKind,
+          operation: unit.operation,
+          sourceText: unit.sourceText,
+          text: unit.text,
+          superseded: false,
+        });
+      }
+      continue;
+    }
     facts.push({
-      kind: parsed[1] as MustKeepFact["kind"],
+      kind,
       source: "carried_over",
       turnIndex,
-      text: redactSecrets(parsed[2].trim()).slice(0, 280),
+      clauseIndex: clauseIdx++,
+      text,
       superseded: false,
     });
   }
@@ -131,67 +123,43 @@ function parseCarriedMustKeepBlock(systemText: string, turnIndex: number): MustK
 
 function pushUniqueFact(facts: MustKeepFact[], entry: MustKeepFact): void {
   const norm = entry.text.toLowerCase();
-  const duplicate = facts.some(
-    (f) => f.kind === entry.kind && !f.superseded && !f.completed && f.text.toLowerCase() === norm
-  );
+  const duplicate = facts.some((f) => {
+    if (f.kind !== entry.kind || f.superseded || f.completed) return false;
+    if (entry.id && f.id && f.id === entry.id) return true;
+    return f.text.toLowerCase() === norm;
+  });
   if (!duplicate) facts.push(entry);
 }
 
-function findConstraintTargetsToLift(
-  activeConstraints: MustKeepFact[],
-  liftedTarget: string
-): MustKeepFact[] {
-  const withTargets = activeConstraints.map((fact) => ({
-    fact,
-    targets: extractFileTargets(fact.text),
-  }));
-
-  // Exact workspace-relative path match always takes priority
-  const exactMatches = withTargets
-    .filter((item) => item.targets.includes(liftedTarget))
-    .map((item) => item.fact);
-
-  // If caller provided a qualified path (contains '/'), NEVER fall back to basename matching
-  if (liftedTarget.includes("/")) {
-    return exactMatches;
-  }
-
-  // Bare filename (no '/'): check all constraints whose basename equals liftedTarget
-  const basenameMatches = withTargets
-    .filter((item) => item.targets.some((t) => getPathBasename(t) === liftedTarget))
-    .map((item) => item.fact);
-
-  // Ambiguous bare filename matching multiple distinct protected paths -> keep ALL protected
-  const distinctMatchedPaths = new Set(
-    withTargets.flatMap((item) => item.targets.filter((t) => getPathBasename(t) === liftedTarget))
-  );
-  if (distinctMatchedPaths.size > 1) {
-    return [];
-  }
-  if (exactMatches.length > 0) return exactMatches;
-  return basenameMatches.length === 1 ? basenameMatches : [];
-}
-
-function applySupersessionRules(facts: MustKeepFact[], rawText: string, turnIndex: number): void {
-  if (LIFT_CONSTRAINT_RE.test(rawText)) {
-    const liftedTargets = extractFileTargets(rawText);
+function applyClauseSupersession(facts: MustKeepFact[], clause: string, turnIndex: number): void {
+  if (LIFT_CONSTRAINT_RE.test(clause)) {
     const activeConstraints = facts.filter((f) => f.kind === "constraint" && !f.superseded);
-    if (liftedTargets.length === 0) {
+    const revokeAll = isExplicitRevokeAllClause(clause);
+    if (revokeAll.revokeAll) {
       for (const f of activeConstraints) {
-        f.superseded = true;
-        f.supersededByTurn = turnIndex;
+        if (revokeAll.operation === "all" || (f.operation ?? "general") === revokeAll.operation || (revokeAll.operation === "edit" && f.targetKind && f.targetKind !== "global")) {
+          f.superseded = true;
+          f.supersededByTurn = turnIndex;
+        }
       }
     } else {
+      const liftedTargets = extractScopedTargets(clause);
+      const liftOp = detectConstraintOperation(clause);
+      // Empty target NEVER means "lift all restrictions" — keep active constraints intact.
       for (const target of liftedTargets) {
-        for (const matched of findConstraintTargetsToLift(activeConstraints, target)) {
-          matched.superseded = true;
-          matched.supersededByTurn = turnIndex;
+        const { matched, ambiguous } = matchConstraintsForLift(activeConstraints, target, liftOp);
+        for (const fact of matched) {
+          fact.superseded = true;
+          fact.supersededByTurn = turnIndex;
+        }
+        for (const amb of ambiguous) {
+          amb.needsClarification = true;
         }
       }
     }
   }
-  if (TASK_DONE_RE.test(rawText)) {
-    const words = rawText.toLowerCase().split(/\W+/).filter((w) => w.length >= 4);
+  if (TASK_DONE_RE.test(clause)) {
+    const words = clause.toLowerCase().split(/\W+/).filter((w) => w.length >= 4);
     for (const f of facts) {
       if (f.kind !== "open_task" || f.completed) continue;
       const matches = words.filter((w) => f.text.toLowerCase().includes(w));
@@ -226,22 +194,52 @@ export function extractMustKeepFacts(messages: ChatCompressionMessage[]): MustKe
     }
 
     if (msg.role === "user") {
-      applySupersessionRules(facts, raw, i);
-      for (const clause of splitClauses(raw)) {
+      const clauses = splitConstraintClauses(raw);
+      for (let clauseIndex = 0; clauseIndex < clauses.length; clauseIndex++) {
+        const clause = clauses[clauseIndex];
+        applyClauseSupersession(facts, clause, i);
         const safeClause = redactSecrets(clause).slice(0, 280);
         if (CONSTRAINT_RE.test(clause)) {
-          pushUniqueFact(facts, { kind: "constraint", source: "user", turnIndex: i, text: safeClause, superseded: false });
+          for (const unit of expandConstraintClauseToUnits(clause, clauseIndex)) {
+            pushUniqueFact(facts, {
+              id: unit.id,
+              kind: "constraint",
+              source: "user",
+              turnIndex: i,
+              clauseIndex,
+              target: unit.target,
+              targetKind: unit.targetKind,
+              operation: unit.operation,
+              sourceText: unit.sourceText,
+              text: unit.text,
+              superseded: false,
+            });
+          }
         }
         if (CORRECTION_RE.test(clause)) {
           if (LANGUAGE_CORRECTION_RE.test(clause)) latestLanguageCorrectionIdx = i;
-          pushUniqueFact(facts, { kind: "correction", source: "user", turnIndex: i, text: safeClause, superseded: false });
+          pushUniqueFact(facts, {
+            kind: "correction",
+            source: "user",
+            turnIndex: i,
+            clauseIndex,
+            text: safeClause,
+            superseded: false,
+          });
         }
         if (OPEN_TASK_RE.test(clause)) {
-          pushUniqueFact(facts, { kind: "open_task", source: "user", turnIndex: i, text: safeClause, superseded: false });
+          pushUniqueFact(facts, {
+            kind: "open_task",
+            source: "user",
+            turnIndex: i,
+            clauseIndex,
+            text: safeClause,
+            superseded: false,
+          });
         }
       }
     } else if (msg.role === "assistant") {
-      for (const clause of splitClauses(raw)) {
+      for (const clause of splitConstraintClauses(raw)) {
         const safeClause = redactSecrets(clause).slice(0, 280);
         if (DECISION_RE.test(clause)) {
           pushUniqueFact(facts, { kind: "decision", source: "assistant", turnIndex: i, text: safeClause, superseded: false });
