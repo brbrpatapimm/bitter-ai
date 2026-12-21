@@ -4,8 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { runSingleSubagent } from "@/lib/subagents";
+import { getBitterDataDir } from "@/lib/mcp-store";
+import { analyzeTestIntegrity, type DiffEntryForIntegrity } from "@/lib/chat/turn-outcome/verifier";
 import type { SubagentRunResult } from "@/lib/types";
-import { captureWorkspaceStartManifest } from "./baseline";
+import { captureWorkspaceStartManifest, readHeadBlobFingerprint } from "./baseline";
 import { diffWorktreeAgainstBaseline } from "./delta";
 import {
   buildCandidateTaskPrompt, buildSynthesisPrompt, formatCandidateSnapshotSummary,
@@ -13,7 +15,8 @@ import {
   makeTournamentErrorResult, resolveWorktreeCwd, validateTournamentPreconditions,
 } from "./prompts";
 import {
-  evaluateCandidateEligibility, scoreTournamentCandidate, selectDiverseTournamentModels,
+  compareEligibleCandidates, evaluateCandidateEligibility, explainCandidateTieBreak,
+  scoreTournamentCandidate, selectDiverseTournamentModels,
   type RunTournamentOptions, type TournamentCandidateResult, type TournamentCandidateRunner,
   type TournamentCandidateStatus, type TournamentModelPick, type TournamentSolveResult,
   type WorktreeDelta, type WorkspaceStartManifest,
@@ -92,6 +95,34 @@ async function executeCandidateAttempt(params: {
   );
   params.candidateDeltas.set(params.idx, preVerifyDelta);
 
+  const candidateDiffs: DiffEntryForIntegrity[] = [];
+  for (const rel of preVerifyDelta.changedFiles) {
+    const beforeBuf =
+      params.startManifest.startContents.get(rel) ??
+      readHeadBlobFingerprint(params.prov.wtRoot, params.startManifest.headOid, rel).buf;
+    const afterBuf = preVerifyDelta.fileContents.get(rel);
+    candidateDiffs.push({
+      path: rel,
+      originalContent: beforeBuf ? beforeBuf.toString("utf8") : "",
+      proposedContent: afterBuf ? afterBuf.toString("utf8") : "",
+    });
+  }
+  for (const rel of preVerifyDelta.deletedFiles) {
+    const beforeBuf =
+      params.startManifest.startContents.get(rel) ??
+      readHeadBlobFingerprint(params.prov.wtRoot, params.startManifest.headOid, rel).buf;
+    candidateDiffs.push({
+      path: rel,
+      originalContent: beforeBuf ? beforeBuf.toString("utf8") : "",
+      proposedContent: "",
+    });
+  }
+  const integrity = analyzeTestIntegrity(
+    candidateDiffs,
+    params.opts.evaluatorPaths?.length ? { evaluatorPaths: params.opts.evaluatorPaths } : undefined
+  );
+  const testIntegrityTampered = Boolean(integrity.requiresHumanReview || integrity.evaluatorTampered);
+
   const ver = await verifyWorktreeCandidate({
     wtRoot: params.prov.wtRoot, wtCwd: params.wtCwd, verifyCommand: params.opts.verifyCommand,
     signal: params.opts.signal, timeoutMs: params.opts.verifyTimeoutMs, preVerifyDelta,
@@ -104,6 +135,8 @@ async function executeCandidateAttempt(params: {
     baselineOk: true, status: runStatus, verifyStatus: ver.verifyStatus, verifyPassed: ver.verifyPassed,
     changedFilesCount: preVerifyDelta.changedFiles.length, deletedFilesCount: preVerifyDelta.deletedFiles.length,
     artifactFilesCount: combinedArtifacts.length,
+    testIntegrityTampered,
+    testIntegritySignals: integrity.tamperingSignals,
   });
   const score = scoreTournamentCandidate({
     verifyPassed: ver.verifyPassed,
@@ -117,6 +150,7 @@ async function executeCandidateAttempt(params: {
     strategyLabel: params.pick.strategyLabel, status: runStatus, baselineOk: true,
     verifyStatus: ver.verifyStatus, verifyPassed: ver.verifyPassed, verifyExitCode: ver.verifyExitCode,
     verifyOutputTail: ver.verifyOutputTail, eligible: elig.eligible, rejectionReasons: elig.rejectionReasons,
+    ...(testIntegrityTampered ? { testIntegrityTampered: true, testIntegritySignals: integrity.tamperingSignals } : {}),
     changedFiles: preVerifyDelta.changedFiles, deletedFiles: preVerifyDelta.deletedFiles,
     renamedFiles: preVerifyDelta.renamedFiles ?? [], artifactFiles: combinedArtifacts,
     diffInsertions: preVerifyDelta.diffInsertions, diffDeletions: preVerifyDelta.diffDeletions,
@@ -255,23 +289,28 @@ export async function runGitWorktreeTournament(opts: RunTournamentOptions): Prom
     );
     if (opts.signal.aborted) return cancelledResult(candidateResults, startedAt);
 
-    // 02.05: Filter strictly eligible candidates BEFORE sorting by score.
-    const eligibleDirect = candidateResults.filter((c) => c.eligible).sort((a, b) => b.score - a.score);
+    // 02.05: Filter strictly eligible candidates BEFORE sorting with deterministic tie-break.
+    const eligibleDirect = candidateResults.filter((c) => c.eligible).sort(compareEligibleCandidates);
     let best: TournamentCandidateResult | null = eligibleDirect[0] ?? null;
+    const tieBreakReason =
+      eligibleDirect.length >= 2 ? explainCandidateTieBreak(eligibleDirect[0], eligibleDirect[1]) : undefined;
     let synthesizedWinner = false;
     if (!best) {
       const synthWin = await tryRunCrossFamilySynthesis({
         opts, picks, candidateResults, candidateDeltas, createdWorktrees, snapshots,
         gitTopLevel, relSubdir, mainNodeModules, hasMainNodeModules, startManifest, tmpBase, runId,
       });
-      if (synthWin) { best = synthWin; synthesizedWinner = true; }
+      if (synthWin) {
+        best = synthWin;
+        synthesizedWinner = true;
+      }
     }
     if (opts.signal.aborted) return cancelledResult(candidateResults, startedAt);
 
     if (!best || opts.applyWinner === false) {
       return formatTournamentOutcome({
         hasVerifiedWinner: Boolean(best), synthesizedWinner, previewOnly: Boolean(best),
-        cancelled: false, best, appliedFiles: [], candidateResults, startedAt,
+        cancelled: false, best, appliedFiles: [], candidateResults, startedAt, tieBreakReason,
       });
     }
 
@@ -286,12 +325,44 @@ export async function runGitWorktreeTournament(opts: RunTournamentOptions): Prom
       checkpointOwner: opts.checkpointOwner, startManifest,
     });
     if (!applyRes.ok) {
+      let preservedRecoveryPath: string | undefined;
+      try {
+        const recDir = path.join(getBitterDataDir(), "tournament-recovery");
+        fs.mkdirSync(recDir, { recursive: true });
+        const patchPath = path.join(recDir, `tournament-${runId}-cand${best.candidateIndex + 1}.patch`);
+        const metaPath = path.join(recDir, `tournament-${runId}-cand${best.candidateIndex + 1}.json`);
+        fs.writeFileSync(patchPath, winnerDelta.diffText || "", "utf8");
+        fs.writeFileSync(
+          metaPath,
+          JSON.stringify(
+            {
+              runId,
+              createdAt: new Date().toISOString(),
+              winnerIndex: best.candidateIndex,
+              winnerModel: best.modelId,
+              changedFiles: winnerDelta.changedFiles,
+              deletedFiles: winnerDelta.deletedFiles,
+              conflicts: applyRes.conflicts,
+              failedFiles: applyRes.failedFiles,
+              patchPath,
+            },
+            null,
+            2
+          ),
+          "utf8"
+        );
+        preservedRecoveryPath = patchPath;
+      } catch {
+        // Non-fatal recovery export failure
+      }
       return formatTournamentOutcome({
         hasVerifiedWinner: true, synthesizedWinner, previewOnly: false, cancelled: false,
         best, appliedFiles: applyRes.appliedFiles, candidateResults, startedAt,
         applyConflict: applyRes.conflict, conflictFiles: applyRes.conflicts,
         partialApply: applyRes.partialApply, rolledBackFiles: applyRes.rolledBackFiles,
         failedApplyFiles: applyRes.failedFiles, applyError: applyRes.error,
+        tieBreakReason,
+        ...(preservedRecoveryPath ? { preservedRecoveryPath } : {}),
       });
     }
 
@@ -302,6 +373,8 @@ export async function runGitWorktreeTournament(opts: RunTournamentOptions): Prom
     return formatTournamentOutcome({
       hasVerifiedWinner: true, synthesizedWinner, previewOnly: false, cancelled: false,
       best, appliedFiles: applyRes.appliedFiles, candidateResults, startedAt, postApplyVerification,
+      verificationDrift: Boolean(!postApplyVerification.passed && best.verifyPassed),
+      tieBreakReason,
     });
   } catch (err) {
     return makeTournamentErrorResult(startedAt, "Tournament aborted due to worktree error.", err instanceof Error ? err.message : String(err));

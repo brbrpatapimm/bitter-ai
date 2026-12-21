@@ -70,6 +70,8 @@ export interface TournamentCandidateResult {
   verifyOutputTail: string;
   eligible: boolean;
   rejectionReasons: string[];
+  testIntegrityTampered?: boolean;
+  testIntegritySignals?: string[];
   changedFiles: string[];
   deletedFiles: string[];
   renamedFiles?: Array<{ from: string; to: string }>;
@@ -97,6 +99,9 @@ export interface TournamentSolveResult {
   rolledBackFiles?: string[];
   failedApplyFiles?: string[];
   postApplyVerification?: PostApplyVerificationResult;
+  verificationDrift?: boolean;
+  preservedRecoveryPath?: string;
+  tieBreakReason?: string;
   winnerIndex: number | null;
   winnerModel: string | null;
   winnerReason: string;
@@ -130,6 +135,7 @@ export interface RunTournamentOptions {
   checkpointOwner?: CheckpointOwner;
   maxStepsPerCandidate?: number;
   enableCrossSynthesis?: boolean;
+  evaluatorPaths?: string[];
   onCandidateUpdate?: (agents: SubagentRunResult[]) => void;
   candidateRunner?: TournamentCandidateRunner;
   synthesisRunner?: TournamentCandidateRunner;
@@ -238,6 +244,42 @@ export function scoreTournamentCandidate(m: TournamentScoreInput): number {
   return score;
 }
 
+export function compareEligibleCandidates(
+  a: TournamentCandidateResult,
+  b: TournamentCandidateResult
+): number {
+  if (b.score !== a.score) return b.score - a.score;
+  if (a.diagnosticErrors !== b.diagnosticErrors) return a.diagnosticErrors - b.diagnosticErrors;
+  if (a.diffLines !== b.diffLines) return a.diffLines - b.diffLines;
+  const aFiles = a.changedFiles.length + a.deletedFiles.length;
+  const bFiles = b.changedFiles.length + b.deletedFiles.length;
+  if (aFiles !== bFiles) return aFiles - bFiles;
+  if (a.durationMs !== b.durationMs) return a.durationMs - b.durationMs;
+  return a.candidateIndex - b.candidateIndex;
+}
+
+export function explainCandidateTieBreak(
+  winner: TournamentCandidateResult,
+  runnerUp: TournamentCandidateResult
+): string | undefined {
+  if (winner.score !== runnerUp.score) return undefined;
+  if (winner.diagnosticErrors !== runnerUp.diagnosticErrors) {
+    return `tie-break: fewer diagnostic errors (${winner.diagnosticErrors} vs ${runnerUp.diagnosticErrors})`;
+  }
+  if (winner.diffLines !== runnerUp.diffLines) {
+    return `tie-break: smaller diff (${winner.diffLines} vs ${runnerUp.diffLines} lines)`;
+  }
+  const wFiles = winner.changedFiles.length + winner.deletedFiles.length;
+  const rFiles = runnerUp.changedFiles.length + runnerUp.deletedFiles.length;
+  if (wFiles !== rFiles) {
+    return `tie-break: fewer touched files (${wFiles} vs ${rFiles})`;
+  }
+  if (winner.durationMs !== runnerUp.durationMs) {
+    return `tie-break: faster completion (${winner.durationMs}ms vs ${runnerUp.durationMs}ms)`;
+  }
+  return `tie-break: deterministic candidate index (#${winner.candidateIndex + 1} before #${runnerUp.candidateIndex + 1})`;
+}
+
 export function evaluateCandidateEligibility(input: {
   baselineOk: boolean;
   status: TournamentCandidateStatus;
@@ -246,6 +288,8 @@ export function evaluateCandidateEligibility(input: {
   changedFilesCount: number;
   deletedFilesCount: number;
   artifactFilesCount: number;
+  testIntegrityTampered?: boolean;
+  testIntegritySignals?: string[];
 }): { eligible: boolean; rejectionReasons: string[] } {
   const reasons: string[] = [];
   if (!input.baselineOk) reasons.push("baseline_replication_failed");
@@ -255,6 +299,11 @@ export function evaluateCandidateEligibility(input: {
   const relevantCount = input.changedFilesCount + input.deletedFilesCount;
   if (relevantCount === 0) {
     reasons.push(input.artifactFilesCount > 0 ? "only_test_or_build_artifacts" : "no_relevant_delta");
+  }
+  if (input.testIntegrityTampered) {
+    const signals = input.testIntegritySignals ?? [];
+    if (signals.includes("evaluator_modified")) reasons.push("evaluator_modified");
+    else reasons.push("test_integrity_tampered");
   }
   if (input.verifyStatus === "unavailable") reasons.push("verification_unavailable");
   else if (input.verifyStatus === "skipped") reasons.push("verification_skipped");

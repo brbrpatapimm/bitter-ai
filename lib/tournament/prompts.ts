@@ -177,44 +177,55 @@ interface FormatOutcomeParams {
   rolledBackFiles?: string[];
   failedApplyFiles?: string[];
   postApplyVerification?: PostApplyVerificationResult;
+  verificationDrift?: boolean;
+  preservedRecoveryPath?: string;
+  tieBreakReason?: string;
   applyError?: string;
 }
 
 function formatAppliedWinnerOutcome(params: FormatOutcomeParams, best: TournamentCandidateResult): TournamentSolveResult {
   const { synthesizedWinner, appliedFiles, candidateResults, startedAt, postApplyVerification } = params;
   const synthTag = synthesizedWinner ? { synthesizedWinner: true as const } : {};
+  const tieTag = params.tieBreakReason ? { tieBreakReason: params.tieBreakReason } : {};
+  const recoveryTag = params.preservedRecoveryPath
+    ? { preservedRecoveryPath: params.preservedRecoveryPath }
+    : {};
+  const recoverySuffix = params.preservedRecoveryPath
+    ? ` Recovery patch saved at: ${params.preservedRecoveryPath}`
+    : "";
   const winnerLabel = synthesizedWinner ? "Cross-Family Synthesis" : `Candidate #${best.candidateIndex + 1}`;
   if (params.applyConflict) {
     return {
-      ok: false, appliedWinner: false, applyConflict: true, conflictFiles: params.conflictFiles, ...synthTag,
+      ok: false, appliedWinner: false, applyConflict: true, conflictFiles: params.conflictFiles, ...synthTag, ...tieTag, ...recoveryTag,
       winnerIndex: best.candidateIndex, winnerModel: best.modelId,
-      winnerReason: `Apply blocked: workspace file(s) changed during tournament (${(params.conflictFiles ?? []).map((c) => c.path).join(", ")}); user edits preserved.`,
+      winnerReason: `Apply blocked: workspace file(s) changed during tournament (${(params.conflictFiles ?? []).map((c) => c.path).join(", ")}); user edits preserved.${recoverySuffix}`,
       appliedFiles: [], candidates: candidateResults, durationMs: Date.now() - startedAt, error: params.applyError,
     };
   }
   if (params.partialApply) {
     return {
       ok: false, appliedWinner: false, partialApply: true,
-      rolledBackFiles: params.rolledBackFiles, failedApplyFiles: params.failedApplyFiles, ...synthTag,
+      rolledBackFiles: params.rolledBackFiles, failedApplyFiles: params.failedApplyFiles, ...synthTag, ...tieTag, ...recoveryTag,
       winnerIndex: best.candidateIndex, winnerModel: best.modelId,
-      winnerReason: `Apply failed mid-way on ${(params.failedApplyFiles ?? []).join(", ")}; rolled back ${(params.rolledBackFiles ?? []).length} file(s).`,
+      winnerReason: `Apply failed mid-way on ${(params.failedApplyFiles ?? []).join(", ")}; rolled back ${(params.rolledBackFiles ?? []).length} file(s).${recoverySuffix}`,
       appliedFiles, candidates: candidateResults, durationMs: Date.now() - startedAt, error: params.applyError,
     };
   }
   if (postApplyVerification && !postApplyVerification.passed) {
     return {
-      ok: false, appliedWinner: appliedFiles.length > 0, postApplyVerification, ...synthTag,
+      ok: false, appliedWinner: appliedFiles.length > 0, postApplyVerification,
+      verificationDrift: Boolean(params.verificationDrift ?? best.verifyPassed), ...synthTag, ...tieTag,
       winnerIndex: best.candidateIndex, winnerModel: best.modelId,
-      winnerReason: `Patch applied (${appliedFiles.length} file(s)) but post-apply verification in main workspace failed (exit=${postApplyVerification.exitCode}).`,
+      winnerReason: `Patch applied (${appliedFiles.length} file(s)) but post-apply verification in main workspace failed (exit=${postApplyVerification.exitCode}, drifted from worktree pass).`,
       appliedFiles, candidates: candidateResults, durationMs: Date.now() - startedAt,
       error: postApplyVerification.outputTail || "Post-apply verification failed.",
     };
   }
   return {
-    ok: true, appliedWinner: appliedFiles.length > 0, ...synthTag,
+    ok: true, appliedWinner: appliedFiles.length > 0, ...synthTag, ...tieTag,
     ...(postApplyVerification ? { postApplyVerification } : {}),
     winnerIndex: best.candidateIndex, winnerModel: best.modelId,
-    winnerReason: `${winnerLabel} (${best.modelId} · ${best.strategyLabel}) won with score ${best.score} (verify PASS, ${best.diagnosticErrors} diag errors, ${best.changedFiles.length} file(s), ${best.diffLines} diff lines).`,
+    winnerReason: `${winnerLabel} (${best.modelId} · ${best.strategyLabel}) won with score ${best.score} (verify PASS, ${best.diagnosticErrors} diag errors, ${best.changedFiles.length} file(s), ${best.diffLines} diff lines${params.tieBreakReason ? `; ${params.tieBreakReason}` : ""}).`,
     appliedFiles, candidates: candidateResults, durationMs: Date.now() - startedAt,
   };
 }
@@ -246,8 +257,9 @@ export function formatTournamentOutcome(params: FormatOutcomeParams): Tournament
     return {
       ok: true, appliedWinner: false, previewOnly: true,
       ...(synthesizedWinner ? { synthesizedWinner: true } : {}),
+      ...(params.tieBreakReason ? { tieBreakReason: params.tieBreakReason } : {}),
       winnerIndex: best.candidateIndex, winnerModel: best.modelId,
-      winnerReason: `Preview only — winning patch from ${label} (${best.modelId}) was NOT applied to the main workspace (score ${best.score}, ${best.changedFiles.length + best.deletedFiles.length} file(s)).`,
+      winnerReason: `Preview only — winning patch from ${label} (${best.modelId}) was NOT applied to the main workspace (score ${best.score}, ${best.changedFiles.length + best.deletedFiles.length} file(s)${params.tieBreakReason ? `; ${params.tieBreakReason}` : ""}).`,
       appliedFiles: [], candidates: candidateResults, durationMs: Date.now() - startedAt,
     };
   }

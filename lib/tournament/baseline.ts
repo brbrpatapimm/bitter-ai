@@ -9,8 +9,22 @@ const ARTIFACT_DIR_PREFIXES = [
   "node_modules/", "coverage/", ".nyc_output/", ".vitest/", ".pytest_cache/",
   "__pycache__/", ".next/", ".turbo/", ".cache/", "test-results/", "playwright-report/",
 ];
+const EXCLUDED_DEP_DIR_PREFIXES = [
+  "node_modules/", ".venv/", "venv/", "vendor/", "target/", ".next/", "dist/", ".turbo/", ".cache/",
+];
+const SECRET_FILE_RE =
+  /(?:^|\/)(?:\.env(?:\.[^/]+)?|id_rsa(?:\.pub)?|id_ed25519(?:\.pub)?|credentials\.json|secrets?\.json|.*\.pem|.*\.key)$/i;
 const ARTIFACT_FILE_RE = /(?:^|\/)(?:\.DS_Store|Thumbs\.db|junit\.xml|.*\.pyc|.*\.pyo|.*\.lcov|.*\.tsbuildinfo)$/i;
 const MAX_UNTRACKED_COPY_BYTES = 2 * 1024 * 1024;
+
+export function isExcludedSecretOrDepPath(relPath: string): boolean {
+  const norm = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!norm) return true;
+  if (EXCLUDED_DEP_DIR_PREFIXES.some((p) => norm === p.slice(0, -1) || norm.startsWith(p) || norm.includes(`/${p}`))) {
+    return true;
+  }
+  return SECRET_FILE_RE.test(norm);
+}
 
 export function runGitSync(args: string[], cwd: string, input?: string | Buffer): { ok: boolean; stdout: string; stderr: string } {
   try {
@@ -160,6 +174,7 @@ export function captureWorkspaceStartManifest(gitTopLevel: string): WorkspaceSta
   const entries = statusRes.ok ? parsePorcelainZ(statusRes.stdout) : [];
   for (const entry of entries) {
     if (entry.relPath === "node_modules" || entry.relPath.startsWith("node_modules/")) continue;
+    if (entry.xy === "??" && isExcludedSecretOrDepPath(entry.relPath)) continue;
     const { fp, buf } = recordOverlayPath(gitTopLevel, entry.relPath, startOverlay, startContents);
     if (entry.xy === "??") {
       if (fp.existed && !fp.isSymlink && buf && buf.length <= MAX_UNTRACKED_COPY_BYTES) {
