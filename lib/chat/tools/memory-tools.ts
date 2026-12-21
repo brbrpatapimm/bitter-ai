@@ -1,5 +1,9 @@
 import { readOptionalString } from "@/lib/chat/tools/arguments";
-import { distillProceduralSkill, manageMemoryEntry, rankSessionSnippets } from "@/lib/bitter-memory";
+import { distillProceduralSkill, manageMemoryEntry } from "@/lib/bitter-memory";
+import {
+  searchCrossSessionEvidence,
+  type RecallEvidenceDocument,
+} from "@/lib/memory/cross-session-search";
 import { appendMemoryNote } from "@/lib/agent-context";
 import {
   canonicalWorkspaceEpisodicScope,
@@ -204,48 +208,117 @@ export function handleLearnSkill(context: ToolExecutionContext): ToolExecutionRe
 }
 
 export async function handleSessionSearch(context: ToolExecutionContext): Promise<ToolExecutionResult> {
-  const { args, auth, send, chatMessages, call } = context;
+  const { args, auth, send, chatMessages, call, activeWorkspaceId, workspaceId, localCwd } = context;
   const query = String(args.query ?? "").trim();
   const limit = Math.min(Math.max(Number(args.limit) || 6, 1), 12);
-  const { data: userConvs } = await auth.db
+  const effectiveWorkspaceId = (activeWorkspaceId || workspaceId || localCwd || "default").trim();
+  const allowCrossProject = args.scope === "all" && Array.isArray(args.allowed_workspaces);
+  const allowedWorkspaceScopes = allowCrossProject
+    ? (args.allowed_workspaces as unknown[]).map((w) => String(w || "").trim()).filter(Boolean)
+    : [];
+
+  // Scope conversations strictly to the caller's owner and active workspace unless explicitly authorized.
+  const convQuery = auth.db
     .from("conversations")
-    .select("id, title")
+    .select("id, title, workspace_id")
     .eq("user_id", auth.userId)
     .order("updated_at", { ascending: false })
-    .limit(25);
-  const convList = (userConvs ?? []) as Array<{ id: string; title?: string | null }>;
+    .limit(50);
+  const { data: userConvs } = await convQuery;
+  const rawConvList = (userConvs ?? []) as Array<{
+    id: string;
+    title?: string | null;
+    workspace_id?: string | null;
+  }>;
+  const convList = rawConvList.filter((c) => {
+    const convWs = (c.workspace_id || effectiveWorkspaceId).trim();
+    if (convWs === effectiveWorkspaceId) return true;
+    return allowCrossProject && allowedWorkspaceScopes.includes(convWs);
+  });
   const titleById = new Map(convList.map((c) => [c.id, c.title ?? "Untitled session"]));
+  const wsById = new Map(convList.map((c) => [c.id, (c.workspace_id || effectiveWorkspaceId).trim()]));
   const convIds = convList.map((c) => c.id);
-  let snippets: ReturnType<typeof rankSessionSnippets> = [];
+
+  const evidenceDocs: RecallEvidenceDocument[] = [];
   if (convIds.length > 0 && query) {
-    const { data: msgRows } = await auth.db
-      .from("messages")
-      .select("conversation_id, role, content, created_at")
-      .in("conversation_id", convIds)
-      .order("created_at", { ascending: false })
-      .limit(250);
-    const mapped = ((msgRows ?? []) as Array<{
-      conversation_id: string;
-      role: string;
-      content: string | null;
-      created_at: string;
-    }>).map((r) => ({
-      conversationId: r.conversation_id,
-      title: titleById.get(r.conversation_id),
-      role: r.role,
-      content: r.content ?? "",
-      createdAt: r.created_at,
-    }));
-    snippets = rankSessionSnippets(query, mapped, limit);
+    // Bounded pagination beyond the legacy 250-message ceiling (up to 6 pages x 250 = 1,500 rows)
+    const PAGE_SIZE = 250;
+    const MAX_PAGES = 6;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const from = page * PAGE_SIZE;
+      const to = from + PAGE_SIZE - 1;
+      const baseQuery = auth.db
+        .from("messages")
+        .select("id, conversation_id, role, content, created_at")
+        .in("conversation_id", convIds)
+        .order("created_at", { ascending: false });
+      const rangeFn = (
+        baseQuery as unknown as {
+          range?: (a: number, b: number) => PromiseLike<{ data: unknown[] | null }>;
+        }
+      ).range;
+      const pagedQuery =
+        typeof rangeFn === "function"
+          ? rangeFn.call(baseQuery, from, to)
+          : page === 0
+            ? baseQuery.limit(PAGE_SIZE)
+            : Promise.resolve({ data: [] as unknown[] });
+      const { data: msgRows } = await pagedQuery;
+      const batch = (msgRows ?? []) as Array<{
+        id?: string;
+        conversation_id: string;
+        role: string;
+        content: string | null;
+        created_at: string;
+      }>;
+      for (let i = 0; i < batch.length; i++) {
+        const r = batch[i];
+        const content = (r.content ?? "").trim();
+        if (!content) continue;
+        const msgId = r.id || `${r.conversation_id}_p${page}_${i}`;
+        evidenceDocs.push({
+          id: msgId,
+          originId: msgId,
+          ownerId: auth.userId,
+          workspaceScope: wsById.get(r.conversation_id) || effectiveWorkspaceId,
+          sourceKind: "history_db",
+          status: "active",
+          confirmed: r.role === "user",
+          conversationId: r.conversation_id,
+          turnId: msgId,
+          title: titleById.get(r.conversation_id),
+          content,
+          createdAt: r.created_at,
+        });
+      }
+      if (batch.length < PAGE_SIZE) break;
+    }
   }
+
+  const searchResult = searchCrossSessionEvidence(evidenceDocs, {
+    query,
+    ownerId: auth.userId,
+    workspaceScope: effectiveWorkspaceId,
+    allowCrossProject,
+    allowedWorkspaceScopes,
+    limit,
+  });
+
   send("tool_call", {
     name: "session_search",
     path: query,
-    count: snippets.length,
+    count: searchResult.matches.length,
   });
   chatMessages.push({
     role: "tool",
     tool_call_id: call.id,
-    content: JSON.stringify({ query, count: snippets.length, matches: snippets }),
+    content: JSON.stringify({
+      query,
+      count: searchResult.matches.length,
+      abstained: searchResult.abstained,
+      abstentionReason: searchResult.abstentionReason,
+      telemetry: searchResult.telemetry,
+      matches: searchResult.matches,
+    }),
   });
 }
