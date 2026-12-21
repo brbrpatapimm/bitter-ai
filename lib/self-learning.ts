@@ -10,6 +10,7 @@ import { persistRepoOperationalRules } from "@/lib/repo-learning";
 import { observeTurnForHabits } from "@/lib/habits-engine";
 import { updateSessionStateDoc } from "@/lib/session-state-doc";
 import { syncSessionTaskDocFromTurn } from "@/lib/session-docs";
+import { createLearnedSkillCandidate } from "@/lib/skills/lifecycle";
 import type { TurnTraceRecord } from "@/lib/chat/turn-state";
 
 export interface DetectedUserCorrection {
@@ -333,6 +334,28 @@ export function reflectAndLearnFromTurn(
 
       if (distilled.ok && distilled.slug) {
         result.distilledSkillName = distilled.slug;
+        // Register in skill lifecycle ledger as candidate (never silently enabled without evaluation)
+        createLearnedSkillCandidate({
+          slug: distilled.slug,
+          scope: trace.workspaceScope,
+          goal: `Auto-distilled verified ${trace.turnMode} workflow from self-recovered run`,
+          prerequisites: [`Mode: ${trace.turnMode}`],
+          triggers,
+          procedure: [
+            `Follow verified tool sequence: ${succeedingTools.join(" -> ")}.`,
+            "Verify outputs cleanly before concluding.",
+          ],
+          failureControls: failedSteps.map(
+            (f) => `Guard against ${f.name} error: ${(f.error || "failure").slice(0, 120)}`
+          ),
+          verificationEvidence: `Zero unrecovered tool errors across ${succeedingTools.join(", ")}.`,
+          prohibitions: ["Do not skip verification or widen tool policy."],
+          verificationPassed: trace.outcome === "success" && trace.unrecoveredErrors === 0,
+          evidenceFresh: true,
+          autoMemoryEnabled: options.autoMemoryEnabled,
+          filePath: distilled.filePath,
+          baseDataDir: options.baseDataDir,
+        });
       }
     }
 

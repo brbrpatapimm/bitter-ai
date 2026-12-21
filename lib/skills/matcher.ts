@@ -268,15 +268,30 @@ export function matchAutoTriggeredSkills(
   enabledSkills: InstalledSkill[],
   maxMatches = 3,
   recentContextText = "",
-  options?: { turnMode?: "plan" | "desktop" | "research" | "coding" | "general" }
+  options?: {
+    turnMode?: "plan" | "desktop" | "research" | "coding" | "general";
+    suppressedSlugs?: ReadonlySet<string>;
+  }
 ): InstalledSkill[] {
   const cleanMsg = userMessage.trim().toLowerCase();
   const cleanCtx = recentContextText.trim().toLowerCase();
   if (cleanMsg.length < 2 || enabledSkills.length === 0) return [];
 
+  const suppressed = options?.suppressedSlugs;
+  const dedupedEligible: InstalledSkill[] = [];
+  const seenInputSlugs = new Set<string>();
+  for (const s of enabledSkills) {
+    const slugLower = s.slug.toLowerCase();
+    if (seenInputSlugs.has(slugLower)) continue;
+    if (suppressed && suppressed.has(slugLower)) continue;
+    seenInputSlugs.add(slugLower);
+    dedupedEligible.push(s);
+  }
+  if (dedupedEligible.length === 0) return [];
+
   const picked: InstalledSkill[] = [];
   const pickedSlugs = new Set<string>();
-  const behavioral = pickDefaultBehavioralSkill(cleanMsg, enabledSkills);
+  const behavioral = pickDefaultBehavioralSkill(cleanMsg, dedupedEligible);
   if (behavioral) {
     picked.push(behavioral);
     pickedSlugs.add(behavioral.slug.toLowerCase());
@@ -304,14 +319,18 @@ export function matchAutoTriggeredSkills(
   };
 
   const scored: Array<{ skill: InstalledSkill; score: number }> = [];
-  for (const skill of enabledSkills) {
+  for (const skill of dedupedEligible) {
     if (shouldSkipSkill(skill, ctx)) continue;
     const score = scoreSkillMatch(skill, ctx);
     if (score !== null) scored.push({ skill, score });
   }
 
-  return [
-    ...picked,
-    ...scored.sort((a, b) => b.score - a.score).slice(0, remainingSlots).map((s) => s.skill),
-  ];
+  for (const entry of scored.sort((a, b) => b.score - a.score)) {
+    if (picked.length >= maxMatches) break;
+    const slugLower = entry.skill.slug.toLowerCase();
+    if (pickedSlugs.has(slugLower)) continue;
+    pickedSlugs.add(slugLower);
+    picked.push(entry.skill);
+  }
+  return picked;
 }
