@@ -51,6 +51,17 @@ export function readEditableLocalFile(
       return { ok: false, resolvedPath, error: `Path is a directory, not a file: ${resolvedPath}. Specify an exact file path.` };
     }
     const rawBuf = fs.readFileSync(resolvedPath);
+    if (
+      (rawBuf.length >= 2 &&
+        ((rawBuf[0] === 0xff && rawBuf[1] === 0xfe) || (rawBuf[0] === 0xfe && rawBuf[1] === 0xff))) ||
+      rawBuf.subarray(0, Math.min(rawBuf.length, 8192)).includes(0)
+    ) {
+      return {
+        ok: false,
+        resolvedPath,
+        error: `Refused text edit on binary or unsupported-encoding file: ${resolvedPath}`,
+      };
+    }
     const baseHash = crypto.createHash("sha256").update(rawBuf).digest("hex");
     if (expectedBase && (!expectedBase.existed || baseHash !== expectedBase.hash)) {
       return {
