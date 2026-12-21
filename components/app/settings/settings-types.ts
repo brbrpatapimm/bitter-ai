@@ -80,9 +80,13 @@ export interface EpisodicMemoryItem {
   sourceKind: "user_confirmed" | "code_verified" | "inferred";
   title: string;
   content: string;
+  createdAt?: number;
   confirmedAt: number | null;
   expiresAt: number | null;
   filePath: string | null;
+  fileHash?: string | null;
+  versionHash?: string;
+  needsReview?: boolean;
   recallReason?: string;
 }
 

@@ -42,6 +42,7 @@ export interface UpsertEpisodicMemoryInput {
   expiresAt?: number | null;
   filePath?: string | null;
   fileHash?: string | null;
+  expectedScopeGeneration?: number;
   nowMs?: number;
   baseDataDir?: string;
 }
@@ -51,7 +52,96 @@ export interface UpsertEpisodicMemoryResult {
   action: "inserted" | "reinforced" | "superseded" | "rejected" | "unavailable";
   id?: number;
   supersededId?: number;
+  conflict?: boolean;
+  versionHash?: string;
   reason?: string;
+}
+
+function sha256Hex(raw: string): string {
+  return crypto.createHash("sha256").update(raw).digest("hex");
+}
+
+export function computeMemoryVersionHash(rec: Pick<
+  EpisodicMemoryRecord,
+  "id" | "scope" | "title" | "content" | "status" | "lastUsedAt"
+>): string {
+  return sha256Hex(
+    `${rec.id}|${rec.scope}|${rec.title}|${rec.content}|${rec.status}|${rec.lastUsedAt}`
+  ).slice(0, 16);
+}
+
+export function getMemoryScopeGeneration(scope: string, baseDataDir?: string): number {
+  const cleanScope = (scope || "").trim();
+  if (!cleanScope) return 1;
+  const db = openMemoryIndexDb(baseDataDir);
+  if (!db) return 1;
+  try {
+    const row = db
+      .prepare(`SELECT generation FROM episodic_scope_generations WHERE scope = ?`)
+      .get(cleanScope);
+    return Number(row?.generation ?? 1);
+  } catch {
+    return 1;
+  }
+}
+
+function bumpScopeGeneration(
+  db: NonNullable<ReturnType<typeof openMemoryIndexDb>>,
+  scope: string,
+  now: number
+): number {
+  const currentRow = db
+    .prepare(`SELECT generation FROM episodic_scope_generations WHERE scope = ?`)
+    .get(scope);
+  const nextGen = Number(currentRow?.generation ?? 1) + 1;
+  db.prepare(
+    `INSERT INTO episodic_scope_generations (scope, generation, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(scope) DO UPDATE SET generation = excluded.generation, updated_at = excluded.updated_at`
+  ).run(scope, nextGen, now);
+  return nextGen;
+}
+
+function recordDeletionTombstone(
+  db: NonNullable<ReturnType<typeof openMemoryIndexDb>>,
+  scope: string,
+  topicKey: string,
+  content: string,
+  generation: number,
+  now: number
+): void {
+  const normTopic = topicKey.trim().toLowerCase();
+  const normContent = content.trim().toLowerCase().replace(/\s+/g, " ");
+  // Store ONLY SHA-256 hashes — NEVER persist raw deleted memory content in tombstones.
+  db.prepare(
+    `INSERT INTO episodic_deletion_tombstones (scope, topic_hash, content_hash, scope_generation, deleted_at)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(scope, sha256Hex(normTopic), sha256Hex(normContent), generation, now);
+}
+
+function isBlockedByDeletionTombstone(
+  db: NonNullable<ReturnType<typeof openMemoryIndexDb>>,
+  scope: string,
+  topicKey: string,
+  content: string
+): boolean {
+  const topicHash = sha256Hex(topicKey.trim().toLowerCase());
+  const contentHash = sha256Hex(content.trim().toLowerCase().replace(/\s+/g, " "));
+  const row = db
+    .prepare(
+      `SELECT id FROM episodic_deletion_tombstones
+       WHERE scope = ? AND (topic_hash = ? OR content_hash = ?)
+       LIMIT 1`
+    )
+    .get(scope, topicHash, contentHash);
+  return Boolean(row);
+}
+
+function computeNeedsReview(rec: EpisodicMemoryRecord, nowMs: number): boolean {
+  if (rec.memoryKind === "hypothesis" && !rec.confirmedAt) return true;
+  if (rec.expiresAt !== null && rec.expiresAt - nowMs <= 7 * 24 * 60 * 60 * 1000) return true;
+  const ageDays = (nowMs - rec.createdAt) / (24 * 60 * 60 * 1000);
+  return !rec.confirmedAt && ageDays >= 30;
 }
 
 const SUPERSEDE_CATEGORIES = new Set<EpisodicMemoryCategory>([
@@ -120,13 +210,45 @@ export function upsertEpisodicMemory(
   const filePath = normalizeMemoryFilePath(input.filePath);
   const fileHash = (input.fileHash || "").trim() || null;
 
+  // Guard against delayed background writes racing with a deletion or workspace wipe
+  if (typeof input.expectedScopeGeneration === "number") {
+    const curGenRow = db
+      .prepare(`SELECT generation FROM episodic_scope_generations WHERE scope = ?`)
+      .get(scope);
+    const curGen = Number(curGenRow?.generation ?? 1);
+    if (input.expectedScopeGeneration < curGen) {
+      return {
+        ok: false,
+        action: "rejected",
+        reason: "Skipped delayed write from stale scope generation after delete or wipe.",
+      };
+    }
+  }
+  if (sourceKind !== "user_confirmed" && isBlockedByDeletionTombstone(db, scope, topicKey, content)) {
+    return {
+      ok: false,
+      action: "rejected",
+      reason: "Blocked delayed automatic write matching a deleted memory tombstone.",
+    };
+  }
+  if (sourceKind === "user_confirmed") {
+    // Explicit user re-addition clears matching tombstone for this topic/content
+    const topicHash = sha256Hex(topicKey.trim().toLowerCase());
+    const contentHash = sha256Hex(content.trim().toLowerCase().replace(/\s+/g, " "));
+    db.prepare(
+      `DELETE FROM episodic_deletion_tombstones WHERE scope = ? AND (topic_hash = ? OR content_hash = ?)`
+    ).run(scope, topicHash, contentHash);
+  }
+
+  // Only match unexpired active rows so expired revisions are never revived by matching text
   const existingRows = db
     .prepare(
       `SELECT * FROM episodic_memories
        WHERE scope = ? AND category = ? AND topic_key = ? AND status = 'active'
+         AND (expires_at IS NULL OR expires_at > ?)
        ORDER BY last_used_at DESC LIMIT 5`
     )
-    .all(scope, category, topicKey)
+    .all(scope, category, topicKey, now)
     .map(mapEpisodicRow);
 
   const normContent = content.toLowerCase().replace(/\s+/g, " ");
@@ -181,25 +303,34 @@ export function upsertEpisodicMemory(
   };
 }
 
+function checkCodeFactVerification(
+  rec: EpisodicMemoryRecord,
+  workspaceRoot?: string
+): "verified" | "withhold_unverifiable" | "stale_on_disk" {
+  if (!rec.filePath || !rec.fileHash) return "verified";
+  // Without a workspace root we cannot prove file state right now -> withhold without permanently superseding.
+  if (!workspaceRoot) return "withhold_unverifiable";
+  const rootResolved = path.resolve(workspaceRoot);
+  const fullPath = path.resolve(rootResolved, rec.filePath);
+  const rel = path.relative(rootResolved, fullPath);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) return "withhold_unverifiable";
+  try {
+    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+      return "stale_on_disk";
+    }
+    const bytes = fs.readFileSync(fullPath);
+    const currentHash = crypto.createHash("sha256").update(bytes).digest("hex");
+    return currentHash === rec.fileHash ? "verified" : "stale_on_disk";
+  } catch {
+    return "withhold_unverifiable";
+  }
+}
+
 function isCodeFactStaleOnDisk(
   rec: EpisodicMemoryRecord,
   workspaceRoot?: string
 ): boolean {
-  if (!workspaceRoot || !rec.filePath || !rec.fileHash) return false;
-  const rootResolved = path.resolve(workspaceRoot);
-  const fullPath = path.resolve(rootResolved, rec.filePath);
-  const rel = path.relative(rootResolved, fullPath);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) return false;
-  try {
-    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
-      return true;
-    }
-    const bytes = fs.readFileSync(fullPath);
-    const currentHash = crypto.createHash("sha256").update(bytes).digest("hex");
-    return currentHash !== rec.fileHash;
-  } catch {
-    return false;
-  }
+  return checkCodeFactVerification(rec, workspaceRoot) === "stale_on_disk";
 }
 
 export function recallRelevantMemories(
@@ -248,8 +379,12 @@ export function recallRelevantMemories(
   const scored: EpisodicMemoryRecord[] = [];
   for (const r of rows) {
     const rec = mapEpisodicRow(r);
-    if (isCodeFactStaleOnDisk(rec, options?.workspaceRoot)) {
+    const codeVerdict = checkCodeFactVerification(rec, options?.workspaceRoot);
+    if (codeVerdict === "stale_on_disk") {
       staleIds.push(rec.id);
+      continue;
+    }
+    if (codeVerdict === "withhold_unverifiable") {
       continue;
     }
     const bm25Norm = Math.min(1, Math.abs(Number(r.bm25_rank ?? 0)) / 10);
@@ -349,6 +484,20 @@ export function deleteScopedMemoryById(
   const db = openMemoryIndexDb(baseDataDir);
   if (!db) return false;
   try {
+    const existing = db
+      .prepare(`SELECT topic_key, content FROM episodic_memories WHERE id = ? AND scope = ?`)
+      .get(Math.floor(numId), cleanScope);
+    if (!existing) return false;
+    const now = Date.now();
+    const nextGen = bumpScopeGeneration(db, cleanScope, now);
+    recordDeletionTombstone(
+      db,
+      cleanScope,
+      String(existing.topic_key ?? ""),
+      String(existing.content ?? ""),
+      nextGen,
+      now
+    );
     const res = db
       .prepare(`DELETE FROM episodic_memories WHERE id = ? AND scope = ?`)
       .run(Math.floor(numId), cleanScope) as { changes?: number };
@@ -389,6 +538,13 @@ export function deleteMemoriesByWorkspaceScopeConfirmed(params: {
   actualActiveCount: number;
   deletedActiveCount: number;
   purgedRows: number;
+  scopeGeneration?: number;
+  remainingSummary?: {
+    globalActiveCount: number;
+    otherWorkspacesActiveCount: number;
+    historyPreserved: boolean;
+    backupsPreserved: boolean;
+  };
 } {
   const cleanScope = (params.scope || "").trim();
   if (!cleanScope || cleanScope === "global") {
@@ -418,9 +574,35 @@ export function deleteMemoriesByWorkspaceScopeConfirmed(params: {
         purgedRows: 0,
       };
     }
+    const doomedRows = db
+      .prepare(`SELECT topic_key, content FROM episodic_memories WHERE scope = ?`)
+      .all(cleanScope);
+    const nextGen = bumpScopeGeneration(db, cleanScope, now);
+    for (const doomed of doomedRows) {
+      recordDeletionTombstone(
+        db,
+        cleanScope,
+        String(doomed.topic_key ?? ""),
+        String(doomed.content ?? ""),
+        nextGen,
+        now
+      );
+    }
     const res = db
       .prepare(`DELETE FROM episodic_memories WHERE scope = ?`)
       .run(cleanScope) as { changes?: number };
+    const globalRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM episodic_memories
+         WHERE scope = 'global' AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)`
+      )
+      .get(now);
+    const otherRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM episodic_memories
+         WHERE scope != 'global' AND scope != ? AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)`
+      )
+      .get(cleanScope, now);
     db.exec("COMMIT;");
     return {
       ok: true,
@@ -428,6 +610,13 @@ export function deleteMemoriesByWorkspaceScopeConfirmed(params: {
       actualActiveCount,
       deletedActiveCount: actualActiveCount,
       purgedRows: Number(res?.changes ?? 0),
+      scopeGeneration: nextGen,
+      remainingSummary: {
+        globalActiveCount: Number(globalRow?.cnt ?? 0),
+        otherWorkspacesActiveCount: Number(otherRow?.cnt ?? 0),
+        historyPreserved: true,
+        backupsPreserved: true,
+      },
     };
   } catch {
     try { db.exec("ROLLBACK;"); } catch { /* ignore */ }
@@ -443,6 +632,7 @@ export function correctEpisodicMemory(params: {
   newMemoryKind?: EpisodicMemoryKind;
   filePath?: string | null;
   fileHash?: string | null;
+  expectedVersionHash?: string;
   nowMs?: number;
   baseDataDir?: string;
 }): UpsertEpisodicMemoryResult {
@@ -459,13 +649,32 @@ export function correctEpisodicMemory(params: {
   const db = openMemoryIndexDb(params.baseDataDir);
   if (!db) return { ok: false, action: "unavailable", reason: "node:sqlite unavailable" };
 
-  const existingRow = db
-    .prepare(`SELECT * FROM episodic_memories WHERE id = ? AND scope = ? AND status = 'active'`)
+  const anyRow = db
+    .prepare(`SELECT * FROM episodic_memories WHERE id = ? AND scope = ?`)
     .get(Math.floor(params.id), cleanScope);
-  if (!existingRow) {
+  if (!anyRow) {
     return { ok: false, action: "rejected", reason: "Memory entry not found in the specified scope." };
   }
-  const existing = mapEpisodicRow(existingRow);
+  const existing = mapEpisodicRow(anyRow);
+  if (existing.status !== "active") {
+    return {
+      ok: false,
+      action: "rejected",
+      conflict: true,
+      reason: "Revision conflict: memory entry was already updated or superseded in another tab. Refresh to load the latest revision.",
+    };
+  }
+  if (
+    params.expectedVersionHash &&
+    computeMemoryVersionHash(existing) !== params.expectedVersionHash
+  ) {
+    return {
+      ok: false,
+      action: "rejected",
+      conflict: true,
+      reason: "Revision conflict: memory entry changed since you opened it. Refresh to load the latest revision.",
+    };
+  }
   const now = params.nowMs ?? Date.now();
   const nextKind = params.newMemoryKind ?? existing.memoryKind;
   const nextExpiresAt = computeMemoryExpiry({ memoryKind: nextKind, nowMs: now });
@@ -499,7 +708,16 @@ export function correctEpisodicMemory(params: {
       nextFilePath,
       nextFileHash
     );
-  return { ok: true, action: "superseded", id: Number(res.lastInsertRowid), supersededId: existing.id };
+  const newId = Number(res.lastInsertRowid);
+  const versionHash = computeMemoryVersionHash({
+    id: newId,
+    scope: existing.scope,
+    title: nextTitle,
+    content,
+    status: "active",
+    lastUsedAt: now,
+  });
+  return { ok: true, action: "superseded", id: newId, supersededId: existing.id, versionHash };
 }
 
 export function countScopedActiveMemories(
@@ -528,13 +746,16 @@ export function countScopedActiveMemories(
 
 function mapRedactedScopedRow(
   row: Record<string, unknown>,
-  cleanScope: string
+  cleanScope: string,
+  nowMs = Date.now()
 ): EpisodicMemoryRecord {
   const rec = mapEpisodicRow(row);
   return {
     ...rec,
     title: redactSecrets(rec.title),
     content: redactSecrets(rec.content),
+    versionHash: computeMemoryVersionHash(rec),
+    needsReview: computeNeedsReview(rec, nowMs),
     recallReason: buildRecallReason(rec, cleanScope),
   };
 }

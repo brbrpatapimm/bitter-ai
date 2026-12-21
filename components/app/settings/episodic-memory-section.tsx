@@ -32,7 +32,10 @@ export interface EpisodicMemorySectionProps {
     id: number;
     newContent: string;
     newTitle?: string;
+    expectedVersionHash?: string;
   }) => Promise<boolean>;
+  onRefresh?: (scopeType: "global" | "workspace") => Promise<void>;
+  conflictMessage?: string | null;
   onDelete: (input: { scopeType: "global" | "workspace"; id: number }) => Promise<boolean>;
   onExport: (scopeType: "global" | "workspace") => Promise<void>;
   onWipeWorkspace: (input: {
@@ -58,9 +61,25 @@ function formatKindBadge(item: EpisodicMemoryItem): string {
 }
 
 function formatConfirmedMeta(item: EpisodicMemoryItem): string {
-  if (!item.confirmedAt) return `Source: ${item.sourceKind} · Unconfirmed`;
-  const iso = new Date(item.confirmedAt).toISOString().slice(0, 10);
-  return `Source: ${item.sourceKind} · Confirmed ${iso}`;
+  const parts: string[] = [
+    `Scope: ${item.scope === "global" ? "Global" : "Workspace"}`,
+    `Source: ${item.sourceKind}`,
+  ];
+  if (item.createdAt) {
+    parts.push(`Created ${new Date(item.createdAt).toISOString().slice(0, 10)}`);
+  }
+  if (item.confirmedAt) {
+    parts.push(`Confirmed ${new Date(item.confirmedAt).toISOString().slice(0, 10)}`);
+  } else {
+    parts.push("Unconfirmed");
+  }
+  if (item.expiresAt) {
+    parts.push(`Expires ${new Date(item.expiresAt).toISOString().slice(0, 10)}`);
+  }
+  if (item.filePath) {
+    parts.push(`File: ${item.filePath}${item.fileHash ? `@${item.fileHash.slice(0, 8)}` : ""}`);
+  }
+  return parts.join(" · ");
 }
 
 export function EpisodicMemorySection({
@@ -77,6 +96,8 @@ export function EpisodicMemorySection({
   onLoadMore,
   onAdd,
   onCorrect,
+  onRefresh,
+  conflictMessage,
   onDelete,
   onExport,
   onWipeWorkspace,
@@ -122,11 +143,13 @@ export function EpisodicMemorySection({
   const submitEdit = async (id: number) => {
     const content = editContent.trim();
     if (!content) return;
+    const currentItem = items.find((it) => it.id === id);
     const ok = await onCorrect({
       scopeType,
       id,
       newTitle: editTitle.trim() || undefined,
       newContent: content,
+      expectedVersionHash: currentItem?.versionHash,
     });
     if (ok) {
       setEditingId(null);
@@ -334,6 +357,26 @@ export function EpisodicMemorySection({
         </div>
       )}
 
+      {conflictMessage && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200"
+        >
+          <span>{conflictMessage}</span>
+          {onRefresh && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-6 px-2 text-[10.5px]"
+              onClick={() => void onRefresh(scopeType)}
+            >
+              Refresh
+            </Button>
+          )}
+        </div>
+      )}
+
       {items.length === 0 ? (
         <p className="rounded-lg border border-dashed border-border/70 px-3 py-2 text-[11px] text-muted-foreground">
           No active episodic memories in this scope.
@@ -353,6 +396,11 @@ export function EpisodicMemorySection({
                       <span className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-foreground">
                         {formatKindBadge(item)}
                       </span>
+                      {item.needsReview && (
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-400">
+                          Needs review
+                        </span>
+                      )}
                       <span className="font-medium text-foreground">{item.title}</span>
                     </div>
                     <p className="text-[10.5px] text-muted-foreground">
