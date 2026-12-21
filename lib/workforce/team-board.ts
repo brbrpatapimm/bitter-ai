@@ -94,7 +94,7 @@ function ensureTeamBoardSchema(baseDataDir?: string) {
   const db = openWorkforceDb(baseDataDir);
   db.exec(`
     CREATE TABLE IF NOT EXISTS team_board_items (
-      task_id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL,
       owner_id TEXT NOT NULL,
       workspace_key TEXT NOT NULL,
       title TEXT NOT NULL,
@@ -107,7 +107,8 @@ function ensureTeamBoardSchema(baseDataDir?: string) {
       thread_id TEXT,
       pending_decision_id TEXT,
       child_outcomes_json TEXT NOT NULL DEFAULT '[]',
-      updated_at INTEGER NOT NULL
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (owner_id, workspace_key, task_id)
     );
     CREATE INDEX IF NOT EXISTS idx_team_board_scope
       ON team_board_items(owner_id, workspace_key, updated_at DESC);
@@ -150,6 +151,35 @@ function ensureTeamBoardSchema(baseDataDir?: string) {
     CREATE INDEX IF NOT EXISTS idx_team_events_scope
       ON team_board_events(owner_id, workspace_key, event_seq ASC);
   `);
+  const boardDef = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'team_board_items'")
+    .get();
+  if (boardDef && String(boardDef.sql ?? "").includes("task_id TEXT PRIMARY KEY")) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      ALTER TABLE team_board_items RENAME TO team_board_items_v1;
+      CREATE TABLE team_board_items (
+        task_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        workspace_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        assignee_agent_id TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1,
+        latest_attempt INTEGER NOT NULL DEFAULT 1,
+        execution_stage TEXT NOT NULL DEFAULT 'queued',
+        verification_status TEXT NOT NULL DEFAULT 'pending',
+        apply_status TEXT NOT NULL DEFAULT 'not_ready',
+        thread_id TEXT,
+        pending_decision_id TEXT,
+        child_outcomes_json TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner_id, workspace_key, task_id)
+      );
+      INSERT INTO team_board_items SELECT * FROM team_board_items_v1;
+      DROP TABLE team_board_items_v1;
+      COMMIT;
+    `);
+  }
   return db;
 }
 
@@ -255,7 +285,7 @@ export function upsertTeamBoardItem(params: {
       `INSERT INTO team_board_items
        (task_id, owner_id, workspace_key, title, assignee_agent_id, revision, latest_attempt, execution_stage, verification_status, apply_status, thread_id, pending_decision_id, child_outcomes_json, updated_at)
        VALUES (?, ?, ?, ?, ?, 1, 1, 'queued', 'pending', 'not_ready', ?, NULL, '[]', ?)
-       ON CONFLICT(task_id) DO UPDATE SET
+       ON CONFLICT(owner_id, workspace_key, task_id) DO UPDATE SET
          title = excluded.title,
          assignee_agent_id = excluded.assignee_agent_id,
          thread_id = COALESCE(excluded.thread_id, team_board_items.thread_id),
@@ -290,8 +320,10 @@ export function upsertTeamBoardItem(params: {
   }
 
   const row = db
-    .prepare("SELECT * FROM team_board_items WHERE task_id = ?")
-    .get(params.taskId.trim())!;
+    .prepare(
+      "SELECT * FROM team_board_items WHERE owner_id = ? AND workspace_key = ? AND task_id = ?"
+    )
+    .get(params.ownerId.trim(), workspaceKey, params.taskId.trim())!;
   return { item: mapItem(row), eventSeq };
 }
 
@@ -540,7 +572,11 @@ export function applyTeamBoardUpdate(params: {
   }
 
   const updated = mapItem(
-    db.prepare("SELECT * FROM team_board_items WHERE task_id = ?").get(current.taskId)!
+    db
+      .prepare(
+        "SELECT * FROM team_board_items WHERE owner_id = ? AND workspace_key = ? AND task_id = ?"
+      )
+      .get(current.ownerId, current.workspaceKey, current.taskId)!
   );
   return { ok: true, ignoredStale: false, item: updated, eventSeq };
 }
