@@ -3,7 +3,7 @@ import "server-only";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { EXT_TO_LANG, MAX_GIANT_REPO_FILES, SKIP_DIRS } from "./types";
+import { EXT_TO_LANG, isIgnoredGeneratedPath, MAX_GIANT_REPO_FILES, SKIP_DIRS } from "./types";
 
 function discoverViaGit(
   resolvedRoot: string,
@@ -27,7 +27,7 @@ function discoverViaGit(
     for (const p of raw.split("\0")) {
       if (!p) continue;
       const norm = p.replace(/\\/g, "/");
-      if (norm.split("/").some((s) => SKIP_DIRS.has(s))) continue;
+      if (isIgnoredGeneratedPath(norm)) continue;
       const ext = path.posix.extname(norm).toLowerCase();
       if (!EXT_TO_LANG[ext]) continue;
       relFiles.push(norm);
@@ -85,9 +85,11 @@ export function discoverRepoCodeFiles(
           depth: cur.depth + 1,
         });
       } else if (e.isFile()) {
+        const relPath = cur.relDir ? `${cur.relDir}/${e.name}` : e.name;
+        if (isIgnoredGeneratedPath(relPath)) continue;
         const ext = path.extname(e.name).toLowerCase();
         if (!EXT_TO_LANG[ext]) continue;
-        relFiles.push(cur.relDir ? `${cur.relDir}/${e.name}` : e.name);
+        relFiles.push(relPath);
         if (relFiles.length >= maxFiles) {
           truncated = true;
           break;
@@ -148,10 +150,34 @@ export function resolveImportTarget(
     return relByStem.get(noExt) || (relSet.has(joined) ? joined : null);
   }
   const slashForm = clean.replace(/::|\./g, "/");
+  const pkgMatch = /^@[^/]+\/([^/]+)(?:\/(.*))?$/.exec(clean);
+  if (pkgMatch) {
+    const pkgName = pkgMatch[1];
+    const subPath = pkgMatch[2]?.replace(/\.(?:js|mjs|cjs|ts|tsx|jsx)$/, "");
+    const pkgCandidates = subPath
+      ? [
+          `packages/${pkgName}/src/${subPath}`,
+          `packages/${pkgName}/${subPath}`,
+          `apps/${pkgName}/src/${subPath}`,
+          `apps/${pkgName}/${subPath}`,
+        ]
+      : [
+          `packages/${pkgName}/src`,
+          `packages/${pkgName}`,
+          `apps/${pkgName}/src`,
+          `apps/${pkgName}`,
+        ];
+    for (const candidate of pkgCandidates) {
+      const hit = relByStem.get(candidate) || (relSet.has(candidate) ? candidate : null);
+      if (hit) return hit;
+    }
+  }
   return (
     relByStem.get(slashForm) ||
     relByStem.get(`src/${slashForm}`) ||
     relByStem.get(`lib/${slashForm}`) ||
+    relByStem.get(`packages/${slashForm}/src`) ||
+    relByStem.get(`packages/${slashForm}`) ||
     null
   );
 }

@@ -173,7 +173,15 @@ export function syncSnapshotFromDisk(
   }
 
   const existing = entry.snapshots.get(norm);
-  if (existing && !forceBump && existing.mtimeMs === stat.mtimeMs && existing.size === stat.size) return existing;
+  if (
+    existing &&
+    !forceBump &&
+    existing.mtimeMs === stat.mtimeMs &&
+    existing.size === stat.size &&
+    Date.now() - stat.mtimeMs >= 2_500
+  ) {
+    return existing;
+  }
 
   let content: string;
   try { content = fs.readFileSync(fileName, "utf8"); } catch { return existing ?? null; }
@@ -193,6 +201,12 @@ export function getOrCreateTsLanguageService(resolvedFile: string, cwd: string):
   const existing = pool.get(poolKey);
   if (existing) {
     existing.lastUsedAt = Date.now();
+    for (const rootFile of Array.from(existing.rootFiles)) {
+      if (!fs.existsSync(rootFile)) {
+        existing.rootFiles.delete(rootFile);
+        existing.snapshots.delete(normalizeFileKey(rootFile));
+      }
+    }
     if (Date.now() - existing.lastFileScanAt > ROOT_SCAN_REFRESH_MS) {
       const cfg = parseProjectConfig(existing.ts, projectRoot, tsconfigPath);
       for (const f of cfg.fileNames) existing.rootFiles.add(path.resolve(f));
@@ -270,6 +284,26 @@ export function notifyLspFileChanged(filePath: string, cwd: string): void {
       entry.snapshots.delete(norm);
     }
     entry.lastUsedAt = Date.now();
+  }
+}
+
+export function invalidateTsServiceForWorkspace(cwd: string): void {
+  const normRoot = normalizeFileKey(cwd);
+  const pool = gLspTs.__bitterTsLspPool;
+  if (!pool) return;
+  for (const entry of pool.values()) {
+    const entryRoot = normalizeFileKey(entry.projectRoot);
+    if (entryRoot === normRoot || entryRoot.startsWith(`${normRoot}/`) || normRoot.startsWith(`${entryRoot}/`)) {
+      entry.lastFileScanAt = 0;
+      for (const rootFile of Array.from(entry.rootFiles)) {
+        if (!fs.existsSync(rootFile)) {
+          entry.rootFiles.delete(rootFile);
+          entry.snapshots.delete(normalizeFileKey(rootFile));
+        } else {
+          syncSnapshotFromDisk(entry, rootFile, true);
+        }
+      }
+    }
   }
 }
 

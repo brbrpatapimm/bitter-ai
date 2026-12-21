@@ -149,6 +149,17 @@ export function handleReadSymbol(context: ToolExecutionContext): ToolExecutionRe
           kind: res.kind,
           lines: `${res.startLine}-${res.endLine}`,
           code: res.code,
+          ...(res.source ? { source: res.source } : {}),
+          ...(res.confidence ? { confidence: res.confidence } : {}),
+          ...(res.contentHash ? { contentHash: res.contentHash } : {}),
+          ...(typeof res.ambiguous === "boolean" ? { ambiguous: res.ambiguous } : {}),
+          ...(typeof res.clarificationRequired === "boolean"
+            ? { clarificationRequired: res.clarificationRequired }
+            : {}),
+          ...(res.clarificationPrompt ? { clarificationPrompt: res.clarificationPrompt } : {}),
+          ...(typeof res.writeTargetSafe === "boolean"
+            ? { writeTargetSafe: res.writeTargetSafe }
+            : {}),
           ...(res.otherMatches ? { otherMatches: res.otherMatches } : {}),
         })
       : JSON.stringify(res),

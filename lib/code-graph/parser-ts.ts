@@ -34,6 +34,8 @@ interface AstExtractCtx {
   sf: import("typescript").SourceFile;
   lines: string[];
   imports: string[];
+  importAliasMap: Map<string, string>;
+  overloadStartLines: Map<string, number>;
   symbols: Omit<IndexedSymbol, "filePath">[];
   callRefs: Omit<IndexedCallRef, "callerFile">[];
   seenCalls: Set<string>;
@@ -48,11 +50,16 @@ function hasExportMod(ts: TsModuleLike, node: import("typescript").Node): boolea
   return Boolean(mods?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
 }
 
+function hasDefaultMod(ts: TsModuleLike, node: import("typescript").Node): boolean {
+  const mods = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
+  return Boolean(mods?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword));
+}
+
 function clipSig(lines: string[], startLine: number): string {
   return (lines[startLine - 1] ?? "").trim().replace(/\s+/g, " ").slice(0, 180);
 }
 
-function recordCall(ctx: AstExtractCtx, name: string, pos: number, callerSym: string): void {
+function pushCallRef(ctx: AstExtractCtx, name: string, pos: number, callerSym: string): void {
   if (!name || name.length < 2 || CALL_NOISE_NAMES.has(name)) return;
   if (ctx.callRefs.length >= 250) return;
   const line = lineOf(ctx.sf, pos);
@@ -65,6 +72,14 @@ function recordCall(ctx: AstExtractCtx, name: string, pos: number, callerSym: st
     line,
     snippet: (ctx.lines[line - 1] ?? "").trim().slice(0, 180),
   });
+}
+
+function recordCall(ctx: AstExtractCtx, name: string, pos: number, callerSym: string): void {
+  pushCallRef(ctx, name, pos, callerSym);
+  const canonical = ctx.importAliasMap.get(name);
+  if (canonical && canonical !== name) {
+    pushCallRef(ctx, canonical, pos, callerSym);
+  }
 }
 
 function pushNamedSymbol(
@@ -99,14 +114,31 @@ function tryHandleDeclaration(
   parentSym: string | null
 ): { handled: boolean; nextParent: string | null; skipChildren?: boolean } {
   const { ts, sf } = ctx;
-  if (ts.isFunctionDeclaration(node) && node.name) {
-    const name = node.name.text;
+  if (ts.isFunctionDeclaration(node)) {
+    const isDefault = hasDefaultMod(ts, node);
+    const name = node.name?.text ?? (isDefault ? "default" : "");
+    if (!name) return { handled: false, nextParent: parentSym };
     const qname = parentSym ? `${parentSym}.${name}` : name;
-    pushNamedSymbol(ctx, node, {
+    const startLine = lineOf(sf, node.getStart(sf));
+    if (!node.body) {
+      const prev = ctx.overloadStartLines.get(qname);
+      if (prev === undefined || startLine < prev) {
+        ctx.overloadStartLines.set(qname, startLine);
+      }
+      return { handled: true, nextParent: parentSym, skipChildren: true };
+    }
+    const earliestStart = ctx.overloadStartLines.get(qname);
+    ctx.overloadStartLines.delete(qname);
+    const effectiveStart = earliestStart !== undefined ? Math.min(earliestStart, startLine) : startLine;
+    const endLine = lineOf(sf, node.getEnd());
+    ctx.symbols.push({
       name,
       qualifiedName: qname,
       kind: "function",
-      exported: hasExportMod(ts, node),
+      signature: clipSig(ctx.lines, startLine),
+      startLine: effectiveStart,
+      endLine,
+      exported: hasExportMod(ts, node) || isDefault,
       parentName: parentSym,
     });
     return { handled: true, nextParent: qname };
@@ -200,6 +232,8 @@ export function extractTsJsWithAst(
     sf,
     lines,
     imports: [],
+    importAliasMap: new Map<string, string>(),
+    overloadStartLines: new Map<string, number>(),
     symbols: [],
     callRefs: [],
     seenCalls: new Set<string>(),
@@ -211,11 +245,30 @@ export function extractTsJsWithAst(
       if (ts.isStringLiteral(node.moduleSpecifier)) {
         ctx.imports.push(node.moduleSpecifier.text);
       }
+      const clause = node.importClause;
+      if (clause?.name) {
+        ctx.importAliasMap.set(clause.name.text, "default");
+      }
+      if (clause?.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+        for (const el of clause.namedBindings.elements) {
+          if (el.propertyName) {
+            ctx.importAliasMap.set(el.name.text, el.propertyName.text);
+          }
+        }
+      }
       return;
     }
     if (ts.isExportDeclaration(node)) {
       if (node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
         ctx.imports.push(node.moduleSpecifier.text);
+      }
+      return;
+    }
+    if (ts.isExportAssignment(node) && ts.isIdentifier(node.expression)) {
+      const targetName = node.expression.text;
+      const existing = ctx.symbols.find((s) => s.name === targetName);
+      if (existing) {
+        existing.exported = true;
       }
       return;
     }
@@ -274,6 +327,19 @@ export function extractTsJsWithAst(
   };
 
   visit(sf);
+  for (const [qname, startLine] of ctx.overloadStartLines.entries()) {
+    const shortName = qname.includes(".") ? qname.split(".").pop() || qname : qname;
+    ctx.symbols.push({
+      name: shortName,
+      qualifiedName: qname,
+      kind: "function",
+      signature: clipSig(ctx.lines, startLine),
+      startLine,
+      endLine: startLine,
+      exported: /\bexport\b/.test(ctx.lines[startLine - 1] ?? ""),
+      parentName: qname.includes(".") ? qname.slice(0, qname.lastIndexOf(".")) : null,
+    });
+  }
   return {
     lang,
     lineCount: lines.length,

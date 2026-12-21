@@ -249,6 +249,48 @@ function findEnclosingSpan(
   return "<module>";
 }
 
+function stripInlineComments(line: string, inBlockComment: boolean): { cleaned: string; inBlockComment: boolean } {
+  let out = "";
+  let inBlock = inBlockComment;
+  let quote: string | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    const next = line[i + 1];
+    if (inBlock) {
+      if (ch === "*" && next === "/") {
+        inBlock = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (quote) {
+      out += ch;
+      if (ch === "\\" && i + 1 < line.length) {
+        out += line[i + 1];
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      break;
+    }
+    if (ch === "/" && next === "*") {
+      inBlock = true;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return { cleaned: out, inBlockComment: inBlock };
+}
+
 export function extractBraceLanguageStructural(content: string, lang: string): ExtractedFileData {
   const lines = content.split(/\r?\n/);
   const imports: string[] = [];
@@ -257,13 +299,17 @@ export function extractBraceLanguageStructural(content: string, lang: string): E
   const seenCalls = new Set<string>();
   const defMatchers = getDefMatchersForLang(lang);
   const spans: Array<{ name: string; startLine: number; endLine: number }> = [];
+  const cleanedLines: string[] = [];
 
+  let inBlock = false;
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("*")) continue;
+    const res = stripInlineComments(lines[i], inBlock);
+    inBlock = res.inBlockComment;
+    cleanedLines.push(res.cleaned);
+    const trimmed = res.cleaned.trim();
+    if (!trimmed) continue;
 
-    const imp = extractBraceImport(line, lang);
+    const imp = extractBraceImport(res.cleaned, lang);
     if (imp) imports.push(imp);
 
     const matched = matchBraceSymbolDef(lines, i, lang, defMatchers);
@@ -274,14 +320,14 @@ export function extractBraceLanguageStructural(content: string, lang: string): E
   }
 
   const callRe = /\b([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(/g;
-  for (let i = 0; i < lines.length && callRefs.length < 250; i++) {
-    const line = lines[i];
+  for (let i = 0; i < cleanedLines.length && callRefs.length < 250; i++) {
+    const line = cleanedLines[i];
     const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("//")) continue;
+    if (!trimmed) continue;
     const lineNo = i + 1;
     recordLineCalls({
       line,
-      trimmed,
+      trimmed: lines[i].trim(),
       lineNo,
       callerSym: findEnclosingSpan(spans, lineNo),
       callRe,

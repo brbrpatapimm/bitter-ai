@@ -1,4 +1,5 @@
 import "server-only";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DiagnosticItem } from "@/lib/lsp-types";
@@ -6,19 +7,41 @@ import type { DiagnosticItem } from "@/lib/lsp-types";
 export type TsModule = typeof import("typescript");
 
 export type LspQueryAction = "definition" | "references" | "hover" | "diagnostics";
+export type NavigationSource = "lsp" | "ast" | "text-hint";
+export type NavigationConfidence = "high" | "medium" | "low";
+
+export interface StdioLspClientLike {
+  syncDocument(resolvedFile: string, content: string): string;
+  request(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<unknown>;
+}
 
 export interface LspLocation {
   file: string;
   relPath: string;
   line: number;
+  endLine?: number;
   col: number;
+  endCol?: number;
   snippet: string;
   isDefinition?: boolean;
+  source?: NavigationSource;
+  confidence?: NavigationConfidence;
+  contentHash?: string;
+  writeTargetSafe?: boolean;
 }
 
 export interface LspQueryResult {
   ok: boolean;
-  engine: "ts-language-service" | "stdio-lsp" | "ast-fallback";
+  engine: "ts-language-service" | "stdio-lsp" | "ast-fallback" | "text-hint";
+  source?: NavigationSource;
+  confidence?: NavigationConfidence;
+  contentHash?: string;
+  ambiguous?: boolean;
+  clarificationRequired?: boolean;
+  clarificationPrompt?: string;
+  writeTargetSafe?: boolean;
+  fallbackReason?: string;
+  staleResponseDiscarded?: boolean;
   action: LspQueryAction;
   file: string;
   durationMs: number;
@@ -29,6 +52,18 @@ export interface LspQueryResult {
   diagnostics?: DiagnosticItem[];
   crossFileDiagnostics?: DiagnosticItem[];
   error?: string;
+}
+
+export function computeContentHash(content: string): string {
+  return crypto.createHash("sha256").update(content).digest("hex").slice(0, 16);
+}
+
+export function computeFileContentHash(filePath: string): string | undefined {
+  try {
+    return computeContentHash(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    return undefined;
+  }
 }
 
 export interface TrackedFileSnapshot {
