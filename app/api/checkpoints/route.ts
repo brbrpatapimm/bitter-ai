@@ -6,6 +6,10 @@ import {
   recoverIncompleteCheckpoints,
   rollbackToCheckpoint,
 } from "@/lib/checkpoints";
+import {
+  forkSessionSnapshot,
+  rollbackSessionToUndoPoint,
+} from "@/lib/chat/session-recovery";
 import { getDefaultLocalCwd, isLocalDesktopRuntime, resolveLocalPath } from "@/lib/local-fs";
 
 function resolveSafeWorkspaceCwd(rawCwd: string | null | undefined): string {
@@ -46,6 +50,10 @@ export async function POST(request: Request) {
       action?: string;
       cwd?: string;
       checkpointId?: string;
+      conversationId?: string;
+      forkConversationId?: string;
+      branchEventSeq?: number;
+      targetEventSeq?: number;
       previewHashes?: Record<string, string>;
       forcePaths?: string[];
       allowLegacy?: boolean;
@@ -55,6 +63,26 @@ export async function POST(request: Request) {
     if (body.action === "recover") {
       const report = await recoverIncompleteCheckpoints({ cwd });
       return NextResponse.json({ ok: true, cwd, ...report });
+    }
+    if (body.action === "fork_session") {
+      const srcId = body.conversationId?.trim();
+      const forkId = body.forkConversationId?.trim();
+      if (!srcId || !forkId) {
+        return NextResponse.json(
+          { error: "conversationId and forkConversationId are required" },
+          { status: 400 }
+        );
+      }
+      const forked = forkSessionSnapshot({
+        sourceConversationId: srcId,
+        forkConversationId: forkId,
+        branchEventSeq:
+          typeof body.branchEventSeq === "number" && Number.isFinite(body.branchEventSeq)
+            ? body.branchEventSeq
+            : 0,
+        sourceMessages: [],
+      });
+      return NextResponse.json({ ok: true, forked });
     }
     if (body.action !== "rollback") {
       return NextResponse.json({ error: "Unsupported action" }, { status: 400 });
@@ -68,7 +96,24 @@ export async function POST(request: Request) {
       allowLegacy: Boolean(body.allowLegacy),
     });
 
-    return NextResponse.json({ ok: result.status !== "failed", cwd, ...result });
+    let sessionRollback = null;
+    if (result.status !== "failed" && body.conversationId?.trim()) {
+      sessionRollback = rollbackSessionToUndoPoint({
+        conversationId: body.conversationId.trim(),
+        targetEventSeq:
+          typeof body.targetEventSeq === "number" && Number.isFinite(body.targetEventSeq)
+            ? body.targetEventSeq
+            : 0,
+        historyUpToPoint: [],
+      });
+    }
+
+    return NextResponse.json({
+      ok: result.status !== "failed",
+      cwd,
+      ...result,
+      ...(sessionRollback ? { sessionRollback } : {}),
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Rollback failed";
     return NextResponse.json({ error: message }, { status: 400 });

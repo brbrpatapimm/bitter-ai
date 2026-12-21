@@ -28,7 +28,7 @@ export async function runPlanningStage(ctx: MutatingExecutionContext): Promise<s
       preset: "planner",
       allowWrite: false,
       prompt: isSlice
-        ? `Inspect the codebase and split this task into 2 to 4 disjoint, conflict-free implementation slices:\n${run.prompt}\nOutput a fenced \`\`\`json block: {"slices":[{"role":"...","files":["..."],"prompt":"..."}]}`
+        ? `Inspect the codebase and split this task into 2 to 4 disjoint, conflict-free implementation slices with explicit IDs, target files, and dependencies:\n${run.prompt}\nOutput a fenced \`\`\`json block: {"slices":[{"id":"slice-1","role":"...","files":["..."],"dependsOn":[],"prompt":"..."}]}`
         : `Inspect the codebase and produce a tight, surgical implementation plan (exact files to edit, edge cases, verification command) for:\n${run.prompt}`,
     },
     modelChain: models.effectiveSmart,

@@ -10,6 +10,11 @@ import {
   listAllSkills,
   setSkillsEnabledBatch,
 } from "@/lib/skills-store";
+import {
+  approveAndEnableSkillCandidate,
+  evaluateSkillCandidate,
+  rollbackSkillVersion,
+} from "@/lib/skills/lifecycle";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,6 +32,36 @@ const postSchema = z.discriminatedUnion("action", [
     description: z.string().max(400).optional().default(""),
     instructions: z.string().min(1).max(120_000),
     scope: z.enum(["global", "workspace"]).optional(),
+    cwd: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal("evaluate_candidate"),
+    slug: z.string().min(1).max(120),
+    cases: z
+      .array(
+        z.object({
+          id: z.string().min(1),
+          kind: z.enum(["relevant", "near_miss"]),
+          prompt: z.string().min(1),
+          baselineToolCalls: z.number().int().min(0),
+          baselineVerified: z.boolean(),
+          withSkillToolCalls: z.number().int().min(0),
+          withSkillVerified: z.boolean(),
+        })
+      )
+      .min(1),
+    cwd: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal("promote_candidate"),
+    slug: z.string().min(1).max(120),
+    userApproved: z.boolean(),
+    cwd: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal("rollback_skill"),
+    slug: z.string().min(1).max(120),
+    targetVersion: z.number().int().min(1).optional(),
     cwd: z.string().optional(),
   }),
 ]);
@@ -115,6 +150,30 @@ export async function POST(request: Request) {
       installed: res.installed,
       skills: listAllSkills(parsed.data.cwd),
     });
+  }
+
+  if (parsed.data.action === "evaluate_candidate") {
+    const evalRes = evaluateSkillCandidate({
+      slug: parsed.data.slug,
+      cases: parsed.data.cases,
+    });
+    return NextResponse.json(evalRes, { status: evalRes.ok ? 200 : 422 });
+  }
+
+  if (parsed.data.action === "promote_candidate") {
+    const promRes = approveAndEnableSkillCandidate({
+      slug: parsed.data.slug,
+      userApproved: parsed.data.userApproved,
+    });
+    return NextResponse.json(promRes, { status: promRes.ok ? 200 : 400 });
+  }
+
+  if (parsed.data.action === "rollback_skill") {
+    const rbRes = rollbackSkillVersion({
+      slug: parsed.data.slug,
+      targetVersion: parsed.data.targetVersion,
+    });
+    return NextResponse.json(rbRes, { status: rbRes.ok ? 200 : 400 });
   }
 
   const created = createManualSkill({

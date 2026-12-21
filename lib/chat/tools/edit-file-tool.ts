@@ -7,8 +7,110 @@ import { withToolRecovery } from "@/lib/harness-iq";
 import { resolveLocalPath } from "@/lib/local-fs";
 import type { ExpectedFileBase } from "@/lib/local-fs/atomic-write";
 import { completeFileCheckpointSnapshot, markFileCheckpointFailed, recordFileCheckpointSnapshot } from "@/lib/checkpoints";
+import { executeFileBatch } from "@/lib/file-batch";
+import type { FileBatchOpInput } from "@/lib/file-batch";
 import type { FileProposal } from "@/lib/types";
 import { invalidateTurnVerification, recordToolEditFailure, type ToolExecutionContext, type ToolExecutionResult } from "./context";
+
+export async function handleBatchEditFiles(
+  context: ToolExecutionContext
+): Promise<ToolExecutionResult> {
+  const {
+    args,
+    canUseLocalFs,
+    isPlanMode,
+    chatMessages,
+    call,
+    send,
+    turnCheckpointId,
+    checkpointOwner,
+    fileReadDedupCache,
+    toolsUsed,
+    toolTurn,
+  } = context;
+  toolTurn.hadEditAttempt = true;
+
+  if (!canUseLocalFs || isPlanMode) {
+    chatMessages.push({
+      role: "tool",
+      tool_call_id: call.id,
+      content: JSON.stringify({
+        ok: false,
+        error: isPlanMode
+          ? "batch_edit_files is blocked in Plan Mode."
+          : "batch_edit_files requires local desktop workspace mode.",
+      }),
+    });
+    return;
+  }
+
+  const rawOps = Array.isArray(args.operations) ? args.operations : [];
+  const operations: FileBatchOpInput[] = rawOps
+    .map((item) => {
+      const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+      const kind = String(rec.kind ?? "edit") as FileBatchOpInput["kind"];
+      return {
+        kind,
+        path: String(rec.path ?? "").trim(),
+        ...(typeof rec.toPath === "string" ? { toPath: rec.toPath.trim() } : {}),
+        ...(typeof rec.content === "string" ? { content: rec.content } : {}),
+        ...(typeof rec.target === "string" ? { target: rec.target } : {}),
+        ...(typeof rec.replacement === "string" ? { replacement: rec.replacement } : {}),
+        ...(typeof rec.expectedBaseHash === "string"
+          ? { expectedBaseHash: rec.expectedBaseHash }
+          : {}),
+      };
+    })
+    .filter((o) => o.path.length > 0);
+
+  if (operations.length === 0) {
+    chatMessages.push({
+      role: "tool",
+      tool_call_id: call.id,
+      content: JSON.stringify({ ok: false, error: "operations array is required." }),
+    });
+    return;
+  }
+
+  const forbiddenTargets = Array.isArray(args.forbidden_targets)
+    ? args.forbidden_targets.map(String)
+    : undefined;
+
+  const res = await executeFileBatch({
+    cwd: toolTurn.currentLocalCwd,
+    operations,
+    checkpointId: turnCheckpointId,
+    owner: checkpointOwner,
+    forbiddenTargets,
+  });
+
+  toolsUsed.push("batch_edit_files");
+  send("tool_call", {
+    name: "batch_edit_files",
+    count: operations.length,
+    path: operations.map((o) => o.path).slice(0, 3).join(", "),
+  });
+
+  if (res.ok && res.applied.length > 0) {
+    invalidateTurnVerification(toolTurn);
+    fileReadDedupCache.invalidateAll();
+    for (const p of res.applied) {
+      invalidateDiagnosticsCache(toolTurn.currentLocalCwd, p);
+    }
+  } else {
+    recordToolEditFailure(
+      toolTurn,
+      res.error || "Batch edit failed",
+      res.conflicted.length > 0
+    );
+  }
+
+  chatMessages.push({
+    role: "tool",
+    tool_call_id: call.id,
+    content: JSON.stringify(res),
+  });
+}
 
 function buildEditToolPayload(params: {
   effectiveOk: boolean;
