@@ -58,7 +58,7 @@ function ensureHandoffSchema(baseDataDir?: string) {
   const db = openWorkforceDb(baseDataDir);
   db.exec(`
     CREATE TABLE IF NOT EXISTS task_assignments (
-      task_id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL,
       owner_id TEXT NOT NULL,
       workspace_key TEXT NOT NULL,
       assignee_agent_id TEXT NOT NULL,
@@ -69,7 +69,8 @@ function ensureHandoffSchema(baseDataDir?: string) {
       stopped_at INTEGER,
       handoff_count INTEGER NOT NULL DEFAULT 0,
       depends_on_json TEXT NOT NULL DEFAULT '[]',
-      updated_at INTEGER NOT NULL
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (owner_id, workspace_key, task_id)
     );
     CREATE INDEX IF NOT EXISTS idx_task_assignments_scope
       ON task_assignments(owner_id, workspace_key, assignee_agent_id);
@@ -98,6 +99,33 @@ function ensureHandoffSchema(baseDataDir?: string) {
     CREATE INDEX IF NOT EXISTS idx_handoff_offers_task
       ON task_handoff_offers(task_id, status, created_at DESC);
   `);
+  const assignDef = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'task_assignments'")
+    .get();
+  if (assignDef && String(assignDef.sql ?? "").includes("task_id TEXT PRIMARY KEY")) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      ALTER TABLE task_assignments RENAME TO task_assignments_v1;
+      CREATE TABLE task_assignments (
+        task_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        workspace_key TEXT NOT NULL,
+        assignee_agent_id TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1,
+        generation INTEGER NOT NULL DEFAULT 1,
+        plan_revision INTEGER NOT NULL DEFAULT 1,
+        write_frozen INTEGER NOT NULL DEFAULT 0,
+        stopped_at INTEGER,
+        handoff_count INTEGER NOT NULL DEFAULT 0,
+        depends_on_json TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner_id, workspace_key, task_id)
+      );
+      INSERT INTO task_assignments SELECT * FROM task_assignments_v1;
+      DROP TABLE task_assignments_v1;
+      COMMIT;
+    `);
+  }
   return db;
 }
 
@@ -201,8 +229,10 @@ export function createTaskAssignment(params: {
   );
 
   const row = db
-    .prepare("SELECT * FROM task_assignments WHERE task_id = ?")
-    .get(params.taskId.trim())!;
+    .prepare(
+      "SELECT * FROM task_assignments WHERE owner_id = ? AND workspace_key = ? AND task_id = ?"
+    )
+    .get(params.ownerId.trim(), workspaceKey, params.taskId.trim())!;
   return { ok: true, assignment: mapAssignment(row) };
 }
 
@@ -314,8 +344,8 @@ export function offerTaskHandoff(params: {
   db.exec("BEGIN IMMEDIATE");
   try {
     db.prepare(
-      "UPDATE task_assignments SET write_frozen = 1, updated_at = ? WHERE task_id = ? AND generation = ?"
-    ).run(now, task.taskId, task.generation);
+      "UPDATE task_assignments SET write_frozen = 1, updated_at = ? WHERE owner_id = ? AND workspace_key = ? AND task_id = ? AND generation = ?"
+    ).run(now, task.ownerId, task.workspaceKey, task.taskId, task.generation);
 
     db.prepare(
       `INSERT INTO task_handoff_offers
@@ -414,15 +444,17 @@ export function acceptTaskHandoff(params: {
         "UPDATE task_handoff_offers SET status = 'expired', reason = 'offer_expired', resolved_at = ? WHERE offer_id = ?"
       ).run(now, offer.offerId);
       db.prepare(
-        "UPDATE task_assignments SET write_frozen = 0, updated_at = ? WHERE task_id = ? AND assignee_agent_id = ? AND generation = ?"
-      ).run(now, offer.taskId, offer.fromAgentId, offer.sourceGeneration);
+        "UPDATE task_assignments SET write_frozen = 0, updated_at = ? WHERE owner_id = ? AND workspace_key = ? AND task_id = ? AND assignee_agent_id = ? AND generation = ?"
+      ).run(now, offer.ownerId, offer.workspaceKey, offer.taskId, offer.fromAgentId, offer.sourceGeneration);
       db.exec("COMMIT");
       return { ok: false, status: 409, code: "offer_expired", error: "Handoff offer expired." };
     }
 
     const taskRow = db
-      .prepare("SELECT * FROM task_assignments WHERE task_id = ?")
-      .get(offer.taskId);
+      .prepare(
+        "SELECT * FROM task_assignments WHERE owner_id = ? AND workspace_key = ? AND task_id = ?"
+      )
+      .get(offer.ownerId, offer.workspaceKey, offer.taskId);
     if (!taskRow) {
       db.exec("ROLLBACK");
       return { ok: false, status: 404, code: "task_not_found", error: "Task not found." };
@@ -455,7 +487,9 @@ export function acceptTaskHandoff(params: {
              write_frozen = 0,
              handoff_count = handoff_count + 1,
              updated_at = ?
-         WHERE task_id = ?
+         WHERE owner_id = ?
+           AND workspace_key = ?
+           AND task_id = ?
            AND assignee_agent_id = ?
            AND revision = ?
            AND generation = ?
@@ -464,6 +498,8 @@ export function acceptTaskHandoff(params: {
       .run(
         offer.toAgentId,
         now,
+        offer.ownerId,
+        offer.workspaceKey,
         offer.taskId,
         offer.fromAgentId,
         params.expectedRevision,
@@ -505,7 +541,11 @@ export function acceptTaskHandoff(params: {
     db.prepare("SELECT * FROM task_handoff_offers WHERE offer_id = ?").get(params.offerId)!
   );
   const finalTask = mapAssignment(
-    db.prepare("SELECT * FROM task_assignments WHERE task_id = ?").get(finalOffer.taskId)!
+    db
+      .prepare(
+        "SELECT * FROM task_assignments WHERE owner_id = ? AND workspace_key = ? AND task_id = ?"
+      )
+      .get(finalOffer.ownerId, finalOffer.workspaceKey, finalOffer.taskId)!
   );
   return { ok: true, assignment: finalTask, offer: finalOffer, autoMergeAllowed: false };
 }
@@ -537,8 +577,8 @@ export function expirePendingHandoffs(params: {
       ).run(now, offer.offerId);
       // Unfreeze old owner only if still active and not stopped
       db.prepare(
-        "UPDATE task_assignments SET write_frozen = 0, updated_at = ? WHERE task_id = ? AND assignee_agent_id = ? AND generation = ? AND stopped_at IS NULL"
-      ).run(now, offer.taskId, offer.fromAgentId, offer.sourceGeneration);
+        "UPDATE task_assignments SET write_frozen = 0, updated_at = ? WHERE owner_id = ? AND workspace_key = ? AND task_id = ? AND assignee_agent_id = ? AND generation = ? AND stopped_at IS NULL"
+      ).run(now, offer.ownerId, offer.workspaceKey, offer.taskId, offer.fromAgentId, offer.sourceGeneration);
       expiredOfferIds.push(offer.offerId);
     }
     db.exec("COMMIT");
@@ -567,13 +607,13 @@ export function stopTaskAndCancelHandoffs(params: {
   db.exec("BEGIN IMMEDIATE");
   try {
     db.prepare(
-      "UPDATE task_assignments SET stopped_at = ?, write_frozen = 1, generation = generation + 1, updated_at = ? WHERE task_id = ?"
-    ).run(now, now, task.taskId);
+      "UPDATE task_assignments SET stopped_at = ?, write_frozen = 1, generation = generation + 1, updated_at = ? WHERE owner_id = ? AND workspace_key = ? AND task_id = ?"
+    ).run(now, now, task.ownerId, task.workspaceKey, task.taskId);
     const res = db
       .prepare(
-        "UPDATE task_handoff_offers SET status = 'cancelled', reason = 'parent_stopped', resolved_at = ? WHERE task_id = ? AND status = 'pending'"
+        "UPDATE task_handoff_offers SET status = 'cancelled', reason = 'parent_stopped', resolved_at = ? WHERE owner_id = ? AND workspace_key = ? AND task_id = ? AND status = 'pending'"
       )
-      .run(now, task.taskId);
+      .run(now, task.ownerId, task.workspaceKey, task.taskId);
     db.exec("COMMIT");
     return { stopped: true, cancelledOffers: Number(res.changes ?? 0) };
   } catch (err) {

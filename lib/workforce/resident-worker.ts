@@ -98,13 +98,14 @@ function ensureResidentSchema(baseDataDir?: string) {
       status TEXT NOT NULL,
       worker_id TEXT,
       generation INTEGER,
-      effect_key TEXT NOT NULL UNIQUE,
+      effect_key TEXT NOT NULL,
       effect_intent_at INTEGER,
       effect_ack_at INTEGER,
       effect_verified INTEGER NOT NULL DEFAULT 0,
       result_summary TEXT,
       created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
+      updated_at INTEGER NOT NULL,
+      UNIQUE (owner_id, workspace_key, effect_key)
     );
     CREATE INDEX IF NOT EXISTS idx_resident_queue_scope
       ON resident_job_queue(owner_id, workspace_key, status, created_at ASC);
@@ -122,6 +123,35 @@ function ensureResidentSchema(baseDataDir?: string) {
     CREATE INDEX IF NOT EXISTS idx_resident_history_scope
       ON resident_job_history(owner_id, workspace_key, completed_at DESC);
   `);
+  const queueDef = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'resident_job_queue'")
+    .get();
+  if (queueDef && String(queueDef.sql ?? "").includes("effect_key TEXT NOT NULL UNIQUE")) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      ALTER TABLE resident_job_queue RENAME TO resident_job_queue_v1;
+      CREATE TABLE resident_job_queue (
+        job_id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        workspace_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL,
+        worker_id TEXT,
+        generation INTEGER,
+        effect_key TEXT NOT NULL,
+        effect_intent_at INTEGER,
+        effect_ack_at INTEGER,
+        effect_verified INTEGER NOT NULL DEFAULT 0,
+        result_summary TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (owner_id, workspace_key, effect_key)
+      );
+      INSERT INTO resident_job_queue SELECT * FROM resident_job_queue_v1;
+      DROP TABLE resident_job_queue_v1;
+      COMMIT;
+    `);
+  }
   return db;
 }
 
@@ -404,8 +434,10 @@ export function enqueueResidentJob(params: {
   ).run(jobId, params.ownerId.trim(), workspaceKey, redactSecrets(params.title).slice(0, 180), effectKey, now, now);
 
   const row = db
-    .prepare("SELECT * FROM resident_job_queue WHERE effect_key = ?")
-    .get(effectKey)!;
+    .prepare(
+      "SELECT * FROM resident_job_queue WHERE owner_id = ? AND workspace_key = ? AND effect_key = ?"
+    )
+    .get(params.ownerId.trim(), workspaceKey, effectKey)!;
   return mapJob(row);
 }
 

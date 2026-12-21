@@ -99,7 +99,7 @@ function ensureMailboxSchema(baseDataDir?: string) {
     );
 
     CREATE TABLE IF NOT EXISTS agent_messages (
-      message_id TEXT PRIMARY KEY,
+      message_id TEXT NOT NULL,
       thread_id TEXT NOT NULL,
       owner_id TEXT NOT NULL,
       workspace_key TEXT NOT NULL,
@@ -117,6 +117,7 @@ function ensureMailboxSchema(baseDataDir?: string) {
       cost_units INTEGER NOT NULL DEFAULT 1,
       expires_at INTEGER NOT NULL,
       created_at INTEGER NOT NULL,
+      PRIMARY KEY (thread_id, message_id),
       UNIQUE (thread_id, seq)
     );
     CREATE INDEX IF NOT EXISTS idx_agent_messages_thread
@@ -132,7 +133,7 @@ function ensureMailboxSchema(baseDataDir?: string) {
       delivered_at INTEGER,
       answered_at INTEGER,
       updated_at INTEGER NOT NULL,
-      UNIQUE (message_id, recipient_id)
+      UNIQUE (thread_id, message_id, recipient_id)
     );
     CREATE INDEX IF NOT EXISTS idx_agent_receipts_recipient
       ON agent_message_receipts(thread_id, recipient_id, status);
@@ -146,6 +147,56 @@ function ensureMailboxSchema(baseDataDir?: string) {
       flushed_at INTEGER
     );
   `);
+  // Migrate legacy single-column PK tables cleanly to thread-scoped composite PK
+  const msgDef = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agent_messages'")
+    .get();
+  if (msgDef && String(msgDef.sql ?? "").includes("message_id TEXT PRIMARY KEY")) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      ALTER TABLE agent_messages RENAME TO agent_messages_v1;
+      CREATE TABLE agent_messages (
+        message_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        workspace_key TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        sender_id TEXT NOT NULL,
+        recipient_ids_json TEXT NOT NULL,
+        correlation_id TEXT NOT NULL,
+        reply_to TEXT,
+        plan_revision INTEGER NOT NULL,
+        evidence_digest TEXT,
+        content TEXT NOT NULL,
+        artifact_refs_json TEXT NOT NULL,
+        is_automated INTEGER NOT NULL DEFAULT 0,
+        historical_only INTEGER NOT NULL DEFAULT 0,
+        cost_units INTEGER NOT NULL DEFAULT 1,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (thread_id, message_id),
+        UNIQUE (thread_id, seq)
+      );
+      INSERT INTO agent_messages SELECT * FROM agent_messages_v1;
+      DROP TABLE agent_messages_v1;
+      ALTER TABLE agent_message_receipts RENAME TO agent_message_receipts_v1;
+      CREATE TABLE agent_message_receipts (
+        receipt_id TEXT PRIMARY KEY,
+        message_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        recipient_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        reason TEXT,
+        delivered_at INTEGER,
+        answered_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        UNIQUE (thread_id, message_id, recipient_id)
+      );
+      INSERT INTO agent_message_receipts SELECT * FROM agent_message_receipts_v1;
+      DROP TABLE agent_message_receipts_v1;
+      COMMIT;
+    `);
+  }
   return db;
 }
 
@@ -423,8 +474,10 @@ export function sendAgentMessage(params: {
     .get(messageId, thread.threadId);
   if (existing) {
     const receipts = db
-      .prepare("SELECT * FROM agent_message_receipts WHERE message_id = ? ORDER BY recipient_id ASC")
-      .all(messageId)
+      .prepare(
+        "SELECT * FROM agent_message_receipts WHERE thread_id = ? AND message_id = ? ORDER BY recipient_id ASC"
+      )
+      .all(thread.threadId, messageId)
       .map(mapReceipt);
     return {
       ok: true,
@@ -551,8 +604,8 @@ export function sendAgentMessage(params: {
       db.prepare(
         `UPDATE agent_message_receipts
          SET status = 'answered', answered_at = ?, updated_at = ?
-         WHERE message_id = ? AND recipient_id = ? AND status IN ('queued', 'delivered')`
-      ).run(now, now, params.replyTo, params.runtimeSenderId.trim());
+         WHERE thread_id = ? AND message_id = ? AND recipient_id = ? AND status IN ('queued', 'delivered')`
+      ).run(now, now, thread.threadId, params.replyTo, params.runtimeSenderId.trim());
     }
 
     db.exec("COMMIT");
@@ -565,10 +618,14 @@ export function sendAgentMessage(params: {
     throw err;
   }
 
-  const msgRow = db.prepare("SELECT * FROM agent_messages WHERE message_id = ?").get(messageId)!;
+  const msgRow = db
+    .prepare("SELECT * FROM agent_messages WHERE thread_id = ? AND message_id = ?")
+    .get(thread.threadId, messageId)!;
   const receipts = db
-    .prepare("SELECT * FROM agent_message_receipts WHERE message_id = ? ORDER BY recipient_id ASC")
-    .all(messageId)
+    .prepare(
+      "SELECT * FROM agent_message_receipts WHERE thread_id = ? AND message_id = ? ORDER BY recipient_id ASC"
+    )
+    .all(thread.threadId, messageId)
     .map(mapReceipt);
 
   return {
