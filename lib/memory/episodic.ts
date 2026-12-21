@@ -577,26 +577,152 @@ export function listScopedEpisodicMemories(
   }
 }
 
+export interface EpisodicCursorPayload {
+  scope: string;
+  lastUsedAt: number;
+  id: number;
+}
+
+export function encodeEpisodicCursor(payload: EpisodicCursorPayload): string {
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+}
+
+export function decodeEpisodicCursor(
+  raw: string | undefined | null,
+  expectedScope: string
+): { ok: true; cursor: EpisodicCursorPayload } | { ok: false; error: string } {
+  const token = (raw || "").trim();
+  if (!token) return { ok: false, error: "Empty pagination cursor." };
+  try {
+    const parsed = JSON.parse(Buffer.from(token, "base64url").toString("utf8")) as Partial<EpisodicCursorPayload>;
+    if (
+      !parsed ||
+      typeof parsed.scope !== "string" ||
+      typeof parsed.lastUsedAt !== "number" ||
+      !Number.isFinite(parsed.lastUsedAt) ||
+      typeof parsed.id !== "number" ||
+      !Number.isInteger(parsed.id) ||
+      parsed.id <= 0
+    ) {
+      return { ok: false, error: "Invalid pagination cursor format." };
+    }
+    if (parsed.scope !== expectedScope) {
+      return { ok: false, error: "Pagination cursor does not belong to this scope." };
+    }
+    return {
+      ok: true,
+      cursor: { scope: parsed.scope, lastUsedAt: parsed.lastUsedAt, id: parsed.id },
+    };
+  } catch {
+    return { ok: false, error: "Malformed pagination cursor." };
+  }
+}
+
 export function listScopedEpisodicMemoriesPage(
   scope: string,
-  options?: { limit?: number; offset?: number; baseDataDir?: string; nowMs?: number }
+  options?: {
+    limit?: number;
+    offset?: number;
+    cursor?: string;
+    baseDataDir?: string;
+    nowMs?: number;
+  }
 ): {
   items: EpisodicMemoryRecord[];
   totalCount: number;
   hasMore: boolean;
   limit: number;
   offset: number;
+  nextOffset: number | null;
+  nextCursor: string | null;
+  cursorError?: string;
 } {
-  const limit = Math.max(1, Math.floor(options?.limit ?? 100));
+  const cleanScope = (scope || "").trim();
+  const limit = Math.min(100, Math.max(1, Math.floor(options?.limit ?? 100)));
   const offset = Math.max(0, Math.floor(options?.offset ?? 0));
-  const totalCount = countScopedActiveMemories(scope, options);
-  const items = listScopedEpisodicMemories(scope, { ...options, limit, offset });
+  const now = options?.nowMs ?? Date.now();
+  const totalCount = countScopedActiveMemories(cleanScope, {
+    baseDataDir: options?.baseDataDir,
+    nowMs: now,
+  });
+
+  if (options?.cursor) {
+    const decoded = decodeEpisodicCursor(options.cursor, cleanScope);
+    if (!decoded.ok) {
+      return {
+        items: [],
+        totalCount,
+        hasMore: false,
+        limit,
+        offset,
+        nextOffset: null,
+        nextCursor: null,
+        cursorError: decoded.error,
+      };
+    }
+    const db = openMemoryIndexDb(options?.baseDataDir);
+    if (!db) {
+      return {
+        items: [],
+        totalCount,
+        hasMore: false,
+        limit,
+        offset,
+        nextOffset: null,
+        nextCursor: null,
+      };
+    }
+    const rows = db
+      .prepare(
+        `SELECT * FROM episodic_memories
+         WHERE scope = ?
+           AND status = 'active'
+           AND (expires_at IS NULL OR expires_at > ?)
+           AND (last_used_at < ? OR (last_used_at = ? AND id < ?))
+         ORDER BY last_used_at DESC, id DESC
+         LIMIT ?`
+      )
+      .all(
+        cleanScope,
+        now,
+        decoded.cursor.lastUsedAt,
+        decoded.cursor.lastUsedAt,
+        decoded.cursor.id,
+        limit + 1
+      );
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const items = pageRows.map((row) => mapRedactedScopedRow(row, cleanScope));
+    const last = items[items.length - 1];
+    const nextCursor =
+      hasMore && last
+        ? encodeEpisodicCursor({ scope: cleanScope, lastUsedAt: last.lastUsedAt, id: last.id })
+        : null;
+    const nextOffset = hasMore ? offset + items.length : null;
+    return { items, totalCount, hasMore, limit, offset, nextOffset, nextCursor };
+  }
+
+  const items = listScopedEpisodicMemories(cleanScope, {
+    baseDataDir: options?.baseDataDir,
+    nowMs: now,
+    limit,
+    offset,
+  });
+  const hasMore = offset + items.length < totalCount;
+  const last = items[items.length - 1];
+  const nextOffset = hasMore ? offset + items.length : null;
+  const nextCursor =
+    hasMore && last
+      ? encodeEpisodicCursor({ scope: cleanScope, lastUsedAt: last.lastUsedAt, id: last.id })
+      : null;
   return {
     items,
     totalCount,
-    hasMore: offset + items.length < totalCount,
+    hasMore,
     limit,
     offset,
+    nextOffset,
+    nextCursor,
   };
 }
 

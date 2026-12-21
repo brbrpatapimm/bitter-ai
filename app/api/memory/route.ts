@@ -115,6 +115,9 @@ const postSchema = z.discriminatedUnion("action", [
     action: z.literal("episodic_list"),
     scopeType: episodicScopeTypeSchema,
     workspaceId: z.string().trim().max(128).optional(),
+    offset: z.number().int().min(0).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+    cursor: z.string().trim().max(240).optional(),
   }),
   z.object({
     action: z.literal("episodic_add"),
@@ -234,7 +237,7 @@ export async function GET(request: Request) {
   const episodicStats = getMemoryAndSkillStats();
   const workspacePage = workspaceScope
     ? listScopedEpisodicMemoriesPage(workspaceScope, { limit: 100, offset: 0 })
-    : { items: [], totalCount: 0, hasMore: false };
+    : { items: [], totalCount: 0, hasMore: false, nextOffset: null, nextCursor: null };
   const globalPage = listScopedEpisodicMemoriesPage("global", { limit: 100, offset: 0 });
   const reviewableLegacyGlobalMemories = listReviewableLegacyGlobalMemories();
 
@@ -253,9 +256,13 @@ export async function GET(request: Request) {
     episodicMemories: workspacePage.items,
     episodicTotalCount: workspacePage.totalCount,
     episodicHasMore: workspacePage.hasMore,
+    episodicNextOffset: workspacePage.nextOffset,
+    episodicNextCursor: workspacePage.nextCursor,
     globalEpisodicMemories: globalPage.items,
     globalEpisodicTotalCount: globalPage.totalCount,
     globalEpisodicHasMore: globalPage.hasMore,
+    globalEpisodicNextOffset: globalPage.nextOffset,
+    globalEpisodicNextCursor: globalPage.nextCursor,
     reviewableLegacyGlobalMemories,
     pendingLegacyOwnership,
     deletionNotice: MEMORY_DELETION_SCOPE_NOTICE,

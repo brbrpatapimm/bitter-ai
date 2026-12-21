@@ -13,9 +13,13 @@ export interface EpisodicMemorySectionProps {
   scopeType: "global" | "workspace";
   items: EpisodicMemoryItem[];
   totalCount?: number;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  loadError?: string | null;
   saving: boolean;
   deletionNotice?: string;
   onChangeScopeType: (scopeType: "global" | "workspace") => void;
+  onLoadMore?: (scopeType: "global" | "workspace") => Promise<void>;
   onAdd: (input: {
     scopeType: "global" | "workspace";
     category: "preference" | "fact" | "episode";
@@ -64,9 +68,13 @@ export function EpisodicMemorySection({
   scopeType,
   items,
   totalCount,
+  hasMore,
+  loadingMore,
+  loadError,
   saving,
   deletionNotice,
   onChangeScopeType,
+  onLoadMore,
   onAdd,
   onCorrect,
   onDelete,
@@ -430,6 +438,29 @@ export function EpisodicMemorySection({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {(hasMore || loadError) && onLoadMore && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          {loadError ? (
+            <span className="text-[11px] text-destructive">{loadError}</span>
+          ) : (
+            <span className="font-mono text-[10.5px] text-muted-foreground">
+              Showing {items.length} of {effectiveTotalCount} active items
+            </span>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={Boolean(loadingMore) || saving}
+            onClick={() => void onLoadMore(scopeType)}
+            className="h-7 gap-1.5 px-2.5 text-[11px]"
+          >
+            {loadingMore && <Loader2 className="size-3 animate-spin" />}
+            <span>{loadError ? "Retry" : loadingMore ? "Loading..." : "Load more"}</span>
+          </Button>
         </div>
       )}
 

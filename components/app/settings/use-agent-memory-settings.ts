@@ -53,13 +53,15 @@ export function useAgentMemorySettings(open: boolean, activeWorkspace?: ActiveWo
   React.useEffect(() => {
     if (!open) return;
 
+    const controller = new AbortController();
+    let cancelled = false;
     const memoryUrl = activeWorkspace?.id
       ? `/api/memory?workspaceId=${encodeURIComponent(activeWorkspace.id)}`
       : "/api/memory";
-    fetch(memoryUrl, { cache: "no-store" })
+    fetch(memoryUrl, { cache: "no-store", signal: controller.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (!d) return;
+        if (cancelled || !d) return;
         if (d.preferences) {
           setDefaultEffort(d.preferences.defaultEffort || "high");
           setPersonalization(
@@ -82,12 +84,17 @@ export function useAgentMemorySettings(open: boolean, activeWorkspace?: ActiveWo
       })
       .catch(() => {});
 
-    fetch("/api/search-keys", { cache: "no-store" })
+    fetch("/api/search-keys", { cache: "no-store", signal: controller.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (d && Array.isArray(d.keys)) setSearchKeys(d.keys);
+        if (!cancelled && d && Array.isArray(d.keys)) setSearchKeys(d.keys);
       })
       .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [open, activeWorkspace?.id, hydrateFromMemoryResponse]);
 
   const updateAgentPrefs = React.useCallback(
