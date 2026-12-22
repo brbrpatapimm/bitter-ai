@@ -14,6 +14,7 @@ import {
   revokeSkillVersion,
   type SkillReplayFixture,
 } from "@/lib/workforce/versioned-skills";
+import { buildReplayDashboardView, getPairedSkillReplay } from "@/lib/learning/skill-replay";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,9 +29,14 @@ export async function GET(request: Request) {
   const workspaceRoot = url.searchParams.get("workspaceRoot")?.trim() || "";
   if (!workspaceRoot) return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
   const routineId = url.searchParams.get("routineId")?.trim();
+  const replayRunId = url.searchParams.get("replayRunId")?.trim();
+  const replayRecord = replayRunId ? getPairedSkillReplay(replayRunId) : null;
   return NextResponse.json({
     matches: matchApprovedSkillsWithReason({ ownerId: auth.userId, workspaceRoot }),
     ...(routineId ? { pin: getRoutineSkillPin({ routineId, ownerId: auth.userId, workspaceRoot }) } : {}),
+    ...(replayRecord && replayRecord.ownerId === auth.userId
+      ? { replayDashboard: buildReplayDashboardView(replayRecord) }
+      : {}),
   });
 }
 

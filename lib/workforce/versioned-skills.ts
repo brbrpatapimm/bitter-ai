@@ -17,7 +17,9 @@ export interface SkillReplayFixture {
 }
 
 export interface SkillReplayReport {
+  mode: "simulated" | "isolated_replay";
   passed: boolean;
+  promotionEligible?: boolean;
   fixturesEvaluated: number;
   distinctRepos: number;
   failedStepId: string | null;
@@ -264,7 +266,9 @@ export function replaySkillVersionOffline(params: {
 
   const passed = !blockedReason;
   const report: SkillReplayReport = {
+    mode: "simulated",
     passed,
+    promotionEligible: false,
     fixturesEvaluated: params.fixtures.length,
     distinctRepos,
     failedStepId,
