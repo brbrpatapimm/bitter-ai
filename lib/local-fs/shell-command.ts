@@ -153,6 +153,11 @@ function runColdShellProcess(opts: {
       );
     };
 
+    if (signal?.aborted) {
+      finish("Command aborted by user.", 130, { aborted: true });
+      return;
+    }
+
     try {
       proc = spawn(bin, args, { cwd: activeDir, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: childEnv });
     } catch (err) {
@@ -253,6 +258,10 @@ export async function executeLocalShellCommand(
         ...(warmRes.rawOutput !== undefined ? { rawOutput: warmRes.rawOutput } : {}),
       };
     }
+  }
+
+  if (options?.signal?.aborted) {
+    return { output: "Command aborted by user.", exitCode: 130, cwd: activeDir, aborted: true };
   }
 
   return await runColdShellProcess({
