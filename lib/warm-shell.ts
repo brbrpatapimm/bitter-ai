@@ -23,7 +23,7 @@ const IDLE_REAP_MS = 5 * 60_000;
 const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const READY_MARKER = "__BITTER_WARM_READY__";
 
-function waitForProcessClose(proc: ChildProcess | null, timeoutMs = 1500): Promise<void> {
+function waitForProcessClose(proc: ChildProcess | null, timeoutMs = 3000): Promise<void> {
   if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
     return Promise.resolve();
   }
@@ -371,7 +371,13 @@ class WarmPowerShellManager {
     }
 
     if (params.signal?.aborted) {
-      return { output: "Command aborted by user.", exitCode: 130, cwd: params.cwd, warm: true };
+      return {
+        output: "Command aborted by user.",
+        exitCode: 130,
+        cwd: params.cwd,
+        warm: true,
+        aborted: true,
+      };
     }
 
     const id = randomUUID().replace(/-/g, "").slice(0, 16);
@@ -484,11 +490,9 @@ class WarmPowerShellManager {
     this.ready = false;
     this.resolveReadyWaiters(false);
     if (proc) {
-      try {
-        proc.stdin?.end("__BITTER_QUIT__\n");
-      } catch {
-        // ignore
-      }
+      // Kill the full process tree FIRST while the parent PID is still alive so
+      // `taskkill /T /F` cannot lose grandchild processes if __BITTER_QUIT__ exits
+      // the PowerShell host first.
       if (this.deps) {
         this.deps.killTree(proc.pid, proc);
       } else {
@@ -497,6 +501,11 @@ class WarmPowerShellManager {
         } catch {
           // ignore
         }
+      }
+      try {
+        proc.stdin?.end();
+      } catch {
+        // ignore
       }
     }
     return proc;
