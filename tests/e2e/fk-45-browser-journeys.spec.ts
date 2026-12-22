@@ -161,8 +161,11 @@ test("FK45A–FK45C: Two-tab real UI approve/undo sync, duplicate accept 409 ale
     await expect(tabA.locator("[data-suggestion-id]").first()).toContainText("accepted");
 
     await tabB.getByRole("button", { name: "Accept Investigate parser failure" }).click();
-    await expect(tabB.getByRole("alert")).toBeVisible();
-    await expect(tabB.getByRole("alert")).not.toBeEmpty();
+    const tabBAlert = tabB
+      .getByRole("region", { name: "Action review and proactive inbox" })
+      .getByRole("alert");
+    await expect(tabBAlert).toBeVisible();
+    await expect(tabBAlert).toContainText(/already accepted/i);
 
     const jobText = await tabA.locator("[data-suggestion-id]").first().innerText();
     const jobMatch = jobText.match(/job:\s*(rjob_[a-zA-Z0-9_-]+)/);
