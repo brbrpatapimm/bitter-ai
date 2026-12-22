@@ -134,21 +134,37 @@ export function selectCrossFamilyCriticModel(
 
 /**
  * Parses the critic model's strict JSON response cleanly (tolerating markdown fences).
- * Only retains `critical` and `high` severity findings to guarantee zero nitpick false positives.
+ * Only retains `critical` and `high` severity findings to avoid nitpick false positives.
+ * Fails closed (`verdict: "skipped"`, `reviewIncomplete: true`) on empty or invalid JSON
+ * so unparseable reviewer output is never treated as approval.
  */
 export function parseAdversarialCriticResponse(raw: string): {
-  verdict: "approve" | "issues_found";
+  verdict: "approve" | "issues_found" | "skipped";
   criticalIssues: CriticIssue[];
+  reviewIncomplete: boolean;
+  parseReason: string | null;
 } {
   const text = (raw || "").trim();
-  if (!text) return { verdict: "approve", criticalIssues: [] };
+  if (!text) {
+    return {
+      verdict: "skipped",
+      criticalIssues: [],
+      reviewIncomplete: true,
+      parseReason: "empty_response",
+    };
+  }
 
   const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
   const candidate = (fenceMatch ? fenceMatch[1] : text).trim();
   const start = candidate.indexOf("{");
   const end = candidate.lastIndexOf("}");
   if (start === -1 || end <= start) {
-    return { verdict: "approve", criticalIssues: [] };
+    return {
+      verdict: "skipped",
+      criticalIssues: [],
+      reviewIncomplete: true,
+      parseReason: "missing_json_object",
+    };
   }
 
   try {
@@ -157,6 +173,14 @@ export function parseAdversarialCriticResponse(raw: string): {
       criticalIssues?: unknown[];
       issues?: unknown[];
     };
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {
+        verdict: "skipped",
+        criticalIssues: [],
+        reviewIncomplete: true,
+        parseReason: "invalid_json_shape",
+      };
+    }
     const rawIssues = Array.isArray(parsed.criticalIssues)
       ? parsed.criticalIssues
       : Array.isArray(parsed.issues)
@@ -185,9 +209,16 @@ export function parseAdversarialCriticResponse(raw: string): {
     return {
       verdict: criticalIssues.length > 0 ? "issues_found" : "approve",
       criticalIssues,
+      reviewIncomplete: false,
+      parseReason: null,
     };
   } catch {
-    return { verdict: "approve", criticalIssues: [] };
+    return {
+      verdict: "skipped",
+      criticalIssues: [],
+      reviewIncomplete: true,
+      parseReason: "corrupted_json",
+    };
   }
 }
 
@@ -405,7 +436,9 @@ export async function runAdversarialDiffCritic(opts: {
       summary:
         parsed.verdict === "approve"
           ? `Cross-family critic (${targetModelId}) approved patch with 0 critical/high defects.`
-          : `Cross-family critic (${targetModelId}) flagged ${parsed.criticalIssues.length} critical/high defect(s).`,
+          : parsed.verdict === "skipped"
+            ? `Cross-family critic (${targetModelId}) response incomplete (${parsed.parseReason ?? "parse_failed"}); not treated as approved.`
+            : `Cross-family critic (${targetModelId}) flagged ${parsed.criticalIssues.length} critical/high defect(s).`,
     };
   } catch {
     // Critic is strictly best-effort and must never crash or delay a passing turn
