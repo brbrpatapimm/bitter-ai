@@ -99,6 +99,24 @@ export function isMutatingToolBlockedInPlanMode(
   return false;
 }
 
+/**
+ * Removes fenced code blocks, markdown blockquotes, quoted strings, and inline
+ * code literals so words like "perbaiki" or "just do it" inside quotes cannot
+ * spoof intent classification or bypass read-only Plan Mode.
+ */
+export function stripQuotedSegments(raw: string): string {
+  return (raw || "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/^\s*>.*$/gm, " ")
+    .replace(/“[^”\n]*”/g, " ")
+    .replace(/"[^"\n]*"/g, " ")
+    .replace(/'[^'\n]*'/g, " ")
+    .replace(/`[^`\n]*`/g, " ")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export function shouldAutoTriggerPlanMode(opts: {
   message: string;
   skipAutoPlan?: boolean;
@@ -110,14 +128,15 @@ export function shouldAutoTriggerPlanMode(opts: {
   }
   const msg = (opts.message || "").trim();
   if (!msg) return false;
-  if (DIRECT_EXECUTION_OVERRIDE_RE.test(msg)) return false;
-  if (EXPLICIT_PLAN_REQUEST_RE.test(msg)) return true;
+  const unquoted = stripQuotedSegments(msg);
+  if (DIRECT_EXECUTION_OVERRIDE_RE.test(unquoted)) return false;
+  if (EXPLICIT_PLAN_REQUEST_RE.test(unquoted)) return true;
 
   // Never interrupt short messages, questions, reviews, or quick tweaks
-  if (msg.length < 95) return false;
-  if (NON_PLAN_QUESTION_OR_SIMPLE_RE.test(msg)) return false;
+  if (unquoted.length < 95) return false;
+  if (NON_PLAN_QUESTION_OR_SIMPLE_RE.test(unquoted)) return false;
 
-  return BIG_ARCHITECTURAL_INTENT_RE.test(msg);
+  return BIG_ARCHITECTURAL_INTENT_RE.test(unquoted);
 }
 
 /**

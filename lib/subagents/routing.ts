@@ -4,6 +4,7 @@ import {
   resolveModelChain,
   type AvailableModel,
 } from "@/lib/models";
+import { stripQuotedSegments } from "@/lib/plan-mode";
 import type {
   AutoSubagentPlan,
   AutoSubagentPlanInput,
@@ -159,10 +160,7 @@ function shouldSkipAutoSubagents(input: AutoSubagentPlanInput, trimmed: string):
 
 export function planAutoSubagents(input: AutoSubagentPlanInput): AutoSubagentPlan | null {
   const hadQuotedSnippet = /^\s*>/m.test(input.message);
-  const trimmed = input.message
-    .replace(/^\s*>.*$/gm, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  const trimmed = stripQuotedSegments(input.message);
 
   if (shouldSkipAutoSubagents(input, trimmed)) return null;
 
