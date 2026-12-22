@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { DiffEditorPane } from "@/components/app/monaco-panel";
+import { ReviewUndoGroupPanel } from "@/components/app/right-panel/review-undo-group";
 import type { PendingProposalItem } from "@/components/app/right-panel/types";
 
 interface RightPanelDiffTabProps {
@@ -18,6 +19,7 @@ interface RightPanelDiffTabProps {
     action: "apply" | "reject"
   ) => Promise<void>;
   onBackToOverview: () => void;
+  undoGroup?: { workspaceRoot: string; groupId: string } | null;
 }
 
 export function RightPanelDiffTab({
@@ -26,10 +28,17 @@ export function RightPanelDiffTab({
   onSelectProposal,
   onProposalAction,
   onBackToOverview,
+  undoGroup,
 }: RightPanelDiffTabProps) {
   if (proposals.length === 0 || !activeProposal) {
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {undoGroup && (
+          <ReviewUndoGroupPanel
+            workspaceRoot={undoGroup.workspaceRoot}
+            groupId={undoGroup.groupId}
+          />
+        )}
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
           <GitCompare className="size-6 text-muted-foreground/50" />
           <div className="text-xs text-muted-foreground">No pending diffs in this session</div>
