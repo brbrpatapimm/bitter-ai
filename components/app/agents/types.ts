@@ -27,7 +27,7 @@ export interface AgentsPaneProps {
   onSelectConversation: (conversationId: string) => void;
 }
 
-export type HubSection = "overview" | "board" | "review" | "inbox" | "skills" | "metrics" | "background";
+export type HubSection = "overview" | "board" | "timeline" | "review" | "inbox" | "skills" | "metrics" | "background";
 
 export const PRESET_LABELS: Record<WorkflowPreset, string> = {
   build_review_verify: "Build -> Review -> Verify",
