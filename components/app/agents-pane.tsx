@@ -15,6 +15,7 @@ import { AgentHubBackground, AgentHubMetrics } from "./agents/hub-metrics-and-bg
 import { AgentHubActionsInbox } from "./agents/hub-actions-inbox";
 import { AgentHubSkillsRollout } from "./agents/hub-skills-rollout";
 import { DecisionTimelinePanel } from "./overview/decision-timeline-panel";
+import { HubInteractiveBoard } from "./agents/hub-interactive-board";
 
 export function AgentsPane({
   sessions,
@@ -38,6 +39,7 @@ export function AgentsPane({
   const tabs: Array<{ id: HubSection; label: string; count?: number; amber?: boolean }> = [
     { id: "overview", label: "Overview", count: hub.runs.length },
     { id: "board", label: "Board", count: hub.tasks.length },
+    { id: "deps", label: "Dependencies" },
     { id: "timeline", label: "Timeline" },
     { id: "review", label: "Review", count: hub.pendingReviewCount, amber: true },
     { id: "inbox", label: "Actions" },
@@ -168,6 +170,10 @@ export function AgentsPane({
 
           {hub.section === "timeline" && (
             <DecisionTimelinePanel workspaceRoot={hub.effectiveLocalCwd} initialRunId={hub.heroRun?.id ?? null} />
+          )}
+
+          {hub.section === "deps" && (
+            <HubInteractiveBoard workspaceRoot={hub.effectiveLocalCwd} />
           )}
 
           {hub.section === "skills" && (
