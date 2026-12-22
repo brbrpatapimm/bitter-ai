@@ -106,6 +106,7 @@ export async function handleFailedChatTurn({
           userMessage: message,
           assistantReply: toolTurn.assistantText,
           cwd: isLocalMode ? localCwd : undefined,
+          autoMemoryEnabled: agentPrefs.autoMemoryEnabled,
         });
       }
     } catch {

@@ -11,6 +11,7 @@ import { observeTurnForHabits } from "@/lib/habits-engine";
 import { updateSessionStateDoc } from "@/lib/session-state-doc";
 import { syncSessionTaskDocFromTurn } from "@/lib/session-docs";
 import { createLearnedSkillCandidate } from "@/lib/skills/lifecycle";
+import { getLearningPolicy, recordConfirmedLessonCandidate } from "@/lib/learning/lesson-candidates";
 import type { TurnTraceRecord } from "@/lib/chat/turn-state";
 
 export interface DetectedUserCorrection {
@@ -104,6 +105,8 @@ export function reflectAndLearnFromTurn(
     baseDataDir?: string;
     skillsDir?: string;
     autoMemoryEnabled?: boolean;
+    ownerId?: string;
+    receiptId?: string;
     expectedScopeGeneration?: number;
   }
 ): SelfLearningReflectionResult {
@@ -119,6 +122,16 @@ export function reflectAndLearnFromTurn(
   };
   if (options.autoMemoryEnabled === false || trace.outcome === "aborted") {
     return result;
+  }
+  if (options.ownerId && trace.workspaceScope) {
+    const policy = getLearningPolicy({
+      ownerId: options.ownerId,
+      workspaceScope: trace.workspaceScope,
+      baseDataDir: options.baseDataDir,
+    });
+    if (!policy.autoMemoryEnabled || !policy.allowWrite || policy.frozen) {
+      return result;
+    }
   }
 
   try {
@@ -331,6 +344,30 @@ export function reflectAndLearnFromTurn(
         distilledSkill: distilled.ok ? distilled.slug : null,
         baseDataDir: options.baseDataDir,
       });
+
+      if (options.ownerId && options.receiptId && trace.workspaceScope) {
+        recordConfirmedLessonCandidate({
+          ownerId: options.ownerId,
+          workspaceScope: trace.workspaceScope,
+          patternKey: topicSlug || skillName,
+          symptom: failedSteps[0]?.error || "Confirmed procedural failure",
+          precondition: `Mode ${trace.turnMode} in ${trace.workspaceScope}`,
+          action: `Apply verified tool sequence: ${succeedingTools.join(" -> ")}`,
+          expectedResult: "Verification passes with zero unrecovered tool errors.",
+          counterexample: "Do not apply when verification receipt or scope mismatches.",
+          source: "turn_failure_fix",
+          evidence: {
+            reproductionCommand: failedSteps[0]?.name || "run_verification",
+            failureSummary: failedSteps[0]?.error || "failure",
+            changeSummary: `Recovered via ${succeedingTools.join(", ")}`,
+            receiptId: options.receiptId,
+            receiptWorkspaceScope: trace.workspaceScope,
+            verificationPassed: trace.outcome === "success" && trace.unrecoveredErrors === 0,
+          },
+          autoMemoryEnabledOverride: options.autoMemoryEnabled,
+          baseDataDir: options.baseDataDir,
+        });
+      }
 
       if (distilled.ok && distilled.slug) {
         result.distilledSkillName = distilled.slug;
