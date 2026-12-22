@@ -99,6 +99,8 @@ export interface ActionReceiptRecord {
   afterHash?: string | null;
   expectedAfterHash?: string | null;
   checkpointId?: string | null;
+  undoneAt?: number | null;
+  afterUndoHash?: string | null;
   resultSummary: string;
   createdAt: number;
   completedAt: number | null;
@@ -224,6 +226,8 @@ function ensureActionReviewSchema(baseDataDir?: string) {
       after_hash TEXT,
       expected_after_hash TEXT,
       checkpoint_id TEXT,
+      undone_at INTEGER,
+      after_undo_hash TEXT,
       result_summary TEXT NOT NULL,
       created_at INTEGER NOT NULL,
       completed_at INTEGER
@@ -275,6 +279,12 @@ function ensureActionReviewSchema(baseDataDir?: string) {
   }
   if (!rcptCols.has("checkpoint_id")) {
     db.exec("ALTER TABLE action_receipts ADD COLUMN checkpoint_id TEXT");
+  }
+  if (!rcptCols.has("undone_at")) {
+    db.exec("ALTER TABLE action_receipts ADD COLUMN undone_at INTEGER");
+  }
+  if (!rcptCols.has("after_undo_hash")) {
+    db.exec("ALTER TABLE action_receipts ADD COLUMN after_undo_hash TEXT");
   }
   return db;
 }
@@ -503,6 +513,9 @@ function mapReceiptRow(row: Record<string, unknown>): ActionReceiptRecord {
     afterHash: row.after_hash ? String(row.after_hash) : null,
     expectedAfterHash: row.expected_after_hash ? String(row.expected_after_hash) : null,
     checkpointId: row.checkpoint_id ? String(row.checkpoint_id) : null,
+    undoneAt:
+      row.undone_at !== null && row.undone_at !== undefined ? Number(row.undone_at) : null,
+    afterUndoHash: row.after_undo_hash ? String(row.after_undo_hash) : null,
     resultSummary: String(row.result_summary ?? ""),
     createdAt: Number(row.created_at ?? 0),
     completedAt:
