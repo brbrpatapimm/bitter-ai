@@ -5,12 +5,20 @@ import type { PermissionCapability, WorkspaceTrustLevel } from "@/lib/permission
 import {
   approveActionProposal,
   executeApprovedAction,
+  getActionProposal,
   listActionAuditLog,
   listActionProposals,
   listActionReceipts,
   proposeAndReviewAction,
   type ActionOrigin,
 } from "@/lib/workforce/action-reviewer";
+import {
+  executeTypedActionAdapter,
+  previewActionEffect,
+  reconcilePendingActionReceipts,
+  undoActionReceipt,
+  validateActionBeforeConsume,
+} from "@/lib/workforce/action-executor";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -74,9 +82,51 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, proposal }, { status: 201 });
   }
 
+  if (body.action === "reconcile") {
+    const proposalId = typeof body.proposalId === "string" ? body.proposalId.trim() : undefined;
+    const summary = reconcilePendingActionReceipts({
+      ownerId: auth.userId,
+      workspaceRoot,
+      proposalId,
+    });
+    return NextResponse.json({ ok: true, ...summary });
+  }
+
+  if (body.action === "undo") {
+    const receiptId = typeof body.receiptId === "string" ? body.receiptId.trim() : "";
+    if (!receiptId) {
+      return NextResponse.json({ error: "receiptId is required" }, { status: 400 });
+    }
+    const res = await undoActionReceipt({
+      receiptId,
+      ownerId: auth.userId,
+      workspaceRoot,
+    });
+    if (!res.ok) {
+      return NextResponse.json({ ok: false, error: res.error }, { status: res.status });
+    }
+    return NextResponse.json(res);
+  }
+
   const proposalId = typeof body.proposalId === "string" ? body.proposalId.trim() : "";
   if (!proposalId) {
     return NextResponse.json({ error: "proposalId is required" }, { status: 400 });
+  }
+
+  if (body.action === "preview") {
+    const proposal = getActionProposal({
+      proposalId,
+      ownerId: auth.userId,
+      workspaceRoot,
+    });
+    if (!proposal) {
+      return NextResponse.json({ error: "Action proposal not found" }, { status: 404 });
+    }
+    const liveArgs = (body.args && typeof body.args === "object"
+      ? body.args
+      : {}) as Record<string, unknown>;
+    const preview = previewActionEffect({ proposal, workspaceRoot, liveArgs });
+    return NextResponse.json({ ok: true, preview });
   }
 
   if (body.action === "approve") {
@@ -92,23 +142,38 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "execute") {
+    const liveArgs = (body.args && typeof body.args === "object"
+      ? body.args
+      : {}) as Record<string, unknown>;
     const execRes = await executeApprovedAction({
       proposalId,
       grantId: typeof body.grantId === "string" ? body.grantId : null,
       ownerId: auth.userId,
       workspaceRoot,
       workerId: String(body.workerId ?? "worker-api"),
-      liveArgs: (body.args && typeof body.args === "object"
-        ? body.args
-        : {}) as Record<string, unknown>,
+      liveArgs,
       liveTargetSha: String(body.targetSha ?? "HEAD"),
       livePolicyVersion: typeof body.policyVersion === "string" ? body.policyVersion : undefined,
-      effectFn: () => ({ applied: true, executedAt: Date.now() }),
+      validateBeforeConsume: (proposal) =>
+        validateActionBeforeConsume({ proposal, workspaceRoot, liveArgs }),
+      effectFn: (proposal) =>
+        executeTypedActionAdapter({
+          proposal,
+          ownerId: auth.userId,
+          workspaceRoot,
+          liveArgs,
+        }),
     });
     if (!execRes.ok) {
+      const status =
+        execRes.code === "not_found"
+          ? 404
+          : execRes.code === "unsupported_tool"
+            ? 422
+            : 409;
       return NextResponse.json(
         { ok: false, code: execRes.code, error: execRes.error, receipt: execRes.receipt },
-        { status: execRes.code === "not_found" ? 404 : 409 }
+        { status }
       );
     }
     return NextResponse.json({ ok: true, receipt: execRes.receipt, result: execRes.result });
