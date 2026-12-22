@@ -97,12 +97,20 @@ function extractNumberedOptionsQuestion(
 
   const questionLine = [...lines]
     .reverse()
-    .find((l) => l.endsWith("?") && l.length >= 8 && l.length <= 240);
-  if (!questionLine && !/\b(pilih|choose|select|opsi|option|pilihan|yang mana|which one)\b/i.test(prose)) {
+    .find((l) => {
+      const plain = cleanInlineMarkdown(l).replace(/^#+\s*/, "").trim();
+      return plain.endsWith("?") && plain.length >= 8 && plain.length <= 240;
+    });
+  if (
+    !questionLine &&
+    !/\b(pilih|choose|select|opsi|option|pilihan|yang mana|mana yang|which one)\b/i.test(prose)
+  ) {
     return null;
   }
 
-  const qText = (questionLine || lines[0]).replace(/\*\*/g, "").replace(/^#+\s*/, "").trim();
+  const qText = cleanInlineMarkdown(questionLine || lines[0])
+    .replace(/^#+\s*/, "")
+    .trim();
   return [
     {
       question: qText,
@@ -120,8 +128,8 @@ function extractActionConfirmationQuestion(
   if (!tailLines.includes("?")) return null;
 
   const sentences = tailLines
-    .split(/(?<=[.!?])\s+/)
-    .map((s) => s.trim())
+    .split(/(?<=[.!?])(?:\*{0,2})\s+/)
+    .map((s) => cleanInlineMarkdown(s))
     .filter((s) => s.endsWith("?"));
   const lastQ = sentences[sentences.length - 1];
   if (!lastQ || lastQ.length < 8 || lastQ.length > 220) return null;

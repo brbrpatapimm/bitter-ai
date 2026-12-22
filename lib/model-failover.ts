@@ -182,6 +182,7 @@ export function shouldLaunchHedgedBackup(opts: {
 
 const METADATA_TOOL_KINDS = new Set([
   "skills_used",
+  "live_update",
   "plan",
   "plan_approval",
   "ask_user",

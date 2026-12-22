@@ -112,17 +112,17 @@ const XML_PARAM_CLOSE = "<\\/(?:\\s*(?:[｜|]\\s*){1,2}DSML\\s*(?:[｜|]\\s*){1,
 
 function parseUnclosedRemainderParams(remainder: string, args: Record<string, unknown>): void {
   const openRe = new RegExp(
-    `${XML_PARAM_HEAD}(?:\\s*=\\s*["']?([a-zA-Z0-9_.-]+)["']?|\\s+name\\s*=\\s*["']([^"']+)["'])([^>]*)>`,
+    `${XML_PARAM_HEAD}(?:\\s*=\\s*["']?([a-zA-Z0-9_.-]+)["']?|\\s+name\\s*=\\s*(?:["']([^"']+)["']|([a-zA-Z0-9_.-]+)))([^>]*)>`,
     "gi"
   );
   const opens: Array<{ key: string; forceString: boolean; valueStart: number; tagStart: number }> = [];
   let om: RegExpExecArray | null;
   while ((om = openRe.exec(remainder)) !== null) {
-    const key = (om[1] || om[2] || "").trim();
+    const key = (om[1] || om[2] || om[3] || "").trim();
     if (!key) continue;
     opens.push({
       key,
-      forceString: /string\s*=\s*["']?true["']?/i.test(om[3] || ""),
+      forceString: /string\s*=\s*["']?true["']?/i.test(om[4] || ""),
       valueStart: openRe.lastIndex,
       tagStart: om.index,
     });
@@ -144,16 +144,16 @@ function parseUnclosedRemainderParams(remainder: string, args: Record<string, un
 function parseXmlParameters(body: string): Record<string, unknown> {
   const args: Record<string, unknown> = {};
   const closedRe = new RegExp(
-    `${XML_PARAM_HEAD}(?:\\s*=\\s*["']?([a-zA-Z0-9_.-]+)["']?|\\s+name\\s*=\\s*["']([^"']+)["'])([^>]*)>([\\s\\S]*?)${XML_PARAM_CLOSE}`,
+    `${XML_PARAM_HEAD}(?:\\s*=\\s*["']?([a-zA-Z0-9_.-]+)["']?|\\s+name\\s*=\\s*(?:["']([^"']+)["']|([a-zA-Z0-9_.-]+)))([^>]*)>([\\s\\S]*?)${XML_PARAM_CLOSE}`,
     "gi"
   );
   let lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = closedRe.exec(body)) !== null) {
-    const key = (m[1] || m[2] || "").trim();
-    const forceString = /string\s*=\s*["']?true["']?/i.test(m[3] || "");
+    const key = (m[1] || m[2] || m[3] || "").trim();
+    const forceString = /string\s*=\s*["']?true["']?/i.test(m[4] || "");
     if (key) {
-      const cleaned = decodeXmlParamEntities(key, cleanXmlParamValue(m[4]));
+      const cleaned = decodeXmlParamEntities(key, cleanXmlParamValue(m[5]));
       args[key] =
         forceString || key === "content" || key === "target" || key === "replacement"
           ? cleaned
@@ -165,6 +165,34 @@ function parseXmlParameters(body: string): Record<string, unknown> {
   const remainder = body.slice(lastIndex);
   if (remainder.trim()) {
     parseUnclosedRemainderParams(remainder, args);
+  }
+
+  // Fallback 1: JSON object placed directly inside <function=name>{...}</function>
+  if (Object.keys(args).length === 0) {
+    const trimmedBody = body.trim();
+    if (trimmedBody.startsWith("{") && trimmedBody.endsWith("}")) {
+      const parsedJson = parseLenientJson(trimmedBody);
+      if (
+        parsedJson.ok &&
+        parsedJson.value &&
+        typeof parsedJson.value === "object" &&
+        !Array.isArray(parsedJson.value)
+      ) {
+        Object.assign(args, parsedJson.value as Record<string, unknown>);
+      }
+    }
+  }
+
+  // Fallback 2: direct child XML tags such as <path>foo.ts</path> inside <function=name>
+  if (Object.keys(args).length === 0) {
+    const RESERVED_TAGS = new Set(["function", "tool_call", "function_call", "invoke", "parameter"]);
+    const directTagRe = /<([a-zA-Z][a-zA-Z0-9_.-]{0,40})>([\s\S]*?)<\/\1>/g;
+    let dm: RegExpExecArray | null;
+    while ((dm = directTagRe.exec(body)) !== null) {
+      const key = dm[1].trim();
+      if (!key || RESERVED_TAGS.has(key.toLowerCase())) continue;
+      assignXmlParam(args, key, dm[2], false);
+    }
   }
 
   // Recover native-DSL tail drift on huge `write_file` blocks

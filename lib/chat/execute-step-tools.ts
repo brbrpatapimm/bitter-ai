@@ -121,7 +121,7 @@ export async function executeStepTools(context: ExecuteStepToolsInput) {
         turnProgress.hadActionToolCall = true;
       }
       let args: Record<string, unknown> = {};
-      if (call.arguments) {
+      if (call.arguments && call.arguments.trim()) {
         const parsedRes = parseLenientJson(call.arguments);
         if (
           parsedRes.ok &&
@@ -130,6 +130,17 @@ export async function executeStepTools(context: ExecuteStepToolsInput) {
           !Array.isArray(parsedRes.value)
         ) {
           args = parsedRes.value as Record<string, unknown>;
+        } else {
+          toolStep.blockedCallsInStep += 1;
+          chatMessages.push({
+            role: "tool",
+            tool_call_id: call.id,
+            content: JSON.stringify({
+              ok: false,
+              error: `Malformed or truncated JSON arguments for "${call.name}". Retry with valid JSON or smaller parameter chunks.`,
+            }),
+          });
+          return { action: "continue" as const };
         }
       }
 

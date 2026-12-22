@@ -92,12 +92,19 @@ export function inspectTurnPatchEvidence(
   const rejectedSet = new Set<string>();
   const pendingSet = new Set<string>();
   const appliedByPath = new Map<string, FileProposal>();
+  const rejectedWithBaseByPath = new Map<string, FileProposal>();
+  const hasSuccessfulShellCommand = items.some(
+    (item) => item.kind === "run_command" && item.status === "executed" && item.exitCode === 0
+  );
 
   for (const item of items) {
     if (item.kind !== "write_file") continue;
     proposedSet.add(item.path);
     if (item.status === "rejected") {
       rejectedSet.add(item.path);
+      if (item.path && !rejectedWithBaseByPath.has(item.path)) {
+        rejectedWithBaseByPath.set(item.path, item);
+      }
       continue;
     }
     if (item.status === "pending") {
@@ -110,6 +117,28 @@ export function inspectTurnPatchEvidence(
       ...item,
       originalContent: earlier?.originalContent ?? item.originalContent,
     });
+  }
+
+  // If a write_file proposal was rejected (e.g., full-rewrite guard) and the agent then edited
+  // that exact file via a successful run_command, verify actual disk bytes against originalContent.
+  if (appliedByPath.size === 0 && hasSuccessfulShellCommand && canUseLocalFs && cwd) {
+    for (const [p, prop] of rejectedWithBaseByPath) {
+      const resolved = resolveTarget(p, cwd);
+      if (!fs.existsSync(resolved)) continue;
+      try {
+        const diskContent = fs.readFileSync(resolved, "utf8");
+        if (countDiffLinesBounded(prop.originalContent, diskContent) > 0) {
+          appliedByPath.set(p, {
+            ...prop,
+            status: "applied",
+            proposedContent: diskContent,
+          });
+          rejectedSet.delete(p);
+        }
+      } catch {
+        // Ignore unreadable path
+      }
+    }
   }
 
   const writtenPaths: string[] = [];
