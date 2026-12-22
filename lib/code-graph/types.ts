@@ -65,12 +65,15 @@ export interface RepoMapResult {
   ok: boolean;
   root: string;
   stats: CodeGraphSyncStats;
+  reducedCoverage?: boolean;
+  fallbackReason?: string;
   topDirectories: Array<{ dir: string; files: number }>;
   rankedFiles: Array<{
     file: string;
     importedBy: number;
     imports: number;
     score: number;
+    selectionReasons?: string[];
     symbols: Array<{ name: string; kind: string; lines: string; signature: string }>;
   }>;
   formattedMap: string;
