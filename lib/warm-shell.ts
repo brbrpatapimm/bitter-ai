@@ -328,19 +328,26 @@ class WarmPowerShellManager {
     }
   }
 
-  private waitForReady(timeoutMs: number): Promise<boolean> {
+  private waitForReady(timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) {
+      return Promise.resolve(false);
+    }
     if (this.ready && this.proc && !this.proc.killed) {
       return Promise.resolve(true);
     }
     return new Promise((resolve) => {
       let settled = false;
+      const onAbort = () => done(false);
       const done = (ok: boolean) => {
         if (settled) return;
         settled = true;
         clearTimeout(t);
+        signal?.removeEventListener("abort", onAbort);
         resolve(ok);
       };
       const t = setTimeout(() => done(false), timeoutMs);
+      t.unref?.();
+      signal?.addEventListener("abort", onAbort, { once: true });
       this.readyWaiters.push(done);
     });
   }
@@ -365,11 +372,7 @@ class WarmPowerShellManager {
       this.spawnWorker(params.deps);
     }
 
-    const isReady = await this.waitForReady(Math.min(8_000, params.timeoutMs));
-    if (!isReady || !this.proc || !this.proc.stdin || this.proc.stdin.destroyed || this.activeJob) {
-      return null;
-    }
-
+    const isReady = await this.waitForReady(Math.min(8_000, params.timeoutMs), params.signal);
     if (params.signal?.aborted) {
       return {
         output: "Command aborted by user.",
@@ -378,6 +381,9 @@ class WarmPowerShellManager {
         warm: true,
         aborted: true,
       };
+    }
+    if (!isReady || !this.proc || !this.proc.stdin || this.proc.stdin.destroyed || this.activeJob) {
+      return null;
     }
 
     const id = randomUUID().replace(/-/g, "").slice(0, 16);
