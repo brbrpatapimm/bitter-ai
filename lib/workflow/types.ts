@@ -43,12 +43,25 @@ export interface WorktreeDiffSnapshot {
   deletions: number;
 }
 
+export interface WorkflowRoutingDecision {
+  requestedModel: string;
+  actualSmartModel: string | null;
+  actualFastModel: string | null;
+  actualReviewerModel: string | null;
+  fallbackReason: string | null;
+  pinnedUnavailable: boolean;
+  sameModelReviewerSession: boolean;
+  paidFallbackAllowed: boolean;
+  rejectedModels: Array<{ id: string; reason: string }>;
+}
+
 export interface ResolvedWorkflowModels {
   isExplicitCustomModel: boolean;
   effectiveSmart: string[];
   effectiveFast: string[];
   reviewerChain: string[];
   liveModels: AvailableModel[];
+  routingDecision?: WorkflowRoutingDecision;
 }
 
 export interface MutatingExecutionContext {
