@@ -63,6 +63,28 @@ export interface LocalShellCommandResult {
   rawOutput?: string;
 }
 
+function waitForChildExit(
+  proc: ReturnType<typeof spawn> | null,
+  timeoutMs = 1500
+): Promise<void> {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const onDone = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(t);
+      proc.removeListener("close", onDone);
+      resolve();
+    };
+    const t = setTimeout(onDone, timeoutMs);
+    t.unref?.();
+    proc.once("close", onDone);
+  });
+}
+
 function runColdShellProcess(opts: {
   trimmed: string;
   effectiveCmd: string;
@@ -93,21 +115,28 @@ function runColdShellProcess(opts: {
     const finish = (
       output: string,
       exitCode: number,
-      meta?: { timedOut?: boolean; aborted?: boolean; rawOutput?: string }
+      meta?: { timedOut?: boolean; aborted?: boolean; rawOutput?: string; waitForProc?: boolean }
     ) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      resolve({
-        output,
-        exitCode,
-        cwd: activeDir,
-        durationMs: Date.now() - startedAt,
-        timedOut: Boolean(meta?.timedOut),
-        aborted: Boolean(meta?.aborted),
-        ...(meta?.rawOutput !== undefined ? { rawOutput: meta.rawOutput } : {}),
-      });
+      const emit = () => {
+        resolve({
+          output,
+          exitCode,
+          cwd: activeDir,
+          durationMs: Date.now() - startedAt,
+          timedOut: Boolean(meta?.timedOut),
+          aborted: Boolean(meta?.aborted),
+          ...(meta?.rawOutput !== undefined ? { rawOutput: meta.rawOutput } : {}),
+        });
+      };
+      if (meta?.waitForProc && proc) {
+        void waitForChildExit(proc).then(emit);
+      } else {
+        emit();
+      }
     };
 
     const onAbort = () => {
@@ -120,7 +149,7 @@ function runColdShellProcess(opts: {
           ? `${partial.slice(0, 12_000)}\n... (command aborted by user; child process tree terminated cleanly)`
           : "Command aborted by user (child process tree terminated cleanly).",
         130,
-        { aborted: true, rawOutput: partial }
+        { aborted: true, rawOutput: partial, waitForProc: true }
       );
     };
 
@@ -150,7 +179,7 @@ function runColdShellProcess(opts: {
           ? `${partial.slice(0, 24_000)}\n... (command timed out after ${secs}s; child process tree terminated cleanly)${hint}`
           : `Command timed out after ${secs}s (child process tree terminated cleanly).${hint}`,
         124,
-        { timedOut: true, rawOutput: partial }
+        { timedOut: true, rawOutput: partial, waitForProc: true }
       );
     }, timeoutMs);
 

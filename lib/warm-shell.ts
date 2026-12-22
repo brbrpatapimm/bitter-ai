@@ -23,6 +23,25 @@ const IDLE_REAP_MS = 5 * 60_000;
 const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const READY_MARKER = "__BITTER_WARM_READY__";
 
+function waitForProcessClose(proc: ChildProcess | null, timeoutMs = 1500): Promise<void> {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(t);
+      proc.removeListener("close", finish);
+      resolve();
+    };
+    const t = setTimeout(finish, timeoutMs);
+    t.unref?.();
+    proc.once("close", finish);
+  });
+}
+
 // Commands that mutate AppDomain/process-wide state, exit the host shell, or run
 // long-lived background builds cleanly bypass the shared warm worker for 100% isolation.
 const BYPASS_WARM_SHELL_RE =
@@ -374,17 +393,24 @@ class WarmPowerShellManager {
         if (job.signal && job.onAbort) {
           job.signal.removeEventListener("abort", job.onAbort);
         }
-        this.destroy();
-        resolve({
-          output,
-          exitCode,
-          cwd: params.cwd,
-          warm: true,
-          durationMs: Date.now() - startedAt,
-          timedOut: Boolean(meta?.timedOut),
-          aborted: Boolean(meta?.aborted),
-          ...(meta?.rawOutput !== undefined ? { rawOutput: meta.rawOutput } : {}),
-        });
+        const killed = this.destroyInternal();
+        const emit = () => {
+          resolve({
+            output,
+            exitCode,
+            cwd: params.cwd,
+            warm: true,
+            durationMs: Date.now() - startedAt,
+            timedOut: Boolean(meta?.timedOut),
+            aborted: Boolean(meta?.aborted),
+            ...(meta?.rawOutput !== undefined ? { rawOutput: meta.rawOutput } : {}),
+          });
+        };
+        if (meta?.aborted || meta?.timedOut) {
+          void waitForProcessClose(killed).then(emit);
+        } else {
+          emit();
+        }
       };
 
       const onAbort = () => {
@@ -448,7 +474,7 @@ class WarmPowerShellManager {
     });
   }
 
-  destroy(): void {
+  private destroyInternal(): ChildProcess | null {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
@@ -473,6 +499,11 @@ class WarmPowerShellManager {
         }
       }
     }
+    return proc;
+  }
+
+  destroy(): void {
+    this.destroyInternal();
   }
 }
 
