@@ -62,6 +62,7 @@ export function learnFromChatTurn({
         assistantReply: finalContentText,
         previousTurnSkills: prevSkillNames,
         cwd: isLocalMode ? localCwd : undefined,
+        autoMemoryEnabled: agentPrefs.autoMemoryEnabled,
       });
     }
   } catch {
