@@ -65,7 +65,7 @@ test("WF23A–WF23C: Action review HTTP API enforces deterministic deny, single-
         tool: "edit_file",
         capability: "write",
         targetPath: "src/parser.ts",
-        args: { path: "src/parser.ts", replacement: "v = 2" },
+        args: { path: "src/parser.ts", target: "v = 1", replacement: "v = 2" },
         targetSha: "sha-100",
         impactSummary: "Edit parser.ts",
       },
@@ -118,11 +118,12 @@ test("WF23A–WF23C: Action review HTTP API enforces deterministic deny, single-
         proposalId: editProp.proposalId,
         grantId: grant.grantId,
         workerId: "w1",
-        args: { path: "src/parser.ts", replacement: "v = 2" },
+        args: { path: "src/parser.ts", target: "v = 1", replacement: "v = 2" },
         targetSha: "sha-100",
       },
     });
     expect(exec1.status()).toBe(200);
+    expect(fs.readFileSync(path.join(wsA, "src", "parser.ts"), "utf8").trim()).toBe("export const v = 2;");
 
     const exec2 = await request.post(`${appOrigin}/api/workforce/action-review`, {
       headers,
@@ -132,7 +133,7 @@ test("WF23A–WF23C: Action review HTTP API enforces deterministic deny, single-
         proposalId: editProp.proposalId,
         grantId: grant.grantId,
         workerId: "w2",
-        args: { path: "src/parser.ts", replacement: "v = 2" },
+        args: { path: "src/parser.ts", target: "v = 1", replacement: "v = 2" },
         targetSha: "sha-100",
       },
     });
@@ -146,7 +147,7 @@ test("WF23A–WF23C: Action review HTTP API enforces deterministic deny, single-
         proposalId: editProp.proposalId,
         grantId: grant.grantId,
         workerId: "w3",
-        args: { path: "src/parser.ts", replacement: "v = 2" },
+        args: { path: "src/parser.ts", target: "v = 1", replacement: "v = 2" },
         targetSha: "sha-200-changed",
       },
     });

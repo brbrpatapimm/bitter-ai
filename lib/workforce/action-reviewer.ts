@@ -1,6 +1,7 @@
 import "server-only";
 
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { openWorkforceDb, computeCanonicalWorkspaceKey } from "@/lib/workforce/agent-profiles";
 import { redactSecrets } from "@/lib/secret-mask";
@@ -51,6 +52,7 @@ export interface ActionProposalRecord {
   tool: string;
   capability: PermissionCapability;
   normalizedTarget: string | null;
+  baseFileHash?: string | null;
   argsDigest: string;
   targetSha: string;
   impactSummary: string;
@@ -92,6 +94,11 @@ export interface ActionReceiptRecord {
   normalizedTarget: string | null;
   targetSha: string;
   status: "intent" | "executed" | "failed_needs_reconciliation" | "blocked";
+  effectStatus?: "pending" | "applied" | "no_change" | "blocked" | "conflict" | "recovery";
+  beforeHash?: string | null;
+  afterHash?: string | null;
+  expectedAfterHash?: string | null;
+  checkpointId?: string | null;
   resultSummary: string;
   createdAt: number;
   completedAt: number | null;
@@ -166,6 +173,7 @@ function ensureActionReviewSchema(baseDataDir?: string) {
       tool TEXT NOT NULL,
       capability TEXT NOT NULL,
       normalized_target TEXT,
+      base_file_hash TEXT,
       args_digest TEXT NOT NULL,
       target_sha TEXT NOT NULL,
       impact_summary TEXT NOT NULL,
@@ -211,6 +219,11 @@ function ensureActionReviewSchema(baseDataDir?: string) {
       normalized_target TEXT,
       target_sha TEXT NOT NULL,
       status TEXT NOT NULL,
+      effect_status TEXT,
+      before_hash TEXT,
+      after_hash TEXT,
+      expected_after_hash TEXT,
+      checkpoint_id TEXT,
       result_summary TEXT NOT NULL,
       created_at INTEGER NOT NULL,
       completed_at INTEGER
@@ -232,6 +245,37 @@ function ensureActionReviewSchema(baseDataDir?: string) {
     CREATE INDEX IF NOT EXISTS idx_action_audit_scope
       ON action_audit_log(owner_id, workspace_key, created_at DESC);
   `);
+  // Additive migration for existing DBs created before Card 33
+  const propCols = new Set(
+    db
+      .prepare("PRAGMA table_info(action_proposals)")
+      .all()
+      .map((r) => String(r.name ?? ""))
+  );
+  if (!propCols.has("base_file_hash")) {
+    db.exec("ALTER TABLE action_proposals ADD COLUMN base_file_hash TEXT");
+  }
+  const rcptCols = new Set(
+    db
+      .prepare("PRAGMA table_info(action_receipts)")
+      .all()
+      .map((r) => String(r.name ?? ""))
+  );
+  if (!rcptCols.has("effect_status")) {
+    db.exec("ALTER TABLE action_receipts ADD COLUMN effect_status TEXT");
+  }
+  if (!rcptCols.has("before_hash")) {
+    db.exec("ALTER TABLE action_receipts ADD COLUMN before_hash TEXT");
+  }
+  if (!rcptCols.has("after_hash")) {
+    db.exec("ALTER TABLE action_receipts ADD COLUMN after_hash TEXT");
+  }
+  if (!rcptCols.has("expected_after_hash")) {
+    db.exec("ALTER TABLE action_receipts ADD COLUMN expected_after_hash TEXT");
+  }
+  if (!rcptCols.has("checkpoint_id")) {
+    db.exec("ALTER TABLE action_receipts ADD COLUMN checkpoint_id TEXT");
+  }
   return db;
 }
 
@@ -402,6 +446,7 @@ function mapProposalRow(row: Record<string, unknown>): ActionProposalRecord {
     tool: String(row.tool ?? ""),
     capability: String(row.capability ?? "read") as PermissionCapability,
     normalizedTarget: row.normalized_target ? String(row.normalized_target) : null,
+    baseFileHash: row.base_file_hash ? String(row.base_file_hash) : null,
     argsDigest: String(row.args_digest ?? ""),
     targetSha: String(row.target_sha ?? ""),
     impactSummary: String(row.impact_summary ?? ""),
@@ -451,6 +496,13 @@ function mapReceiptRow(row: Record<string, unknown>): ActionReceiptRecord {
     normalizedTarget: row.normalized_target ? String(row.normalized_target) : null,
     targetSha: String(row.target_sha ?? ""),
     status: String(row.status ?? "blocked") as ActionReceiptRecord["status"],
+    effectStatus: row.effect_status
+      ? (String(row.effect_status) as ActionReceiptRecord["effectStatus"])
+      : undefined,
+    beforeHash: row.before_hash ? String(row.before_hash) : null,
+    afterHash: row.after_hash ? String(row.after_hash) : null,
+    expectedAfterHash: row.expected_after_hash ? String(row.expected_after_hash) : null,
+    checkpointId: row.checkpoint_id ? String(row.checkpoint_id) : null,
     resultSummary: String(row.result_summary ?? ""),
     createdAt: Number(row.created_at ?? 0),
     completedAt:
@@ -584,11 +636,23 @@ export async function proposeAndReviewAction(params: {
     finalDecision = "ask";
   }
 
+  let baseFileHash: string | null = null;
+  if (det.normalizedTarget && det.decision !== "deny") {
+    try {
+      const absTarget = path.resolve(workspaceRoot, det.normalizedTarget);
+      if (fs.existsSync(absTarget) && fs.statSync(absTarget).isFile()) {
+        baseFileHash = crypto.createHash("sha256").update(fs.readFileSync(absTarget)).digest("hex");
+      }
+    } catch {
+      baseFileHash = null;
+    }
+  }
+
   const db = ensureActionReviewSchema(input.baseDataDir);
   db.prepare(
     `INSERT INTO action_proposals
-     (proposal_id, owner_id, workspace_key, workspace_root, origin, actor_id, tool, capability, normalized_target, args_digest, target_sha, impact_summary, policy_version, deterministic_decision, reviewer_decision, final_decision, reason_code, reason_detail, reviewer_model_id, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     (proposal_id, owner_id, workspace_key, workspace_root, origin, actor_id, tool, capability, normalized_target, base_file_hash, args_digest, target_sha, impact_summary, policy_version, deterministic_decision, reviewer_decision, final_decision, reason_code, reason_detail, reviewer_model_id, expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     proposalId,
     input.ownerId.trim(),
@@ -599,6 +663,7 @@ export async function proposeAndReviewAction(params: {
     input.tool.trim(),
     input.capability,
     det.normalizedTarget,
+    baseFileHash,
     argsDigest,
     input.targetSha.trim(),
     sanitizedImpact,
@@ -752,7 +817,13 @@ export async function executeApprovedAction<T>(params: {
   signal?: AbortSignal;
   nowMs?: number;
   baseDataDir?: string;
-  effectFn: () => Promise<T> | T;
+  validateBeforeConsume?: (
+    proposal: ActionProposalRecord
+  ) =>
+    | { ok: true; beforeHash?: string | null; expectedAfterHash?: string | null }
+    | { ok: false; code: string; effectStatus?: ActionReceiptRecord["effectStatus"]; error: string };
+  onAfterEffectBeforeAck?: () => Promise<void> | void;
+  effectFn: (proposal: ActionProposalRecord) => Promise<T> | T;
 }): Promise<
   | { ok: true; receipt: ActionReceiptRecord; result: T }
   | { ok: false; code: string; error: string; receipt?: ActionReceiptRecord }
@@ -791,6 +862,28 @@ export async function executeApprovedAction<T>(params: {
       code: "policy_drift",
       error: "Policy version changed since approval; re-evaluation required.",
     };
+  }
+
+  let preBeforeHash: string | null = proposal.baseFileHash ?? null;
+  let preExpectedAfterHash: string | null = null;
+  if (params.validateBeforeConsume) {
+    const check = params.validateBeforeConsume(proposal);
+    if (!check.ok) {
+      recordAudit({
+        proposalId: proposal.proposalId,
+        ownerId: proposal.ownerId,
+        workspaceKey: proposal.workspaceKey,
+        eventKind: "execution_rejected",
+        decision: "deny",
+        reasonCode: check.code,
+        detail: check.error,
+        nowMs: now,
+        baseDataDir: params.baseDataDir,
+      });
+      return { ok: false, code: check.code, error: check.error };
+    }
+    if (check.beforeHash !== undefined) preBeforeHash = check.beforeHash;
+    if (check.expectedAfterHash !== undefined) preExpectedAfterHash = check.expectedAfterHash;
   }
 
   const db = ensureActionReviewSchema(params.baseDataDir);
@@ -847,8 +940,8 @@ export async function executeApprovedAction<T>(params: {
 
     db.prepare(
       `INSERT INTO action_receipts
-       (receipt_id, proposal_id, grant_id, owner_id, workspace_key, worker_id, tool, normalized_target, target_sha, status, result_summary, created_at, completed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'intent', 'Intent recorded before effect', ?, NULL)`
+       (receipt_id, proposal_id, grant_id, owner_id, workspace_key, worker_id, tool, normalized_target, target_sha, status, effect_status, before_hash, after_hash, expected_after_hash, checkpoint_id, result_summary, created_at, completed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'intent', 'pending', ?, NULL, ?, NULL, 'Intent recorded before effect', ?, NULL)`
     ).run(
       receiptId,
       proposal.proposalId,
@@ -859,6 +952,8 @@ export async function executeApprovedAction<T>(params: {
       proposal.tool,
       proposal.normalizedTarget,
       proposal.targetSha,
+      preBeforeHash,
+      preExpectedAfterHash,
       now
     );
     db.exec("COMMIT");
@@ -872,23 +967,59 @@ export async function executeApprovedAction<T>(params: {
   }
 
   try {
-    const result = await params.effectFn();
+    const result = await params.effectFn(proposal);
+    const meta =
+      result && typeof result === "object" ? (result as Record<string, unknown>) : null;
+    const beforeHash = typeof meta?.beforeHash === "string" ? meta.beforeHash : preBeforeHash;
+    const afterHash = typeof meta?.afterHash === "string" ? meta.afterHash : null;
+    const checkpointId = typeof meta?.checkpointId === "string" ? meta.checkpointId : null;
+    const effectStatus =
+      typeof meta?.effectStatus === "string"
+        ? meta.effectStatus
+        : meta?.applied === false
+          ? "no_change"
+          : "applied";
+
+    // Persist checkpoint_id right after effect (even before final ack hook for crash tests)
+    if (checkpointId) {
+      db.prepare("UPDATE action_receipts SET checkpoint_id = ? WHERE receipt_id = ?").run(
+        checkpointId,
+        receiptId
+      );
+    }
+
+    if (params.onAfterEffectBeforeAck) {
+      await params.onAfterEffectBeforeAck();
+    }
+
     const doneAt = params.nowMs ?? Date.now();
     db.prepare(
       `UPDATE action_receipts
-       SET status = 'executed', result_summary = 'Effect executed and verified', completed_at = ?
+       SET status = 'executed',
+           effect_status = ?,
+           before_hash = ?,
+           after_hash = ?,
+           checkpoint_id = ?,
+           result_summary = 'Effect executed and verified',
+           completed_at = ?
        WHERE receipt_id = ?`
-    ).run(doneAt, receiptId);
+    ).run(effectStatus, beforeHash, afterHash, checkpointId, doneAt, receiptId);
     const receiptRow = db
       .prepare("SELECT * FROM action_receipts WHERE receipt_id = ?")
       .get(receiptId)!;
     return { ok: true, receipt: mapReceiptRow(receiptRow), result };
   } catch (err) {
+    if (err instanceof Error && err.message === "SIMULATED_CRASH_AFTER_WRITE_BEFORE_ACK") {
+      throw err;
+    }
     const failAt = params.nowMs ?? Date.now();
     const msg = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 400);
     db.prepare(
       `UPDATE action_receipts
-       SET status = 'failed_needs_reconciliation', result_summary = ?, completed_at = ?
+       SET status = 'failed_needs_reconciliation',
+           effect_status = 'recovery',
+           result_summary = ?,
+           completed_at = ?
        WHERE receipt_id = ?`
     ).run(`Effect failed after grant consumption: ${msg}`, failAt, receiptId);
     const receiptRow = db
