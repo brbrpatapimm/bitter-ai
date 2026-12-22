@@ -8,11 +8,16 @@ import {
   getProactivePreferences,
   ingestProactiveSignal,
   listProactiveSuggestions,
+  reconcilePendingSuggestionDispatches,
   snoozeSuggestion,
   updateProactivePreferences,
   type ProactiveSignalInput,
   type ProactiveSignalKind,
 } from "@/lib/workforce/proactive-inbox";
+import {
+  enqueueResidentJob,
+  findResidentJobById,
+} from "@/lib/workforce/resident-worker";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,6 +31,10 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const workspaceRoot = url.searchParams.get("workspaceRoot")?.trim() || "";
   if (!workspaceRoot) return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
+  const jobId = url.searchParams.get("jobId")?.trim() || "";
+  const jobLookup = jobId
+    ? findResidentJobById({ ownerId: auth.userId, workspaceRoot, jobId })
+    : null;
   return NextResponse.json({
     preferences: getProactivePreferences({ ownerId: auth.userId, workspaceRoot }),
     suggestions: listProactiveSuggestions({
@@ -33,6 +42,7 @@ export async function GET(request: Request) {
       workspaceRoot,
       includeClosed: url.searchParams.get("includeClosed") === "1",
     }),
+    ...(jobId ? { jobLookup } : {}),
   });
 }
 
@@ -107,6 +117,13 @@ export async function POST(request: Request) {
     });
     return NextResponse.json({ ok: true, closed });
   }
+  if (body.action === "reconcile") {
+    const reconciled = reconcilePendingSuggestionDispatches({
+      ownerId: auth.userId,
+      workspaceRoot,
+    });
+    return NextResponse.json({ ok: true, ...reconciled });
+  }
   if (body.action === "run") {
     const res = confirmAndRunSuggestion({
       suggestionId: String(body.suggestionId ?? ""),
@@ -117,7 +134,22 @@ export async function POST(request: Request) {
         reason: "Evidence resolved before confirmation",
       }),
       hasRequiredPermission: body.hasRequiredPermission !== false,
-      enqueueJobFn: (s) => ({ enqueuedJobId: `pjob_${s.suggestionId}`, targetRef: s.targetRef }),
+      enqueueJobFn: (s, { effectKey }) => {
+        const queued = enqueueResidentJob({
+          ownerId: auth.userId,
+          workspaceRoot,
+          title: `${s.proposedAction} (${s.targetRef})`,
+          effectKey,
+        });
+        return {
+          enqueuedJobId: queued.jobId,
+          jobId: queued.jobId,
+          effectKey: queued.effectKey,
+          targetRef: s.targetRef,
+          status: queued.status,
+          lookupSource: queued.status === "completed" ? "resident_job_history" : "resident_job_queue",
+        };
+      },
     });
     if (!res.ok) return NextResponse.json(res, { status: res.status });
     return NextResponse.json(res);
