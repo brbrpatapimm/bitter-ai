@@ -12,6 +12,7 @@ import { AgentHubHeader } from "./agents/hub-header";
 import { AgentHubOverview } from "./agents/hub-overview";
 import { AgentHubBoard } from "./agents/hub-board";
 import { AgentHubBackground, AgentHubMetrics } from "./agents/hub-metrics-and-bg";
+import { AgentHubActionsInbox } from "./agents/hub-actions-inbox";
 
 export function AgentsPane({
   sessions,
@@ -36,6 +37,7 @@ export function AgentsPane({
     { id: "overview", label: "Overview", count: hub.runs.length },
     { id: "board", label: "Board", count: hub.tasks.length },
     { id: "review", label: "Review", count: hub.pendingReviewCount, amber: true },
+    { id: "inbox", label: "Actions" },
     { id: "metrics", label: "Metrics" },
     { id: "background", label: "Background", count: sessions.length },
   ];
@@ -154,6 +156,10 @@ export function AgentsPane({
               onDiscard={(id) => void hub.postHubAction({ action: "discard_workflow", runId: id }, id)}
               onConvertAuditToTasks={(id) => void hub.postHubAction({ action: "convert_audit_to_tasks", runId: id }, id)}
             />
+          )}
+
+          {hub.section === "inbox" && (
+            <AgentHubActionsInbox workspaceRoot={hub.effectiveLocalCwd} />
           )}
 
           {hub.section === "metrics" && (

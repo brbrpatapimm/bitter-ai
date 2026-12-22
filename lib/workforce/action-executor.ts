@@ -631,6 +631,19 @@ export async function undoActionReceipt(params: {
   const afterUndoHash = target
     ? computeFileByteHash(path.resolve(params.workspaceRoot, target))
     : null;
+  const undoneAt = Date.now();
+  db.prepare(
+    `UPDATE action_receipts
+     SET undone_at = ?,
+         after_undo_hash = ?,
+         result_summary = ?
+     WHERE receipt_id = ?`
+  ).run(
+    undoneAt,
+    afterUndoHash,
+    `Undone via checkpoint ${checkpointId} (${rollback.status})`,
+    params.receiptId
+  );
 
   return {
     ok: true,
