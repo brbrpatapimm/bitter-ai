@@ -1,11 +1,38 @@
 import type { PlanStep } from "@/lib/types";
-import { isMutatingToolBlockedInPlanMode, shouldAutoTriggerPlanMode } from "@/lib/plan-mode";
+import {
+  isMutatingToolBlockedInPlanMode,
+  shouldAutoTriggerPlanMode,
+  stripQuotedSegments,
+} from "@/lib/plan-mode";
 
 export type RequestExecutionMode =
   | "simple_qa"
   | "plan_only"
   | "localized_edit"
   | "complex_plan";
+
+export type TaskDepthLane =
+  | "answer"
+  | "inspect"
+  | "focused_change"
+  | "planned_change";
+
+export interface TaskAssessment {
+  lane: TaskDepthLane;
+  executionMode: RequestExecutionMode;
+  explicitIntent: "question" | "plan" | "inspect" | "edit" | "refactor" | "unknown";
+  mutationRisk: "none" | "low" | "medium" | "high";
+  estimatedScope: "none" | "single_file" | "multi_module" | "unknown";
+  uncertainty: "low" | "medium" | "high";
+  hasCrossContractDependencies: boolean;
+  needsClarification: boolean;
+  shouldSpawnTeam: boolean;
+  preservedUserModel: string | null;
+  missingData: string[];
+  reasonCode: string;
+  completionCriteria: string[];
+  summary: string;
+}
 
 export type TaskPlanRole =
   | "explorer"
@@ -51,6 +78,8 @@ export interface TaskPlanItem {
   status: TaskPlanItemStatus;
   attempts: number;
   lastError?: string;
+  grantId?: string;
+  approvalRevision?: number;
 }
 
 export interface TaskPlanGlobalLimits {
@@ -79,6 +108,9 @@ export interface TaskPlanGraph {
   usage: TaskPlanUsage;
   items: TaskPlanItem[];
   savedNextRequirement: string | null;
+  activeGrantIds?: string[];
+  invalidatedGrantIds?: string[];
+  appliedRevisionKeys?: string[];
 }
 
 export interface TaskPlanValidationResult {
@@ -88,16 +120,33 @@ export interface TaskPlanValidationResult {
 }
 
 const SIMPLE_QA_RE =
-  /^(?:what\s+is|explain|apa\s+itu|jelaskan|how\s+does|bagaimana\s+cara\s+kerja|define|compare|bandingkan|berapa|calculate|hitung|hi\b|hello\b|halo\b)/i;
+  /^(?:what\s+(?:is|does)|explain|apa\s+(?:itu|fungsi)|jelaskan|how\s+does|bagaimana\s+cara\s+kerja|define|compare|bandingkan|berapa|calculate|hitung|hi\b|hello\b|halo\b)/i;
+const INSPECT_ONLY_RE =
+  /\b(?:inspect|investigate|trace|check|cek|periksa|telusuri|audit|review|diagnos[ae]|read)\b/i;
 const EDIT_INTENT_RE =
   /\b(?:edit|fix|ubah|perbaiki|patch|refactor|rename|implement|tambah(?:kan)?|hapus|delete|migrate|migrasi|update|create|buat(?:kan)?)\b/i;
+const REFACTOR_CONTRACT_RE =
+  /\b(?:refactor|contract|kontrak|migra(?:te|si|tion)|breaking\s+change|cross[- ]?module|lintas\s+(?:modul|kontrak|paket)|public\s+api)\b/i;
 const MULTI_MODULE_RE =
-  /\b(?:multi[- ]?module|across\s+services|end[- ]?to[- ]?end|architecture|arsitektur|roadmap|workflow|pipeline|migration\s+plan|dan\s+verifikasi\s+seluruh|several\s+packages|parallel\s+slices)\b/i;
+  /\b(?:multi[- ]?module|across\s+(?:services|modules|packages|files)|lintas\s+(?:modul|kontrak|paket|service)|end[- ]?to[- ]?end|architecture|arsitektur|roadmap|workflow|pipeline|migration\s+plan|dan\s+verifikasi\s+seluruh|several\s+packages|parallel\s+slices)\b/i;
+const AMBIGUOUS_SCOPE_RE =
+  /\b(?:something\s+is\s+broken|fix\s+the\s+issue|perbaiki\s+masalah(?:nya)?|not\s+working|tidak\s+jalan|it\s+fails|semuanya\s+rusak|somewhere)\b/i;
+
+function normalizeStringList(values: ReadonlyArray<string>): string[] {
+  return Array.from(new Set(values.map((v) => v.trim()).filter(Boolean))).sort();
+}
+
+function sameStringList(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
+  const left = normalizeStringList(a);
+  const right = normalizeStringList(b);
+  if (left.length !== right.length) return false;
+  return left.every((val, idx) => val === right[idx]);
+}
 
 /**
  * Classifies an incoming user prompt into one of four execution modes so direct
  * questions stay lightweight while plan-only and complex multi-step plans enforce
- * strict read-only / DAG governance.
+ * strict read-only / DAG governance. Quoted terms never trigger edit intent.
  */
 export function classifyExecutionRequestMode(params: {
   message: string;
@@ -105,17 +154,21 @@ export function classifyExecutionRequestMode(params: {
   hasExplicitDependencies?: boolean;
 }): RequestExecutionMode {
   if (params.isPlanMode) return "plan_only";
-  const msg = (params.message || "").trim();
-  if (!msg) return "simple_qa";
-  if (/^\/plan\b/i.test(msg)) return "plan_only";
+  const raw = (params.message || "").trim();
+  if (!raw) return "simple_qa";
+  if (/^\/plan\b/i.test(raw)) return "plan_only";
   if (params.hasExplicitDependencies) return "complex_plan";
 
-  if (SIMPLE_QA_RE.test(msg) && !EDIT_INTENT_RE.test(msg) && msg.length < 180) {
+  const msg = stripQuotedSegments(raw);
+  if (!msg) return "simple_qa";
+
+  if (SIMPLE_QA_RE.test(msg) && !EDIT_INTENT_RE.test(msg) && !MULTI_MODULE_RE.test(msg)) {
     return "simple_qa";
   }
   if (
     MULTI_MODULE_RE.test(msg) ||
-    shouldAutoTriggerPlanMode({ message: msg })
+    REFACTOR_CONTRACT_RE.test(msg) ||
+    shouldAutoTriggerPlanMode({ message: raw })
   ) {
     return "complex_plan";
   }
@@ -123,6 +176,178 @@ export function classifyExecutionRequestMode(params: {
     return "localized_edit";
   }
   return "simple_qa";
+}
+
+/**
+ * Evaluates explicit intent, mutation risk, known scope, uncertainty, and
+ * dependencies without relying on prompt length alone or logging raw prompts.
+ */
+export function assessTaskDepth(params: {
+  message: string;
+  isPlanMode?: boolean;
+  hasExplicitDependencies?: boolean;
+  knownTargetFiles?: string[];
+  repoFileCount?: number;
+  selectedModel?: string | null;
+  hasMissingContext?: boolean;
+}): TaskAssessment {
+  const raw = (params.message || "").trim();
+  const unquoted = stripQuotedSegments(raw);
+  const preservedUserModel = params.selectedModel?.trim() || null;
+  const knownFiles = normalizeStringList(params.knownTargetFiles ?? []);
+  const explicitPlan = Boolean(params.isPlanMode) || /^\/plan\b/i.test(raw);
+  const hasRefactorOrContract = REFACTOR_CONTRACT_RE.test(unquoted);
+  const hasMultiModule =
+    MULTI_MODULE_RE.test(unquoted) ||
+    Boolean(params.hasExplicitDependencies) ||
+    knownFiles.length >= 3;
+  const hasEdit = EDIT_INTENT_RE.test(unquoted);
+  const hasInspect = INSPECT_ONLY_RE.test(unquoted);
+  const hasQa = SIMPLE_QA_RE.test(unquoted);
+  const ambiguous = Boolean(params.hasMissingContext) || AMBIGUOUS_SCOPE_RE.test(unquoted);
+
+  const executionMode = classifyExecutionRequestMode({
+    message: raw,
+    isPlanMode: params.isPlanMode,
+    hasExplicitDependencies: params.hasExplicitDependencies,
+  });
+
+  if (explicitPlan || executionMode === "plan_only") {
+    return {
+      lane: "inspect",
+      executionMode: "plan_only",
+      explicitIntent: "plan",
+      mutationRisk: "none",
+      estimatedScope: hasMultiModule ? "multi_module" : knownFiles.length === 1 ? "single_file" : "unknown",
+      uncertainty: ambiguous ? "high" : "low",
+      hasCrossContractDependencies: hasRefactorOrContract || hasMultiModule,
+      needsClarification: false,
+      shouldSpawnTeam: false,
+      preservedUserModel,
+      missingData: ambiguous ? ["target_scope"] : [],
+      reasonCode: "plan_mode_readonly",
+      completionCriteria: ["Return an approved read-only plan before any write tool runs."],
+      summary: "Plan mode enforced as read-only inspection.",
+    };
+  }
+
+  if (hasQa && !hasEdit && !hasMultiModule && !hasRefactorOrContract) {
+    return {
+      lane: "answer",
+      executionMode: "simple_qa",
+      explicitIntent: "question",
+      mutationRisk: "none",
+      estimatedScope: "none",
+      uncertainty: "low",
+      hasCrossContractDependencies: false,
+      needsClarification: false,
+      shouldSpawnTeam: false,
+      preservedUserModel,
+      missingData: [],
+      reasonCode: "single_function_qa",
+      completionCriteria: [],
+      summary: "Direct answer without subagent team.",
+    };
+  }
+
+  if (hasMultiModule || (hasRefactorOrContract && (hasEdit || knownFiles.length >= 2))) {
+    return {
+      lane: "planned_change",
+      executionMode: "complex_plan",
+      explicitIntent: hasRefactorOrContract ? "refactor" : "edit",
+      mutationRisk: "high",
+      estimatedScope: "multi_module",
+      uncertainty: ambiguous ? "high" : "medium",
+      hasCrossContractDependencies: hasRefactorOrContract || Boolean(params.hasExplicitDependencies),
+      needsClarification: Boolean(params.hasMissingContext && knownFiles.length === 0),
+      shouldSpawnTeam: true,
+      preservedUserModel,
+      missingData: params.hasMissingContext ? ["contract_boundaries"] : [],
+      reasonCode: hasRefactorOrContract ? "cross_contract_plan" : "multi_module_plan",
+      completionCriteria: [
+        "Map affected definitions, callers, and contracts before mutating.",
+        "Run targeted verification for every modified module and negative controls.",
+        "Confirm Undo/rollback preserves unrelated user edits.",
+      ],
+      summary: "Cross-module plan with explicit completion criteria.",
+    };
+  }
+
+  if (hasEdit && (ambiguous || (knownFiles.length === 0 && !/\.[a-z0-9]{1,8}\b/i.test(unquoted)))) {
+    return {
+      lane: "inspect",
+      executionMode: "localized_edit",
+      explicitIntent: "edit",
+      mutationRisk: "medium",
+      estimatedScope: "unknown",
+      uncertainty: "high",
+      hasCrossContractDependencies: false,
+      needsClarification: false,
+      shouldSpawnTeam: false,
+      preservedUserModel,
+      missingData: ["target_files"],
+      reasonCode: "ambiguous_scope_inspect_first",
+      completionCriteria: [
+        "Inspect repository files read-only first, then escalate plan if scope expands.",
+      ],
+      summary: "Scope is unclear; start with read-only inspection.",
+    };
+  }
+
+  if (hasEdit) {
+    return {
+      lane: "focused_change",
+      executionMode: "localized_edit",
+      explicitIntent: "edit",
+      mutationRisk: "low",
+      estimatedScope: knownFiles.length > 1 ? "multi_module" : "single_file",
+      uncertainty: "low",
+      hasCrossContractDependencies: false,
+      needsClarification: false,
+      shouldSpawnTeam: false,
+      preservedUserModel,
+      missingData: [],
+      reasonCode: "localized_edit",
+      completionCriteria: ["Apply minimal patch and verify affected tests."],
+      summary: "Focused single-scope change.",
+    };
+  }
+
+  if (hasInspect) {
+    return {
+      lane: "inspect",
+      executionMode: "simple_qa",
+      explicitIntent: "inspect",
+      mutationRisk: "none",
+      estimatedScope: knownFiles.length > 1 ? "multi_module" : "single_file",
+      uncertainty: "low",
+      hasCrossContractDependencies: false,
+      needsClarification: false,
+      shouldSpawnTeam: false,
+      preservedUserModel,
+      missingData: [],
+      reasonCode: "read_only_inspect",
+      completionCriteria: [],
+      summary: "Read-only inspection requested.",
+    };
+  }
+
+  return {
+    lane: "answer",
+    executionMode: "simple_qa",
+    explicitIntent: "unknown",
+    mutationRisk: "none",
+    estimatedScope: "none",
+    uncertainty: "medium",
+    hasCrossContractDependencies: false,
+    needsClarification: false,
+    shouldSpawnTeam: false,
+    preservedUserModel,
+    missingData: [],
+    reasonCode: "default_direct_answer",
+    completionCriteria: [],
+    summary: "Direct response without mutating tools.",
+  };
 }
 
 export function assertToolAllowedForExecutionMode(
@@ -431,9 +656,30 @@ export function completePlanTask(params: {
   return { ok: true, status: "done", reason: null };
 }
 
+export function assertPlanGrantValid(
+  plan: TaskPlanGraph,
+  grantId: string,
+  approvalRevision: number
+): { valid: boolean; reason: string | null } {
+  const id = (grantId || "").trim();
+  if (!id) return { valid: false, reason: "Missing grant identifier." };
+  if (plan.invalidatedGrantIds?.includes(id)) {
+    return { valid: false, reason: `Grant "${id}" was invalidated by a plan scope revision.` };
+  }
+  if (approvalRevision !== plan.revision) {
+    return {
+      valid: false,
+      reason: `Grant "${id}" targets stale revision ${approvalRevision} (active revision: ${plan.revision}).`,
+    };
+  }
+  return { valid: true, reason: null };
+}
+
 /**
- * Revises the active plan when the user changes direction: increments revision,
- * preserves still-valid `done` items, and cancels obsolete pending/running items.
+ * Revises the active plan when the user changes direction or new evidence expands
+ * scope: applies each expansionKey at most once, increments revision, preserves
+ * only genuinely unchanged `done` items (matching goal, targets, and deps), and
+ * invalidates every prior approval grant so stale permissions cannot carry over.
  */
 export function reviseTaskPlan(params: {
   plan: TaskPlanGraph;
@@ -443,18 +689,56 @@ export function reviseTaskPlan(params: {
       requireEvidence?: boolean;
     }
   >;
-}): { ok: boolean; cancelledIds: string[]; preservedDoneIds: string[]; errors?: string[] } {
+  expansionKey?: string;
+  reason?: string;
+}): {
+  ok: boolean;
+  cancelledIds: string[];
+  preservedDoneIds: string[];
+  invalidatedGrantIds: string[];
+  idempotentNoop?: boolean;
+  errors?: string[];
+} {
+  const expKey = params.expansionKey?.trim();
+  if (expKey && params.plan.appliedRevisionKeys?.includes(expKey)) {
+    return {
+      ok: true,
+      idempotentNoop: true,
+      cancelledIds: [],
+      preservedDoneIds: params.plan.items.filter((i) => i.status === "done").map((i) => i.id),
+      invalidatedGrantIds: [],
+    };
+  }
+
   const validation = validateTaskPlanItems(params.nextItems);
   if (!validation.valid) {
-    return { ok: false, cancelledIds: [], preservedDoneIds: [], errors: validation.errors };
+    return {
+      ok: false,
+      cancelledIds: [],
+      preservedDoneIds: [],
+      invalidatedGrantIds: [],
+      errors: validation.errors,
+    };
   }
 
   const prevById = new Map(params.plan.items.map((i) => [i.id, i]));
   const nextIds = new Set(params.nextItems.map((i) => i.id.trim()));
   const cancelledIds: string[] = [];
   const preservedDoneIds: string[] = [];
+  const invalidatedSet = new Set<string>(params.plan.invalidatedGrantIds ?? []);
+  const newlyInvalidated: string[] = [];
 
+  for (const gId of params.plan.activeGrantIds ?? []) {
+    if (gId && !invalidatedSet.has(gId)) {
+      invalidatedSet.add(gId);
+      newlyInvalidated.push(gId);
+    }
+  }
   for (const oldItem of params.plan.items) {
+    if (oldItem.grantId && !invalidatedSet.has(oldItem.grantId)) {
+      invalidatedSet.add(oldItem.grantId);
+      newlyInvalidated.push(oldItem.grantId);
+    }
     if (!nextIds.has(oldItem.id) && oldItem.status !== "done" && oldItem.status !== "cancelled") {
       oldItem.status = "cancelled";
       cancelledIds.push(oldItem.id);
@@ -462,25 +746,48 @@ export function reviseTaskPlan(params: {
   }
 
   params.plan.revision += 1;
+  params.plan.activeGrantIds = [];
+  params.plan.invalidatedGrantIds = Array.from(invalidatedSet);
+  if (expKey) {
+    params.plan.appliedRevisionKeys = Array.from(
+      new Set([...(params.plan.appliedRevisionKeys ?? []), expKey])
+    );
+  }
   params.plan.items = params.nextItems.map((raw) => {
     const id = raw.id.trim();
     const prev = prevById.get(id);
-    const keepDone = Boolean(prev && prev.status === "done" && prev.goal === raw.goal.trim());
+    const deps = normalizeStringList(raw.dependsOn);
+    const targets = normalizeStringList(raw.allowedTargets);
+    const keepDone = Boolean(
+      prev &&
+        prev.status === "done" &&
+        prev.goal === raw.goal.trim() &&
+        sameStringList(prev.allowedTargets, targets) &&
+        sameStringList(prev.dependsOn, deps)
+    );
     if (keepDone) preservedDoneIds.push(id);
     return {
       id,
       goal: raw.goal.trim(),
-      dependsOn: Array.from(new Set(raw.dependsOn.map((d) => d.trim()).filter(Boolean))),
-      allowedTargets: Array.from(new Set(raw.allowedTargets.map((t) => t.trim()).filter(Boolean))),
+      dependsOn: deps,
+      allowedTargets: targets,
       role: raw.role,
       limits: raw.limits ?? {},
-      evidence: keepDone && prev ? { ...prev.evidence } : { required: raw.requireEvidence !== false, verified: false },
+      evidence:
+        keepDone && prev
+          ? { ...prev.evidence }
+          : { required: raw.requireEvidence !== false, verified: false },
       status: keepDone ? "done" : "pending",
       attempts: keepDone && prev ? prev.attempts : 0,
     };
   });
   refreshReadyStatuses(params.plan);
-  return { ok: true, cancelledIds, preservedDoneIds };
+  return {
+    ok: true,
+    cancelledIds,
+    preservedDoneIds,
+    invalidatedGrantIds: newlyInvalidated,
+  };
 }
 
 export function stopTaskPlan(plan: TaskPlanGraph, reason = "Stopped by user."): string[] {

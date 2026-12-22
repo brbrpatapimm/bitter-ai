@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import { countTrackedRepoFiles, planAutoSubagents, runParallelSubagents } from "@/lib/subagents";
+import { assessTaskDepth } from "@/lib/workflow/task-plan";
 import { listLocalEntries } from "@/lib/local-fs";
 import type { SubagentGroupItem } from "@/lib/types";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
@@ -63,6 +64,21 @@ export async function launchAutomaticSubagents({
     }
 
     const repoFileCount = canUseLocalFs ? countTrackedRepoFiles(toolTurn.currentLocalCwd) : 0;
+    const assessment = assessTaskDepth({
+      message,
+      isPlanMode,
+      repoFileCount,
+      selectedModel: modelChain[0] ?? null,
+    });
+    send("intelligence_event", {
+      kind: "task_triage",
+      label: assessment.lane,
+      detail: assessment.reasonCode,
+      ...(assessment.preservedUserModel ? { model: assessment.preservedUserModel } : {}),
+    });
+    if (assessment.lane === "answer" && !assessment.shouldSpawnTeam) {
+      return;
+    }
     const autoSubPlan = planAutoSubagents({
       message,
       enabled: agentPrefs.autoSubagentsEnabled,
