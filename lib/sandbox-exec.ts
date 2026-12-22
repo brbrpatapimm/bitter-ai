@@ -220,7 +220,7 @@ export async function executeSandboxedCommand(
         output: "Requested Docker sandbox, but Docker daemon is not running or not installed.",
         exitCode: 127,
         cwd,
-        backendUsed: "docker",
+        backendUsed: "unavailable",
       };
     }
     const dockerArgs = buildDockerSandboxArgs({
@@ -240,7 +240,7 @@ export async function executeSandboxedCommand(
         output: "Requested WSL sandbox, but WSL2 is unavailable on this machine.",
         exitCode: 127,
         cwd,
-        backendUsed: "wsl",
+        backendUsed: "unavailable",
       };
     }
     const wslCwd = toWslMountPath(cwd);
