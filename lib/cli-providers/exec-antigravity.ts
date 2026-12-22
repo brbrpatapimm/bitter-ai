@@ -87,24 +87,24 @@ async function* streamAgyAcpAttempt(
       notify();
     }, ms);
   };
-  armIdleWatchdog(150_000);
+  armIdleWatchdog(95_000);
 
   st.sessionListeners.set(sessionId, {
     onChunk: (text: string) => {
       if (interceptedToolCalls.length > 0) return;
-      armIdleWatchdog(120_000);
+      armIdleWatchdog(75_000);
       queue.push({ kind: "content", text });
       notify();
     },
     onThought: (text: string) => {
       if (interceptedToolCalls.length > 0) return;
-      armIdleWatchdog(120_000);
+      armIdleWatchdog(75_000);
       queue.push({ kind: "thought", text });
       notify();
     },
     onActivity: () => {
       if (interceptedToolCalls.length > 0) return;
-      armIdleWatchdog(120_000);
+      armIdleWatchdog(75_000);
     },
     onNativePermissionRejected: (rawToolCall?: AcpRawToolCall) => {
       nativePermissionRejected = true;
@@ -136,7 +136,7 @@ async function* streamAgyAcpAttempt(
     st,
     "session/prompt",
     { sessionId, prompt: promptBlocks },
-    360_000
+    210_000
   )
     .catch((err) => {
       if (!promptErr) {

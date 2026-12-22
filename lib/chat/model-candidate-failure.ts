@@ -214,13 +214,21 @@ export async function handleCandidateFailure({
       const priorRetries = transientRetryCounts.get(attempt.winningModel) ?? 0;
       const isDeadCustomGateway =
         attempt.winningModel.startsWith("custom-") && !info.rateLimited && !isExplicitModelSelection;
+      const isMidStreamTimeout =
+        errMsg.includes("mid-stream idle timeout") ||
+        errMsg.includes("mid-stream step duration timeout") ||
+        errMsg.includes("timed out after");
       const maxAutoRetries =
         ((earlyComplexity.tier === "instant" && !isExplicitModelSelection) || isDeadCustomGateway) &&
           hasFollowUp
           ? 0
-          : isPinnedPrimary
-            ? 2
-            : 1;
+          : isPrimaryFirstTokenTimeout || isMidStreamTimeout
+            ? hasFollowUp
+              ? 0
+              : 1
+            : isPinnedPrimary
+              ? 2
+              : 1;
       const canAutoWaitRateLimit =
         !info.rateLimited ||
         info.retryAfterMs === null ||
