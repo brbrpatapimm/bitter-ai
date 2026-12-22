@@ -3,6 +3,7 @@ import "server-only";
 import crypto from "node:crypto";
 import path from "node:path";
 import { computeCanonicalWorkspaceKey, openWorkforceDb } from "@/lib/workforce/agent-profiles";
+import { findResidentJobByEffectKey } from "@/lib/workforce/resident-worker";
 import { redactSecrets } from "@/lib/secret-mask";
 
 export type ProactiveSignalKind =
@@ -13,6 +14,7 @@ export type ProactiveSignalKind =
 export type ProactiveSuggestionState =
   | "active"
   | "snoozed"
+  | "pending_dispatch"
   | "dismissed"
   | "accepted"
   | "stale_closed";
@@ -46,6 +48,9 @@ export interface ProactiveSuggestionRecord {
   occurrenceCount: number;
   state: ProactiveSuggestionState;
   snoozedUntil: number | null;
+  enqueuedJobId?: string | null;
+  effectKey?: string | null;
+  dispatchError?: string | null;
   firstSeenAt: number;
   lastSeenAt: number;
   updatedAt: number;
@@ -97,6 +102,9 @@ function ensureProactiveSchema(baseDataDir?: string) {
       occurrence_count INTEGER NOT NULL DEFAULT 1,
       state TEXT NOT NULL DEFAULT 'active',
       snoozed_until INTEGER,
+      enqueued_job_id TEXT,
+      effect_key TEXT,
+      dispatch_error TEXT,
       first_seen_at INTEGER NOT NULL,
       last_seen_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
@@ -104,6 +112,22 @@ function ensureProactiveSchema(baseDataDir?: string) {
     CREATE INDEX IF NOT EXISTS idx_proactive_suggestions_scope
       ON proactive_suggestions(owner_id, workspace_key, state, updated_at DESC);
   `);
+  // Additive migration for pre-Card-34 databases
+  const cols = new Set(
+    db
+      .prepare("PRAGMA table_info(proactive_suggestions)")
+      .all()
+      .map((r) => String(r.name ?? ""))
+  );
+  if (!cols.has("enqueued_job_id")) {
+    db.exec("ALTER TABLE proactive_suggestions ADD COLUMN enqueued_job_id TEXT");
+  }
+  if (!cols.has("effect_key")) {
+    db.exec("ALTER TABLE proactive_suggestions ADD COLUMN effect_key TEXT");
+  }
+  if (!cols.has("dispatch_error")) {
+    db.exec("ALTER TABLE proactive_suggestions ADD COLUMN dispatch_error TEXT");
+  }
   return db;
 }
 
@@ -131,6 +155,9 @@ function mapSuggestion(row: Record<string, unknown>): ProactiveSuggestionRecord 
       row.snoozed_until !== null && row.snoozed_until !== undefined
         ? Number(row.snoozed_until)
         : null,
+    enqueuedJobId: row.enqueued_job_id ? String(row.enqueued_job_id) : null,
+    effectKey: row.effect_key ? String(row.effect_key) : null,
+    dispatchError: row.dispatch_error ? String(row.dispatch_error) : null,
     firstSeenAt: Number(row.first_seen_at ?? 0),
     lastSeenAt: Number(row.last_seen_at ?? 0),
     updatedAt: Number(row.updated_at ?? 0),
@@ -407,9 +434,16 @@ export function closeStaleSuggestions(params: {
   return Number(res.changes ?? 0);
 }
 
+export function buildSuggestionEffectKey(suggestion: Pick<ProactiveSuggestionRecord, "suggestionId" | "activeSha">): string {
+  return `inbox:${suggestion.suggestionId}:${suggestion.activeSha}`;
+}
+
 /**
  * Re-validates live facts & permissions when the user clicks "Run" on a suggestion card.
- * Rejects stale/closed/repaired evidence (e.g. click from an old browser tab) with 0 side effects!
+ * Rejects stale/closed/repaired evidence (e.g. click from an old browser tab) with 0 side effects.
+ * Guarantees durable recovery: if enqueue fails BEFORE inserting a durable job, the suggestion
+ * reverts to its prior actionable state (never stuck as `accepted`). If a crash occurs AFTER
+ * durable insert before ack, `pending_dispatch` reconciles to the exact existing job ID.
  */
 export function confirmAndRunSuggestion<T>(params: {
   suggestionId: string;
@@ -419,12 +453,14 @@ export function confirmAndRunSuggestion<T>(params: {
   hasRequiredPermission: boolean;
   nowMs?: number;
   baseDataDir?: string;
-  enqueueJobFn: (s: ProactiveSuggestionRecord) => T;
+  onAfterInsertBeforeAck?: () => void;
+  enqueueJobFn: (s: ProactiveSuggestionRecord, ctx: { effectKey: string }) => T;
 }):
   | { ok: true; suggestion: ProactiveSuggestionRecord; job: T }
   | { ok: false; status: number; code: string; error: string } {
   const db = ensureProactiveSchema(params.baseDataDir);
   const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(params.workspaceRoot));
+  const now = params.nowMs ?? Date.now();
   const row = db
     .prepare(
       "SELECT * FROM proactive_suggestions WHERE suggestion_id = ? AND owner_id = ? AND workspace_key = ?"
@@ -444,7 +480,7 @@ export function confirmAndRunSuggestion<T>(params: {
   if (!liveCheck.valid) {
     db.prepare(
       "UPDATE proactive_suggestions SET state = 'stale_closed', updated_at = ? WHERE suggestion_id = ?"
-    ).run(params.nowMs ?? Date.now(), suggestion.suggestionId);
+    ).run(now, suggestion.suggestionId);
     return {
       ok: false,
       status: 409,
@@ -461,23 +497,170 @@ export function confirmAndRunSuggestion<T>(params: {
     };
   }
 
-  // Atomic transition active/snoozed -> accepted so double-click only enqueues ONE job!
-  const upd = db
+  const effectKey = suggestion.effectKey || buildSuggestionEffectKey(suggestion);
+  const priorState: ProactiveSuggestionState =
+    suggestion.state === "snoozed" ? "snoozed" : "active";
+
+  // If recovering from pending_dispatch and durable job already exists, reconcile without second enqueue
+  if (suggestion.state === "pending_dispatch") {
+    const existing = findResidentJobByEffectKey({
+      ownerId: params.ownerId,
+      workspaceRoot: params.workspaceRoot,
+      effectKey,
+      baseDataDir: params.baseDataDir,
+    });
+    if (existing) {
+      db.prepare(
+        `UPDATE proactive_suggestions
+         SET state = 'accepted', enqueued_job_id = ?, effect_key = ?, dispatch_error = NULL, updated_at = ?
+         WHERE suggestion_id = ?`
+      ).run(existing.jobId, effectKey, now, suggestion.suggestionId);
+      const finalRow = db
+        .prepare("SELECT * FROM proactive_suggestions WHERE suggestion_id = ?")
+        .get(suggestion.suggestionId)!;
+      return {
+        ok: true,
+        suggestion: mapSuggestion(finalRow),
+        job: {
+          enqueuedJobId: existing.jobId,
+          jobId: existing.jobId,
+          effectKey,
+          targetRef: suggestion.targetRef,
+          status: existing.status,
+          lookupSource: existing.source,
+          reconciled: true,
+        } as unknown as T,
+      };
+    }
+  }
+
+  // Step 1: Atomically claim active/snoozed/pending_dispatch -> pending_dispatch so double-click cannot race
+  const claim = db
     .prepare(
       `UPDATE proactive_suggestions
-       SET state = 'accepted', updated_at = ?
-       WHERE suggestion_id = ? AND state IN ('active', 'snoozed')`
+       SET state = 'pending_dispatch', effect_key = ?, dispatch_error = NULL, updated_at = ?
+       WHERE suggestion_id = ? AND state IN ('active', 'snoozed', 'pending_dispatch')`
     )
-    .run(params.nowMs ?? Date.now(), suggestion.suggestionId);
-  if (Number(upd.changes ?? 0) !== 1) {
+    .run(effectKey, now, suggestion.suggestionId);
+  if (Number(claim.changes ?? 0) !== 1) {
     return { ok: false, status: 409, code: "already_accepted", error: "Suggestion already accepted." };
   }
 
-  const job = params.enqueueJobFn(suggestion);
+  // Step 2: Enqueue durable job. If enqueue throws BEFORE inserting any durable job, revert state!
+  let job: T;
+  try {
+    job = params.enqueueJobFn(suggestion, { effectKey });
+  } catch (err) {
+    const msg = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 300);
+    const durableAfterErr = findResidentJobByEffectKey({
+      ownerId: params.ownerId,
+      workspaceRoot: params.workspaceRoot,
+      effectKey,
+      baseDataDir: params.baseDataDir,
+    });
+    if (durableAfterErr) {
+      // Crash occurred AFTER durable insert: keep pending_dispatch with jobId for safe reconciliation
+      db.prepare(
+        `UPDATE proactive_suggestions
+         SET state = 'pending_dispatch', enqueued_job_id = ?, dispatch_error = ?, updated_at = ?
+         WHERE suggestion_id = ?`
+      ).run(durableAfterErr.jobId, msg, now, suggestion.suggestionId);
+    } else {
+      // Failure occurred BEFORE durable insert (e.g. T4): restore actionable state so user can retry safely!
+      db.prepare(
+        `UPDATE proactive_suggestions
+         SET state = ?, dispatch_error = ?, updated_at = ?
+         WHERE suggestion_id = ? AND state = 'pending_dispatch'`
+      ).run(priorState, msg, now, suggestion.suggestionId);
+    }
+    throw err;
+  }
+
+  const jobRec = job && typeof job === "object" ? (job as Record<string, unknown>) : null;
+  const resolvedJobId =
+    typeof jobRec?.enqueuedJobId === "string"
+      ? jobRec.enqueuedJobId
+      : typeof jobRec?.jobId === "string"
+        ? jobRec.jobId
+        : null;
+
+  if (params.onAfterInsertBeforeAck) {
+    params.onAfterInsertBeforeAck();
+  }
+
+  // Step 3: Commit durable accepted state with resolved jobId
+  db.prepare(
+    `UPDATE proactive_suggestions
+     SET state = 'accepted', enqueued_job_id = ?, effect_key = ?, dispatch_error = NULL, updated_at = ?
+     WHERE suggestion_id = ?`
+  ).run(resolvedJobId, effectKey, now, suggestion.suggestionId);
+
   const finalRow = db
     .prepare("SELECT * FROM proactive_suggestions WHERE suggestion_id = ?")
     .get(suggestion.suggestionId)!;
   return { ok: true, suggestion: mapSuggestion(finalRow), job };
+}
+
+/**
+ * Reconciles `pending_dispatch` suggestions after a restart/crash between durable enqueue and ack.
+ * Promotes suggestions with a proven durable job to `accepted` without re-enqueuing, and
+ * reverts suggestions without any durable job back to `active` for safe user retry.
+ */
+export function reconcilePendingSuggestionDispatches(params: {
+  ownerId: string;
+  workspaceRoot: string;
+  nowMs?: number;
+  baseDataDir?: string;
+}): {
+  promotedAccepted: ProactiveSuggestionRecord[];
+  revertedActionable: ProactiveSuggestionRecord[];
+} {
+  const db = ensureProactiveSchema(params.baseDataDir);
+  const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(params.workspaceRoot));
+  const now = params.nowMs ?? Date.now();
+  const rows = db
+    .prepare(
+      `SELECT * FROM proactive_suggestions
+       WHERE owner_id = ? AND workspace_key = ? AND state = 'pending_dispatch'`
+    )
+    .all(params.ownerId.trim(), workspaceKey);
+
+  const promotedAccepted: ProactiveSuggestionRecord[] = [];
+  const revertedActionable: ProactiveSuggestionRecord[] = [];
+
+  for (const r of rows) {
+    const s = mapSuggestion(r);
+    const effectKey = s.effectKey || buildSuggestionEffectKey(s);
+    const existing = findResidentJobByEffectKey({
+      ownerId: params.ownerId,
+      workspaceRoot: params.workspaceRoot,
+      effectKey,
+      baseDataDir: params.baseDataDir,
+    });
+    if (existing) {
+      db.prepare(
+        `UPDATE proactive_suggestions
+         SET state = 'accepted', enqueued_job_id = ?, effect_key = ?, dispatch_error = NULL, updated_at = ?
+         WHERE suggestion_id = ?`
+      ).run(existing.jobId, effectKey, now, s.suggestionId);
+      const updated = db
+        .prepare("SELECT * FROM proactive_suggestions WHERE suggestion_id = ?")
+        .get(s.suggestionId)!;
+      promotedAccepted.push(mapSuggestion(updated));
+    } else {
+      db.prepare(
+        `UPDATE proactive_suggestions
+         SET state = 'active', dispatch_error = 'reconciled_missing_durable_job', updated_at = ?
+         WHERE suggestion_id = ?`
+      ).run(now, s.suggestionId);
+      const updated = db
+        .prepare("SELECT * FROM proactive_suggestions WHERE suggestion_id = ?")
+        .get(s.suggestionId)!;
+      revertedActionable.push(mapSuggestion(updated));
+    }
+  }
+
+  return { promotedAccepted, revertedActionable };
 }
 
 export function listProactiveSuggestions(params: {
@@ -490,6 +673,6 @@ export function listProactiveSuggestions(params: {
   const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(params.workspaceRoot));
   const sql = params.includeClosed
     ? "SELECT * FROM proactive_suggestions WHERE owner_id = ? AND workspace_key = ? ORDER BY updated_at DESC"
-    : "SELECT * FROM proactive_suggestions WHERE owner_id = ? AND workspace_key = ? AND state IN ('active', 'snoozed') ORDER BY updated_at DESC";
+    : "SELECT * FROM proactive_suggestions WHERE owner_id = ? AND workspace_key = ? AND state IN ('active', 'snoozed', 'pending_dispatch') ORDER BY updated_at DESC";
   return db.prepare(sql).all(params.ownerId.trim(), workspaceKey).map(mapSuggestion);
 }

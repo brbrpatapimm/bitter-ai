@@ -413,6 +413,88 @@ export function attachUiWindowWithoutInterruptingLiveJobs(params: {
   };
 }
 
+export function findResidentJobByEffectKey(params: {
+  ownerId: string;
+  workspaceRoot: string;
+  effectKey: string;
+  baseDataDir?: string;
+}): { source: "queue" | "history"; jobId: string; status: string; effectKey: string; title: string } | null {
+  const db = ensureResidentSchema(params.baseDataDir);
+  const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(params.workspaceRoot));
+  const ownerId = params.ownerId.trim();
+  const effectKey = params.effectKey.trim();
+  const qRow = db
+    .prepare(
+      "SELECT * FROM resident_job_queue WHERE owner_id = ? AND workspace_key = ? AND effect_key = ?"
+    )
+    .get(ownerId, workspaceKey, effectKey);
+  if (qRow) {
+    return {
+      source: "queue",
+      jobId: String(qRow.job_id ?? ""),
+      status: String(qRow.status ?? "queued"),
+      effectKey: String(qRow.effect_key ?? effectKey),
+      title: String(qRow.title ?? ""),
+    };
+  }
+  const hRow = db
+    .prepare(
+      "SELECT * FROM resident_job_history WHERE owner_id = ? AND workspace_key = ? AND effect_key = ? ORDER BY completed_at DESC LIMIT 1"
+    )
+    .get(ownerId, workspaceKey, effectKey);
+  if (hRow) {
+    return {
+      source: "history",
+      jobId: String(hRow.job_id ?? ""),
+      status: String(hRow.status ?? "completed"),
+      effectKey: String(hRow.effect_key ?? effectKey),
+      title: String(hRow.title ?? ""),
+    };
+  }
+  return null;
+}
+
+export function findResidentJobById(params: {
+  ownerId: string;
+  workspaceRoot: string;
+  jobId: string;
+  baseDataDir?: string;
+}): { source: "queue" | "history"; jobId: string; status: string; effectKey: string; title: string } | null {
+  const db = ensureResidentSchema(params.baseDataDir);
+  const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(params.workspaceRoot));
+  const ownerId = params.ownerId.trim();
+  const jobId = params.jobId.trim();
+  const qRow = db
+    .prepare(
+      "SELECT * FROM resident_job_queue WHERE owner_id = ? AND workspace_key = ? AND job_id = ?"
+    )
+    .get(ownerId, workspaceKey, jobId);
+  if (qRow) {
+    return {
+      source: "queue",
+      jobId: String(qRow.job_id ?? ""),
+      status: String(qRow.status ?? "queued"),
+      effectKey: String(qRow.effect_key ?? ""),
+      title: String(qRow.title ?? ""),
+    };
+  }
+  const hRow = db
+    .prepare(
+      "SELECT * FROM resident_job_history WHERE owner_id = ? AND workspace_key = ? AND job_id = ?"
+    )
+    .get(ownerId, workspaceKey, jobId);
+  if (hRow) {
+    return {
+      source: "history",
+      jobId: String(hRow.job_id ?? ""),
+      status: String(hRow.status ?? "completed"),
+      effectKey: String(hRow.effect_key ?? ""),
+      title: String(hRow.title ?? ""),
+    };
+  }
+  return null;
+}
+
 export function enqueueResidentJob(params: {
   ownerId: string;
   workspaceRoot: string;
@@ -423,21 +505,47 @@ export function enqueueResidentJob(params: {
 }): ResidentJobRecord {
   const db = ensureResidentSchema(params.baseDataDir);
   const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(params.workspaceRoot));
+  const ownerId = params.ownerId.trim();
   const now = params.nowMs ?? Date.now();
   const jobId = `rjob_${crypto.randomBytes(6).toString("hex")}`;
   const effectKey = params.effectKey?.trim() || `eff_${jobId}`;
+
+  // If this logical effectKey already completed in history, return its existing terminal record without re-enqueuing.
+  const histRow = db
+    .prepare(
+      "SELECT * FROM resident_job_history WHERE owner_id = ? AND workspace_key = ? AND effect_key = ? ORDER BY completed_at DESC LIMIT 1"
+    )
+    .get(ownerId, workspaceKey, effectKey);
+  if (histRow) {
+    return {
+      jobId: String(histRow.job_id ?? ""),
+      ownerId,
+      workspaceKey,
+      title: String(histRow.title ?? params.title),
+      status: String(histRow.status ?? "completed") as ResidentJobStatus,
+      workerId: null,
+      generation: null,
+      effectKey: String(histRow.effect_key ?? effectKey),
+      effectIntentAt: null,
+      effectAckAt: Number(histRow.completed_at ?? now),
+      effectVerified: true,
+      resultSummary: histRow.result_summary ? String(histRow.result_summary) : null,
+      createdAt: Number(histRow.completed_at ?? now),
+      updatedAt: Number(histRow.completed_at ?? now),
+    };
+  }
 
   db.prepare(
     `INSERT OR IGNORE INTO resident_job_queue
      (job_id, owner_id, workspace_key, title, status, worker_id, generation, effect_key, effect_intent_at, effect_ack_at, effect_verified, result_summary, created_at, updated_at)
      VALUES (?, ?, ?, ?, 'queued', NULL, NULL, ?, NULL, NULL, 0, NULL, ?, ?)`
-  ).run(jobId, params.ownerId.trim(), workspaceKey, redactSecrets(params.title).slice(0, 180), effectKey, now, now);
+  ).run(jobId, ownerId, workspaceKey, redactSecrets(params.title).slice(0, 180), effectKey, now, now);
 
   const row = db
     .prepare(
       "SELECT * FROM resident_job_queue WHERE owner_id = ? AND workspace_key = ? AND effect_key = ?"
     )
-    .get(params.ownerId.trim(), workspaceKey, effectKey)!;
+    .get(ownerId, workspaceKey, effectKey)!;
   return mapJob(row);
 }
 
