@@ -23,6 +23,11 @@ import {
   type DelegationRole,
 } from "./delegation";
 import { resolveAgentSpawnContext } from "@/lib/workforce/agent-profiles";
+import {
+  materializeAuthorizedWaveBaseline,
+  parsePatchTouchedPaths,
+  recordIntegratedWaveOutput,
+} from "./wave-manifest";
 
 function presetToRole(preset: SubagentTaskSpec["preset"], allowWrite?: boolean): DelegationRole {
   if (preset === "reviewer") return "reviewer";
@@ -196,8 +201,18 @@ export async function resumeSubagentSession(params: {
 export async function runWorktreeIsolatedSubagent(
   opts: RunSubagentOptions & {
     worktreeRunnerOverride?: (worktreeDir: string) => Promise<{ status: "done" | "failed"; summary: string }>;
+    baselineIncludePaths?: string[];
+    onBeforeBaselineCopy?: (relPath: string) => void;
   }
-): Promise<SubagentRunResult & { mergedBack?: boolean; patchBytes?: number; mergeConflict?: string }> {
+): Promise<
+  SubagentRunResult & {
+    mergedBack?: boolean;
+    patchBytes?: number;
+    mergeConflict?: string;
+    integratedFiles?: string[];
+    baselineErrorCode?: string;
+  }
+> {
   const t0 = Date.now();
   const wantsWrite = Boolean(opts.spec.allowWrite && opts.allowMutations);
   const failIsolation = (reason: string) => ({
@@ -249,58 +264,100 @@ export async function runWorktreeIsolatedSubagent(
   const wtEffectiveCwd =
     relSub && !relSub.startsWith("..") && !path.isAbsolute(relSub) ? path.join(wtDir, relSub) : wtDir;
 
-  // Replicate parent working-tree changes into detached temp worktree so dependent waves (R3)
-  // observe prior wave edits while diffing strictly against this detached baseline snapshot.
-  const parentDiff = await withRepoGitLock(repoRoot, () => runGitSafe(repoRoot, ["diff", "--binary", "HEAD"]));
-  if (parentDiff.ok && parentDiff.stdout.trim()) {
-    const basePatchFile = path.join(os.tmpdir(), `bitter-base-${wtId}.patch`);
-    try {
-      fs.writeFileSync(basePatchFile, parentDiff.stdout, "utf8");
-      const appliedBase = runGitSafe(wtDir, ["apply", "--whitespace=nowarn", basePatchFile]);
-      if (appliedBase.ok) {
-        runGitSafe(wtDir, ["add", "-A"]);
-        runGitSafe(wtDir, [
-          "-c",
-          "user.name=Bitter Baseline",
-          "-c",
-          "user.email=baseline@bitter.local",
-          "-c",
-          "commit.gpgsign=false",
-          "commit",
-          "-qm",
-          "worktree-baseline",
-        ]);
-      }
-    } finally {
-      try {
-        fs.rmSync(basePatchFile, { force: true });
-      } catch {
-        // ignore
-      }
-    }
-  }
-
-  let subRes: SubagentRunResult;
+  let subRes: SubagentRunResult | null = null;
   let patchText = "";
+  let baselineFailure: { code: string; error: string } | null = null;
+
   try {
-    if (opts.worktreeRunnerOverride) {
-      const ov = await opts.worktreeRunnerOverride(wtDir);
-      subRes = {
-        id: opts.reuseId || wtId,
-        role: opts.spec.role.trim() || "Worktree Coder",
-        prompt: opts.spec.prompt.trim(),
-        status: ov.status,
-        stepsCount: 1,
-        summary: compressSubagentOutput(ov.summary),
-        durationMs: Date.now() - t0,
-      };
-    } else {
-      subRes = await runSingleSubagent({ ...opts, localCwd: wtEffectiveCwd, persistLocalCwd: opts.localCwd });
+    // Replicate parent working-tree tracked changes AND authorized prior-wave new/modified files
+    // into detached temp worktree so dependent waves (R3, T6, T7) observe authorized outputs
+    // without leaking arbitrary user untracked files, secrets, or escaping symlinks.
+    const parentDiff = await withRepoGitLock(repoRoot, () => runGitSafe(repoRoot, ["diff", "--binary", "HEAD"]));
+    let baselineChanged = false;
+    if (parentDiff.ok && parentDiff.stdout.trim()) {
+      const basePatchFile = path.join(os.tmpdir(), `bitter-base-${wtId}.patch`);
+      try {
+        fs.writeFileSync(basePatchFile, parentDiff.stdout, "utf8");
+        const appliedBase = runGitSafe(wtDir, ["apply", "--whitespace=nowarn", basePatchFile]);
+        if (!appliedBase.ok) {
+          baselineFailure = {
+            code: "baseline_patch_failed",
+            error: `Failed to replicate parent tracked diff into worktree (${(appliedBase.stderr || "git apply failed").slice(0, 180)}).`,
+          };
+        } else {
+          baselineChanged = true;
+        }
+      } finally {
+        try {
+          fs.rmSync(basePatchFile, { force: true });
+        } catch {
+          // ignore
+        }
+      }
     }
 
-    runGitSafe(wtDir, ["add", "-N", "."]);
-    const diffRes = runGitSafe(wtDir, ["diff", "--binary", "HEAD"]);
-    if (diffRes.ok && diffRes.stdout.trim()) patchText = diffRes.stdout;
+    if (!baselineFailure) {
+      const waveBaseline = await withRepoGitLock(repoRoot, () =>
+        materializeAuthorizedWaveBaseline({
+          repoRoot,
+          wtDir,
+          explicitIncludePaths: opts.baselineIncludePaths,
+          onBeforeEntryCopy: opts.onBeforeBaselineCopy,
+        })
+      );
+      if (!waveBaseline.ok) {
+        baselineFailure = { code: waveBaseline.code, error: waveBaseline.error };
+      } else if (
+        waveBaseline.materializedPaths.length > 0 ||
+        waveBaseline.deletedPaths.length > 0
+      ) {
+        baselineChanged = true;
+      }
+    }
+
+    if (!baselineFailure && baselineChanged) {
+      const addBase = runGitSafe(wtDir, ["add", "-A"]);
+      const commitBase = addBase.ok
+        ? runGitSafe(wtDir, [
+            "-c",
+            "user.name=Bitter Baseline",
+            "-c",
+            "user.email=baseline@bitter.local",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "worktree-baseline",
+          ])
+        : addBase;
+      if (!commitBase.ok) {
+        baselineFailure = {
+          code: "baseline_commit_failed",
+          error: `Failed to freeze private worktree baseline (${(commitBase.stderr || "git commit failed").slice(0, 180)}).`,
+        };
+      }
+    }
+
+    if (!baselineFailure) {
+      if (opts.worktreeRunnerOverride) {
+        const ov = await opts.worktreeRunnerOverride(wtDir);
+        subRes = {
+          id: opts.reuseId || wtId,
+          role: opts.spec.role.trim() || "Worktree Coder",
+          prompt: opts.spec.prompt.trim(),
+          status: ov.status,
+          stepsCount: 1,
+          summary: compressSubagentOutput(ov.summary),
+          durationMs: Date.now() - t0,
+        };
+      } else {
+        subRes = await runSingleSubagent({ ...opts, localCwd: wtEffectiveCwd, persistLocalCwd: opts.localCwd });
+      }
+
+      runGitSafe(wtDir, ["add", "-N", "."]);
+      const diffRes = runGitSafe(wtDir, ["diff", "--binary", "HEAD"]);
+      if (diffRes.ok && diffRes.stdout.trim()) patchText = diffRes.stdout;
+    }
   } finally {
     await withRepoGitLock(repoRoot, () => {
       runGitSafe(repoRoot, ["worktree", "remove", "--force", wtDir]);
@@ -311,6 +368,13 @@ export async function runWorktreeIsolatedSubagent(
     } catch {
       // Ignore cleanup race
     }
+  }
+
+  if (baselineFailure || !subRes) {
+    return {
+      ...failIsolation(baselineFailure?.error || "Baseline preparation failed."),
+      baselineErrorCode: baselineFailure?.code || "baseline_failed",
+    };
   }
 
   if (opts.signal.aborted) {
@@ -347,11 +411,19 @@ export async function runWorktreeIsolatedSubagent(
         : { ok: false as const, aborted: false as const, stderr: applyRes.stderr || "Patch apply failed" };
     });
     if (applyOutcome.ok) {
+      const touched = parsePatchTouchedPaths(patchText);
+      recordIntegratedWaveOutput({
+        repoRoot,
+        taskId: subRes.id,
+        owner: subRes.role,
+        touched,
+      });
       return {
         ...subRes,
         summary: compressSubagentOutput(`${subRes.summary}\n[Worktree patch merged cleanly into main repo (${patchText.length} bytes)]`),
         mergedBack: true,
         patchBytes: patchText.length,
+        integratedFiles: touched.map((t) => t.relPath),
       };
     }
     return {
