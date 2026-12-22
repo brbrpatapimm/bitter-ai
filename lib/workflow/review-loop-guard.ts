@@ -59,6 +59,9 @@ export interface ApprovalValidityInput {
   targetBranchMatches?: boolean;
   policyAllowed?: boolean;
   separateEvaluatorFailed?: boolean;
+  oracleHash?: string | null;
+  reviewedOracleHash?: string | null;
+  hasUnknownMandatoryClaims?: boolean;
 }
 
 export interface ApprovalValidityResult {
@@ -66,7 +69,32 @@ export interface ApprovalValidityResult {
   staleReview: boolean;
   staleVerification: boolean;
   staleApproval: boolean;
+  staleOracle?: boolean;
   reasons: string[];
+}
+
+export type ReviewClaimStatus = "supported" | "contradicted" | "unknown";
+
+export interface ReviewClaim {
+  id: string;
+  statement: string;
+  mandatory: boolean;
+  source: "independent_verifier" | "author_claim" | "diff_check";
+  version: string;
+  testMethod: string;
+  status: ReviewClaimStatus;
+  counterexample?: string | null;
+}
+
+export interface EvidenceReviewVerdict {
+  approved: boolean;
+  reasons: string[];
+  unknownMandatoryClaimIds: string[];
+  contradictedClaimIds: string[];
+  echoedAuthorClaimIds: string[];
+  recheckOnlyFiles: string[];
+  staleOracle: boolean;
+  stalePatch: boolean;
 }
 
 export function computePatchFingerprint(params: {
@@ -554,11 +582,23 @@ export function evaluateApprovalValidity(input: ApprovalValidityInput): Approval
       input.approvedPatchFingerprint !== input.currentPatchFingerprint
   );
 
+  const staleOracle = Boolean(
+    input.reviewedOracleHash &&
+      input.oracleHash &&
+      input.reviewedOracleHash !== input.oracleHash
+  );
+
   if (input.reviewIncomplete || !input.reviewSucceeded) {
     reasons.push("Independent review is incomplete or failed.");
   }
   if (staleReview) {
     reasons.push("Review decision is stale for the current patch fingerprint.");
+  }
+  if (staleOracle) {
+    reasons.push("Verification oracle changed since review; evidence is stale.");
+  }
+  if (input.hasUnknownMandatoryClaims) {
+    reasons.push("One or more mandatory claims remain unknown; apply is blocked.");
   }
   if (input.hasBlockingFindings) {
     reasons.push("Blocking review findings remain unresolved.");
@@ -587,6 +627,105 @@ export function evaluateApprovalValidity(input: ApprovalValidityInput): Approval
     staleReview,
     staleVerification,
     staleApproval,
+    staleOracle,
     reasons,
+  };
+}
+
+/**
+ * Evaluates claim-based adversarial review against exact snapshot fingerprints
+ * and oracle hashes. Ignores style-only comments, rejects echoed author claims
+ * and unknown mandatory claims, and computes minimal recheck file lists after edits.
+ */
+export function evaluateEvidenceBasedReview(params: {
+  claims: ReadonlyArray<ReviewClaim>;
+  validatedReview: ValidatedReviewResult;
+  currentPatchFingerprint: string;
+  reviewedPatchFingerprint?: string | null;
+  currentOracleHash?: string | null;
+  reviewedOracleHash?: string | null;
+  previousFileHashes?: Record<string, string>;
+  currentFileHashes?: Record<string, string>;
+}): EvidenceReviewVerdict {
+  const reasons: string[] = [];
+  const unknownMandatoryClaimIds: string[] = [];
+  const contradictedClaimIds: string[] = [];
+  const echoedAuthorClaimIds: string[] = [];
+
+  for (const claim of params.claims) {
+    if (claim.source === "author_claim" && claim.mandatory && claim.status === "supported") {
+      echoedAuthorClaimIds.push(claim.id);
+      continue;
+    }
+    if (claim.status === "contradicted") {
+      contradictedClaimIds.push(claim.id);
+    } else if (claim.mandatory && claim.status === "unknown") {
+      unknownMandatoryClaimIds.push(claim.id);
+    }
+  }
+
+  const blockingFindings = params.validatedReview.findings.filter(
+    (f) => !f.resolved && (f.severity === "critical" || f.severity === "high")
+  );
+  const fictionalRejected = params.validatedReview.rejectedClaims.filter((c) =>
+    /does not exist|not found|escapes worktree|out-of-workspace|missing concrete/i.test(c.reason)
+  );
+  const stalePatch = Boolean(
+    params.reviewedPatchFingerprint &&
+      params.reviewedPatchFingerprint !== params.currentPatchFingerprint
+  );
+  const staleOracle = Boolean(
+    params.reviewedOracleHash &&
+      params.currentOracleHash &&
+      params.reviewedOracleHash !== params.currentOracleHash
+  );
+
+  if (params.validatedReview.reviewIncomplete) {
+    reasons.push(params.validatedReview.incompleteReason || "Review output incomplete or failed to parse.");
+  }
+  if (fictionalRejected.length > 0) {
+    reasons.push(`Reviewer cited ${fictionalRejected.length} invalid or fictional path(s).`);
+  }
+  if (echoedAuthorClaimIds.length > 0) {
+    reasons.push(`Mandatory claim(s) rely solely on author self-report: ${echoedAuthorClaimIds.join(", ")}.`);
+  }
+  if (unknownMandatoryClaimIds.length > 0) {
+    reasons.push(`Mandatory claim(s) remain unknown: ${unknownMandatoryClaimIds.join(", ")}.`);
+  }
+  if (contradictedClaimIds.length > 0) {
+    reasons.push(`Claim(s) contradicted by evidence: ${contradictedClaimIds.join(", ")}.`);
+  }
+  if (blockingFindings.length > 0) {
+    reasons.push(`${blockingFindings.length} blocking critical/high finding(s) remain open.`);
+  }
+  if (stalePatch) {
+    reasons.push("Patch changed after previous review; re-verify affected files only.");
+  }
+  if (staleOracle) {
+    reasons.push("Test oracle changed after previous review; evidence is stale.");
+  }
+
+  const recheckOnlyFiles: string[] = [];
+  if (params.previousFileHashes && params.currentFileHashes) {
+    const allKeys = new Set([
+      ...Object.keys(params.previousFileHashes),
+      ...Object.keys(params.currentFileHashes),
+    ]);
+    for (const file of Array.from(allKeys).sort()) {
+      if (params.previousFileHashes[file] !== params.currentFileHashes[file]) {
+        recheckOnlyFiles.push(file);
+      }
+    }
+  }
+
+  return {
+    approved: reasons.length === 0,
+    reasons,
+    unknownMandatoryClaimIds,
+    contradictedClaimIds,
+    echoedAuthorClaimIds,
+    recheckOnlyFiles,
+    staleOracle,
+    stalePatch,
   };
 }
