@@ -15,6 +15,15 @@ import {
   type SkillReplayFixture,
 } from "@/lib/workforce/versioned-skills";
 import { buildReplayDashboardView, getPairedSkillReplay } from "@/lib/learning/skill-replay";
+import {
+  getWorkspaceSkillRolloutSnapshot,
+  pauseOrQuarantineSkillVersion,
+  promoteSkillRolloutVersion,
+  recordShadowDecision,
+  registerSkillRolloutVersion,
+  type SkillRolloutEvidence,
+  type SkillRolloutStatus,
+} from "@/lib/learning/skill-rollout";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,6 +42,7 @@ export async function GET(request: Request) {
   const replayRecord = replayRunId ? getPairedSkillReplay(replayRunId) : null;
   return NextResponse.json({
     matches: matchApprovedSkillsWithReason({ ownerId: auth.userId, workspaceRoot }),
+    rollout: getWorkspaceSkillRolloutSnapshot({ ownerId: auth.userId, workspaceRoot }),
     ...(routineId ? { pin: getRoutineSkillPin({ routineId, ownerId: auth.userId, workspaceRoot }) } : {}),
     ...(replayRecord && replayRecord.ownerId === auth.userId
       ? { replayDashboard: buildReplayDashboardView(replayRecord) }
@@ -132,6 +142,65 @@ export async function POST(request: Request) {
     });
     if (!v1 || !v2) return NextResponse.json({ error: "Versions not found" }, { status: 404 });
     return NextResponse.json({ ok: true, diff: diffSkillVersions(v1, v2) });
+  }
+
+  if (body.action === "rollout_register") {
+    const res = registerSkillRolloutVersion({
+      ownerId: auth.userId,
+      workspaceRoot,
+      skillId: String(body.skillId ?? ""),
+      version: Number(body.version ?? 1),
+      parentVersion: body.parentVersion == null ? null : Number(body.parentVersion),
+      contentHash: String(body.contentHash ?? "hash-v1"),
+      status: String(body.status ?? "candidate") as SkillRolloutStatus,
+      allowedTools: Array.isArray(body.allowedTools) ? body.allowedTools.map(String) : ["read_file"],
+      permissionWidened: Boolean(body.permissionWidened),
+      evidence: (body.evidence ?? {}) as Omit<SkillRolloutEvidence, "modelWeightsAdapted">,
+      optInWorkspace: Boolean(body.optInWorkspace),
+    });
+    return NextResponse.json({ ok: true, ...res }, { status: 201 });
+  }
+
+  if (body.action === "rollout_shadow") {
+    const res = recordShadowDecision({
+      ownerId: auth.userId,
+      workspaceRoot,
+      skillId: String(body.skillId ?? ""),
+      version: Number(body.version ?? 1),
+      prompt: String(body.prompt ?? ""),
+      candidateMatched: Boolean(body.candidateMatched),
+      stableMatched: Boolean(body.stableMatched),
+      regressed: Boolean(body.regressed),
+    });
+    return NextResponse.json(res, { status: res.ok ? 200 : 404 });
+  }
+
+  if (body.action === "rollout_promote") {
+    const res = promoteSkillRolloutVersion({
+      ownerId: auth.userId,
+      workspaceRoot,
+      skillId: String(body.skillId ?? ""),
+      targetVersion: Number(body.targetVersion ?? 1),
+      expectedActiveVersion: body.expectedActiveVersion == null ? null : Number(body.expectedActiveVersion),
+      expectedRevision: Number(body.expectedRevision ?? 1),
+      decisionSource: "user",
+      approvePolicyChange: Boolean(body.approvePolicyChange),
+      reason: typeof body.reason === "string" ? body.reason : undefined,
+    });
+    return NextResponse.json(res, { status: res.ok ? 200 : 409 });
+  }
+
+  if (body.action === "rollout_pause" || body.action === "rollout_revert") {
+    const res = pauseOrQuarantineSkillVersion({
+      ownerId: auth.userId,
+      workspaceRoot,
+      skillId: String(body.skillId ?? ""),
+      version: Number(body.version ?? 1),
+      quarantine: Boolean(body.quarantine),
+      revertToPrevious: body.action === "rollout_revert" || Boolean(body.revertToPrevious),
+      reason: String(body.reason ?? "Paused by user"),
+    });
+    return NextResponse.json(res, { status: res.ok ? 200 : 404 });
   }
 
   return NextResponse.json({ error: "Unknown action" }, { status: 400 });

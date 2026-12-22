@@ -13,6 +13,7 @@ import { AgentHubOverview } from "./agents/hub-overview";
 import { AgentHubBoard } from "./agents/hub-board";
 import { AgentHubBackground, AgentHubMetrics } from "./agents/hub-metrics-and-bg";
 import { AgentHubActionsInbox } from "./agents/hub-actions-inbox";
+import { AgentHubSkillsRollout } from "./agents/hub-skills-rollout";
 
 export function AgentsPane({
   sessions,
@@ -38,6 +39,7 @@ export function AgentsPane({
     { id: "board", label: "Board", count: hub.tasks.length },
     { id: "review", label: "Review", count: hub.pendingReviewCount, amber: true },
     { id: "inbox", label: "Actions" },
+    { id: "skills", label: "Skills" },
     { id: "metrics", label: "Metrics" },
     { id: "background", label: "Background", count: sessions.length },
   ];
@@ -160,6 +162,10 @@ export function AgentsPane({
 
           {hub.section === "inbox" && (
             <AgentHubActionsInbox workspaceRoot={hub.effectiveLocalCwd} />
+          )}
+
+          {hub.section === "skills" && (
+            <AgentHubSkillsRollout workspaceRoot={hub.effectiveLocalCwd} />
           )}
 
           {hub.section === "metrics" && (
