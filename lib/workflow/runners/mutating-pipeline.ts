@@ -1,6 +1,7 @@
 import "server-only";
 
 import fs from "node:fs";
+import path from "node:path";
 import { updateWorkflowRun, upsertWorkflowStageRun } from "@/lib/engineering-store";
 import type { WorkflowReviewFinding, WorkflowRunData } from "@/lib/types";
 import { resolveGitRoot } from "@/lib/workflow/git/git-exec";
@@ -13,6 +14,13 @@ import {
   computePatchFingerprint,
   ReviewFixLoopTracker,
 } from "@/lib/workflow/review-loop-guard";
+import {
+  loadReplanBudgetFromDisk,
+  SharedReplanBudget,
+  type ReplanBudgetSnapshot,
+} from "@/lib/workflow/replan";
+import { executeBoundedReplanGate } from "@/lib/workflow/replan-runtime";
+import type { StuckPlannerHandoff } from "@/lib/workflow/runners/model-routing";
 import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
 import type { TrustedVerificationEvidence } from "@/lib/testing/verification-gate";
 import { finalizeApprovalGateStage } from "@/lib/workflow/stages/approval";
@@ -65,7 +73,7 @@ async function ensureIsolatedWorktree(
   return { worktreePath, worktreeBranch: worktreeBranch || "" };
 }
 
-interface LoopSummary {
+export interface LoopSummary {
   aborted: boolean;
   reviewSucceeded: boolean;
   reviewIncomplete: boolean;
@@ -80,9 +88,11 @@ interface LoopSummary {
   verifyOutput: string | null;
   verificationEvidence: TrustedVerificationEvidence[];
   generation: number;
+  stuckHandoff: StuckPlannerHandoff | null;
+  replanSnapshot: ReplanBudgetSnapshot;
 }
 
-async function runReviewFixVerifyLoop(
+export async function runReviewFixVerifyLoop(
   ctx: MutatingExecutionContext,
   initialAutoFixRounds: number,
   userFeedback?: string
@@ -104,6 +114,21 @@ async function runReviewFixVerifyLoop(
   let verifyCommand: string | null = null;
   let verifyOutput: string | null = null;
   let verificationEvidence: TrustedVerificationEvidence[] = [];
+  let stuckHandoff: StuckPlannerHandoff | null = null;
+
+  const budgetPersistPath = path.join(gitRoot, ".bitter", "replan", `${runId}.json`);
+  const replanBudget =
+    ctx.replanBudget ??
+    loadReplanBudgetFromDisk(budgetPersistPath) ??
+    new SharedReplanBudget({
+      ownerId: runId,
+      maxStrategyRevisions: Math.min(2, MAX_WORKFLOW_AUTOFIX_ROUNDS),
+      maxInfraRetries: 1,
+      persistPath: budgetPersistPath,
+    });
+  if (userFeedback && replanBudget.isStopped()) {
+    replanBudget.resume(runId);
+  }
 
   const tracker = new ReviewFixLoopTracker({
     maxRounds: MAX_WORKFLOW_AUTOFIX_ROUNDS,
@@ -112,13 +137,14 @@ async function runReviewFixVerifyLoop(
   while (!signal.aborted) {
     const revOut = await runIndependentReviewStage(ctx, reviewIdx);
     if (revOut.aborted || signal.aborted) {
+      replanBudget.stop();
       return {
         aborted: true,
         reviewSucceeded,
         reviewIncomplete,
         reviewedPatchFingerprint,
         verifiedPatchFingerprint,
-        loopStopReason,
+        loopStopReason: "stopped_by_user",
         latestReviewSummary,
         latestFindings,
         autoFixRounds,
@@ -126,7 +152,9 @@ async function runReviewFixVerifyLoop(
         verifyCommand,
         verifyOutput,
         verificationEvidence,
-        generation: autoFixRounds + 1,
+        generation: replanBudget.getGeneration(),
+        stuckHandoff,
+        replanSnapshot: replanBudget.snapshot(),
       };
     }
     reviewSucceeded = revOut.reviewSucceeded;
@@ -141,6 +169,36 @@ async function runReviewFixVerifyLoop(
     }
 
     if (hasBlockingReviewFindings(latestFindings)) {
+      const revDiff = await inspectWorktreeDiff(workCwd, gitRoot);
+      const proposedScope = Array.from(
+        new Set([
+          ...(revDiff.fullChangedFiles ?? revDiff.changedFiles),
+          ...latestFindings.map((f) => f.file).filter(Boolean),
+        ])
+      );
+      const replanGate = await executeBoundedReplanGate({
+        budget: replanBudget,
+        goal: ctx.run.prompt,
+        patchFingerprint: revOut.patchFingerprint,
+        diffPreview: revDiff.diffPreview,
+        errorText: latestReviewSummary,
+        hasNewEvidence: latestFindings.length > 0,
+        allowedScopeFiles: ctx.allowedScopeFiles,
+        proposedScopeFiles: ctx.allowedScopeFiles ? proposedScope : undefined,
+        effectUnknown: ctx.effectUnknown,
+        evidenceRefs: latestFindings.map((f) => `${f.file}${f.line ? `:${f.line}` : ""}`),
+        remainingTokens: ctx.teamBudget?.getAvailableChildTokens() ?? 0,
+        backoffDelayMs: ctx.replanBackoffDelayMs ?? 0,
+        signal,
+        plan: ctx.taskPlan,
+      });
+      if (!replanGate.allowed) {
+        loopStopReason = replanGate.decision.reasonCode;
+        stuckHandoff = replanGate.stuckHandoff;
+        latestReviewSummary = `${latestReviewSummary} [${replanGate.decision.reasonCode}: ${replanGate.decision.message}]`.trim();
+        break;
+      }
+
       const decision = tracker.evaluateRound({
         patchFingerprint: revOut.patchFingerprint,
         failureSignature: "review:blocking_findings",
@@ -180,7 +238,10 @@ async function runReviewFixVerifyLoop(
     const verOut = await runVerificationGateStage(ctx, verifyIdx, {
       generation: autoFixRounds + 1,
     });
-    if (verOut.aborted || signal.aborted) break;
+    if (verOut.aborted || signal.aborted) {
+      replanBudget.stop();
+      break;
+    }
     verifyStatus = verOut.verifyStatus;
     verifyCommand = verOut.verifyCommand;
     verifyOutput = verOut.verifyOutput;
@@ -210,7 +271,35 @@ async function runReviewFixVerifyLoop(
     });
     loopStopReason = verDecision.stopReason;
 
-    if (verifyStatus === "failed" && verDecision.shouldContinue) {
+    if (verifyStatus === "failed") {
+      const replanGate = await executeBoundedReplanGate({
+        budget: replanBudget,
+        goal: ctx.run.prompt,
+        patchFingerprint: verifiedPatchFingerprint,
+        diffPreview: verDiffBefore.diffPreview,
+        verifyOutput,
+        hasNewEvidence: Boolean(verifyOutput && verifyOutput.trim().length > 0),
+        allowedScopeFiles: ctx.allowedScopeFiles,
+        proposedScopeFiles: ctx.allowedScopeFiles
+          ? (verDiffBefore.fullChangedFiles ?? verDiffBefore.changedFiles)
+          : undefined,
+        effectUnknown: ctx.effectUnknown,
+        evidenceRefs: [verifiedPatchFingerprint, verifyCommand || "verify"].filter(Boolean),
+        remainingTokens: ctx.teamBudget?.getAvailableChildTokens() ?? 0,
+        backoffDelayMs: ctx.replanBackoffDelayMs ?? 0,
+        signal,
+        plan: ctx.taskPlan,
+      });
+      if (!replanGate.allowed) {
+        loopStopReason = replanGate.decision.reasonCode;
+        stuckHandoff = replanGate.stuckHandoff;
+        latestReviewSummary = `${latestReviewSummary} [${replanGate.decision.reasonCode}: ${replanGate.decision.message}]`.trim();
+        break;
+      }
+      if (!verDecision.shouldContinue) {
+        break;
+      }
+
       autoFixRounds += 1;
       const ok = await runAutoFixStage(ctx, {
         fixIdx,
@@ -253,7 +342,9 @@ async function runReviewFixVerifyLoop(
     verifyCommand,
     verifyOutput,
     verificationEvidence,
-    generation: autoFixRounds + 1,
+    generation: Math.max(autoFixRounds + 1, replanBudget.getGeneration()),
+    stuckHandoff,
+    replanSnapshot: replanBudget.snapshot(),
   };
 }
 

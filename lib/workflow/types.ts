@@ -96,4 +96,9 @@ export interface MutatingExecutionContext {
   signal: AbortSignal;
   stageIdxOf: (key: string) => number;
   teamBudget?: import("@/lib/subagents/team-budget").TeamBudgetLedger;
+  replanBudget?: import("@/lib/workflow/replan").SharedReplanBudget;
+  allowedScopeFiles?: ReadonlyArray<string>;
+  replanBackoffDelayMs?: number;
+  taskPlan?: import("@/lib/workflow/task-plan").TaskPlanGraph;
+  effectUnknown?: boolean;
 }

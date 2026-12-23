@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { reviseTaskPlan, type TaskPlanGraph, type TaskPlanItem, type TaskPlanItemLimits } from "@/lib/workflow/task-plan";
 
 export interface LineEndingDiagnosis {
@@ -80,20 +82,57 @@ export class SharedReplanBudget {
   private infraRetriesUsed = 0;
   private readonly maxStrategyRevisions: number;
   private readonly maxInfraRetries: number;
+  private readonly persistPath: string | null;
   private readonly seenSemanticKeys = new Set<string>();
   private readonly seenPatchFingerprints = new Set<string>();
+  private readonly patchOrder: string[] = [];
 
   constructor(params: {
     ownerId: string;
     maxStrategyRevisions?: number;
     maxInfraRetries?: number;
     initialGeneration?: number;
+    persistPath?: string | null;
   }) {
     this.ownerId = params.ownerId;
     this.generation = Math.max(1, Math.floor(params.initialGeneration ?? 1));
     this.stopped = false;
     this.maxStrategyRevisions = Math.max(0, Math.floor(params.maxStrategyRevisions ?? 2));
     this.maxInfraRetries = Math.max(0, Math.floor(params.maxInfraRetries ?? 1));
+    this.persistPath = params.persistPath?.trim() || null;
+    this.persist();
+  }
+
+  static fromSnapshot(snapshot: ReplanBudgetSnapshot, persistPath?: string | null): SharedReplanBudget {
+    const budget = new SharedReplanBudget({
+      ownerId: snapshot.ownerId,
+      maxStrategyRevisions: snapshot.maxStrategyRevisions,
+      maxInfraRetries: snapshot.maxInfraRetries,
+      initialGeneration: snapshot.generation,
+      persistPath: persistPath ?? null,
+    });
+    budget.stopped = Boolean(snapshot.stopped);
+    budget.strategyRevisionsUsed = Math.max(0, Math.floor(snapshot.strategyRevisionsUsed));
+    budget.infraRetriesUsed = Math.max(0, Math.floor(snapshot.infraRetriesUsed));
+    for (const k of snapshot.seenSemanticKeys ?? []) budget.seenSemanticKeys.add(k);
+    for (const fp of snapshot.seenPatchFingerprints ?? []) {
+      budget.seenPatchFingerprints.add(fp);
+      budget.patchOrder.push(fp);
+    }
+    budget.persist();
+    return budget;
+  }
+
+  private persist(): void {
+    if (!this.persistPath) return;
+    try {
+      fs.mkdirSync(path.dirname(this.persistPath), { recursive: true });
+      const tmp = `${this.persistPath}.tmp-${process.pid}-${Date.now()}`;
+      fs.writeFileSync(tmp, JSON.stringify(this.snapshot(), null, 2), "utf8");
+      fs.renameSync(tmp, this.persistPath);
+    } catch {
+      // Best-effort snapshot persistence
+    }
   }
 
   getGeneration(): number {
@@ -111,12 +150,24 @@ export class SharedReplanBudget {
   transferOwnership(newOwnerId: string): { ownerId: string; generation: number } {
     this.ownerId = newOwnerId.trim() || this.ownerId;
     this.generation += 1;
+    this.persist();
+    return { ownerId: this.ownerId, generation: this.generation };
+  }
+
+  resume(newOwnerId?: string): { ownerId: string; generation: number } {
+    if (newOwnerId && newOwnerId.trim()) {
+      this.ownerId = newOwnerId.trim();
+    }
+    this.stopped = false;
+    this.generation += 1;
+    this.persist();
     return { ownerId: this.ownerId, generation: this.generation };
   }
 
   stop(): number {
     this.stopped = true;
     this.generation += 1;
+    this.persist();
     return this.generation;
   }
 
@@ -130,7 +181,7 @@ export class SharedReplanBudget {
       infraRetriesUsed: this.infraRetriesUsed,
       maxInfraRetries: this.maxInfraRetries,
       seenSemanticKeys: Array.from(this.seenSemanticKeys),
-      seenPatchFingerprints: Array.from(this.seenPatchFingerprints),
+      seenPatchFingerprints: [...this.patchOrder],
     };
   }
 
@@ -138,6 +189,7 @@ export class SharedReplanBudget {
     if (this.stopped) return false;
     if (this.infraRetriesUsed >= this.maxInfraRetries) return false;
     this.infraRetriesUsed += 1;
+    this.persist();
     return true;
   }
 
@@ -149,10 +201,12 @@ export class SharedReplanBudget {
     const semanticKey = computeSemanticPatchKey(diffPreview);
     const seenExact = this.seenPatchFingerprints.has(patchFingerprint);
     const seenSemantic = this.seenSemanticKeys.has(semanticKey);
-    const lastExact = Array.from(this.seenPatchFingerprints).at(-1);
+    const lastExact = this.patchOrder.at(-1);
 
     this.seenPatchFingerprints.add(patchFingerprint);
+    this.patchOrder.push(patchFingerprint);
     this.seenSemanticKeys.add(semanticKey);
+    this.persist();
 
     return {
       repeatedExact: Boolean(seenExact && lastExact === patchFingerprint),
@@ -165,8 +219,37 @@ export class SharedReplanBudget {
     if (this.stopped) return false;
     if (this.strategyRevisionsUsed >= this.maxStrategyRevisions) return false;
     this.strategyRevisionsUsed += 1;
+    this.persist();
     return true;
   }
+}
+
+export function loadReplanBudgetFromDisk(persistPath: string): SharedReplanBudget | null {
+  if (!fs.existsSync(persistPath)) return null;
+  const raw = fs.readFileSync(persistPath, "utf8");
+  return SharedReplanBudget.fromSnapshot(JSON.parse(raw) as ReplanBudgetSnapshot, persistPath);
+}
+
+export function classifyWorkflowFailureKind(params: {
+  verifyOutput?: string | null;
+  diffPreview?: string | null;
+  errorText?: string | null;
+  effectUnknown?: boolean;
+}): {
+  errorKind: "code" | "environment";
+  lineEndingMismatch: LineEndingDiagnosis;
+  effectUnknown: boolean;
+} {
+  const combined = `${params.verifyOutput || ""}\n${params.errorText || ""}`;
+  const isEnv = /\b(ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|429|502|503|504|rate limit|socket hang up|spawn ENOENT|environment|setup failed)\b/i.test(
+    combined
+  );
+  const lineEndingMismatch = diagnoseLineEndingMismatch(`${params.diffPreview || ""}\n${params.verifyOutput || ""}`);
+  return {
+    errorKind: isEnv ? "environment" : "code",
+    lineEndingMismatch,
+    effectUnknown: Boolean(params.effectUnknown),
+  };
 }
 
 export interface ReplanDecision {
