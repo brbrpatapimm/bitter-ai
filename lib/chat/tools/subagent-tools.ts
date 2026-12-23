@@ -1,5 +1,5 @@
 import { readTrimmedString } from "@/lib/chat/tools/arguments";
-import { MAX_PARALLEL_SUBAGENTS, resumeSubagentSession, runParallelSubagents, type SubagentPreset } from "@/lib/subagents";
+import { createTeamBudgetLedger, MAX_PARALLEL_SUBAGENTS, resumeSubagentSession, runParallelSubagents, type SubagentPreset } from "@/lib/subagents";
 import { runGitWorktreeTournament } from "@/lib/tournament-solver";
 import type { SubagentGroupItem } from "@/lib/types";
 
@@ -141,6 +141,16 @@ export async function handleSpawnSubagents(context: ToolExecutionContext): Promi
       3
     );
 
+    if (!toolTurn.teamBudget) {
+      toolTurn.teamBudget = createTeamBudgetLedger({
+        rootRunId: turnCheckpointId || groupId,
+        totalTokens: 64_000,
+        synthesisReserveTokens: 8_000,
+        verificationReserveTokens: 6_000,
+        isPlanMode,
+      });
+    }
+
     const results: SubagentGroupItem["agents"] = new Array(specs.length);
     for (const wave of wavePlan.waves) {
       if (request.signal.aborted) break;
@@ -154,6 +164,8 @@ export async function handleSpawnSubagents(context: ToolExecutionContext): Promi
         canUseLocalFs,
         localCwd: toolTurn.currentLocalCwd,
         allowMutations: !isPlanMode,
+        isPlanMode,
+        teamBudget: toolTurn.teamBudget,
         fileMap,
         signal: request.signal,
         checkpointId: turnCheckpointId,

@@ -1,4 +1,5 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import type OpenAI from "openai";
 import {
   getClientForModel,
@@ -6,7 +7,8 @@ import {
   markModelTemporarilyUnavailable,
 } from "@/lib/llm";
 import { sanitizeHistoryAssistantText } from "@/lib/stream-guard";
-import { fitMessagesToModelBudget } from "@/lib/chat/request-budget";
+import { estimateMessagesTokens, estimateTextTokens, fitMessagesToModelBudget } from "@/lib/chat/request-budget";
+import type { TeamBudgetLedger } from "./team-budget";
 
 export function stripRawToolMarkup(text: string): string {
   return sanitizeHistoryAssistantText(text)
@@ -30,12 +32,33 @@ export async function callSubagentModel(params: {
   maxTokens: number;
   contextWindow?: number;
   contextWindowByModel?: ReadonlyMap<string, number>;
+  pinnedModel?: string | null;
+  teamBudget?: TeamBudgetLedger;
+  reservationId?: string;
+  childId?: string;
   perStepTimeoutMs: number;
   signal: AbortSignal;
   onModelUsed: (id: string) => void;
 }): Promise<OpenAI.Chat.Completions.ChatCompletionMessage> {
+  const candidates = params.pinnedModel?.trim()
+    ? [params.pinnedModel.trim()]
+    : params.modelChain.slice(0, 6);
+  const requestedModel = candidates[0] ?? null;
   let lastErr: unknown = null;
-  for (const candidate of params.modelChain.slice(0, 6)) {
+
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const candidate = candidates[idx];
+    if (params.signal.aborted) throw getAbortError(params.signal);
+
+    // Never issue a provider call with zero remaining allowance
+    const remainingBudgetTokens =
+      params.teamBudget && params.reservationId
+        ? params.teamBudget.getRemainingAllowanceForReservation(params.reservationId)
+        : null;
+    if (remainingBudgetTokens !== null && remainingBudgetTokens <= 0) {
+      throw new Error("Child token budget exhausted before model dispatch (zero allowance blocked).");
+    }
+
     const { client, upstreamModel } = getClientForModel(candidate);
     const attemptAbort = new AbortController();
     let timedOut = false;
@@ -46,20 +69,48 @@ export async function callSubagentModel(params: {
       attemptAbort.abort(new Error(`Sub-agent step timed out after ${Math.round(params.perStepTimeoutMs / 1000)}s`));
     }, params.perStepTimeoutMs);
 
+    const publicRequestId = `subreq_${randomUUID().slice(0, 12)}`;
+    const tReq = Date.now();
     try {
       const candidateWindow = params.contextWindowByModel?.get(candidate) ?? params.contextWindow;
+      const requestedOutCap =
+        remainingBudgetTokens !== null
+          ? Math.min(params.maxTokens, Math.max(1, remainingBudgetTokens))
+          : params.maxTokens;
       const fitted = fitMessagesToModelBudget({
         model: candidate,
         messages: params.messages,
         contextWindow: candidateWindow,
         tools: params.withTools ? params.tools : undefined,
         supportsTools: params.withTools,
-        requestedMaxOutputTokens: params.maxTokens,
+        requestedMaxOutputTokens: requestedOutCap,
       });
-      const effectiveMaxTokens =
+      const fittedInputTokens = estimateMessagesTokens(fitted.messages);
+      let effectiveMaxTokens =
         fitted.effectiveMaxOutputTokens !== null
-          ? Math.min(params.maxTokens, fitted.effectiveMaxOutputTokens)
-          : params.maxTokens;
+          ? Math.min(requestedOutCap, fitted.effectiveMaxOutputTokens)
+          : requestedOutCap;
+      if (remainingBudgetTokens !== null) {
+        const roomInReservation = remainingBudgetTokens - fittedInputTokens;
+        if (roomInReservation <= 0) {
+          effectiveMaxTokens = Math.min(effectiveMaxTokens, Math.max(1, Math.floor(remainingBudgetTokens * 0.25)));
+        } else {
+          effectiveMaxTokens = Math.min(effectiveMaxTokens, roomInReservation);
+        }
+      }
+      if (typeof candidateWindow === "number" && Number.isFinite(candidateWindow) && candidateWindow > 0) {
+        const windowRoom = Math.max(1, candidateWindow - fittedInputTokens - 128);
+        if (effectiveMaxTokens > windowRoom) {
+          effectiveMaxTokens = windowRoom;
+          params.teamBudget?.recordFailoverClamp(
+            `Clamped max_tokens to ${effectiveMaxTokens} for ${candidate} (window=${candidateWindow}, input=${fittedInputTokens}).`
+          );
+        }
+      }
+      if (effectiveMaxTokens <= 0) {
+        throw new Error(`Computed non-positive max_tokens for ${candidate}; refusing zero-allowance request.`);
+      }
+
       const resp = await client.chat.completions.create(
         {
           model: upstreamModel,
@@ -70,13 +121,43 @@ export async function callSubagentModel(params: {
         { signal: attemptAbort.signal }
       );
       const msg = resp.choices?.[0]?.message;
+      const elapsedMs = Date.now() - tReq;
+      const usage = (resp as { usage?: { prompt_tokens?: number; completion_tokens?: number } }).usage;
+      const hasMeasuredUsage =
+        typeof usage?.prompt_tokens === "number" && typeof usage?.completion_tokens === "number";
+      const estOutTokens = estimateTextTokens(typeof msg?.content === "string" ? msg.content : "");
+      if (params.teamBudget) {
+        params.teamBudget.recordUsage({
+          reservationId: params.reservationId ?? null,
+          childId: params.childId ?? null,
+          phase: "child",
+          publicRequestId,
+          inputTokens: hasMeasuredUsage ? usage.prompt_tokens! : fittedInputTokens,
+          outputTokens: hasMeasuredUsage ? usage.completion_tokens! : estOutTokens,
+          durationMs: elapsedMs,
+          source: hasMeasuredUsage ? "measured" : "estimated",
+          modelRequested: requestedModel,
+          modelActual: candidate,
+          fallbackReason: idx > 0 ? `Failover from ${requestedModel} to ${candidate}` : null,
+        });
+      }
       if (msg) {
         params.onModelUsed(candidate);
         return msg;
       }
     } catch (err) {
-      if (params.signal.aborted) throw getAbortError(params.signal);
+      if (params.signal.aborted) {
+        if (params.teamBudget && params.reservationId) {
+          params.teamBudget.markReservationUnknown(params.reservationId, `Aborted during request ${publicRequestId}`);
+        }
+        throw getAbortError(params.signal);
+      }
       lastErr = timedOut ? new Error(`Sub-agent model ${candidate} timed out`) : err;
+      if (params.pinnedModel?.trim()) {
+        throw new Error(
+          `Pinned model "${params.pinnedModel.trim()}" failed; silent provider fallback is blocked (${lastErr instanceof Error ? lastErr.message : String(lastErr)}).`
+        );
+      }
       const info = isRateLimitOrRetryableError(lastErr);
       if (timedOut || info.retryable) markModelTemporarilyUnavailable(candidate);
     } finally {

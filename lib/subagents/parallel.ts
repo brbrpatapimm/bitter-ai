@@ -22,6 +22,10 @@ import {
   resolveChildPermissions,
   type DelegationRole,
 } from "./delegation";
+import {
+  TeamBudgetLedger,
+  type TeamBudgetConfig,
+} from "./team-budget";
 import { resolveAgentSpawnContext } from "@/lib/workforce/agent-profiles";
 import {
   materializeAuthorizedWaveBaseline,
@@ -458,17 +462,36 @@ export async function runParallelSubagents(params: {
   canUseLocalFs: boolean;
   localCwd: string;
   allowMutations: boolean;
+  isPlanMode?: boolean;
+  pinnedModel?: string | null;
   fileMap: Map<string, string>;
   signal: AbortSignal;
   checkpointId?: string;
   checkpointOwner?: CheckpointOwner;
   maxSteps?: number;
   perStepTimeoutMs?: number;
+  maxTokens?: number;
   maxConcurrency?: number;
   budgetPool?: DelegationBudgetPool;
+  teamBudget?: TeamBudgetLedger;
+  parentBudgetConfig?: TeamBudgetConfig;
   onGroupUpdate?: (agents: SubagentRunResult[]) => void;
 }): Promise<SubagentRunResult[]> {
   const bounded = params.tasks.slice(0, MAX_PARALLEL_SUBAGENTS);
+  const planLocked = Boolean(params.isPlanMode || params.teamBudget?.isPlanMode || params.parentBudgetConfig?.isPlanMode);
+  const effectiveAllowMutations = planLocked ? false : params.allowMutations;
+  const effectivePinnedModel = params.pinnedModel ?? params.teamBudget?.pinnedModel ?? params.parentBudgetConfig?.pinnedModel ?? null;
+  const ledger =
+    params.teamBudget ??
+    (params.parentBudgetConfig ? new TeamBudgetLedger({ ...params.parentBudgetConfig, isPlanMode: planLocked }) : null);
+
+  const contextWindowByModel = new Map<string, number>();
+  for (const m of params.liveModels ?? []) {
+    if (typeof m.contextWindow === "number" && Number.isFinite(m.contextWindow) && m.contextWindow > 0) {
+      contextWindowByModel.set(m.id, m.contextWindow);
+    }
+  }
+
   const snapshots: SubagentRunResult[] = bounded.map((t, i) => ({
     id: `pending_${i}`,
     role: t.role.trim() || `Sub-Agent ${i + 1}`,
@@ -481,11 +504,64 @@ export async function runParallelSubagents(params: {
   params.onGroupUpdate?.(snapshots.map((s) => ({ ...s })));
 
   const results: SubagentRunResult[] = new Array(bounded.length);
-  const concurrency = Math.max(1, Math.min(bounded.length || 1, params.maxConcurrency ?? SUBAGENT_CONCURRENCY_LIMIT));
+  const dispatchPlan = ledger
+    ? ledger.planDispatch({
+        requestedChildren: bounded.length,
+        requestedConcurrency: params.maxConcurrency ?? SUBAGENT_CONCURRENCY_LIMIT,
+      })
+    : null;
+
+  if (dispatchPlan && !dispatchPlan.ok) {
+    for (let i = 0; i < bounded.length; i++) {
+      const spec = bounded[i];
+      const blocked: SubagentRunResult = {
+        id: `budget_blocked_${i}`,
+        role: spec.role.trim() || `Sub-Agent ${i + 1}`,
+        prompt: spec.prompt.trim(),
+        status: "failed",
+        stepsCount: 0,
+        summary: dispatchPlan.blockedReason || "Blocked by parent team budget reserve.",
+        error: dispatchPlan.blockedReason || "Team budget exhausted",
+      };
+      snapshots[i] = blocked;
+      results[i] = blocked;
+    }
+    params.onGroupUpdate?.(snapshots.map((s) => ({ ...s })));
+    return results;
+  }
+
+  const allowedDispatchCount = dispatchPlan ? dispatchPlan.allowedChildren : bounded.length;
+  const perChildAllowance = dispatchPlan ? dispatchPlan.perChildTokens : undefined;
+  const perChildCostAllowance = dispatchPlan?.perChildCostUsd ?? 0;
+
+  // Mark any children trimmed by fan-out reduction cleanly before launching workers
+  for (let i = allowedDispatchCount; i < bounded.length; i++) {
+    const spec = bounded[i];
+    const scaled: SubagentRunResult = {
+      id: `budget_deferred_${i}`,
+      role: spec.role.trim() || `Sub-Agent ${i + 1}`,
+      prompt: spec.prompt.trim(),
+      status: "failed",
+      stepsCount: 0,
+      summary: `Deferred by parent team budget fan-out cap (${allowedDispatchCount}/${bounded.length} children permitted).`,
+      error: "Fan-out reduced by parent team budget",
+    };
+    snapshots[i] = scaled;
+    results[i] = scaled;
+  }
+
+  const targetCount = Math.min(bounded.length, allowedDispatchCount);
+  const concurrency = Math.max(
+    1,
+    Math.min(
+      targetCount || 1,
+      dispatchPlan ? dispatchPlan.recommendedConcurrency : (params.maxConcurrency ?? SUBAGENT_CONCURRENCY_LIMIT)
+    )
+  );
   let nextIdx = 0;
 
   const runWorker = async () => {
-    while (nextIdx < bounded.length) {
+    while (nextIdx < targetCount) {
       const idx = nextIdx++;
       const spec = bounded[idx];
       if (params.signal.aborted) {
@@ -523,31 +599,70 @@ export async function runParallelSubagents(params: {
       }
 
       const preset = resolveSubagentPreset(spec.role, spec.preset);
-      const wantsWrite = Boolean(spec.allowWrite && params.allowMutations);
+      const wantsWrite = !planLocked && Boolean(spec.allowWrite && effectiveAllowMutations);
       const effectiveChain =
-        spec.modelChainOverride && spec.modelChainOverride.length > 0
-          ? spec.modelChainOverride
-          : params.liveModels && params.liveModels.length > 0
-            ? resolveTieredSubagentModelChain({
-                preset,
-                allowWrite: wantsWrite,
-                liveModels: params.liveModels,
-                fallbackChain: preset === "coder" || wantsWrite ? (params.smartModelChain ?? params.modelChain) : params.modelChain,
-              }).modelChain
-            : params.modelChain;
+        effectivePinnedModel
+          ? [effectivePinnedModel]
+          : spec.modelChainOverride && spec.modelChainOverride.length > 0
+            ? spec.modelChainOverride
+            : params.liveModels && params.liveModels.length > 0
+              ? resolveTieredSubagentModelChain({
+                  preset,
+                  allowWrite: wantsWrite,
+                  liveModels: params.liveModels,
+                  fallbackChain: preset === "coder" || wantsWrite ? (params.smartModelChain ?? params.modelChain) : params.modelChain,
+                }).modelChain
+              : params.modelChain;
+
+      let childReservationId: string | undefined;
+      let childMaxTokens = params.maxTokens;
+      if (ledger && typeof perChildAllowance === "number") {
+        const reserved = ledger.reserveChild({
+          childId: leaseId,
+          requestedTokens: perChildAllowance,
+          requestedCostUsd: perChildCostAllowance,
+          modelRequested: effectiveChain[0] ?? null,
+        });
+        if (!reserved.ok) {
+          if (params.budgetPool) params.budgetPool.release(leaseId, 0);
+          const budgetRes: SubagentRunResult = {
+            id: `budget_blocked_${idx}`,
+            role: spec.role.trim() || `Sub-Agent ${idx + 1}`,
+            prompt: spec.prompt.trim(),
+            status: "failed",
+            stepsCount: 0,
+            summary: reserved.reason,
+            error: reserved.reason,
+          };
+          snapshots[idx] = budgetRes;
+          results[idx] = budgetRes;
+          continue;
+        }
+        childReservationId = reserved.reservation.reservationId;
+        childMaxTokens =
+          typeof childMaxTokens === "number"
+            ? Math.min(childMaxTokens, reserved.reservation.reservedTokens)
+            : reserved.reservation.reservedTokens;
+      }
 
       const commonOpts: RunSubagentOptions = {
-        spec,
+        spec: planLocked ? { ...spec, allowWrite: false } : spec,
         modelChain: effectiveChain,
         canUseLocalFs: params.canUseLocalFs,
         localCwd: params.localCwd,
-        allowMutations: params.allowMutations,
+        allowMutations: effectiveAllowMutations,
+        isPlanMode: planLocked,
+        pinnedModel: effectivePinnedModel,
+        contextWindowByModel: contextWindowByModel.size > 0 ? contextWindowByModel : undefined,
+        teamBudget: ledger ?? undefined,
+        reservationId: childReservationId,
         fileMap: params.fileMap,
         signal: params.signal,
         checkpointId: params.checkpointId,
         checkpointOwner: params.checkpointOwner,
         maxSteps: params.maxSteps,
         perStepTimeoutMs: params.perStepTimeoutMs,
+        maxTokens: childMaxTokens,
         onProgress: (update) => {
           snapshots[idx] = update;
           params.onGroupUpdate?.(snapshots.map((s) => ({ ...s })));
@@ -563,6 +678,9 @@ export async function runParallelSubagents(params: {
       } finally {
         if (params.budgetPool) {
           params.budgetPool.release(leaseId, Math.max(0, snapshots[idx]?.stepsCount ?? 1));
+        }
+        if (ledger && childReservationId && !params.signal.aborted) {
+          ledger.releaseReservation(childReservationId, snapshots[idx]?.status === "done" ? "completed" : "failed");
         }
       }
       snapshots[idx] = res;

@@ -1,5 +1,5 @@
 import { randomUUID } from "crypto";
-import { countTrackedRepoFiles, planAutoSubagents, runParallelSubagents } from "@/lib/subagents";
+import { countTrackedRepoFiles, createTeamBudgetLedger, planAutoSubagents, runParallelSubagents } from "@/lib/subagents";
 import { assessTaskDepth } from "@/lib/workflow/task-plan";
 import { listLocalEntries } from "@/lib/local-fs";
 import type { SubagentGroupItem } from "@/lib/types";
@@ -131,6 +131,16 @@ export async function launchAutomaticSubagents({
         autoSubAbort.abort(new Error("Pre-flight scout timed out after 60s"));
       }, 60_000);
 
+      if (!toolTurn.teamBudget) {
+        toolTurn.teamBudget = createTeamBudgetLedger({
+          rootRunId: turnCheckpointId || autoGroupId,
+          totalTokens: 48_000,
+          synthesisReserveTokens: 6_000,
+          verificationReserveTokens: 4_000,
+          isPlanMode,
+        });
+      }
+
       let autoResults: Awaited<ReturnType<typeof runParallelSubagents>> = [];
       try {
         autoResults = await runParallelSubagents({
@@ -141,6 +151,8 @@ export async function launchAutomaticSubagents({
           canUseLocalFs,
           localCwd: toolTurn.currentLocalCwd,
           allowMutations: false,
+          isPlanMode,
+          teamBudget: toolTurn.teamBudget,
           fileMap,
           signal: autoSubAbort.signal,
           checkpointId: turnCheckpointId,

@@ -220,15 +220,18 @@ function buildSubagentRunSetup(opts: RunSubagentOptions) {
   const maxSteps = opts.maxSteps ?? 8;
   const id = opts.reuseId?.trim() || `sub_${randomUUID().slice(0, 8)}`;
   const preset = resolveSubagentPreset(opts.spec.role, opts.spec.preset);
-  const caps = getSubagentCapabilities(preset, opts.canUseLocalFs, Boolean(opts.spec.allowWrite && opts.allowMutations));
-  const canWrite = disableTools ? false : caps.canWrite;
-  const canVerify = disableTools ? false : caps.canVerify;
+  const planLocked = Boolean(opts.isPlanMode || opts.teamBudget?.isPlanMode);
+  const effectiveAllowWrite = !planLocked && Boolean(opts.spec.allowWrite && opts.allowMutations);
+  const caps = getSubagentCapabilities(preset, opts.canUseLocalFs, effectiveAllowWrite);
+  const canWrite = disableTools || planLocked ? false : caps.canWrite;
+  const canVerify = disableTools || planLocked ? false : caps.canVerify;
   const tools = disableTools ? [] : buildSubagentTools(opts.canUseLocalFs, canWrite, canVerify, opts.localCwd);
   const state: SubagentRunResult = {
     id, role: opts.spec.role.trim() || "Sub-Agent", prompt: opts.spec.prompt.trim(), status: "running", stepsCount: 0, summary: "",
   };
   return {
     disableTools,
+    planLocked,
     effectiveMaxTokens: opts.maxTokens ?? (disableTools ? 8192 : 4096),
     perStepTimeoutMs: opts.perStepTimeoutMs ?? 35_000,
     boundedMaxSteps: disableTools ? 1 : Math.max(4, Math.min(18, maxSteps)),
@@ -289,6 +292,31 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
   const { state, preset, canWrite, canVerify, tools, disableTools } = setup;
   opts.onProgress?.({ ...state });
 
+  let ownReservationId: string | undefined;
+  let activeReservationId = opts.reservationId;
+  let effectiveMaxTokens = setup.effectiveMaxTokens;
+  if (opts.teamBudget && !activeReservationId) {
+    const reserved = opts.teamBudget.reserveChild({
+      childId: state.id,
+      requestedTokens: setup.effectiveMaxTokens,
+      modelRequested: opts.pinnedModel ?? opts.modelChain[0] ?? null,
+    });
+    if (!reserved.ok) {
+      const blocked: SubagentRunResult = {
+        ...state,
+        status: "failed",
+        summary: reserved.reason,
+        error: reserved.reason,
+        durationMs: Date.now() - t0,
+      };
+      opts.onProgress?.(blocked);
+      return blocked;
+    }
+    ownReservationId = reserved.reservation.reservationId;
+    activeReservationId = ownReservationId;
+    effectiveMaxTokens = Math.min(effectiveMaxTokens, reserved.reservation.reservedTokens);
+  }
+
   const messages = buildInitialSubagentMessages({
     existingMessages: opts.existingMessages,
     role: state.role, preset, localCwd: opts.localCwd, canWrite, canVerify,
@@ -298,7 +326,13 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
   const callModel = (withTools: boolean) =>
     callSubagentModel({
       modelChain: opts.modelChain, messages, tools, withTools,
-      maxTokens: setup.effectiveMaxTokens, perStepTimeoutMs: setup.perStepTimeoutMs, signal: opts.signal,
+      maxTokens: effectiveMaxTokens,
+      contextWindowByModel: opts.contextWindowByModel,
+      pinnedModel: opts.pinnedModel ?? opts.teamBudget?.pinnedModel ?? null,
+      teamBudget: opts.teamBudget,
+      reservationId: activeReservationId,
+      childId: state.id,
+      perStepTimeoutMs: setup.perStepTimeoutMs, signal: opts.signal,
       onModelUsed: (m) => { state.modelUsed = m; },
     });
 
@@ -377,5 +411,9 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
     state.summary = `Failed: ${state.error}`;
     opts.onProgress?.({ ...state });
     return state;
+  } finally {
+    if (opts.teamBudget && ownReservationId && !opts.signal.aborted) {
+      opts.teamBudget.releaseReservation(ownReservationId, state.status === "done" ? "completed" : "failed");
+    }
   }
 }

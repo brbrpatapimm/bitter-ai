@@ -35,6 +35,7 @@ export interface ToolTurnState {
   hadDesktopControl: boolean;
   lastDesktopAction: string | undefined;
   hadMouseOrTypeAction: boolean;
+  teamBudget?: import("@/lib/subagents/team-budget").TeamBudgetLedger;
 }
 
 export interface ToolStepState {

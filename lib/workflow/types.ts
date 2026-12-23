@@ -95,4 +95,5 @@ export interface MutatingExecutionContext {
   emptyFileMap: Map<string, string>;
   signal: AbortSignal;
   stageIdxOf: (key: string) => number;
+  teamBudget?: import("@/lib/subagents/team-budget").TeamBudgetLedger;
 }
