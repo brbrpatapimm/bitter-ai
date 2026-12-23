@@ -27,6 +27,12 @@ import { buildFastSemanticSummarizer } from "@/lib/context-compactor";
 import { SemanticStuckDetector, VerifyRetryBudgetTracker } from "@/lib/swe-diagnostics";
 import { FileReadDedupCache, SerialToolBatchTracker } from "@/lib/efficiency-engine";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
+import {
+  emitStoppedEvent,
+  emitTerminalEvent,
+  emitTurnStartedEvent,
+  type TimelineProducerContext,
+} from "@/lib/workflow/timeline-producer";
 
 export async function runChatTurn(
   request: Request,
@@ -41,6 +47,24 @@ export async function runChatTurn(
   const toolTurn = createToolTurnState(modelChain[0] ?? "auto", localCwd);
 
   const { traceRecorder } = createTurnTrace(prepared);
+
+  const timelineContext: TimelineProducerContext | undefined =
+    isLocalMode && localCwd
+      ? {
+          ownerId: prepared.auth.userId,
+          workspaceRoot: localCwd,
+          runId: prepared.currentTurnId,
+          taskId: activeConversationId,
+          attempt: 1,
+          generation: 1,
+        }
+      : undefined;
+  if (timelineContext) {
+    emitTurnStartedEvent(timelineContext, {
+      modelRequested: modelChain[0] ?? "auto",
+      summary: "Chat turn started in local workspace.",
+    });
+  }
 
   const { persistPartialOnInterrupt } = createPartialPersistence({ ...prepared, collectedToolItems, turnProgress, toolTurn });
 
@@ -211,6 +235,7 @@ export async function runChatTurn(
                                         syncSkillsUsed,
                                         verifyRetryTracker,
                                         serialBatchTracker,
+                                        timelineContext,
                                       });
     if (runAgentStepsResult === "return") return;
 
@@ -229,6 +254,9 @@ export async function runChatTurn(
     });
 
     if (request.signal.aborted) {
+      if (timelineContext) {
+        emitStoppedEvent(timelineContext, { summary: "Chat turn stopped by user." });
+      }
       await persistPartialOnInterrupt("Stopped by user.", evaluateTurnOutcome({ aborted: true }));
       return;
     }
@@ -247,9 +275,30 @@ export async function runChatTurn(
                                          turnCheckpointId,
                                        });
 
+    if (timelineContext) {
+      emitTerminalEvent(timelineContext, {
+        status: "completed",
+        reasonCode: "turn_completed",
+        modelActual: toolTurn.modelUsed || null,
+        summary: `Chat turn completed (${toolsUsed.length} tool call(s)).`,
+      });
+    }
+
     // Closed-loop background trace persistence + self-learning reflection (runs AFTER SSE `done`, 0ms user delay)
     learnFromChatTurn({ ...prepared, turnProgress, toolTurn, traceRecorder, finalContentText, turnOutcome });
   } catch (err) {
+    if (timelineContext) {
+      if (request.signal.aborted) {
+        emitStoppedEvent(timelineContext, { summary: "Chat turn interrupted by user." });
+      } else {
+        emitTerminalEvent(timelineContext, {
+          status: "failed",
+          reasonCode: "turn_error",
+          modelActual: toolTurn.modelUsed || null,
+          summary: err instanceof Error ? err.message.slice(0, 180) : "Chat turn failed.",
+        });
+      }
+    }
     await handleFailedChatTurn({
             ...prepared,
             request,

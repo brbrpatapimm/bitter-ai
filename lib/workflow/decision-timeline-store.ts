@@ -6,12 +6,13 @@ import { computeCanonicalWorkspaceKey, openWorkforceDb } from "@/lib/workforce/a
 import {
   applyTimelineGapSync,
   filterTimelineCommand,
+  maskTimelineSensitiveText,
   type DecisionTimelineEvent,
   type DecisionTimelineSnapshot,
   type TimelineEventKind,
+  type TimelineEventSource,
   type TimelineEvidenceRef,
 } from "@/lib/workflow/decision-timeline";
-import { maskBoardSensitiveText } from "@/lib/workflow/board-projection";
 
 function ensureTimelineSchema(baseDataDir?: string) {
   const db = openWorkforceDb(baseDataDir);
@@ -40,6 +41,20 @@ function ensureTimelineSchema(baseDataDir?: string) {
     CREATE INDEX IF NOT EXISTS idx_timeline_lookup
       ON decision_timeline_events (owner_id, workspace_key, run_id, server_seq ASC);
   `);
+  const cols = new Set(
+    (db.prepare("PRAGMA table_info(decision_timeline_events)").all() as Array<{ name?: string }>).map(
+      (c) => String(c.name ?? "")
+    )
+  );
+  if (!cols.has("parent_task_id")) {
+    db.exec("ALTER TABLE decision_timeline_events ADD COLUMN parent_task_id TEXT");
+  }
+  if (!cols.has("generation")) {
+    db.exec("ALTER TABLE decision_timeline_events ADD COLUMN generation INTEGER NOT NULL DEFAULT 1");
+  }
+  if (!cols.has("source")) {
+    db.exec("ALTER TABLE decision_timeline_events ADD COLUMN source TEXT NOT NULL DEFAULT 'server_producer'");
+  }
   return db;
 }
 
@@ -48,8 +63,10 @@ function mapRow(row: Record<string, unknown>, workspaceKey: string): DecisionTim
     eventId: String(row.event_id ?? ""),
     runId: String(row.run_id ?? ""),
     taskId: row.task_id == null ? null : String(row.task_id),
+    parentTaskId: row.parent_task_id == null ? null : String(row.parent_task_id),
     workspaceId: workspaceKey,
     attempt: Number(row.attempt ?? 1),
+    generation: Number(row.generation ?? 1),
     serverSeq: Number(row.server_seq ?? 1),
     causeId: row.cause_id == null ? null : String(row.cause_id),
     kind: String(row.kind ?? "progress") as TimelineEventKind,
@@ -61,6 +78,7 @@ function mapRow(row: Record<string, unknown>, workspaceKey: string): DecisionTim
     commandFiltered: row.command_filtered == null ? null : String(row.command_filtered),
     changedFiles: JSON.parse(String(row.changed_files_json ?? "[]")) as string[],
     evidenceRefs: JSON.parse(String(row.evidence_refs_json ?? "[]")) as TimelineEvidenceRef[],
+    source: row.source === "api_ingestion" ? "api_ingestion" : "server_producer",
   };
 }
 
@@ -70,7 +88,9 @@ export function appendDecisionTimelineEvent(params: {
   runId: string;
   eventId?: string;
   taskId?: string | null;
+  parentTaskId?: string | null;
   attempt?: number;
+  generation?: number;
   causeId?: string | null;
   kind: TimelineEventKind;
   stage: string;
@@ -81,6 +101,7 @@ export function appendDecisionTimelineEvent(params: {
   commandRaw?: string | null;
   changedFiles?: string[];
   evidenceRefs?: Array<Omit<TimelineEvidenceRef, "workspaceId" | "runId">>;
+  source?: TimelineEventSource;
   baseDataDir?: string;
 }): { ok: boolean; duplicate: boolean; rejectedTerminal?: boolean; event: DecisionTimelineEvent | null } {
   const db = ensureTimelineSchema(params.baseDataDir);
@@ -89,6 +110,8 @@ export function appendDecisionTimelineEvent(params: {
   const runId = params.runId.trim();
   const eventId = params.eventId?.trim() || `evt_${crypto.randomBytes(6).toString("hex")}`;
   const attempt = Math.max(1, Math.floor(params.attempt ?? 1));
+  const generation = Math.max(1, Math.floor(params.generation ?? 1));
+  const source: TimelineEventSource = params.source === "api_ingestion" ? "api_ingestion" : "server_producer";
   const now = params.timestampMs ?? Date.now();
 
   const existing = db
@@ -122,39 +145,42 @@ export function appendDecisionTimelineEvent(params: {
     .get(ownerId, workspaceKey, runId);
   const nextSeq = Number(seqRow?.max_seq ?? 0) + 1;
 
-  const summary = maskBoardSensitiveText(params.summary).slice(0, 260);
+  const summary = maskTimelineSensitiveText(params.summary).slice(0, 260);
   const cmd = filterTimelineCommand(params.commandRaw);
-  const changedFiles = (params.changedFiles ?? []).map((f) => maskBoardSensitiveText(f).slice(0, 200));
+  const changedFiles = (params.changedFiles ?? []).map((f) => maskTimelineSensitiveText(f).slice(0, 200));
   const evidenceRefs: TimelineEvidenceRef[] = (params.evidenceRefs ?? []).map((ev) => ({
     ...ev,
-    label: maskBoardSensitiveText(ev.label).slice(0, 100),
+    label: maskTimelineSensitiveText(ev.label).slice(0, 100),
     workspaceId: workspaceKey,
     runId,
   }));
 
   db.prepare(
     `INSERT INTO decision_timeline_events
-      (owner_id, workspace_key, run_id, event_id, task_id, attempt, server_seq, cause_id, kind, stage,
-       reason_code, timestamp_ms, model_actual, summary, command_filtered, changed_files_json, evidence_refs_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      (owner_id, workspace_key, run_id, event_id, task_id, parent_task_id, attempt, generation, server_seq, cause_id, kind, stage,
+       reason_code, timestamp_ms, model_actual, summary, command_filtered, changed_files_json, evidence_refs_json, source)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     ownerId,
     workspaceKey,
     runId,
     eventId,
     params.taskId ?? null,
+    params.parentTaskId ?? null,
     attempt,
+    generation,
     nextSeq,
     params.causeId ?? null,
     params.kind,
-    maskBoardSensitiveText(params.stage).slice(0, 48),
+    maskTimelineSensitiveText(params.stage).slice(0, 48),
     params.reasonCode.replace(/[^a-zA-Z0-9_.:-]/g, "_").slice(0, 64),
     now,
-    params.modelActual ? maskBoardSensitiveText(params.modelActual).slice(0, 96) : null,
+    params.modelActual ? maskTimelineSensitiveText(params.modelActual).slice(0, 96) : null,
     summary,
     cmd,
     JSON.stringify(changedFiles),
-    JSON.stringify(evidenceRefs)
+    JSON.stringify(evidenceRefs),
+    source
   );
 
   const inserted = db
@@ -204,10 +230,10 @@ export function listTimelineRunIds(params: {
   const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(params.workspaceRoot));
   const rows = db
     .prepare(
-      `SELECT run_id, MAX(server_seq) AS latest FROM decision_timeline_events
+      `SELECT run_id, MAX(timestamp_ms) AS latest_ts, MAX(server_seq) AS latest_seq FROM decision_timeline_events
        WHERE owner_id = ? AND workspace_key = ?
        GROUP BY run_id
-       ORDER BY latest DESC
+       ORDER BY latest_ts DESC, latest_seq DESC
        LIMIT 30`
     )
     .all(params.ownerId.trim(), workspaceKey);

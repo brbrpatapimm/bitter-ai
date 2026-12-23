@@ -1,6 +1,7 @@
 import { abortableSleep } from "@/lib/chat/abortable-sleep";
 import { getClientForModel, isModelOnCooldown, isRateLimitOrRetryableError, markModelTemporarilyUnavailable } from "@/lib/llm";
 import { recordProviderRateLimit } from "@/lib/provider-queue";
+import { emitModelFallbackEvent, type TimelineProducerContext } from "@/lib/workflow/timeline-producer";
 
 function coolDownCandidates(
   candidates: string[],
@@ -37,6 +38,7 @@ interface HandleCandidateFailureInput {
   earlyComplexity: import("@/lib/complexity-router").TurnComplexityDecision;
   isPinnedPrimary: boolean;
   isFinalWrapUpStep: boolean;
+  timelineContext?: TimelineProducerContext;
 }
 
 export async function handleCandidateFailure({
@@ -60,6 +62,7 @@ export async function handleCandidateFailure({
   earlyComplexity,
   isPinnedPrimary,
   isFinalWrapUpStep,
+  timelineContext,
 }: HandleCandidateFailureInput) {
   const isPrimaryFirstTokenTimeout =
     attempt.timedOutBeforeFirstToken && attempt.winnerRole === "primary";
@@ -326,6 +329,20 @@ export async function handleCandidateFailure({
         toModel: effectiveFollowUp,
         rateLimited: info.rateLimited,
       });
+      if (timelineContext) {
+        emitModelFallbackEvent(timelineContext, {
+          fromModel: attempt.winningModel,
+          toModel: effectiveFollowUp,
+          reasonCode: isHardQuotaError
+            ? "quota"
+            : info.rateLimited
+              ? "rate_limit"
+              : attempt.timedOutBeforeFirstToken
+                ? "timeout"
+                : "provider_fallback",
+          summary: statusNote,
+        });
+      }
     }
   };
   const selectNextAttemptResult = selectNextAttempt();

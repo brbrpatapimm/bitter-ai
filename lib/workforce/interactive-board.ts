@@ -3,6 +3,7 @@ import "server-only";
 import path from "node:path";
 import { computeCanonicalWorkspaceKey, openWorkforceDb } from "@/lib/workforce/agent-profiles";
 import { maskBoardSensitiveText } from "@/lib/workflow/board-projection";
+import { emitHandoffEvent, emitStoppedEvent } from "@/lib/workflow/timeline-producer";
 
 export type InteractiveNodeStatus =
   | "queued"
@@ -272,6 +273,7 @@ export function handoffBoardNode(params: {
   fromAgentId: string;
   toAgentId: string;
   expectedRevision: number;
+  runId?: string;
   nowMs?: number;
   baseDataDir?: string;
 }): { ok: boolean; status: number; node?: InteractiveBoardNode; reason?: string } {
@@ -312,7 +314,25 @@ export function handoffBoardNode(params: {
   const updated = db
     .prepare("SELECT * FROM interactive_board_nodes WHERE owner_id = ? AND workspace_key = ? AND node_id = ?")
     .get(ownerId, workspaceKey, nodeId)!;
-  return { ok: true, status: 200, node: mapNode(updated, false) };
+  const mapped = mapNode(updated, false);
+  emitHandoffEvent(
+    {
+      ownerId,
+      workspaceRoot: params.workspaceRoot,
+      runId: params.runId?.trim() || nodeId,
+      taskId: nodeId,
+      attempt: mapped.attempt,
+      generation: mapped.generation,
+      baseDataDir: params.baseDataDir,
+    },
+    {
+      fromAgentId: params.fromAgentId.trim(),
+      toAgentId: params.toAgentId.trim(),
+      revision: mapped.revision,
+      generation: mapped.generation,
+    }
+  );
+  return { ok: true, status: 200, node: mapped };
 }
 
 export function retryBoardNode(params: {
@@ -372,6 +392,7 @@ export function stopBoardSubtree(params: {
   ownerId: string;
   workspaceRoot: string;
   rootNodeId: string;
+  runId?: string;
   nowMs?: number;
   baseDataDir?: string;
 }): { ok: boolean; stoppedNodeIds: string[]; projection: InteractiveBoardProjection } {
@@ -424,5 +445,22 @@ export function stopBoardSubtree(params: {
     throw err;
   }
 
-  return { ok: true, stoppedNodeIds: stoppedNodeIds.sort(), projection: projectInteractiveBoard(params) };
+  const sortedStopped = stoppedNodeIds.sort();
+  if (sortedStopped.length > 0) {
+    emitStoppedEvent(
+      {
+        ownerId,
+        workspaceRoot: params.workspaceRoot,
+        runId: params.runId?.trim() || params.rootNodeId.trim(),
+        taskId: params.rootNodeId.trim(),
+        baseDataDir: params.baseDataDir,
+      },
+      {
+        reasonCode: "subtree_stopped",
+        summary: `Stopped subtree (${sortedStopped.join(", ")}).`,
+      }
+    );
+  }
+
+  return { ok: true, stoppedNodeIds: sortedStopped, projection: projectInteractiveBoard(params) };
 }
