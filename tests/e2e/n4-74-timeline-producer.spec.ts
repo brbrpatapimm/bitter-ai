@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -46,14 +47,14 @@ test("Card 74 E2E: Real chat turn and board handoff emit Decision Timeline event
   fs.mkdirSync(wsA, { recursive: true });
   fs.writeFileSync(path.join(wsA, "README.md"), "# N74 fixture\n", "utf8");
 
-  const convId = `conv-n74-${Date.now()}`;
+  const convId = crypto.randomUUID();
   let timelinePostCount = 0;
 
   try {
     await request.post(`${fixtureOrigin}/test/reset`);
     const seedRes = await request.post(`${fixtureOrigin}/test/seed`, {
       data: {
-        mockLlmScenario: "normal",
+        mockLlmScenario: "question_ok",
         conversations: [
           {
             id: convId,
@@ -106,13 +107,16 @@ test("Card 74 E2E: Real chat turn and board handoff emit Decision Timeline event
     await page.getByText("N74 Real Producer Turn").first().click();
     expect((await convLoad).status()).toBe(200);
 
-    const composer = page.getByPlaceholder("Ask anything...");
-    await composer.fill("Summarize the workspace briefly.");
+    const composer = page.locator('[data-composer="true"] textarea');
+    await composer.fill("What is inside this workspace?");
     const chatRes = page.waitForResponse(
       (res) => res.url().endsWith("/api/chat") && res.request().method() === "POST"
     );
     await composer.press("Enter");
     expect((await chatRes).status()).toBe(200);
+    await expect(page.getByText("This workspace contains a local Bitter AI test fixture.")).toBeVisible({
+      timeout: 30_000,
+    });
 
     // 2. Trigger real interactive board handoff -> handoffBoardNode emits timeline handoff row
     await page.getByRole("button", { name: /Agent Hub/i }).click();
