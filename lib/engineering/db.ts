@@ -168,6 +168,34 @@ const ENGINEERING_SCHEMA_SQL = `
   );
   CREATE INDEX IF NOT EXISTS idx_wf_stages_run
     ON workflow_stage_runs(run_id, stage_index);
+
+  CREATE TABLE IF NOT EXISTS workflow_verification_evidence (
+    evidence_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    task_id TEXT,
+    attempt INTEGER NOT NULL DEFAULT 1,
+    generation INTEGER NOT NULL DEFAULT 1,
+    policy_version TEXT NOT NULL,
+    fingerprint_version INTEGER NOT NULL DEFAULT 2,
+    patch_fingerprint TEXT NOT NULL,
+    oracle_hash TEXT,
+    environment_id TEXT,
+    kind TEXT NOT NULL,
+    runner TEXT NOT NULL,
+    status TEXT NOT NULL,
+    exit_code INTEGER,
+    assertions_executed INTEGER NOT NULL DEFAULT 0,
+    assertions_skipped INTEGER NOT NULL DEFAULT 0,
+    console_errors INTEGER NOT NULL DEFAULT 0,
+    artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+    sequence INTEGER NOT NULL,
+    finished_at TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_wf_ev_scope_run
+    ON workflow_verification_evidence(owner_id, workspace_id, run_id, generation, sequence);
 `;
 
 function getEngineeringDbPath(baseDataDir?: string): string {

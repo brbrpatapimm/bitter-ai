@@ -107,7 +107,9 @@ describe("Card 61 · Unified verification gate before workflow auto/manual merge
     // 1. UI change with all 5 required evidence kinds -> merges once cleanly into main
     fs.writeFileSync(path.join(wtDir, "components", "app", "save.tsx"), "<button>Save</button>\n", "utf8");
     const uiDiff = await inspectWorktreeDiff(wtDir, repoDir);
-    const uiFp = computePatchFingerprint({ changedFiles: uiDiff.changedFiles, diffPreview: uiDiff.diffPreview });
+    const uiFp =
+      uiDiff.patchFingerprint ??
+      computePatchFingerprint({ changedFiles: uiDiff.changedFiles, diffPreview: uiDiff.diffPreview });
     const run = setupRun("full_auto");
 
     const ctx = {
@@ -152,7 +154,9 @@ describe("Card 61 · Unified verification gate before workflow auto/manual merge
     git(repoDir, ["worktree", "add", "-b", "bitter/run-61-be", wtBackend, "main"]);
     fs.writeFileSync(path.join(wtBackend, "lib", "parser.ts"), "export const v = 2;\n", "utf8");
     const beDiff = await inspectWorktreeDiff(wtBackend, repoDir);
-    const beFp = computePatchFingerprint({ changedFiles: beDiff.changedFiles, diffPreview: beDiff.diffPreview });
+    const beFp =
+      beDiff.patchFingerprint ??
+      computePatchFingerprint({ changedFiles: beDiff.changedFiles, diffPreview: beDiff.diffPreview });
     const runBe = createWorkflowRun({
       taskId: null,
       workspaceId: "ws-n61",
@@ -200,7 +204,9 @@ describe("Card 61 · Unified verification gate before workflow auto/manual merge
   test("N61B: Unit-only UI pass, all-skipped tests, browser failure, and manual approve without evidence all block merge with zero Git commits", async () => {
     fs.writeFileSync(path.join(wtDir, "components", "app", "save.tsx"), "<button>Broken</button>\n", "utf8");
     const uiDiff = await inspectWorktreeDiff(wtDir, repoDir);
-    const uiFp = computePatchFingerprint({ changedFiles: uiDiff.changedFiles, diffPreview: uiDiff.diffPreview });
+    const uiFp =
+      uiDiff.patchFingerprint ??
+      computePatchFingerprint({ changedFiles: uiDiff.changedFiles, diffPreview: uiDiff.diffPreview });
     const headBefore = git(repoDir, ["rev-parse", "HEAD"]);
 
     // Case 1: UI patch with unit-only passed -> full_auto does NOT merge & manual approve also rejects
@@ -305,7 +311,9 @@ describe("Card 61 · Unified verification gate before workflow auto/manual merge
   test("N61C: Post-approval patch or generation drift blocks stale merge; fresh re-verification allows 2 concurrent clicks to produce exactly 1 Git merge", async () => {
     fs.writeFileSync(path.join(wtDir, "lib", "parser.ts"), "export const v = 2;\n", "utf8");
     const d1 = await inspectWorktreeDiff(wtDir, repoDir);
-    const fp1 = computePatchFingerprint({ changedFiles: d1.changedFiles, diffPreview: d1.diffPreview });
+    const fp1 =
+      d1.patchFingerprint ??
+      computePatchFingerprint({ changedFiles: d1.changedFiles, diffPreview: d1.diffPreview });
     const run = setupRun("semi_auto");
     const ctx = {
       run,
@@ -349,7 +357,9 @@ describe("Card 61 · Unified verification gate before workflow auto/manual merge
 
     // 3. Re-verify on new patch (generation 2) -> two concurrent merge clicks produce exactly 1 Git commit!
     const d2 = await inspectWorktreeDiff(wtDir, repoDir);
-    const fp2 = computePatchFingerprint({ changedFiles: d2.changedFiles, diffPreview: d2.diffPreview });
+    const fp2 =
+      d2.patchFingerprint ??
+      computePatchFingerprint({ changedFiles: d2.changedFiles, diffPreview: d2.diffPreview });
     await finalizeApprovalGateStage(ctx, {
       mergeIdx: 1,
       reviewSucceeded: true,

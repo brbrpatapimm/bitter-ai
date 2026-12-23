@@ -36,11 +36,29 @@ export interface WorkflowActionResult {
   run?: WorkflowRunData | null;
 }
 
+export interface PatchManifestEntry {
+  path: string;
+  operation: "added" | "modified" | "deleted" | "renamed" | "copied" | "untracked";
+  staged: boolean;
+  unstaged: boolean;
+  renameFrom?: string | null;
+  mode: string;
+  isBinary: boolean;
+  bytesSha256: string | null;
+  stagedSha256?: string | null;
+}
+
 export interface WorktreeDiffSnapshot {
   changedFiles: string[];
   diffPreview: string;
   insertions: number;
   deletions: number;
+  baseSha?: string;
+  fullChangedFiles?: string[];
+  fingerprintVersion?: number;
+  patchManifest?: PatchManifestEntry[];
+  manifestComplete?: boolean;
+  patchFingerprint?: string;
 }
 
 export interface WorkflowRoutingDecision {

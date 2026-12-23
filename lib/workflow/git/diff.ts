@@ -1,54 +1,220 @@
 import "server-only";
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { runGit, runGitRaw } from "@/lib/workflow/git/git-exec";
-import type { WorktreeDiffSnapshot } from "@/lib/workflow/types";
+import {
+  computePatchFingerprint,
+  CURRENT_PATCH_FINGERPRINT_VERSION,
+} from "@/lib/workflow/review-loop-guard";
+import type { PatchManifestEntry, WorktreeDiffSnapshot } from "@/lib/workflow/types";
+
+interface RawStatusRecord {
+  path: string;
+  operation: PatchManifestEntry["operation"];
+  staged: boolean;
+  unstaged: boolean;
+  renameFrom: string | null;
+}
+
+function mapPorcelainOperation(xy: string): PatchManifestEntry["operation"] {
+  if (xy === "??") return "untracked";
+  if (xy.includes("R")) return "renamed";
+  if (xy.includes("C")) return "copied";
+  if (xy.includes("D")) return "deleted";
+  if (xy.includes("A")) return "added";
+  return "modified";
+}
 
 async function collectPorcelainChanges(
   worktreePath: string,
   changedSet: Set<string>
-): Promise<string[]> {
+): Promise<{ untrackedFiles: string[]; statusMap: Map<string, RawStatusRecord> }> {
   const untrackedFiles: string[] = [];
+  const statusMap = new Map<string, RawStatusRecord>();
   try {
-    const rawZ = await runGitRaw(worktreePath, ["status", "--porcelain=v1", "-z"]);
+    const rawZ = await runGitRaw(worktreePath, ["status", "--porcelain=v1", "-z", "-uall"]);
     const tokens = rawZ.split("\0");
     for (let i = 0; i < tokens.length; i++) {
       const entry = tokens[i];
       if (!entry || entry.length < 4) continue;
       const xy = entry.slice(0, 2);
-      const filePath = entry.slice(3).trim();
+      const filePath = entry.slice(3).trim().replace(/\\/g, "/");
       if (!filePath) continue;
-      if (xy.includes("R") || xy.includes("C")) i += 1;
+      let renameFrom: string | null = null;
+      if (xy.includes("R") || xy.includes("C")) {
+        renameFrom = (tokens[i + 1] ?? "").trim().replace(/\\/g, "/") || null;
+        i += 1;
+      }
       changedSet.add(filePath);
       if (xy === "??") untrackedFiles.push(filePath);
+      statusMap.set(filePath, {
+        path: filePath,
+        operation: mapPorcelainOperation(xy),
+        staged: xy !== "??" && xy[0] !== " ",
+        unstaged: xy === "??" || xy[1] !== " ",
+        renameFrom,
+      });
     }
   } catch {
     // Fallback ignored
   }
-  return untrackedFiles;
+  return { untrackedFiles, statusMap };
 }
 
 async function collectCommittedBranchDiff(
   worktreePath: string,
   mainGitRoot: string | null | undefined,
-  changedSet: Set<string>
-): Promise<string> {
-  if (!mainGitRoot) return "";
+  changedSet: Set<string>,
+  statusMap: Map<string, RawStatusRecord>
+): Promise<{ committedDiff: string; baseSha: string }> {
+  let baseSha = "";
+  const wtHead = await runGit(worktreePath, ["rev-parse", "HEAD"]);
+  if (wtHead.ok && wtHead.stdout) baseSha = wtHead.stdout.trim();
+  if (!mainGitRoot) return { committedDiff: "", baseSha };
+
   const mainHead = await runGit(mainGitRoot, ["rev-parse", "HEAD"]);
-  if (!mainHead.ok || !mainHead.stdout) return "";
+  if (!mainHead.ok || !mainHead.stdout) return { committedDiff: "", baseSha };
+  const mergeBase = await runGit(worktreePath, ["merge-base", mainHead.stdout.trim(), "HEAD"]);
+  if (mergeBase.ok && mergeBase.stdout) baseSha = mergeBase.stdout.trim();
 
   // Three-dot merge-base diff prevents commits merged to main by concurrent workflows from appearing as reverse deletions
-  const range = `${mainHead.stdout}...HEAD`;
-  const namesRes = await runGit(worktreePath, ["diff", "--name-only", range]);
+  const range = `${mainHead.stdout.trim()}...HEAD`;
+  const namesRes = await runGit(worktreePath, ["diff", "--name-status", range]);
   if (namesRes.ok && namesRes.stdout) {
-    for (const f of namesRes.stdout.split(/\r?\n/)) {
-      const clean = f.trim();
-      if (clean) changedSet.add(clean);
+    for (const line of namesRes.stdout.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const cols = line.split("\t");
+      const code = (cols[0] ?? "").trim();
+      const p = (code.startsWith("R") || code.startsWith("C") ? cols[2] : cols[1])?.trim().replace(/\\/g, "/");
+      if (!p) continue;
+      changedSet.add(p);
+      if (!statusMap.has(p)) {
+        statusMap.set(p, {
+          path: p,
+          operation: code.startsWith("D")
+            ? "deleted"
+            : code.startsWith("A")
+              ? "added"
+              : code.startsWith("R")
+                ? "renamed"
+                : code.startsWith("C")
+                  ? "copied"
+                  : "modified",
+          staged: false,
+          unstaged: false,
+          renameFrom: code.startsWith("R") || code.startsWith("C") ? (cols[1] ?? "").trim().replace(/\\/g, "/") : null,
+        });
+      }
     }
   }
   const cDiffRes = await runGit(worktreePath, ["diff", range]);
-  return cDiffRes.ok ? cDiffRes.stdout : "";
+  return { committedDiff: cDiffRes.ok ? cDiffRes.stdout : "", baseSha };
+}
+
+function hashFileBytesStable(absPath: string): { ok: true; sha256: string; isBinary: boolean; mode: string } | { ok: false } {
+  try {
+    const statBefore = fs.statSync(absPath);
+    if (!statBefore.isFile()) return { ok: false };
+    const hash = crypto.createHash("sha256");
+    let isBinary = false;
+    const fd = fs.openSync(absPath, "r");
+    try {
+      const chunk = Buffer.allocUnsafe(64 * 1024);
+      let firstChunk = true;
+      while (true) {
+        const bytesRead = fs.readSync(fd, chunk, 0, chunk.length, null);
+        if (bytesRead <= 0) break;
+        const slice = bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead);
+        if (firstChunk && slice.includes(0)) isBinary = true;
+        firstChunk = false;
+        hash.update(slice);
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    const statAfter = fs.statSync(absPath);
+    if (statAfter.size !== statBefore.size || statAfter.mtimeMs !== statBefore.mtimeMs) {
+      return { ok: false };
+    }
+    return {
+      ok: true,
+      sha256: hash.digest("hex"),
+      isBinary,
+      mode: (statBefore.mode & 0o777).toString(8).padStart(4, "0"),
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function buildFullPatchManifest(
+  worktreePath: string,
+  fullChangedFiles: string[],
+  statusMap: Map<string, RawStatusRecord>
+): Promise<{ entries: PatchManifestEntry[]; complete: boolean }> {
+  const rootResolved = path.resolve(worktreePath);
+  const entries: PatchManifestEntry[] = [];
+  let complete = true;
+
+  for (const rel of fullChangedFiles) {
+    const rec = statusMap.get(rel) ?? {
+      path: rel,
+      operation: "modified" as const,
+      staged: false,
+      unstaged: false,
+      renameFrom: null,
+    };
+    const abs = path.resolve(worktreePath, rel);
+    if (!abs.startsWith(rootResolved)) {
+      complete = false;
+      continue;
+    }
+
+    let stagedSha256: string | null = null;
+    if (rec.staged && rec.operation !== "deleted") {
+      const idxRes = await runGit(worktreePath, ["rev-parse", `:${rel}`]);
+      if (idxRes.ok && idxRes.stdout) stagedSha256 = idxRes.stdout.trim();
+    }
+
+    if (rec.operation === "deleted" || !fs.existsSync(abs)) {
+      if (rec.operation !== "deleted") {
+        complete = false;
+      }
+      entries.push({
+        path: rel,
+        operation: "deleted",
+        staged: rec.staged,
+        unstaged: rec.unstaged,
+        renameFrom: rec.renameFrom,
+        mode: "deleted",
+        isBinary: false,
+        bytesSha256: null,
+        stagedSha256,
+      });
+      continue;
+    }
+
+    const hashed = hashFileBytesStable(abs);
+    if (!hashed.ok) {
+      complete = false;
+      continue;
+    }
+    entries.push({
+      path: rel,
+      operation: rec.operation,
+      staged: rec.staged,
+      unstaged: rec.unstaged,
+      renameFrom: rec.renameFrom,
+      mode: hashed.mode,
+      isBinary: hashed.isBinary,
+      bytesSha256: hashed.sha256,
+      stagedSha256,
+    });
+  }
+
+  return { entries, complete };
 }
 
 function renderUntrackedChunks(worktreePath: string, untrackedFiles: string[]): string[] {
@@ -87,28 +253,46 @@ function countDiffLineStats(diffPreview: string): { insertions: number; deletion
 }
 
 /**
- * Inspects ALL changes inside an isolated worktree:
- * - Committed commits on the workflow branch (vs merge-base with main repo HEAD)
- * - Staged & unstaged tracked modifications (`git diff HEAD`)
- * - Newly created untracked text files (formatted as unified diff chunks)
+ * Inspects ALL changes inside an isolated worktree, keeping UI presentation bounded
+ * (`changedFiles` <= 60, `diffPreview` <= 22k) while computing an UNTRUNCATED byte-accurate
+ * `patchManifest` and versioned `patchFingerprint` (v2) for authoritative gate decisions.
  */
 export async function inspectWorktreeDiff(
   worktreePath: string,
   mainGitRoot?: string | null
 ): Promise<WorktreeDiffSnapshot> {
   const changedSet = new Set<string>();
-  const untrackedFiles = await collectPorcelainChanges(worktreePath, changedSet);
-  const committedDiff = await collectCommittedBranchDiff(worktreePath, mainGitRoot, changedSet);
+  const { untrackedFiles, statusMap } = await collectPorcelainChanges(worktreePath, changedSet);
+  const { committedDiff, baseSha } = await collectCommittedBranchDiff(
+    worktreePath,
+    mainGitRoot,
+    changedSet,
+    statusMap
+  );
   const workingDiffRes = await runGit(worktreePath, ["diff", "HEAD"]);
   const workingDiff = workingDiffRes.ok ? workingDiffRes.stdout : "";
   const newFileChunks = renderUntrackedChunks(worktreePath, untrackedFiles);
 
+  const fullChangedFiles = Array.from(changedSet).sort();
+  const changedFiles = fullChangedFiles.slice(0, 60);
   const parts = [committedDiff, workingDiff, ...newFileChunks].filter(Boolean);
-  const changedFiles = Array.from(changedSet).slice(0, 60);
   let diffPreview = parts.join("\n\n");
   if (!diffPreview && changedFiles.length > 0) {
     diffPreview = `Modified / created files:\n${changedFiles.map((f) => `+ ${f}`).join("\n")}`;
   }
+
+  const { entries: patchManifest, complete: manifestComplete } = await buildFullPatchManifest(
+    worktreePath,
+    fullChangedFiles,
+    statusMap
+  );
+  const patchFingerprint = computePatchFingerprint({
+    changedFiles: fullChangedFiles,
+    diffPreview,
+    baseSha,
+    patchManifest,
+    manifestComplete,
+  });
 
   const { insertions, deletions } = countDiffLineStats(diffPreview);
   return {
@@ -116,5 +300,11 @@ export async function inspectWorktreeDiff(
     diffPreview: diffPreview.slice(0, 22_000),
     insertions,
     deletions,
+    baseSha,
+    fullChangedFiles,
+    fingerprintVersion: CURRENT_PATCH_FINGERPRINT_VERSION,
+    patchManifest,
+    manifestComplete,
+    patchFingerprint,
   };
 }
