@@ -105,10 +105,12 @@ describe("workflow orchestrator guards & real git worktree pruning", () => {
     expect(worktree).toMatchObject({ ok: true, targetBranch: "refs/heads/main" });
     fs.writeFileSync(path.join(worktree.worktreePath!, "change.txt"), "workflow");
     const wtDiff = await inspectWorktreeDiff(worktree.worktreePath!, repoDir);
-    const wtFp = computePatchFingerprint({
-      changedFiles: wtDiff.changedFiles,
-      diffPreview: wtDiff.diffPreview,
-    });
+    const wtFp =
+      wtDiff.patchFingerprint ??
+      computePatchFingerprint({
+        changedFiles: wtDiff.changedFiles,
+        diffPreview: wtDiff.diffPreview,
+      });
     upsertWorkflowStageRun({
       runId: run.id,
       stageIndex: 1,

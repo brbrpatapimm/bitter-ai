@@ -1,6 +1,7 @@
 import "server-only";
 
 import { updateWorkflowRun, upsertWorkflowStageRun } from "@/lib/engineering-store";
+import { appendVerificationEvidenceRecord } from "@/lib/engineering/verification-evidence-store";
 import { runProjectVerification } from "@/lib/project-intel";
 import { parseVerificationOutput } from "@/lib/chat/turn-outcome/verifier";
 import { extractVerifyErrorWindow } from "@/lib/swe-diagnostics";
@@ -85,11 +86,17 @@ export async function runVerificationGateStage(
         : "failed";
 
   const generation = options?.generation ?? (ctx.run?.autoFixRounds ?? 0) + 1;
-  const patchFingerprint = computePatchFingerprint({
-    changedFiles: latestDiffForVer.changedFiles,
-    diffPreview: latestDiffForVer.diffPreview,
-  });
-  const changeClasses = classifyWorkflowChangeClasses(latestDiffForVer.changedFiles);
+  const fullFiles = latestDiffForVer.fullChangedFiles ?? latestDiffForVer.changedFiles;
+  const patchFingerprint =
+    latestDiffForVer.patchFingerprint ??
+    computePatchFingerprint({
+      changedFiles: fullFiles,
+      diffPreview: latestDiffForVer.diffPreview,
+      baseSha: latestDiffForVer.baseSha,
+      patchManifest: latestDiffForVer.patchManifest,
+      manifestComplete: latestDiffForVer.manifestComplete,
+    });
+  const changeClasses = classifyWorkflowChangeClasses(fullFiles);
   const unitEvidence = buildUnitEvidenceFromStageResult({
     runId,
     patchFingerprint,
@@ -103,6 +110,22 @@ export async function runVerificationGateStage(
     unitEvidence,
     ...(options?.extraEvidence ?? []),
   ];
+  const ownerId = ctx.run?.workspaceId ? `ws-owner:${ctx.run.workspaceId}` : "local";
+  const workspaceId = ctx.run?.workspaceId ?? "default";
+  try {
+    for (const ev of verificationEvidence) {
+      appendVerificationEvidenceRecord({
+        ownerId,
+        workspaceId,
+        runId,
+        taskId: ctx.run?.taskId ?? null,
+        attempt: generation,
+        evidence: ev,
+      });
+    }
+  } catch {
+    // Non-fatal in mocked unit-test environments without SQLite DB
+  }
 
   upsertWorkflowStageRun({
     runId,

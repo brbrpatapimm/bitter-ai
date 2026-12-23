@@ -44,16 +44,22 @@ export async function finalizeApprovalGateStage(
   const finalDiff = await inspectWorktreeDiff(workCwd, gitRoot);
   if (signal.aborted) return null;
 
-  const currentFingerprint = computePatchFingerprint({
-    changedFiles: finalDiff.changedFiles,
-    diffPreview: finalDiff.diffPreview,
-  });
+  const fullFiles = finalDiff.fullChangedFiles ?? finalDiff.changedFiles;
+  const currentFingerprint =
+    finalDiff.patchFingerprint ??
+    computePatchFingerprint({
+      changedFiles: fullFiles,
+      diffPreview: finalDiff.diffPreview,
+      baseSha: finalDiff.baseSha,
+      patchManifest: finalDiff.patchManifest,
+      manifestComplete: finalDiff.manifestComplete,
+    });
   const generation = params.generation ?? params.autoFixRounds + 1;
   const hasBlockingFindings = hasBlockingReviewFindings(params.latestFindings);
 
   const decision = evaluateWorkflowMergeDecision({
     runId,
-    changedFiles: finalDiff.changedFiles,
+    changedFiles: fullFiles,
     currentPatchFingerprint: currentFingerprint,
     currentGeneration: generation,
     evidence: params.verificationEvidence ?? [],

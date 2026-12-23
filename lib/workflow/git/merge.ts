@@ -8,6 +8,7 @@ import {
   updateWorkflowRun,
   upsertWorkflowStageRun,
 } from "@/lib/engineering-store";
+import { loadVerificationEvidenceForRun } from "@/lib/engineering/verification-evidence-store";
 import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
 import { resolveGitRoot, runGit } from "@/lib/workflow/git/git-exec";
 import { withGitRootMergeLock } from "@/lib/workflow/git/merge-lock";
@@ -92,10 +93,23 @@ export async function approveAndMergeWorkflowRun(
     }
 
     const liveDiff = await inspectWorktreeDiff(freshRun.worktreePath, gitRoot);
-    const liveFingerprint = computePatchFingerprint({
-      changedFiles: liveDiff.changedFiles,
-      diffPreview: liveDiff.diffPreview,
-    });
+    if (liveDiff.manifestComplete === false) {
+      return {
+        ok: false,
+        message: "Cannot merge: patch manifest is incomplete or mutated while hashing. Re-verify before merging.",
+        run: freshRun,
+      };
+    }
+    const fullLiveFiles = liveDiff.fullChangedFiles ?? liveDiff.changedFiles;
+    const liveFingerprint =
+      liveDiff.patchFingerprint ??
+      computePatchFingerprint({
+        changedFiles: fullLiveFiles,
+        diffPreview: liveDiff.diffPreview,
+        baseSha: liveDiff.baseSha,
+        patchManifest: liveDiff.patchManifest,
+        manifestComplete: liveDiff.manifestComplete,
+      });
     const expectedFingerprint =
       options?.expectedPatchFingerprint ?? mergeStage?.handoff?.patchFingerprint ?? null;
     if (expectedFingerprint && liveFingerprint !== expectedFingerprint) {
@@ -113,7 +127,16 @@ export async function approveAndMergeWorkflowRun(
         : typeof verifyStage?.handoff?.generation === "number"
           ? verifyStage.handoff.generation
           : freshRun.autoFixRounds + 1;
+    const persisted = loadVerificationEvidenceForRun({
+      ownerId: `ws-owner:${freshRun.workspaceId}`,
+      workspaceId: freshRun.workspaceId,
+      runId: freshRun.id,
+      activePatchFingerprint: liveFingerprint,
+      activeGeneration: storedGeneration,
+      artifactScope: options?.artifactScope,
+    });
     const storedEvidence = [
+      ...persisted.fresh,
       ...normalizeStoredEvidence(mergeStage?.handoff?.verificationEvidence),
       ...normalizeStoredEvidence(verifyStage?.handoff?.verificationEvidence),
     ];
@@ -123,7 +146,7 @@ export async function approveAndMergeWorkflowRun(
 
     const liveDecision = evaluateWorkflowMergeDecision({
       runId: freshRun.id,
-      changedFiles: liveDiff.changedFiles,
+      changedFiles: fullLiveFiles,
       currentPatchFingerprint: liveFingerprint,
       currentGeneration: storedGeneration,
       expectedGeneration: options?.expectedGeneration,

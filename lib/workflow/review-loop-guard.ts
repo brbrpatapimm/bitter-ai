@@ -97,11 +97,45 @@ export interface EvidenceReviewVerdict {
   stalePatch: boolean;
 }
 
+import type { PatchManifestEntry } from "@/lib/workflow/types";
+
+export const CURRENT_PATCH_FINGERPRINT_VERSION = 2;
+
+export function isVersionedPatchFingerprint(fp?: string | null): boolean {
+  return typeof fp === "string" && /^v2:[0-9a-f]{24}$/.test(fp.trim());
+}
+
 export function computePatchFingerprint(params: {
   changedFiles: ReadonlyArray<string>;
   diffPreview: string;
   baseSha?: string | null;
+  patchManifest?: ReadonlyArray<PatchManifestEntry>;
+  manifestComplete?: boolean;
 }): string {
+  if (params.manifestComplete === false) {
+    return "incomplete:untrusted";
+  }
+  if (params.patchManifest && params.patchManifest.length > 0) {
+    const canonicalEntries = [...params.patchManifest]
+      .map((e) => ({
+        path: e.path.trim().replace(/\\/g, "/"),
+        operation: e.operation,
+        staged: Boolean(e.staged),
+        unstaged: Boolean(e.unstaged),
+        renameFrom: e.renameFrom ? e.renameFrom.trim().replace(/\\/g, "/") : null,
+        mode: e.mode,
+        isBinary: Boolean(e.isBinary),
+        bytesSha256: e.bytesSha256 ?? null,
+        stagedSha256: e.stagedSha256 ?? null,
+      }))
+      .sort((a, b) => a.path.localeCompare(b.path));
+    const payload = JSON.stringify({
+      version: CURRENT_PATCH_FINGERPRINT_VERSION,
+      baseSha: params.baseSha?.trim() || "",
+      entries: canonicalEntries,
+    });
+    return `v2:${crypto.createHash("sha256").update(payload).digest("hex").slice(0, 24)}`;
+  }
   const normalizedFiles = [...params.changedFiles]
     .map((f) => f.trim().replace(/\\/g, "/"))
     .filter(Boolean)
@@ -124,6 +158,8 @@ export function buildIndependentReviewPrompt(params: {
   changedFiles: ReadonlyArray<string>;
   diffPreview: string;
   baseSha?: string | null;
+  patchManifest?: ReadonlyArray<PatchManifestEntry>;
+  manifestComplete?: boolean;
   verifySummary?: string | null;
   coderModel?: string | null;
   reviewerModel?: string | null;
@@ -132,6 +168,8 @@ export function buildIndependentReviewPrompt(params: {
     changedFiles: params.changedFiles,
     diffPreview: params.diffPreview,
     baseSha: params.baseSha,
+    patchManifest: params.patchManifest,
+    manifestComplete: params.manifestComplete,
   });
 
   const coderNorm = params.coderModel?.trim().toLowerCase() || null;

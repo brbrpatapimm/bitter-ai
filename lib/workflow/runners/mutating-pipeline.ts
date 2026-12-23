@@ -186,9 +186,13 @@ async function runReviewFixVerifyLoop(
     verificationEvidence = verOut.verificationEvidence ?? [];
     verifiedPatchFingerprint =
       verOut.patchFingerprint ??
+      verDiffBefore.patchFingerprint ??
       computePatchFingerprint({
-        changedFiles: verDiffBefore.changedFiles,
+        changedFiles: verDiffBefore.fullChangedFiles ?? verDiffBefore.changedFiles,
         diffPreview: verDiffBefore.diffPreview,
+        baseSha: verDiffBefore.baseSha,
+        patchManifest: verDiffBefore.patchManifest,
+        manifestComplete: verDiffBefore.manifestComplete,
       });
 
     const failureSignature = buildFailureSignature({

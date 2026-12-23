@@ -41,8 +41,11 @@ export async function runIndependentReviewStage(
 
   const promptSpec = buildIndependentReviewPrompt({
     taskPrompt: run.prompt,
-    changedFiles: diffSnap.changedFiles,
+    changedFiles: diffSnap.fullChangedFiles ?? diffSnap.changedFiles,
     diffPreview: diffSnap.diffPreview,
+    baseSha: diffSnap.baseSha,
+    patchManifest: diffSnap.patchManifest,
+    manifestComplete: diffSnap.manifestComplete,
     coderModel: models.effectiveSmart[0] ?? null,
     reviewerModel: models.reviewerChain[0] ?? null,
   });
