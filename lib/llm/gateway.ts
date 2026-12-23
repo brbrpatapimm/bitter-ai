@@ -217,7 +217,10 @@ const RETRYABLE_ERROR_PATTERNS = [
   "bad request", "context length", "maximum context", "too many tokens", "lacks tool",
 ];
 
-export function isRateLimitOrRetryableError(err: unknown): {
+export function isRateLimitOrRetryableError(
+  err: unknown,
+  options?: { knownSecrets?: string[] }
+): {
   retryable: boolean;
   transientRetryable: boolean;
   rateLimited: boolean;
@@ -231,7 +234,8 @@ export function isRateLimitOrRetryableError(err: unknown): {
   const rawMessage =
     err instanceof Error ? err.message : typeof err === "string" ? err : "Unknown error";
 
-  const sanitizedMessage = redactSecrets(rawMessage, getKnownProviderSecrets());
+  const secretsToRedact = options?.knownSecrets ?? getKnownProviderSecrets();
+  const sanitizedMessage = redactSecrets(rawMessage, secretsToRedact);
   const lower = sanitizedMessage.toLowerCase();
   const isBareAbort =
     lower.includes("aborted") && !lower.includes("timeout") && !lower.includes("timed out");

@@ -51,6 +51,7 @@ interface RequestStepCompletionInput {
   agentPrefs: PreparedChatTurn["agentPrefs"];
   timelineContext?: import("@/lib/workflow/timeline-producer").TimelineProducerContext;
   usageContext?: UsageProducerContext;
+  knownSecrets?: string[];
 }
 
 export async function requestStepCompletion(context: RequestStepCompletionInput) {
