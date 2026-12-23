@@ -4,8 +4,17 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { CheckpointOwner } from "@/lib/checkpoints";
+import {
+  previewRefactorGroupUndo,
+  recordRefactorGroupCheckpoint,
+  type RefactorGroupFileSpec,
+} from "@/lib/checkpoints/review-undo";
 import { executeFileBatch, type FileBatchOpInput, type FileBatchResult } from "@/lib/file-batch";
 import { resolveLocalPath } from "@/lib/local-fs";
+import {
+  selectImpactVerificationPlan,
+  type ImpactVerificationSelection,
+} from "@/lib/testing/impact-verification";
 
 export interface SafeRefactorEdit {
   file: string;
@@ -14,11 +23,31 @@ export interface SafeRefactorEdit {
   nextContent: string;
 }
 
+export interface SafeRefactorJournalEntry {
+  groupId: string;
+  batchId: string;
+  taskId: string;
+  ownerId: string;
+  status: "in_progress" | "committed" | "rolled_back" | "ack_interrupted";
+  files: Array<{
+    file: string;
+    beforeHash: string;
+    expectedAfterHash: string;
+  }>;
+  updatedAt: string;
+}
+
 export interface SafeRefactorBatchResult {
   ok: boolean;
-  status: "applied" | "scope_rejected" | "conflict_held" | "rolled_back" | "partial_conflict";
+  status: "applied" | "scope_rejected" | "conflict_held" | "rolled_back" | "partial_conflict" | "ack_interrupted";
+  groupId: string;
+  taskId: string;
+  checkpointRecorded: boolean;
   batchResult?: FileBatchResult;
+  impactSelection?: ImpactVerificationSelection;
+  journalPath?: string;
   appliedFiles: string[];
+  appliedRelativeFiles?: string[];
   conflictedFiles: string[];
   restoredFiles: string[];
   reason: string;
@@ -40,11 +69,96 @@ function isCaseConflict(cwd: string, relFile: string): boolean {
   return entries.some((e) => e !== base && e.toLowerCase() === base.toLowerCase());
 }
 
+function writeJournal(journalPath: string, entry: SafeRefactorJournalEntry): void {
+  try {
+    fs.mkdirSync(path.dirname(journalPath), { recursive: true });
+    const tmp = `${journalPath}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify(entry, null, 2), "utf8");
+    fs.renameSync(tmp, journalPath);
+  } catch {
+    // Best-effort journaling
+  }
+}
+
+export function reconcileSafeRefactorJournal(params: {
+  cwd: string;
+  journalPath: string;
+  baseDataDir?: string;
+}): {
+  found: boolean;
+  status: "committed" | "rolled_back" | "recovered_no_rewrite" | "needs_manual_recovery";
+  alreadyOnDisk: boolean;
+  groupId: string | null;
+  reason: string;
+} {
+  if (!fs.existsSync(params.journalPath)) {
+    return {
+      found: false,
+      status: "needs_manual_recovery",
+      alreadyOnDisk: false,
+      groupId: null,
+      reason: "Journal not found.",
+    };
+  }
+  const entry = JSON.parse(fs.readFileSync(params.journalPath, "utf8")) as SafeRefactorJournalEntry;
+  if (entry.status === "committed") {
+    return {
+      found: true,
+      status: "committed",
+      alreadyOnDisk: true,
+      groupId: entry.groupId,
+      reason: "Batch already committed cleanly.",
+    };
+  }
+  if (entry.status === "rolled_back") {
+    return {
+      found: true,
+      status: "rolled_back",
+      alreadyOnDisk: false,
+      groupId: entry.groupId,
+      reason: "Batch was rolled back safely.",
+    };
+  }
+  const root = path.resolve(params.cwd);
+  const allMatchAfter = entry.files.every((f) => {
+    const abs = resolveLocalPath(f.file, root);
+    return fs.existsSync(abs) && sha256(fs.readFileSync(abs)) === f.expectedAfterHash;
+  });
+  if (allMatchAfter) {
+    const preview = previewRefactorGroupUndo({
+      ownerId: entry.ownerId,
+      workspaceRoot: root,
+      groupId: entry.groupId,
+      baseDataDir: params.baseDataDir,
+    });
+    entry.status = "committed";
+    entry.updatedAt = new Date().toISOString();
+    writeJournal(params.journalPath, entry);
+    return {
+      found: true,
+      status: "recovered_no_rewrite",
+      alreadyOnDisk: true,
+      groupId: entry.groupId,
+      reason: preview
+        ? `Reconciled interrupted ack for ${entry.groupId}: all ${entry.files.length} target(s) already match expected output and checkpoint exists; skipped duplicate write.`
+        : `Reconciled interrupted ack for ${entry.groupId}: all ${entry.files.length} target(s) already on disk; skipped duplicate write.`,
+    };
+  }
+  return {
+    found: true,
+    status: "needs_manual_recovery",
+    alreadyOnDisk: false,
+    groupId: entry.groupId,
+    reason: `Interrupted journal ${entry.groupId} has diverged disk hashes; holding for manual review.`,
+  };
+}
+
 /**
  * Applies a multi-file symbol refactor safely through Bitter's atomic
  * `executeFileBatch` journal: rejects out-of-scope targets, symlinks escaping
  * workspace, Windows case collisions, and stale precondition hashes before ANY
- * write occurs; rolls back written files cleanly on mid-batch failure.
+ * write occurs; records a logical refactor group checkpoint and impact plan;
+ * rolls back written files cleanly on mid-batch failure.
  */
 export async function executeSafeRefactorBatch(params: {
   cwd: string;
@@ -52,13 +166,25 @@ export async function executeSafeRefactorBatch(params: {
   edits: ReadonlyArray<SafeRefactorEdit>;
   batchId: string;
   checkpointId: string;
+  groupId?: string;
+  taskId?: string;
+  ownerId?: string;
+  author?: string;
+  protectingTests?: string[];
   baseDataDir?: string;
+  journalDir?: string;
   owner?: CheckpointOwner;
   failAfterCountForTest?: number;
+  failAfterLastWriteBeforeAckForTest?: boolean;
 }): Promise<SafeRefactorBatchResult> {
   const root = path.resolve(params.cwd);
+  const groupId = params.groupId?.trim() || `rfg_${params.batchId.trim()}`;
+  const taskId = params.taskId?.trim() || params.checkpointId.trim() || groupId;
+  const ownerId = params.ownerId?.trim() || "local";
+  const author = params.author?.trim() || "safe_refactor";
   const allowed = new Set(params.allowedScopeFiles.map((f) => normRel(f).toLowerCase()));
   const conflictedFiles: string[] = [];
+  const beforeSnapshots = new Map<string, { content: string; hash: string }>();
 
   for (const edit of params.edits) {
     const rel = normRel(edit.file);
@@ -66,6 +192,9 @@ export async function executeSafeRefactorBatch(params: {
       return {
         ok: false,
         status: "scope_rejected",
+        groupId,
+        taskId,
+        checkpointRecorded: false,
         appliedFiles: [],
         conflictedFiles: [rel],
         restoredFiles: [],
@@ -79,6 +208,9 @@ export async function executeSafeRefactorBatch(params: {
       return {
         ok: false,
         status: "scope_rejected",
+        groupId,
+        taskId,
+        checkpointRecorded: false,
         appliedFiles: [],
         conflictedFiles: [rel],
         restoredFiles: [],
@@ -89,6 +221,9 @@ export async function executeSafeRefactorBatch(params: {
       return {
         ok: false,
         status: "scope_rejected",
+        groupId,
+        taskId,
+        checkpointRecorded: false,
         appliedFiles: [],
         conflictedFiles: [rel],
         restoredFiles: [],
@@ -99,6 +234,9 @@ export async function executeSafeRefactorBatch(params: {
       return {
         ok: false,
         status: "conflict_held",
+        groupId,
+        taskId,
+        checkpointRecorded: false,
         appliedFiles: [],
         conflictedFiles: [rel],
         restoredFiles: [],
@@ -115,15 +253,21 @@ export async function executeSafeRefactorBatch(params: {
       conflictedFiles.push(rel);
       continue;
     }
-    if (!diskBuf.toString("utf8").includes(edit.expectedSymbol)) {
+    const diskText = diskBuf.toString("utf8");
+    if (!diskText.includes(edit.expectedSymbol)) {
       conflictedFiles.push(rel);
+      continue;
     }
+    beforeSnapshots.set(rel, { content: diskText, hash: diskHash });
   }
 
   if (conflictedFiles.length > 0) {
     return {
       ok: false,
       status: "conflict_held",
+      groupId,
+      taskId,
+      checkpointRecorded: false,
       appliedFiles: [],
       conflictedFiles,
       restoredFiles: [],
@@ -131,7 +275,29 @@ export async function executeSafeRefactorBatch(params: {
     };
   }
 
-  // Optional deterministic mid-apply fault injection for rollback verification (FK43C)
+  const journalBase =
+    params.journalDir ?? (params.baseDataDir ? path.join(params.baseDataDir, "refactor-journals") : undefined);
+  const journalPath = journalBase
+    ? path.join(journalBase, `${groupId.replace(/[^a-zA-Z0-9._-]/g, "_")}.json`)
+    : undefined;
+  const journalEntry: SafeRefactorJournalEntry = {
+    groupId,
+    batchId: params.batchId,
+    taskId,
+    ownerId,
+    status: "in_progress",
+    files: params.edits.map((e) => {
+      const rel = normRel(e.file);
+      return {
+        file: rel,
+        beforeHash: beforeSnapshots.get(rel)!.hash,
+        expectedAfterHash: sha256(Buffer.from(e.nextContent, "utf8")),
+      };
+    }),
+    updatedAt: new Date().toISOString(),
+  };
+  if (journalPath) writeJournal(journalPath, journalEntry);
+
   if (
     typeof params.failAfterCountForTest === "number" &&
     params.failAfterCountForTest >= 0 &&
@@ -164,9 +330,18 @@ export async function executeSafeRefactorBatch(params: {
         midConflicts.push(w.rel);
       }
     }
+    if (journalPath) {
+      journalEntry.status = "rolled_back";
+      journalEntry.updatedAt = new Date().toISOString();
+      writeJournal(journalPath, journalEntry);
+    }
     return {
       ok: false,
       status: midConflicts.length > 0 ? "partial_conflict" : "rolled_back",
+      groupId,
+      taskId,
+      checkpointRecorded: false,
+      journalPath,
       appliedFiles: [],
       conflictedFiles: midConflicts,
       restoredFiles,
@@ -175,12 +350,11 @@ export async function executeSafeRefactorBatch(params: {
   }
 
   const operations: FileBatchOpInput[] = params.edits.map((e) => {
-    const abs = resolveLocalPath(normRel(e.file), root);
-    const currentText = fs.readFileSync(abs, "utf8");
+    const rel = normRel(e.file);
     return {
       kind: "edit",
-      path: normRel(e.file),
-      target: currentText,
+      path: rel,
+      target: beforeSnapshots.get(rel)!.content,
       replacement: e.nextContent,
     };
   });
@@ -195,6 +369,11 @@ export async function executeSafeRefactorBatch(params: {
   });
 
   if (!batchResult.ok) {
+    if (journalPath) {
+      journalEntry.status = "rolled_back";
+      journalEntry.updatedAt = new Date().toISOString();
+      writeJournal(journalPath, journalEntry);
+    }
     return {
       ok: false,
       status:
@@ -203,7 +382,11 @@ export async function executeSafeRefactorBatch(params: {
           : batchResult.restored.length > 0
             ? "rolled_back"
             : "conflict_held",
+      groupId,
+      taskId,
+      checkpointRecorded: false,
       batchResult,
+      journalPath,
       appliedFiles: batchResult.applied,
       conflictedFiles: batchResult.conflicted,
       restoredFiles: batchResult.restored,
@@ -211,13 +394,86 @@ export async function executeSafeRefactorBatch(params: {
     };
   }
 
+  const appliedRelativeFiles = params.edits.map((e) => normRel(e.file));
+  const impactSelection = selectImpactVerificationPlan({
+    cwd: root,
+    changedFiles: appliedRelativeFiles,
+  });
+  const protectingTests =
+    params.protectingTests && params.protectingTests.length > 0
+      ? params.protectingTests
+      : impactSelection.selectedTests;
+
+  let checkpointRecorded = false;
+  if (params.ownerId || params.groupId) {
+    try {
+      const groupFiles: RefactorGroupFileSpec[] = params.edits.map((e) => {
+        const rel = normRel(e.file);
+        return {
+          relativePath: rel,
+          changeKind: "modified",
+          beforeContent: beforeSnapshots.get(rel)?.content ?? null,
+          afterContent: e.nextContent,
+          author,
+        };
+      });
+      recordRefactorGroupCheckpoint({
+        ownerId,
+        workspaceRoot: root,
+        groupId,
+        taskId,
+        files: groupFiles,
+        protectingTests,
+        baseDataDir: params.baseDataDir,
+      });
+      checkpointRecorded = true;
+    } catch {
+      checkpointRecorded = false;
+    }
+  }
+
+  if (params.failAfterLastWriteBeforeAckForTest) {
+    if (journalPath) {
+      journalEntry.status = "ack_interrupted";
+      journalEntry.updatedAt = new Date().toISOString();
+      writeJournal(journalPath, journalEntry);
+    }
+    return {
+      ok: false,
+      status: "ack_interrupted",
+      groupId,
+      taskId,
+      checkpointRecorded,
+      batchResult,
+      impactSelection,
+      journalPath,
+      appliedFiles: batchResult.applied,
+      appliedRelativeFiles,
+      conflictedFiles: [],
+      restoredFiles: [],
+      reason: "Simulated interruption after final write before ack; reconcile journal on reopen without rewriting.",
+    };
+  }
+
+  if (journalPath) {
+    journalEntry.status = "committed";
+    journalEntry.updatedAt = new Date().toISOString();
+    writeJournal(journalPath, journalEntry);
+  }
+
   return {
     ok: true,
     status: "applied",
+    groupId,
+    taskId,
+    checkpointRecorded,
     batchResult,
+    impactSelection,
+    journalPath,
     appliedFiles: batchResult.applied,
+    appliedRelativeFiles,
     conflictedFiles: [],
     restoredFiles: [],
-    reason: `Applied safe refactor across ${batchResult.applied.length} file(s).`,
+    reason: `Applied ${batchResult.applied.length} verified refactor edit(s) atomically under group ${groupId}.`,
   };
 }

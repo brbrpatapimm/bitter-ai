@@ -9,6 +9,7 @@ import type { ExpectedFileBase } from "@/lib/local-fs/atomic-write";
 import { completeFileCheckpointSnapshot, markFileCheckpointFailed, recordFileCheckpointSnapshot } from "@/lib/checkpoints";
 import { executeFileBatch } from "@/lib/file-batch";
 import type { FileBatchOpInput } from "@/lib/file-batch";
+import { executeSafeRefactorBatch, type SafeRefactorEdit } from "@/lib/file-batch/safe-refactor";
 import type { FileProposal } from "@/lib/types";
 import { invalidateTurnVerification, recordToolEditFailure, type ToolExecutionContext, type ToolExecutionResult } from "./context";
 
@@ -40,6 +41,67 @@ export async function handleBatchEditFiles(
           ? "batch_edit_files is blocked in Plan Mode."
           : "batch_edit_files requires local desktop workspace mode.",
       }),
+    });
+    return;
+  }
+
+  const rawRefactorEdits = Array.isArray(args.refactor_edits) ? args.refactor_edits : null;
+  const isSafeRefactor = Boolean(args.safe_refactor || rawRefactorEdits);
+
+  if (isSafeRefactor) {
+    const sourceItems = rawRefactorEdits ?? (Array.isArray(args.operations) ? args.operations : []);
+    const edits: SafeRefactorEdit[] = sourceItems
+      .map((item) => {
+        const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+        return {
+          file: String(rec.file ?? rec.path ?? "").trim(),
+          expectedBeforeHash: String(rec.expectedBeforeHash ?? rec.expectedBaseHash ?? "").trim(),
+          expectedSymbol: String(rec.expectedSymbol ?? rec.symbol ?? "").trim(),
+          nextContent: String(rec.nextContent ?? rec.replacement ?? rec.content ?? ""),
+        };
+      })
+      .filter((e) => e.file.length > 0);
+    const allowedScopeFiles = Array.isArray(args.allowed_scope)
+      ? args.allowed_scope.map(String)
+      : edits.map((e) => e.file);
+    const groupId =
+      typeof args.group_id === "string" && args.group_id.trim()
+        ? args.group_id.trim()
+        : `rfg_${call.id}`;
+    const res = await executeSafeRefactorBatch({
+      cwd: toolTurn.currentLocalCwd,
+      allowedScopeFiles,
+      edits,
+      batchId: `batch_${call.id}`,
+      checkpointId: turnCheckpointId,
+      groupId,
+      taskId: typeof args.task_id === "string" && args.task_id.trim() ? args.task_id.trim() : turnCheckpointId,
+      ownerId: context.auth?.userId || "local",
+      protectingTests: Array.isArray(args.protecting_tests) ? args.protecting_tests.map(String) : undefined,
+      owner: checkpointOwner,
+      baseDataDir: typeof args.base_data_dir === "string" ? args.base_data_dir : undefined,
+    });
+    toolsUsed.push("batch_edit_files");
+    send("tool_call", {
+      name: "batch_edit_files",
+      count: edits.length,
+      path: edits.map((e) => e.file).slice(0, 3).join(", "),
+    });
+    if (res.ok && res.appliedFiles.length > 0) {
+      toolTurn.hadFileEdits = true;
+      invalidateTurnVerification(toolTurn);
+      fileReadDedupCache.invalidateAll();
+      for (const p of res.appliedFiles) {
+        invalidateDiagnosticsCache(toolTurn.currentLocalCwd, p);
+        reindexFileInCodeGraph(toolTurn.currentLocalCwd, p);
+      }
+    } else {
+      recordToolEditFailure(toolTurn, res.reason, res.conflictedFiles.length > 0);
+    }
+    chatMessages.push({
+      role: "tool",
+      tool_call_id: call.id,
+      content: JSON.stringify(res),
     });
     return;
   }
