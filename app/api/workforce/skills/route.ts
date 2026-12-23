@@ -29,6 +29,12 @@ import {
   registerServerReplayRegistry,
 } from "@/lib/learning/skill-replay-server";
 import {
+  getSkillHeldoutEvaluation,
+  listSkillHeldoutEvaluations,
+  runSkillVersionHeldoutEvaluation,
+  wipeSkillHeldoutEvaluationsForScope,
+} from "@/lib/learning/heldout-service";
+import {
   getWorkspaceSkillRolloutSnapshot,
   pauseOrQuarantineSkillVersion,
   promoteSkillRolloutVersion,
@@ -64,15 +70,31 @@ export async function GET(request: Request) {
     skillId: url.searchParams.get("skillId")?.trim() || undefined,
     limit: 12,
   }).map(buildReplayDashboardView);
+  const heldoutEvalId = url.searchParams.get("heldoutEvalId")?.trim();
+  const heldoutRecord = heldoutEvalId ? getSkillHeldoutEvaluation(heldoutEvalId) : null;
+  const scopedHeldoutRecord =
+    heldoutRecord &&
+    heldoutRecord.ownerId === auth.userId &&
+    heldoutRecord.workspaceKey === workspaceKey
+      ? heldoutRecord
+      : null;
+  const heldoutRuns = listSkillHeldoutEvaluations({
+    ownerId: auth.userId,
+    workspaceRoot,
+    skillId: url.searchParams.get("skillId")?.trim() || undefined,
+    limit: 12,
+  });
   return NextResponse.json({
     matches: matchApprovedSkillsWithReason({ ownerId: auth.userId, workspaceRoot }),
     rollout: getWorkspaceSkillRolloutSnapshot({ ownerId: auth.userId, workspaceRoot }),
     replayRuns,
+    heldoutRuns,
     registries: listServerReplayRegistries(),
     ...(routineId ? { pin: getRoutineSkillPin({ routineId, ownerId: auth.userId, workspaceRoot }) } : {}),
     ...(scopedReplayRecord
       ? { replayDashboard: buildReplayDashboardView(scopedReplayRecord) }
       : {}),
+    ...(scopedHeldoutRecord ? { heldoutEvaluation: scopedHeldoutRecord } : {}),
   });
 }
 
@@ -156,12 +178,42 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "replay_wipe") {
-    const deleted = wipePairedSkillReplaysForScope({
+    const deletedReplays = wipePairedSkillReplaysForScope({
       ownerId: auth.userId,
       workspaceRoot,
       skillId: typeof body.skillId === "string" && body.skillId.trim() ? body.skillId.trim() : undefined,
     });
-    return NextResponse.json({ ok: true, deleted });
+    const deletedHeldout = wipeSkillHeldoutEvaluationsForScope({
+      ownerId: auth.userId,
+      workspaceRoot,
+      skillId: typeof body.skillId === "string" && body.skillId.trim() ? body.skillId.trim() : undefined,
+    });
+    return NextResponse.json({ ok: true, deleted: deletedReplays, deletedHeldout });
+  }
+
+  if (body.action === "heldout_eval" || body.action === "heldout_resume") {
+    const res = runSkillVersionHeldoutEvaluation({
+      ownerId: auth.userId,
+      workspaceRoot,
+      skillId: String(body.skillId ?? ""),
+      baselineVersion: Number(body.baselineVersion ?? 1),
+      candidateVersion: Number(body.candidateVersion ?? 2),
+      evalId:
+        body.action === "heldout_resume" && typeof body.evalId === "string" && body.evalId.trim()
+          ? body.evalId.trim()
+          : undefined,
+      interruptAfterCases:
+        typeof body.interruptAfterCases === "number" ? body.interruptAfterCases : undefined,
+      autoMemoryEnabled:
+        typeof body.autoMemoryEnabled === "boolean" ? body.autoMemoryEnabled : undefined,
+    });
+    if (!res.ok) {
+      return NextResponse.json(
+        { ok: false, eligibleForPromotion: false, reasons: res.reasons },
+        { status: res.status }
+      );
+    }
+    return NextResponse.json(res, { status: 200 });
   }
 
   if (body.action === "approve") {
