@@ -264,6 +264,7 @@ export async function executeNativeFullExit(params: {
   workspaceRoot: string;
   workerId: string;
   ownedPids?: number[];
+  drainTimeoutMs?: number;
   nowMs?: number;
   baseDataDir?: string;
   terminatePid?: (pid: number) => void;
@@ -294,11 +295,15 @@ export async function executeNativeFullExit(params: {
 
   // Also terminate any owned PIDs even if queue had 0 running jobs at the instant of Full Exit.
   for (const pid of ownedPids) terminate(pid);
-  if (ownedPids.length > 0 && !params.checkPidAlive) {
-    await new Promise((r) => setTimeout(r, 150));
-  }
 
-  const remainingAlivePids = ownedPids.filter((pid) => aliveCheck(pid));
+  let remainingAlivePids = ownedPids.filter((pid) => aliveCheck(pid));
+  if (remainingAlivePids.length > 0 && !params.checkPidAlive) {
+    const deadline = Date.now() + Math.max(250, params.drainTimeoutMs ?? 2000);
+    while (remainingAlivePids.length > 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+      remainingAlivePids = remainingAlivePids.filter((pid) => aliveCheck(pid));
+    }
+  }
   const lockReleased = releaseNativeInstanceLock({
     instanceId: params.instanceId,
     baseDataDir: params.baseDataDir,
