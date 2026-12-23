@@ -84,7 +84,7 @@ export function AgentHubSkillsRollout({ workspaceRoot }: { workspaceRoot: string
   const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
   const [busyKey, setBusyKey] = React.useState<string | null>(null);
 
-  const refresh = React.useCallback(async () => {
+  const refresh = React.useCallback(async (preserveError = false) => {
     if (!workspaceRoot) return;
     setLoading(true);
     try {
@@ -100,7 +100,7 @@ export function AgentHubSkillsRollout({ workspaceRoot }: { workspaceRoot: string
       setSnapshot(data.rollout ?? null);
       setReplayRuns(Array.isArray(data.replayRuns) ? data.replayRuns : []);
       setHeldoutRuns(Array.isArray(data.heldoutRuns) ? data.heldoutRuns : []);
-      setErrorBanner(null);
+      if (!preserveError) setErrorBanner(null);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Failed to load rollout state");
     } finally {
@@ -124,12 +124,13 @@ export function AgentHubSkillsRollout({ workspaceRoot }: { workspaceRoot: string
         body: JSON.stringify({ ...payload, workspaceRoot }),
       });
       const data = (await res.json()) as { ok?: boolean; reason?: string; error?: string };
-      if (!res.ok || data.ok === false) {
+      const failed = !res.ok || data.ok === false;
+      if (failed) {
         setErrorBanner(data.reason || data.error || `Request failed (${res.status})`);
       } else {
         setStatusMessage(okText);
       }
-      await refresh();
+      await refresh(failed);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Action failed");
     } finally {
