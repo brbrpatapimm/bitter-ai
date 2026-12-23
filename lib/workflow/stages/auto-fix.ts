@@ -36,6 +36,8 @@ export async function runAutoFixStage(
       prompt: params.prompt,
     },
     modelChain: models.effectiveSmart,
+    pinnedModel: models.isExplicitCustomModel ? (models.effectiveSmart[0] ?? null) : null,
+    teamBudget: ctx.teamBudget,
     canUseLocalFs: true,
     localCwd: workCwd,
     allowMutations: true,
