@@ -37,6 +37,7 @@ export async function finalizeApprovalGateStage(
     generation?: number;
     oracleHash?: string | null;
     reviewedOracleHash?: string | null;
+    evidenceVerdict?: import("@/lib/workflow/review-loop-guard").EvidenceReviewVerdict | null;
     artifactScope?: { ownerId: string; workspaceRoot: string; baseDataDir?: string };
   }
 ): Promise<WorkflowMergeDecision | null> {
@@ -56,6 +57,7 @@ export async function finalizeApprovalGateStage(
     });
   const generation = params.generation ?? params.autoFixRounds + 1;
   const hasBlockingFindings = hasBlockingReviewFindings(params.latestFindings);
+  const evVerdict = params.evidenceVerdict ?? null;
 
   const decision = evaluateWorkflowMergeDecision({
     runId,
@@ -68,8 +70,13 @@ export async function finalizeApprovalGateStage(
     hasBlockingFindings,
     reviewedPatchFingerprint: params.reviewedPatchFingerprint,
     verifiedPatchFingerprint: params.verifiedPatchFingerprint,
-    oracleHash: params.oracleHash,
-    reviewedOracleHash: params.reviewedOracleHash,
+    oracleHash: params.oracleHash ?? ctx.oracleHash ?? null,
+    reviewedOracleHash: params.reviewedOracleHash ?? ctx.reviewedOracleHash ?? null,
+    hasUnknownMandatoryClaims: evVerdict ? evVerdict.unknownMandatoryClaimIds.length > 0 : undefined,
+    contradictedClaimIds: evVerdict?.contradictedClaimIds,
+    echoedAuthorClaimIds: evVerdict?.echoedAuthorClaimIds,
+    evidenceReviewApproved: evVerdict ? evVerdict.approved : undefined,
+    evidenceReviewReasons: evVerdict?.reasons,
     artifactScope: params.artifactScope,
   });
 
@@ -146,6 +153,13 @@ export async function finalizeApprovalGateStage(
       },
       loopStopReason: params.loopStopReason ?? null,
       turnOutcome: stageOutcome as unknown as Record<string, unknown>,
+      evidenceReview: evVerdict
+        ? {
+            ...evVerdict,
+            oracleHash: params.oracleHash ?? ctx.oracleHash ?? null,
+            reviewedOracleHash: params.reviewedOracleHash ?? ctx.reviewedOracleHash ?? null,
+          }
+        : null,
     },
   });
 

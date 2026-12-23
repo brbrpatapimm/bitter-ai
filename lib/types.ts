@@ -447,6 +447,19 @@ export interface WorkflowStageHandoff {
   verificationEvidence?: Array<Record<string, unknown>>;
   verificationDecision?: Record<string, unknown> | null;
   turnOutcome?: Record<string, unknown> | null;
+  evidenceReview?: {
+    approved: boolean;
+    reasons: string[];
+    unknownMandatoryClaimIds: string[];
+    contradictedClaimIds: string[];
+    echoedAuthorClaimIds: string[];
+    recheckOnlyFiles: string[];
+    staleOracle: boolean;
+    stalePatch: boolean;
+    oracleHash?: string | null;
+    reviewedOracleHash?: string | null;
+    claimsCount?: number;
+  } | null;
 }
 
 export interface WorkflowStageRun {

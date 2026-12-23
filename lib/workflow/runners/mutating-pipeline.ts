@@ -90,6 +90,8 @@ export interface LoopSummary {
   generation: number;
   stuckHandoff: StuckPlannerHandoff | null;
   replanSnapshot: ReplanBudgetSnapshot;
+  evidenceVerdict?: import("@/lib/workflow/review-loop-guard").EvidenceReviewVerdict | null;
+  reviewedOracleHash?: string | null;
 }
 
 export async function runReviewFixVerifyLoop(
@@ -115,6 +117,8 @@ export async function runReviewFixVerifyLoop(
   let verifyOutput: string | null = null;
   let verificationEvidence: TrustedVerificationEvidence[] = [];
   let stuckHandoff: StuckPlannerHandoff | null = null;
+  let latestEvidenceVerdict: import("@/lib/workflow/review-loop-guard").EvidenceReviewVerdict | null = null;
+  let reviewedOracleHash: string | null = ctx.reviewedOracleHash ?? ctx.oracleHash ?? null;
 
   const budgetPersistPath = path.join(gitRoot, ".bitter", "replan", `${runId}.json`);
   const replanBudget =
@@ -162,6 +166,8 @@ export async function runReviewFixVerifyLoop(
     reviewedPatchFingerprint = revOut.patchFingerprint || null;
     latestFindings = revOut.findings;
     latestReviewSummary = revOut.summary;
+    latestEvidenceVerdict = revOut.evidenceVerdict ?? null;
+    reviewedOracleHash = revOut.reviewedOracleHash ?? reviewedOracleHash;
 
     if (reviewIncomplete || !reviewSucceeded) {
       loopStopReason = "review_incomplete";
@@ -345,6 +351,8 @@ export async function runReviewFixVerifyLoop(
     generation: Math.max(autoFixRounds + 1, replanBudget.getGeneration()),
     stuckHandoff,
     replanSnapshot: replanBudget.snapshot(),
+    evidenceVerdict: latestEvidenceVerdict,
+    reviewedOracleHash,
   };
 }
 
@@ -427,5 +435,8 @@ export async function runMutatingWorkflow(params: {
     verifyOutput: loop.verifyOutput,
     verificationEvidence: loop.verificationEvidence,
     generation: loop.generation,
+    oracleHash: ctx.oracleHash ?? null,
+    reviewedOracleHash: loop.reviewedOracleHash ?? null,
+    evidenceVerdict: loop.evidenceVerdict ?? null,
   });
 }
