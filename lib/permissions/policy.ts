@@ -15,23 +15,28 @@ export type PermissionDecisionSource = "user" | "policy" | "external_content";
 export interface PermissionGrant {
   id: string;
   workspaceId: string;
+  ownerId?: string;
   capability: PermissionCapability;
   scope: string;
   duration: PermissionGrantDuration;
   impact: string;
   grantedBy: "user";
   createdAt: number;
+  expiresAt?: number;
   revokedAt?: number;
   consumed?: boolean;
 }
 
 export interface PermissionCheckRequest {
   workspaceId: string;
+  ownerId?: string;
   trustLevel: WorkspaceTrustLevel;
   capability: PermissionCapability;
   scope: string;
   impact: string;
   targetLocation?: string;
+  now?: number;
+  isChildOrNewWorkspace?: boolean;
 }
 
 export interface PermissionCheckResult {
@@ -79,12 +84,14 @@ export class PermissionGrantStore {
   grant(params: {
     id: string;
     workspaceId: string;
+    ownerId?: string;
     capability: PermissionCapability;
     scope: string;
     duration: PermissionGrantDuration;
     impact: string;
     source: PermissionDecisionSource;
     now?: number;
+    expiresAt?: number;
   }): { ok: true; grant: PermissionGrant } | { ok: false; reason: string } {
     if (params.source !== "user") {
       return {
@@ -95,15 +102,18 @@ export class PermissionGrantStore {
     if (!params.workspaceId.trim()) {
       return { ok: false, reason: "A valid workspaceId is required for permission grants." };
     }
+    const createdAt = params.now ?? Date.now();
     const entry: PermissionGrant = {
       id: params.id,
       workspaceId: params.workspaceId,
+      ...(params.ownerId?.trim() ? { ownerId: params.ownerId.trim() } : {}),
       capability: params.capability,
       scope: params.scope,
       duration: params.duration,
       impact: params.impact,
       grantedBy: "user",
-      createdAt: params.now ?? Date.now(),
+      createdAt,
+      ...(typeof params.expiresAt === "number" ? { expiresAt: params.expiresAt } : {}),
     };
     this.grants.set(entry.id, entry);
     return { ok: true, grant: entry };
@@ -128,20 +138,25 @@ export class PermissionGrantStore {
   }
 
   checkAndConsume(req: PermissionCheckRequest): PermissionCheckResult {
-    for (const entry of this.grants.values()) {
-      if (entry.revokedAt || entry.consumed) continue;
-      if (entry.workspaceId !== req.workspaceId) continue;
-      if (entry.capability !== req.capability) continue;
-      if (!scopeMatches(entry.scope, req.scope)) continue;
-      if (entry.duration === "once") entry.consumed = true;
-      return {
-        allowed: true,
-        requiresPrompt: false,
-        decision: "allow",
-        grantId: entry.id,
-        duration: entry.duration,
-        reason: `Allowed by ${entry.duration} user grant (${entry.id}).`,
-      };
+    const now = req.now ?? Date.now();
+    if (!req.isChildOrNewWorkspace) {
+      for (const entry of this.grants.values()) {
+        if (entry.revokedAt || entry.consumed) continue;
+        if (typeof entry.expiresAt === "number" && now > entry.expiresAt) continue;
+        if (entry.ownerId && entry.ownerId !== req.ownerId?.trim()) continue;
+        if (entry.workspaceId !== req.workspaceId) continue;
+        if (entry.capability !== req.capability) continue;
+        if (!scopeMatches(entry.scope, req.scope)) continue;
+        if (entry.duration === "once") entry.consumed = true;
+        return {
+          allowed: true,
+          requiresPrompt: false,
+          decision: "allow",
+          grantId: entry.id,
+          duration: entry.duration,
+          reason: `Allowed by ${entry.duration} user grant (${entry.id}).`,
+        };
+      }
     }
 
     const base = evaluateDefaultPolicy(req.trustLevel, req.capability);
