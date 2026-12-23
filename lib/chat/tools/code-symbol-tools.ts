@@ -152,6 +152,16 @@ export function handleReadSymbol(context: ToolExecutionContext): ToolExecutionRe
           ...(res.source ? { source: res.source } : {}),
           ...(res.confidence ? { confidence: res.confidence } : {}),
           ...(res.contentHash ? { contentHash: res.contentHash } : {}),
+          ...(res.symbolId ? { symbolId: res.symbolId } : {}),
+          ...(res.packageName ? { packageName: res.packageName } : {}),
+          ...(typeof res.verifiedOnDisk === "boolean" ? { verifiedOnDisk: res.verifiedOnDisk } : {}),
+          ...(res.staleReason ? { staleReason: res.staleReason } : {}),
+          ...(typeof res.nonExhaustive === "boolean" ? { nonExhaustive: res.nonExhaustive } : {}),
+          ...(res.semanticCapability ? { semanticCapability: res.semanticCapability } : {}),
+          ...(res.readAt ? { readAt: res.readAt } : {}),
+          ...(typeof res.reindexedAfterStale === "boolean"
+            ? { reindexedAfterStale: res.reindexedAfterStale }
+            : {}),
           ...(typeof res.ambiguous === "boolean" ? { ambiguous: res.ambiguous } : {}),
           ...(typeof res.clarificationRequired === "boolean"
             ? { clarificationRequired: res.clarificationRequired }
