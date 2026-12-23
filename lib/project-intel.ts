@@ -4,6 +4,10 @@ import path from "node:path";
 import { executeLocalShellCommand, resolveLocalPath } from "@/lib/local-fs";
 import { parseVerificationOutput } from "@/lib/chat/turn-outcome/verifier";
 import type { VerificationTestCounts } from "@/lib/chat/turn-outcome/types";
+import {
+  selectImpactVerificationPlan,
+  type ImpactVerificationSelection,
+} from "@/lib/testing/impact-verification";
 
 export interface WorkspaceStackSummary {
   cwd: string;
@@ -202,18 +206,20 @@ export interface ProjectVerificationResult {
   testCounts?: VerificationTestCounts;
   zeroTestsDetected?: boolean;
   allTestsSkipped?: boolean;
+  impactSelection?: ImpactVerificationSelection;
 }
 
 /**
  * Auto-detects and executes the workspace's typecheck, lint, test, or build command
  * for Bitter AI's autonomous self-correction loop (edit -> check -> fix -> verify).
  * When `options.touchedPaths` is supplied on `kind="auto"`, skips unrelated stacks
- * (e.g. a stray requirements.txt in Downloads when only `.luau` or `README.md` was edited).
+ * (e.g. a stray requirements.txt in Downloads when only `.luau` or `README.md` was edited)
+ * and uses the shared impact plan to select targeted or expanded tests.
  */
 export async function runProjectVerification(
   cwd: string,
   kind: "auto" | "typecheck" | "lint" | "test" | "build" = "auto",
-  options?: { touchedPaths?: string[] }
+  options?: { touchedPaths?: string[]; publicContractChanged?: boolean; requireImpactTests?: boolean }
 ): Promise<ProjectVerificationResult> {
   const stack = inspectWorkspaceStack(cwd);
   const root = stack.cwd;
@@ -222,6 +228,26 @@ export async function runProjectVerification(
 
   const touched = (options?.touchedPaths ?? []).filter((p) => typeof p === "string" && p.trim().length > 0);
   const hasTouchedFilter = kind === "auto" && touched.length > 0;
+  const impactSelection =
+    touched.length > 0 && (kind === "auto" || kind === "test")
+      ? selectImpactVerificationPlan({
+          cwd: root,
+          changedFiles: touched,
+          publicContractChanged: options?.publicContractChanged,
+        })
+      : undefined;
+
+  if (impactSelection?.missingEvidence && options?.requireImpactTests) {
+    return {
+      status: "skipped",
+      ok: false,
+      command: "",
+      exitCode: 0,
+      output: impactSelection.selectionReason,
+      zeroTestsDetected: true,
+      impactSelection,
+    };
+  }
   const touchedMatchingStack = (stackKey: keyof typeof STACK_VERIFIABLE_EXTS): string[] => {
     const exts = STACK_VERIFIABLE_EXTS[stackKey];
     return touched.filter((p) => {
@@ -248,15 +274,26 @@ export async function runProjectVerification(
     } else if (kind === "lint") {
       cmd = hasScript("lint") ? `${runPrefix} lint` : hasLocalTsc ? tscCmd : "";
     } else if (kind === "test") {
-      cmd = hasScript("test") ? `${runPrefix} test` : hasLocalTsc ? tscCmd : "";
+      cmd = impactSelection?.command
+        ? impactSelection.command
+        : hasScript("test")
+          ? `${runPrefix} test`
+          : hasLocalTsc
+            ? tscCmd
+            : "";
     } else if (kind === "build") {
       cmd = hasScript("build") ? `${runPrefix} build` : hasLocalTsc ? tscCmd : "";
     } else {
-      // auto: fastest high-signal verification chain
+      // auto: fastest high-signal verification chain (impact-targeted tests first when available)
       const checks: string[] = [];
       if (hasLocalTsc && fs.existsSync(path.join(root, "tsconfig.json"))) checks.push(tscCmd);
-      if (hasScript("lint")) checks.push(`${runPrefix} lint`);
-      else if (hasScript("test")) checks.push(`${runPrefix} test`);
+      if (impactSelection?.command && impactSelection.selectedTests.length > 0) {
+        checks.push(impactSelection.command);
+      } else if (hasScript("lint")) {
+        checks.push(`${runPrefix} lint`);
+      } else if (hasScript("test")) {
+        checks.push(`${runPrefix} test`);
+      }
       cmd = checks.length > 0 ? checks.join("; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ") : "";
     }
   } else if (
@@ -392,6 +429,7 @@ export async function runProjectVerification(
     testCounts: parsed.testCounts,
     zeroTestsDetected: parsed.zeroTestsDetected,
     allTestsSkipped: parsed.allTestsSkipped,
+    ...(impactSelection ? { impactSelection } : {}),
   };
 }
 

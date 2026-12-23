@@ -11,6 +11,11 @@ import {
   buildUnitEvidenceFromStageResult,
   classifyWorkflowChangeClasses,
 } from "@/lib/workflow/verification-decision";
+import {
+  selectImpactVerificationPlan,
+  verifyImpactPlanFreshness,
+  type ImpactVerificationSelection,
+} from "@/lib/testing/impact-verification";
 import type { TrustedVerificationEvidence, VerificationChangeClass } from "@/lib/testing/verification-gate";
 import type { MutatingExecutionContext } from "@/lib/workflow/types";
 
@@ -23,6 +28,8 @@ export interface VerificationStageOutcome {
   patchFingerprint?: string;
   changeClasses?: VerificationChangeClass[];
   verificationEvidence?: TrustedVerificationEvidence[];
+  impactSelection?: ImpactVerificationSelection;
+  impactPlanRefreshed?: boolean;
 }
 
 export async function runVerificationGateStage(
@@ -43,7 +50,7 @@ export async function runVerificationGateStage(
     startedAt: tVer,
   });
 
-  const latestDiffForVer = await inspectWorktreeDiff(workCwd, gitRoot);
+  let latestDiffForVer = await inspectWorktreeDiff(workCwd, gitRoot);
   if (signal.aborted) {
     return {
       aborted: true,
@@ -54,9 +61,45 @@ export async function runVerificationGateStage(
     };
   }
 
-  const verRes = await runProjectVerification(workCwd, "auto", {
-    touchedPaths: latestDiffForVer.changedFiles,
+  let fullFiles = latestDiffForVer.fullChangedFiles ?? latestDiffForVer.changedFiles;
+  let impactSelection = selectImpactVerificationPlan({
+    cwd: workCwd,
+    changedFiles: fullFiles,
   });
+  let impactPlanRefreshed = false;
+
+  let verRes = await runProjectVerification(workCwd, "auto", {
+    touchedPaths: fullFiles,
+  });
+  if (signal.aborted) {
+    return {
+      aborted: true,
+      verifyStatus: "pending",
+      verifyCommand: null,
+      verifyOutput: null,
+      exitCode: 0,
+    };
+  }
+
+  // Re-check impact plan freshness before accepting verification output (N71C)
+  const postDiff = await inspectWorktreeDiff(workCwd, gitRoot);
+  if (!signal.aborted) {
+    const postFiles = postDiff.fullChangedFiles ?? postDiff.changedFiles;
+    const freshness = verifyImpactPlanFreshness({
+      previous: impactSelection,
+      cwd: workCwd,
+      currentChangedFiles: postFiles,
+    });
+    if (freshness.stale && freshness.refreshed) {
+      impactPlanRefreshed = true;
+      latestDiffForVer = postDiff;
+      fullFiles = postFiles;
+      impactSelection = freshness.refreshed;
+      verRes = await runProjectVerification(workCwd, "auto", {
+        touchedPaths: fullFiles,
+      });
+    }
+  }
   if (signal.aborted) {
     return {
       aborted: true,
@@ -86,7 +129,6 @@ export async function runVerificationGateStage(
         : "failed";
 
   const generation = options?.generation ?? (ctx.run?.autoFixRounds ?? 0) + 1;
-  const fullFiles = latestDiffForVer.fullChangedFiles ?? latestDiffForVer.changedFiles;
   const patchFingerprint =
     latestDiffForVer.patchFingerprint ??
     computePatchFingerprint({
@@ -177,5 +219,7 @@ export async function runVerificationGateStage(
     patchFingerprint,
     changeClasses,
     verificationEvidence,
+    impactSelection,
+    impactPlanRefreshed,
   };
 }
