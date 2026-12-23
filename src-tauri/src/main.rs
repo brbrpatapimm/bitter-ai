@@ -6,6 +6,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, RunEvent, WindowEvent};
 
 mod process;
@@ -17,7 +19,10 @@ use process::{
     is_gateway_http_ready, load_env_file, pick_gateway_port, pick_port, terminate_child_tree,
     wait_for_http_ready,
 };
-use resident::{CloseAction, ResidentLifecycle, ResidentLifecycleSnapshot};
+use resident::{
+    tray_menu_items, CloseAction, ResidentLifecycle, ResidentLifecycleSnapshot,
+    TRAY_MENU_FULL_EXIT_ID, TRAY_MENU_OPEN_ID,
+};
 use window::{reveal_main_and_close_splash, set_splash_status};
 
 #[cfg(target_os = "windows")]
@@ -28,6 +33,7 @@ use std::os::windows::process::CommandExt;
 
 struct ServerChild(Mutex<Option<Child>>);
 struct GatewayChild(Mutex<Option<Child>>);
+struct TrayHandle(Mutex<Option<TrayIcon>>);
 #[tauri::command]
 fn open_desktop_auth(url: String) -> Result<(), String> {
     let trimmed = url.trim();
@@ -180,8 +186,7 @@ fn get_resident_lifecycle_state(app: tauri::AppHandle) -> ResidentLifecycleSnaps
     app.state::<ResidentLifecycle>().snapshot()
 }
 
-#[tauri::command]
-fn restore_main_window(app: tauri::AppHandle) -> bool {
+fn restore_main_window_internal(app: &tauri::AppHandle) -> bool {
     let state = app.state::<ResidentLifecycle>();
     state.restore_visible();
     if let Some(win) = app.get_webview_window("main") {
@@ -193,9 +198,34 @@ fn restore_main_window(app: tauri::AppHandle) -> bool {
     false
 }
 
+fn terminate_owned_children_and_cleanup(app: &tauri::AppHandle) {
+    let lifecycle = app.state::<ResidentLifecycle>();
+    if let Ok(mut guard) = app.state::<ServerChild>().0.lock() {
+        if let Some(mut child) = guard.take() {
+            terminate_child_tree(&mut child);
+        }
+    }
+    if let Ok(mut guard) = app.state::<GatewayChild>().0.lock() {
+        if let Some(mut child) = guard.take() {
+            terminate_child_tree(&mut child);
+        }
+    }
+    if let Ok(mut tray_guard) = app.state::<TrayHandle>().0.lock() {
+        let _ = tray_guard.take();
+    }
+    lifecycle.record_tray_registration(false);
+    lifecycle.mark_stopped();
+}
+
+#[tauri::command]
+fn restore_main_window(app: tauri::AppHandle) -> bool {
+    restore_main_window_internal(&app)
+}
+
 #[tauri::command]
 fn request_full_exit(app: tauri::AppHandle) {
     app.state::<ResidentLifecycle>().request_full_exit();
+    terminate_owned_children_and_cleanup(&app);
     app.exit(0);
 }
 
@@ -203,6 +233,7 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(ServerChild(Mutex::new(None)))
         .manage(GatewayChild(Mutex::new(None)))
+        .manage(TrayHandle(Mutex::new(None)))
         .manage(ResidentLifecycle::default())
         .manage(window::SplashBoot::new())
         .on_window_event(|window, event| {
@@ -263,6 +294,63 @@ fn main() {
             workspace::open_in_explorer
         ])
         .setup(|app| {
+            // Register real OS tray icon with keyboard-accessible menu (Open Bitter / Status / Full Exit).
+            // Set tray_available=true ONLY after OS registration returns Ok; on Err keep false and never strand window.
+            let tray_result = (|| -> tauri::Result<TrayIcon> {
+                let items = tray_menu_items();
+                let open_item = MenuItem::with_id(app, items[0].0, items[0].1, items[0].2, None::<&str>)?;
+                let status_item = MenuItem::with_id(app, items[1].0, items[1].1, items[1].2, None::<&str>)?;
+                let full_exit_item = MenuItem::with_id(app, items[2].0, items[2].1, items[2].2, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&open_item, &status_item, &full_exit_item])?;
+
+                let mut builder = TrayIconBuilder::with_id("bitter-main-tray")
+                    .menu(&menu)
+                    .tooltip("Bitter AI")
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app_handle, event| {
+                        let id = event.id().as_ref();
+                        if id == TRAY_MENU_OPEN_ID {
+                            let _ = restore_main_window_internal(app_handle);
+                        } else if id == TRAY_MENU_FULL_EXIT_ID {
+                            app_handle.state::<ResidentLifecycle>().request_full_exit();
+                            terminate_owned_children_and_cleanup(app_handle);
+                            app_handle.exit(0);
+                        }
+                    })
+                    .on_tray_icon_event(|tray, event| match event {
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        }
+                        | TrayIconEvent::DoubleClick {
+                            button: MouseButton::Left,
+                            ..
+                        } => {
+                            let _ = restore_main_window_internal(tray.app_handle());
+                        }
+                        _ => {}
+                    });
+
+                if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png")) {
+                    builder = builder.icon(icon);
+                }
+                builder.build(app)
+            })();
+
+            match tray_result {
+                Ok(tray) => {
+                    if let Ok(mut guard) = app.state::<TrayHandle>().0.lock() {
+                        *guard = Some(tray);
+                    }
+                    app.state::<ResidentLifecycle>().record_tray_registration(true);
+                }
+                Err(_) => {
+                    app.state::<ResidentLifecycle>().record_tray_registration(false);
+                    let _ = restore_main_window_internal(app.handle());
+                }
+            }
+
             // Force live runtime WM_SETICON on Windows taskbar for both splash & main windows
             for label in ["splash", "main"] {
                 if let Some(win) = app.get_webview_window(label) {
@@ -464,31 +552,10 @@ fn main() {
                 return;
             }
             lifecycle.request_full_exit();
-            if let Ok(mut guard) = app_handle.state::<ServerChild>().0.lock() {
-                if let Some(mut child) = guard.take() {
-                    terminate_child_tree(&mut child);
-                }
-            }
-            if let Ok(mut guard) = app_handle.state::<GatewayChild>().0.lock() {
-                if let Some(mut child) = guard.take() {
-                    terminate_child_tree(&mut child);
-                }
-            }
-            lifecycle.mark_stopped();
+            terminate_owned_children_and_cleanup(app_handle);
         }
         RunEvent::Exit => {
-            let lifecycle = app_handle.state::<ResidentLifecycle>();
-            if let Ok(mut guard) = app_handle.state::<ServerChild>().0.lock() {
-                if let Some(mut child) = guard.take() {
-                    terminate_child_tree(&mut child);
-                }
-            }
-            if let Ok(mut guard) = app_handle.state::<GatewayChild>().0.lock() {
-                if let Some(mut child) = guard.take() {
-                    terminate_child_tree(&mut child);
-                }
-            }
-            lifecycle.mark_stopped();
+            terminate_owned_children_and_cleanup(app_handle);
         }
         _ => {}
     });

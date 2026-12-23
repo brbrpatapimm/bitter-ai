@@ -80,10 +80,46 @@ impl Default for ResidentLifecycle {
     }
 }
 
+pub const TRAY_MENU_OPEN_ID: &str = "tray_open_bitter";
+pub const TRAY_MENU_STATUS_ID: &str = "tray_status";
+pub const TRAY_MENU_FULL_EXIT_ID: &str = "tray_full_exit";
+
+/// Canonical keyboard-accessible tray menu labels.
+pub fn tray_menu_items() -> [(&'static str, &'static str, bool); 3] {
+    [
+        (TRAY_MENU_OPEN_ID, "Open Bitter", true),
+        (TRAY_MENU_STATUS_ID, "Status: Active", false),
+        (TRAY_MENU_FULL_EXIT_ID, "Full Exit", true),
+    ]
+}
+
 impl ResidentLifecycle {
     #[allow(dead_code)]
     pub fn set_tray_available(&self, available: bool) {
         self.tray_available.store(available, Ordering::SeqCst);
+    }
+
+    /// Sets `tray_available` strictly based on actual OS tray registration outcome.
+    /// If registration fails while hidden, restores phase to `Visible` so the app is never stranded.
+    pub fn record_tray_registration(&self, succeeded: bool) -> bool {
+        self.tray_available.store(succeeded, Ordering::SeqCst);
+        if !succeeded && self.phase() == ResidentPhase::HiddenResident {
+            self.phase
+                .store(ResidentPhase::Visible as u8, Ordering::SeqCst);
+        }
+        succeeded
+    }
+
+    /// Handles runtime tray icon loss: disables tray hiding and signals caller to restore any hidden window.
+    #[allow(dead_code)]
+    pub fn handle_tray_icon_lost(&self) -> bool {
+        self.tray_available.store(false, Ordering::SeqCst);
+        let was_hidden = self.phase() == ResidentPhase::HiddenResident;
+        if was_hidden {
+            self.phase
+                .store(ResidentPhase::Visible as u8, Ordering::SeqCst);
+        }
+        was_hidden
     }
 
     pub fn is_tray_available(&self) -> bool {
@@ -323,5 +359,46 @@ mod tests {
         assert_eq!(second.phase(), ResidentPhase::Recovery);
         second.mark_stopped();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tray_registration_failure_keeps_tray_unavailable_and_blocks_hide() {
+        let state = ResidentLifecycle::default();
+        assert!(!state.is_resident_enabled());
+        assert!(!state.record_tray_registration(false));
+        assert!(!state.is_tray_available());
+        state.set_resident_enabled(true);
+        assert_eq!(
+            state.handle_window_close_request(),
+            CloseAction::KeepVisibleTrayUnavailable
+        );
+        assert_eq!(state.phase(), ResidentPhase::Visible);
+    }
+
+    #[test]
+    fn tray_icon_lost_forces_visible_restore_and_disables_tray_hide() {
+        let state = ResidentLifecycle::default();
+        assert!(state.record_tray_registration(true));
+        state.set_resident_enabled(true);
+        assert_eq!(state.handle_window_close_request(), CloseAction::HideToTray);
+        assert_eq!(state.phase(), ResidentPhase::HiddenResident);
+
+        // If the OS tray icon is lost while hidden, caller must restore window and stop hiding
+        assert!(state.handle_tray_icon_lost());
+        assert!(!state.is_tray_available());
+        assert_eq!(state.phase(), ResidentPhase::Visible);
+        assert_eq!(
+            state.handle_window_close_request(),
+            CloseAction::KeepVisibleTrayUnavailable
+        );
+    }
+
+    #[test]
+    fn tray_menu_contract_has_open_status_and_full_exit() {
+        let items = tray_menu_items();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0], (TRAY_MENU_OPEN_ID, "Open Bitter", true));
+        assert_eq!(items[1], (TRAY_MENU_STATUS_ID, "Status: Active", false));
+        assert_eq!(items[2], (TRAY_MENU_FULL_EXIT_ID, "Full Exit", true));
     }
 }
