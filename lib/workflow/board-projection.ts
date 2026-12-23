@@ -31,6 +31,10 @@ export interface AgentBoardCard {
   changedFiles: string[];
   reviewerStatus: "pending" | "clean" | "blocking" | "incomplete";
   verificationStatus: "pending" | "passed" | "failed" | "skipped";
+  decisionId: string | null;
+  patchFingerprint: string | null;
+  decisionStatus: "untested" | "cancelled" | "failed" | "stale" | "blocked" | "verified";
+  decisionReasons: string[];
   awaitingDecision: boolean;
   summary: string;
   evidenceLinks: BoardEvidenceLink[];
@@ -126,6 +130,51 @@ function inferActiveRole(run: WorkflowRunData | null): string {
   return lastDone?.role || run.preset;
 }
 
+function extractRunDecisionMeta(run: WorkflowRunData | null): {
+  decisionId: string | null;
+  patchFingerprint: string | null;
+  decisionStatus: AgentBoardCard["decisionStatus"];
+  decisionReasons: string[];
+} {
+  if (!run) {
+    return { decisionId: null, patchFingerprint: null, decisionStatus: "untested", decisionReasons: [] };
+  }
+  if (run.status === "stopped" || run.status === "discarded") {
+    return {
+      decisionId: null,
+      patchFingerprint: null,
+      decisionStatus: "cancelled",
+      decisionReasons: ["Workflow run was cancelled."],
+    };
+  }
+  const mergeStage = run.stages.find((s) => s.stageKey === "merge_gate");
+  const raw = mergeStage?.handoff?.verificationDecision as Record<string, unknown> | null | undefined;
+  if (raw && typeof raw === "object") {
+    const status = String(raw.status ?? "untested") as AgentBoardCard["decisionStatus"];
+    return {
+      decisionId: typeof raw.decisionId === "string" ? raw.decisionId : null,
+      patchFingerprint:
+        typeof raw.patchFingerprint === "string"
+          ? raw.patchFingerprint
+          : mergeStage?.handoff?.patchFingerprint ?? null,
+      decisionStatus: status,
+      decisionReasons: Array.isArray(raw.reasons) ? raw.reasons.map((r) => maskBoardSensitiveText(String(r))) : [],
+    };
+  }
+  const fallbackStatus: AgentBoardCard["decisionStatus"] =
+    run.verifyStatus === "failed"
+      ? "failed"
+      : run.verifyStatus === "passed"
+        ? "blocked"
+        : "untested";
+  return {
+    decisionId: null,
+    patchFingerprint: mergeStage?.handoff?.patchFingerprint ?? null,
+    decisionStatus: fallbackStatus,
+    decisionReasons: [],
+  };
+}
+
 function inferActualModel(run: WorkflowRunData | null): string {
   if (!run) return "unknown";
   for (let i = run.stages.length - 1; i >= 0; i--) {
@@ -198,6 +247,7 @@ export function projectAgentBoardCards(params: {
         ]
       : [];
 
+    const decMeta = extractRunDecisionMeta(linkedRun);
     cards.push({
       id: `task:${task.id}`,
       taskId: task.id,
@@ -213,6 +263,10 @@ export function projectAgentBoardCards(params: {
       changedFiles: linkedRun?.changedFiles ?? [],
       reviewerStatus: inferReviewerStatus(linkedRun),
       verificationStatus: linkedRun?.verifyStatus ?? "pending",
+      decisionId: decMeta.decisionId,
+      patchFingerprint: decMeta.patchFingerprint,
+      decisionStatus: decMeta.decisionStatus,
+      decisionReasons: decMeta.decisionReasons,
       awaitingDecision: column === "awaiting_decision",
       summary: maskBoardSensitiveText(
         linkedRun?.error || linkedRun?.reviewSummary || task.description || ""
@@ -225,6 +279,7 @@ export function projectAgentBoardCards(params: {
   for (const run of scopedRuns) {
     if (usedRunIds.has(run.id)) continue;
     const column = mapRunStatusToColumn(run.status);
+    const decMeta = extractRunDecisionMeta(run);
     cards.push({
       id: `run:${run.id}`,
       taskId: run.taskId,
@@ -240,6 +295,10 @@ export function projectAgentBoardCards(params: {
       changedFiles: run.changedFiles,
       reviewerStatus: inferReviewerStatus(run),
       verificationStatus: run.verifyStatus,
+      decisionId: decMeta.decisionId,
+      patchFingerprint: decMeta.patchFingerprint,
+      decisionStatus: decMeta.decisionStatus,
+      decisionReasons: decMeta.decisionReasons,
       awaitingDecision: column === "awaiting_decision",
       summary: maskBoardSensitiveText(run.error || run.reviewSummary || run.prompt),
       evidenceLinks: [

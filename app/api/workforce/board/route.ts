@@ -9,6 +9,7 @@ import {
   upsertTeamBoardItem,
   type TeamApplyStatus,
   type TeamChildOutcome,
+  type TeamDecisionStatus,
   type TeamExecutionStage,
   type TeamVerificationStatus,
 } from "@/lib/workforce/team-board";
@@ -113,6 +114,15 @@ export async function POST(request: Request) {
         : undefined,
       pendingDecisionId:
         typeof body.pendingDecisionId === "string" ? body.pendingDecisionId : undefined,
+      patchFingerprint:
+        typeof body.patchFingerprint === "string" ? body.patchFingerprint : undefined,
+      decisionStatus:
+        typeof body.decisionStatus === "string"
+          ? (body.decisionStatus as TeamDecisionStatus)
+          : undefined,
+      decisionReasons: Array.isArray(body.decisionReasons)
+        ? body.decisionReasons.map(String)
+        : undefined,
     });
     if (!res.ok) return NextResponse.json({ error: res.error }, { status: 404 });
     return NextResponse.json(res);

@@ -39,6 +39,14 @@ export interface TeamChildOutcome {
   updatedAt: number;
 }
 
+export type TeamDecisionStatus =
+  | "untested"
+  | "cancelled"
+  | "failed"
+  | "stale"
+  | "blocked"
+  | "verified";
+
 export interface TeamBoardItem {
   taskId: string;
   ownerId: string;
@@ -52,6 +60,9 @@ export interface TeamBoardItem {
   applyStatus: TeamApplyStatus;
   threadId: string | null;
   pendingDecisionId: string | null;
+  patchFingerprint: string | null;
+  decisionStatus: TeamDecisionStatus;
+  decisionReasons: string[];
   childOutcomes: TeamChildOutcome[];
   updatedAt: number;
 }
@@ -106,6 +117,9 @@ function ensureTeamBoardSchema(baseDataDir?: string) {
       apply_status TEXT NOT NULL DEFAULT 'not_ready',
       thread_id TEXT,
       pending_decision_id TEXT,
+      patch_fingerprint TEXT,
+      decision_status TEXT NOT NULL DEFAULT 'untested',
+      decision_reasons_json TEXT NOT NULL DEFAULT '[]',
       child_outcomes_json TEXT NOT NULL DEFAULT '[]',
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (owner_id, workspace_key, task_id)
@@ -180,6 +194,18 @@ function ensureTeamBoardSchema(baseDataDir?: string) {
       COMMIT;
     `);
   }
+  const cols = (
+    db.prepare("PRAGMA table_info(team_board_items)").all() as Array<{ name: string }>
+  ).map((c) => c.name);
+  if (!cols.includes("patch_fingerprint")) {
+    db.exec("ALTER TABLE team_board_items ADD COLUMN patch_fingerprint TEXT");
+  }
+  if (!cols.includes("decision_status")) {
+    db.exec("ALTER TABLE team_board_items ADD COLUMN decision_status TEXT NOT NULL DEFAULT 'untested'");
+  }
+  if (!cols.includes("decision_reasons_json")) {
+    db.exec("ALTER TABLE team_board_items ADD COLUMN decision_reasons_json TEXT NOT NULL DEFAULT '[]'");
+  }
   return db;
 }
 
@@ -197,6 +223,9 @@ function mapItem(row: Record<string, unknown>): TeamBoardItem {
     applyStatus: String(row.apply_status ?? "not_ready") as TeamApplyStatus,
     threadId: row.thread_id ? String(row.thread_id) : null,
     pendingDecisionId: row.pending_decision_id ? String(row.pending_decision_id) : null,
+    patchFingerprint: row.patch_fingerprint ? String(row.patch_fingerprint) : null,
+    decisionStatus: (String(row.decision_status ?? "untested") || "untested") as TeamDecisionStatus,
+    decisionReasons: JSON.parse(String(row.decision_reasons_json ?? "[]")) as string[],
     childOutcomes: JSON.parse(String(row.child_outcomes_json ?? "[]")) as TeamChildOutcome[],
     updatedAt: Number(row.updated_at ?? 0),
   };
@@ -455,6 +484,9 @@ export function applyTeamBoardUpdate(params: {
   verificationStatus?: TeamVerificationStatus;
   requestedApplyStatus?: TeamApplyStatus;
   pendingDecisionId?: string | null;
+  patchFingerprint?: string | null;
+  decisionStatus?: TeamDecisionStatus;
+  decisionReasons?: string[];
   nowMs?: number;
   baseDataDir?: string;
 }):
@@ -524,6 +556,26 @@ export function applyTeamBoardUpdate(params: {
     }
   }
 
+  const decisionStatus: TeamDecisionStatus = missingEvidence
+    ? "failed"
+    : params.decisionStatus ??
+      (executionStage === "cancelled"
+        ? "cancelled"
+        : verificationStatus === "passed"
+          ? "verified"
+          : verificationStatus === "failed"
+            ? "failed"
+            : verificationStatus === "pending"
+              ? current.decisionStatus
+              : "blocked");
+  const decisionReasons = params.decisionReasons
+    ? params.decisionReasons.map((r) => redactSecrets(r).slice(0, 400))
+    : missingEvidence
+      ? ["Evidence unavailable: artifact missing or digest drifted on disk."]
+      : current.decisionReasons;
+  const patchFingerprint =
+    params.patchFingerprint !== undefined ? params.patchFingerprint : current.patchFingerprint;
+
   db.exec("BEGIN IMMEDIATE");
   let eventSeq = 0;
   try {
@@ -535,6 +587,9 @@ export function applyTeamBoardUpdate(params: {
            verification_status = ?,
            apply_status = ?,
            pending_decision_id = ?,
+           patch_fingerprint = ?,
+           decision_status = ?,
+           decision_reasons_json = ?,
            child_outcomes_json = ?,
            updated_at = ?
        WHERE task_id = ? AND owner_id = ? AND workspace_key = ?`
@@ -545,6 +600,9 @@ export function applyTeamBoardUpdate(params: {
       verificationStatus,
       applyStatus,
       params.pendingDecisionId !== undefined ? params.pendingDecisionId : current.pendingDecisionId,
+      patchFingerprint,
+      decisionStatus,
+      JSON.stringify(decisionReasons),
       JSON.stringify(outcomes),
       now,
       current.taskId,
@@ -558,7 +616,15 @@ export function applyTeamBoardUpdate(params: {
       revision: params.revision,
       attempt: params.attempt,
       eventKind: "task_updated",
-      payload: { executionStage, verificationStatus, applyStatus },
+      payload: {
+        executionStage,
+        verificationStatus,
+        applyStatus,
+        pendingDecisionId:
+          params.pendingDecisionId !== undefined ? params.pendingDecisionId : current.pendingDecisionId,
+        patchFingerprint,
+        decisionStatus,
+      },
       nowMs: now,
     });
     db.exec("COMMIT");

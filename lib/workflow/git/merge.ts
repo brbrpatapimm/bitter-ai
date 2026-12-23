@@ -165,6 +165,10 @@ export async function approveAndMergeWorkflowRun(
         ok: false,
         message: `Cannot merge (${liveDecision.status}): ${detail || "Required verification evidence is missing or invalid."}`,
         run: freshRun,
+        decisionId: liveDecision.decisionId,
+        patchFingerprint: liveDecision.patchFingerprint,
+        decisionStatus: liveDecision.status,
+        reasons: liveDecision.reasons,
       };
     }
 
@@ -252,6 +256,19 @@ export async function approveAndMergeWorkflowRun(
           scopeFiles: freshRun.changedFiles,
           summary: `Merged ${freshRun.changedFiles.length} file(s) cleanly into main workspace.`,
           findings: [],
+          patchFingerprint: liveDecision.patchFingerprint,
+          generation: liveDecision.generation,
+          changeClasses: liveDecision.changeClasses,
+          verificationDecision: {
+            decisionId: liveDecision.decisionId,
+            status: liveDecision.status,
+            allowMerge: liveDecision.allowMerge,
+            patchFingerprint: liveDecision.patchFingerprint,
+            generation: liveDecision.generation,
+            reasons: liveDecision.reasons,
+            missingEvidence: liveDecision.missingEvidence,
+            evidenceIds: liveDecision.evidenceIds,
+          },
         },
       });
     }
@@ -272,6 +289,10 @@ export async function approveAndMergeWorkflowRun(
       ok: true,
       message: `Merged ${freshRun.changedFiles.length} file(s) into workspace and cleaned up worktree.`,
       run: updated,
+      decisionId: liveDecision.decisionId,
+      patchFingerprint: liveDecision.patchFingerprint,
+      decisionStatus: liveDecision.status,
+      reasons: liveDecision.reasons,
     };
   });
 }

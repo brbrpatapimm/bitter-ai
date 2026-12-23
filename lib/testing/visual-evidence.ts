@@ -37,8 +37,14 @@ export interface RectBox {
 
 export interface SemanticUiSnapshot {
   viewportWidth: number;
+  viewportHeight?: number;
   scrollWidth: number;
-  requiredButtons: Array<{ label: string; visible: boolean; enabled: boolean }>;
+  requiredButtons: Array<{
+    label: string;
+    visible: boolean;
+    enabled: boolean;
+    rect?: { x: number; y: number; width: number; height: number } | null;
+  }>;
   textBoxes: RectBox[];
   statusLabels: Record<string, string>;
   keyboard: {
@@ -52,6 +58,7 @@ export interface SemanticGuardViolation {
   code:
     | "button_hidden"
     | "button_disabled"
+    | "button_off_viewport"
     | "text_overlap"
     | "status_swapped"
     | "horizontal_overflow"
@@ -278,6 +285,18 @@ export function evaluateSemanticUiGuards(
         code: "button_disabled",
         detail: `Required button "${btn.label}" is disabled unexpectedly.`,
       });
+    } else if (btn.rect) {
+      const { x, y, width, height } = btn.rect;
+      const offX = x < -1 || x + width > snapshot.viewportWidth + 2;
+      const offY =
+        y < -1 ||
+        (typeof snapshot.viewportHeight === "number" && y + height > snapshot.viewportHeight + 2);
+      if (width <= 0 || height <= 0 || offX || offY) {
+        violations.push({
+          code: "button_off_viewport",
+          detail: `Required button "${btn.label}" is outside the viewport (${x},${y} ${width}x${height} vs ${snapshot.viewportWidth}x${snapshot.viewportHeight ?? "?"}).`,
+        });
+      }
     }
   }
 

@@ -102,7 +102,34 @@ export function AgentHubBoard({
                     <p className="line-clamp-2 text-[11px] text-muted-foreground">{safeSummary}</p>
                   )}
                   {linkedRun && (
-                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+                    <div
+                      className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-muted-foreground"
+                      data-decision-id={
+                        String(
+                          (
+                            linkedRun.stages.find((s) => s.stageKey === "merge_gate")?.handoff
+                              ?.verificationDecision as Record<string, unknown> | undefined
+                          )?.decisionId ?? ""
+                        ) || undefined
+                      }
+                      data-patch-fingerprint={
+                        linkedRun.stages.find((s) => s.stageKey === "merge_gate")?.handoff
+                          ?.patchFingerprint ?? undefined
+                      }
+                      data-decision-status={
+                        String(
+                          (
+                            linkedRun.stages.find((s) => s.stageKey === "merge_gate")?.handoff
+                              ?.verificationDecision as Record<string, unknown> | undefined
+                          )?.status ??
+                            (linkedRun.status === "stopped" || linkedRun.status === "discarded"
+                              ? "cancelled"
+                              : linkedRun.verifyStatus === "failed"
+                                ? "failed"
+                                : "untested")
+                        )
+                      }
+                    >
                       <span>{activeStage?.role || linkedRun.currentStage || linkedRun.preset}</span>
                       <span>·</span>
                       <span>model: {modelActual}</span>

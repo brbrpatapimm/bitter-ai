@@ -20,10 +20,16 @@ export async function GET() {
   const checkpointRecovery = isLocalDesktopRuntime()
     ? await ensureStartupCheckpointRecovery().catch(() => null)
     : null;
+  const testRunId = process.env.BITTER_TEST_RUN_ID?.trim() || null;
+  const testRevision = process.env.BITTER_TEST_REVISION?.trim() || null;
+  const testNonce = process.env.BITTER_TEST_NONCE?.trim() || null;
   return NextResponse.json(
     {
       ok: true,
       service: "bitter-ai",
+      ...(testRunId ? { runId: testRunId } : {}),
+      ...(testRevision ? { revision: testRevision } : {}),
+      ...(testNonce ? { nonce: testNonce } : {}),
       ...(checkpointRecovery ? { checkpointRecovery } : {}),
     },
     { headers: { "Cache-Control": "no-store" } }
