@@ -331,7 +331,7 @@ describe("Card 18: Independent review, structured findings, and auto-fix loop gu
     });
     expect(approveAndMergeWorkflowRun).not.toHaveBeenCalled();
 
-    // Positive control: valid reviewed + verified current patch auto-merges cleanly
+    // Positive control: valid reviewed + verified current patch with complete backend evidence auto-merges cleanly
     await finalizeApprovalGateStage(ctx, {
       mergeIdx: 3,
       reviewSucceeded: true,
@@ -344,11 +344,48 @@ describe("Card 18: Independent review, structured findings, and auto-fix loop gu
       verifyStatus: "passed",
       verifyCommand: "npm test",
       verifyOutput: "1 passed",
+      generation: 1,
+      verificationEvidence: [
+        {
+          evidenceId: "ev-ad18-unit",
+          runner: "vitest",
+          kind: "unit",
+          status: "passed",
+          exitCode: 0,
+          assertionsExecuted: 1,
+          assertionsSkipped: 0,
+          consoleErrors: 0,
+          patchFingerprint: validFp,
+          generation: 1,
+          runId: "run-18",
+          artifactIds: [],
+          finishedAt: "2026-12-23T00:00:00.000Z",
+        },
+        {
+          evidenceId: "ev-ad18-neg",
+          runner: "vitest",
+          kind: "negative_control",
+          status: "passed",
+          exitCode: 0,
+          assertionsExecuted: 1,
+          assertionsSkipped: 0,
+          consoleErrors: 0,
+          patchFingerprint: validFp,
+          generation: 1,
+          runId: "run-18",
+          artifactIds: [],
+          finishedAt: "2026-12-23T00:00:01.000Z",
+        },
+      ],
     });
     expect(approveAndMergeWorkflowRun).toHaveBeenCalledOnce();
-    expect(approveAndMergeWorkflowRun).toHaveBeenCalledWith("run-18", {
-      allowFromInternalAutoMerge: true,
-      expectedPatchFingerprint: validFp,
-    });
+    expect(approveAndMergeWorkflowRun).toHaveBeenCalledWith(
+      "run-18",
+      expect.objectContaining({
+        allowFromInternalAutoMerge: true,
+        expectedPatchFingerprint: validFp,
+        expectedGeneration: 1,
+      })
+    );
   });
 });

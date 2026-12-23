@@ -12,8 +12,13 @@ import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
 import { resolveGitRoot, runGit } from "@/lib/workflow/git/git-exec";
 import { withGitRootMergeLock } from "@/lib/workflow/git/merge-lock";
 import { removeWorkflowWorktree } from "@/lib/workflow/git/worktree";
+import { hasBlockingReviewFindings } from "@/lib/workflow/parsers/findings-parser";
 import { getWorkflowRuntimeState } from "@/lib/workflow/registry";
 import { computePatchFingerprint } from "@/lib/workflow/review-loop-guard";
+import {
+  evaluateWorkflowMergeDecision,
+  normalizeStoredEvidence,
+} from "@/lib/workflow/verification-decision";
 import type { WorkflowActionResult } from "@/lib/workflow/types";
 
 async function getMergeBranchError(gitRoot: string, targetBranch: string | null): Promise<string | null> {
@@ -29,7 +34,12 @@ async function getMergeBranchError(gitRoot: string, targetBranch: string | null)
 
 export async function approveAndMergeWorkflowRun(
   runId: string,
-  options?: { allowFromInternalAutoMerge?: boolean; expectedPatchFingerprint?: string | null }
+  options?: {
+    allowFromInternalAutoMerge?: boolean;
+    expectedPatchFingerprint?: string | null;
+    expectedGeneration?: number | null;
+    artifactScope?: { ownerId: string; workspaceRoot: string; baseDataDir?: string };
+  }
 ): Promise<WorkflowActionResult> {
   const orchState = getWorkflowRuntimeState();
   const run = getWorkflowRun(runId);
@@ -72,6 +82,7 @@ export async function approveAndMergeWorkflowRun(
     }
 
     const mergeStage = freshRun.stages.find((s) => s.stageKey === "merge_gate");
+    const verifyStage = freshRun.stages.find((s) => s.stageKey === "verify");
     if (mergeStage?.handoff?.reviewIncomplete) {
       return {
         ok: false,
@@ -80,22 +91,58 @@ export async function approveAndMergeWorkflowRun(
       };
     }
 
+    const liveDiff = await inspectWorktreeDiff(freshRun.worktreePath, gitRoot);
+    const liveFingerprint = computePatchFingerprint({
+      changedFiles: liveDiff.changedFiles,
+      diffPreview: liveDiff.diffPreview,
+    });
     const expectedFingerprint =
       options?.expectedPatchFingerprint ?? mergeStage?.handoff?.patchFingerprint ?? null;
-    if (expectedFingerprint) {
-      const liveDiff = await inspectWorktreeDiff(freshRun.worktreePath, gitRoot);
-      const liveFingerprint = computePatchFingerprint({
-        changedFiles: liveDiff.changedFiles,
-        diffPreview: liveDiff.diffPreview,
-      });
-      if (liveFingerprint !== expectedFingerprint) {
-        return {
-          ok: false,
-          message:
-            "Approval is stale: worktree patch changed after review/verification. Re-run review and verification before merging.",
-          run: freshRun,
-        };
-      }
+    if (expectedFingerprint && liveFingerprint !== expectedFingerprint) {
+      return {
+        ok: false,
+        message:
+          "Approval is stale: worktree patch changed after review/verification. Re-run review and verification before merging.",
+        run: freshRun,
+      };
+    }
+
+    const storedGeneration =
+      typeof mergeStage?.handoff?.generation === "number"
+        ? mergeStage.handoff.generation
+        : typeof verifyStage?.handoff?.generation === "number"
+          ? verifyStage.handoff.generation
+          : freshRun.autoFixRounds + 1;
+    const storedEvidence = [
+      ...normalizeStoredEvidence(mergeStage?.handoff?.verificationEvidence),
+      ...normalizeStoredEvidence(verifyStage?.handoff?.verificationEvidence),
+    ];
+    const dedupedEvidence = Array.from(
+      new Map(storedEvidence.map((ev) => [ev.evidenceId, ev])).values()
+    );
+
+    const liveDecision = evaluateWorkflowMergeDecision({
+      runId: freshRun.id,
+      changedFiles: liveDiff.changedFiles,
+      currentPatchFingerprint: liveFingerprint,
+      currentGeneration: storedGeneration,
+      expectedGeneration: options?.expectedGeneration,
+      evidence: dedupedEvidence,
+      reviewSucceeded: !mergeStage?.handoff?.reviewIncomplete,
+      reviewIncomplete: Boolean(mergeStage?.handoff?.reviewIncomplete),
+      hasBlockingFindings: hasBlockingReviewFindings(freshRun.reviewFindings ?? []),
+      reviewedPatchFingerprint: mergeStage?.handoff?.patchFingerprint ?? null,
+      verifiedPatchFingerprint: expectedFingerprint ?? mergeStage?.handoff?.patchFingerprint ?? null,
+      artifactScope: options?.artifactScope,
+    });
+
+    if (!liveDecision.allowMerge) {
+      const detail = liveDecision.reasons.join(" ");
+      return {
+        ok: false,
+        message: `Cannot merge (${liveDecision.status}): ${detail || "Required verification evidence is missing or invalid."}`,
+        run: freshRun,
+      };
     }
 
     const branchError = await getMergeBranchError(gitRoot, freshRun.targetBranch);
