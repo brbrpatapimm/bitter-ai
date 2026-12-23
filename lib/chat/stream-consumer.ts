@@ -90,6 +90,13 @@ export function createStreamConsumer({
     };
     const updateResolvedModelResult = updateResolvedModel();
     if (updateResolvedModelResult !== undefined) return updateResolvedModelResult;
+    if (typeof chunk.id === "string" && chunk.id.trim()) {
+      attempt.providerRequestId = chunk.id.trim();
+    }
+    const chunkUsage = (chunk as { usage?: import("@/lib/metrics/usage-producer").RawProviderUsagePayload | null }).usage;
+    if (chunkUsage && typeof chunkUsage === "object") {
+      attempt.providerUsage = chunkUsage;
+    }
     const choice = chunk.choices?.[0];
     if (!choice) return "continue";
 

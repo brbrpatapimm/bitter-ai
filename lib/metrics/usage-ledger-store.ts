@@ -39,9 +39,9 @@ export function upsertUsageLedgerEvent(params: {
 
   const existing = db
     .prepare(
-      "SELECT revision FROM usage_ledger_records WHERE owner_id = ? AND workspace_key = ? AND request_id = ?"
+      "SELECT revision, payload_json FROM usage_ledger_records WHERE owner_id = ? AND workspace_key = ? AND request_id = ?"
     )
-    .get(ownerId, workspaceKey, ev.requestId);
+    .get(ownerId, workspaceKey, ev.requestId) as { revision?: number; payload_json?: string } | undefined;
 
   if (!existing) {
     db.prepare(
@@ -52,7 +52,11 @@ export function upsertUsageLedgerEvent(params: {
   }
 
   const prevRev = Number(existing.revision ?? 1);
-  if (ev.revision > prevRev || (ev.isCorrection && ev.revision >= prevRev)) {
+  const prevPayload = existing.payload_json ? (JSON.parse(existing.payload_json) as ProviderUsageEvent) : null;
+  if (
+    ev.revision > prevRev ||
+    (ev.isCorrection && ev.revision === prevRev && !prevPayload?.isCorrection)
+  ) {
     db.prepare(
       `UPDATE usage_ledger_records
        SET revision = ?, payload_json = ?, updated_at = ?

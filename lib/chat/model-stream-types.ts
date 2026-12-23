@@ -23,6 +23,8 @@ export interface ModelAttemptState {
   backupTimer: NodeJS.Timeout | null;
   activeWinner: StartedStream | null;
   winnerRole: "primary" | "backup";
+  providerRequestId: string | null;
+  providerUsage: import("@/lib/metrics/usage-producer").RawProviderUsagePayload | null;
 }
 
 export function createModelAttemptState(candidateModel: string): ModelAttemptState {
@@ -40,5 +42,7 @@ export function createModelAttemptState(candidateModel: string): ModelAttemptSta
     backupTimer: null,
     activeWinner: null,
     winnerRole: "primary",
+    providerRequestId: null,
+    providerUsage: null,
   };
 }
