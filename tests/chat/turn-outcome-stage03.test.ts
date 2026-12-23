@@ -18,6 +18,8 @@ import { createChatSseEmitter } from "@/lib/chat/sse-emitter";
 import { createToolTurnState, invalidateTurnVerification } from "@/lib/chat/tools/context";
 import { persistFinalReply } from "@/lib/chat/persist-final-turn";
 import { createTurnRunProgress } from "@/lib/chat/turn-progress";
+import { clearModelCooldown } from "@/lib/llm";
+import { clearProviderRateLimit } from "@/lib/provider-queue";
 import { handleCandidateFailure } from "@/lib/chat/model-candidate-failure";
 import { createModelAttemptState } from "@/lib/chat/model-stream-types";
 import { createTurnStepProgress } from "@/lib/chat/turn-progress";
@@ -534,73 +536,91 @@ describe("Stage 03 — Unified Turn Outcome Matrix (03.01–03.06, T07, T08, T10
   it("T08: repeated 429 respects Retry-After, caps auto-retries, and Stop immediately interrupts backoff sleep", async () => {
     const transientRetryCounts = new Map<string, number>();
     const sentStatuses: string[] = [];
+    const fixtureMeta = (modelId: string) => ({
+      providerId: `fixture-${modelId}`,
+      providerName: "Fixture Provider",
+      apiKey: `fixture-key-${modelId}`,
+    });
     const make429 = (retryAfterSec: number) =>
       Object.assign(new Error("429 Rate limit exceeded"), {
         status: 429,
         headers: { "retry-after": String(retryAfterSec) },
       });
 
-    // 1. Stop during Retry-After backoff wakes up immediately (< 500ms for a 10s Retry-After)
-    const ac = new AbortController();
-    let sleepStartedAt = 0;
-    const stopRes = await handleCandidateFailure({
-      attempt: createModelAttemptState("pinned-model"),
-      stepProgress: createTurnStepProgress(false),
-      err: make429(10),
-      request: new Request("http://127.0.0.1/api/chat", { signal: ac.signal }),
-      toolTurn: createToolTurnState("pinned-model", root),
-      assistantTextBeforeAttempt: "",
-      send: ((ev: string, data: { message?: string }) => {
-        if (ev === "status" && data.message) {
-          sentStatuses.push(data.message);
-          sleepStartedAt = Date.now();
-          setTimeout(() => ac.abort(), 25);
-        }
-      }) as never,
-      toolCallMap: new Map(),
-      skippedAfterHedge: new Set(),
-      nextCandidate: null,
-      candidates: ["pinned-model"],
-      cursor: { index: 0 },
-      liveCatalogById: new Map(),
-      mcpBindings: [],
-      hasImageAttachments: false,
-      transientRetryCounts,
-      isExplicitModelSelection: true,
-      earlyComplexity: { tier: "standard" } as never,
-      isPinnedPrimary: true,
-      isFinalWrapUpStep: false,
-    });
-    const sleepElapsedMs = Date.now() - sleepStartedAt;
-    expect(sleepStartedAt).toBeGreaterThan(0);
-    expect(sleepElapsedMs).toBeLessThan(500);
-    expect(stopRes).toBe("return");
-    expect(sentStatuses.some((s) => s.includes("10s"))).toBe(true);
+    let abortTimer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      // 1. Stop during Retry-After backoff wakes up immediately (< 500ms for a 10s Retry-After)
+      const ac = new AbortController();
+      let sleepStartedAt = 0;
+      const stopRes = await handleCandidateFailure({
+        attempt: createModelAttemptState("pinned-model"),
+        stepProgress: createTurnStepProgress(false),
+        err: make429(10),
+        request: new Request("http://127.0.0.1/api/chat", { signal: ac.signal }),
+        toolTurn: createToolTurnState("pinned-model", root),
+        assistantTextBeforeAttempt: "",
+        send: ((ev: string, data: { message?: string }) => {
+          if (ev === "status" && data.message) {
+            sentStatuses.push(data.message);
+            sleepStartedAt = Date.now();
+            abortTimer = setTimeout(() => ac.abort(), 25);
+          }
+        }) as never,
+        toolCallMap: new Map(),
+        skippedAfterHedge: new Set(),
+        nextCandidate: null,
+        candidates: ["pinned-model"],
+        cursor: { index: 0 },
+        liveCatalogById: new Map(),
+        mcpBindings: [],
+        hasImageAttachments: false,
+        transientRetryCounts,
+        isExplicitModelSelection: true,
+        earlyComplexity: { tier: "standard" } as never,
+        isPinnedPrimary: true,
+        isFinalWrapUpStep: false,
+        resolveClientMeta: fixtureMeta,
+        knownSecrets: [],
+      });
+      const sleepElapsedMs = Date.now() - sleepStartedAt;
+      expect(sleepStartedAt).toBeGreaterThan(0);
+      expect(sleepElapsedMs).toBeLessThan(500);
+      expect(stopRes).toBe("return");
+      expect(sentStatuses.some((s) => s.includes("10s"))).toBe(true);
 
-    // 2. Retry cap: once priorRetries === maxAutoRetries (2 for pinned), returns "return" (no infinite retry)
-    transientRetryCounts.set("pinned-model-2", 2);
-    const cappedRes = await handleCandidateFailure({
-      attempt: createModelAttemptState("pinned-model-2"),
-      stepProgress: createTurnStepProgress(false),
-      err: make429(2),
-      request: new Request("http://127.0.0.1/api/chat"),
-      toolTurn: createToolTurnState("pinned-model-2", root),
-      assistantTextBeforeAttempt: "",
-      send: (() => {}) as never,
-      toolCallMap: new Map(),
-      skippedAfterHedge: new Set(),
-      nextCandidate: null,
-      candidates: ["pinned-model-2"],
-      cursor: { index: 0 },
-      liveCatalogById: new Map(),
-      mcpBindings: [],
-      hasImageAttachments: false,
-      transientRetryCounts,
-      isExplicitModelSelection: true,
-      earlyComplexity: { tier: "standard" } as never,
-      isPinnedPrimary: true,
-      isFinalWrapUpStep: false,
-    });
-    expect(cappedRes).toBe("return");
+      // 2. Retry cap: once priorRetries === maxAutoRetries (2 for pinned), returns "return" (no infinite retry)
+      transientRetryCounts.set("pinned-model-2", 2);
+      const cappedRes = await handleCandidateFailure({
+        attempt: createModelAttemptState("pinned-model-2"),
+        stepProgress: createTurnStepProgress(false),
+        err: make429(2),
+        request: new Request("http://127.0.0.1/api/chat"),
+        toolTurn: createToolTurnState("pinned-model-2", root),
+        assistantTextBeforeAttempt: "",
+        send: (() => {}) as never,
+        toolCallMap: new Map(),
+        skippedAfterHedge: new Set(),
+        nextCandidate: null,
+        candidates: ["pinned-model-2"],
+        cursor: { index: 0 },
+        liveCatalogById: new Map(),
+        mcpBindings: [],
+        hasImageAttachments: false,
+        transientRetryCounts,
+        isExplicitModelSelection: true,
+        earlyComplexity: { tier: "standard" } as never,
+        isPinnedPrimary: true,
+        isFinalWrapUpStep: false,
+        resolveClientMeta: fixtureMeta,
+        knownSecrets: [],
+      });
+      expect(cappedRes).toBe("return");
+    } finally {
+      if (abortTimer) clearTimeout(abortTimer);
+      for (const m of ["pinned-model", "pinned-model-2"]) {
+        clearModelCooldown(m);
+        clearProviderRateLimit(`fixture-${m}`, `fixture-key-${m}`);
+      }
+    }
   });
 });

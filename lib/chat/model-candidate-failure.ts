@@ -17,6 +17,12 @@ function coolDownCandidates(
   }
 }
 
+export interface CandidateClientMeta {
+  providerId: string;
+  providerName: string;
+  apiKey: string;
+}
+
 interface HandleCandidateFailureInput {
   attempt: import("@/lib/chat/model-stream-types").ModelAttemptState;
   stepProgress: import("@/lib/chat/turn-progress").TurnStepProgress;
@@ -39,6 +45,10 @@ interface HandleCandidateFailureInput {
   isPinnedPrimary: boolean;
   isFinalWrapUpStep: boolean;
   timelineContext?: TimelineProducerContext;
+  /** Narrow metadata lookup boundary; defaults to getClientForModel in production. */
+  resolveClientMeta?: (modelId: string) => CandidateClientMeta;
+  /** Pre-resolved known secrets to avoid re-reading host DPAPI/profile storage on error paths. */
+  knownSecrets?: string[];
 }
 
 export async function handleCandidateFailure({
@@ -63,7 +73,12 @@ export async function handleCandidateFailure({
   isPinnedPrimary,
   isFinalWrapUpStep,
   timelineContext,
+  resolveClientMeta,
+  knownSecrets,
 }: HandleCandidateFailureInput) {
+  const lookupClientMeta: (modelId: string) => CandidateClientMeta =
+    resolveClientMeta ?? getClientForModel;
+  const errorClassifyOpts = knownSecrets !== undefined ? { knownSecrets } : undefined;
   const isPrimaryFirstTokenTimeout =
     attempt.timedOutBeforeFirstToken && attempt.winnerRole === "primary";
   stepProgress.lastErr = isPrimaryFirstTokenTimeout
@@ -86,7 +101,7 @@ export async function handleCandidateFailure({
 
     // If parallel hedged backup also failed during attempt 0, put it on cooldown and skip double-trying it
     if (nextCandidate && (attempt.backupErr !== null || attempt.backupTimedOut)) {
-      const backupInfo = isRateLimitOrRetryableError(attempt.backupErr);
+      const backupInfo = isRateLimitOrRetryableError(attempt.backupErr, errorClassifyOpts);
       if (attempt.backupTimedOut || backupInfo.retryable) {
         markModelTemporarilyUnavailable(
           nextCandidate,
@@ -198,8 +213,8 @@ export async function handleCandidateFailure({
       errMsg.includes("image") ||
       errMsg.includes("multimodal");
 
-    const info = isRateLimitOrRetryableError(stepProgress.lastErr);
-    const failedMeta = getClientForModel(attempt.winningModel);
+    const info = isRateLimitOrRetryableError(stepProgress.lastErr, errorClassifyOpts);
+    const failedMeta = lookupClientMeta(attempt.winningModel);
     const isHardQuotaError =
       /\b(individual quota reached|quota(?:\s+has\s+been)?\s+(?:reached|exceeded|exhausted)|out of quota|no quota|model quota|usage limit|credit balance|upgrade your subscription|limit reached for this model)\b/i.test(
         errMsg
@@ -313,7 +328,7 @@ export async function handleCandidateFailure({
     // Notify user cleanly in real-time while seamlessly switching to the next healthy model
     if (effectiveFollowUp) {
       const rawMeta = liveCatalogById.get(effectiveFollowUp);
-      const followMeta = getClientForModel(effectiveFollowUp);
+      const followMeta = lookupClientMeta(effectiveFollowUp);
       const nextLabel = (rawMeta?.name || effectiveFollowUp).replace("::", " / ");
       const failedLabel = (liveCatalogById.get(attempt.winningModel)?.name || attempt.winningModel).replace("::", " / ");
       const statusNote = isHardQuotaError
