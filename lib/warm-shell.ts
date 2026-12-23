@@ -23,8 +23,14 @@ const IDLE_REAP_MS = 5 * 60_000;
 const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const READY_MARKER = "__BITTER_WARM_READY__";
 
+const closedProcesses = new WeakSet<ChildProcess>();
+
+function markProcessClosed(proc: ChildProcess): void {
+  closedProcesses.add(proc);
+}
+
 function waitForProcessClose(proc: ChildProcess | null, timeoutMs = 3000): Promise<void> {
-  if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+  if (!proc || closedProcesses.has(proc)) {
     return Promise.resolve();
   }
   return new Promise((resolve) => {
@@ -34,11 +40,21 @@ function waitForProcessClose(proc: ChildProcess | null, timeoutMs = 3000): Promi
       done = true;
       clearTimeout(t);
       proc.removeListener("close", finish);
+      proc.removeListener("error", finish);
       resolve();
     };
     const t = setTimeout(finish, timeoutMs);
     t.unref?.();
     proc.once("close", finish);
+    proc.once("error", finish);
+    // If streams already destroyed and process already exited before listener bound
+    if (
+      (proc.exitCode !== null || proc.signalCode !== null) &&
+      (!proc.stdout || proc.stdout.destroyed) &&
+      (!proc.stderr || proc.stderr.destroyed)
+    ) {
+      finish();
+    }
   });
 }
 
@@ -186,6 +202,7 @@ class WarmPowerShellManager {
     this.proc = proc;
 
     const handleStdout = (chunk: Buffer) => {
+      if (this.proc !== proc) return;
       const text = chunk.toString("utf8");
 
       if (!this.ready) {
@@ -213,16 +230,16 @@ class WarmPowerShellManager {
     proc.stdout?.on("data", handleStdout);
 
     proc.stderr?.on("data", (chunk: Buffer) => {
-      if (!this.activeJob) return;
+      if (this.proc !== proc || !this.activeJob) return;
       if (this.activeJob.stderr.length < MAX_CAPTURE_BYTES) {
         this.activeJob.stderr += chunk.toString("utf8");
       }
     });
 
     const handleTermination = (code: number | null) => {
-      if (this.proc === proc) {
-        this.proc = null;
-      }
+      markProcessClosed(proc);
+      if (this.proc !== proc) return;
+      this.proc = null;
       this.ready = false;
       this.resolveReadyWaiters(false);
 
@@ -366,14 +383,28 @@ class WarmPowerShellManager {
     deps: WarmShellDependencies;
   }): Promise<WarmShellResult | null> {
     if (process.platform !== "win32") return null;
+    if (params.signal?.aborted) {
+      return {
+        output: "Command aborted by user.",
+        exitCode: 130,
+        cwd: params.cwd,
+        warm: true,
+        aborted: true,
+      };
+    }
     if (this.activeJob) return null; // Never block parallel run_command calls
 
-    if (!this.proc || this.proc.killed) {
+    const spawnedForCall = !this.proc || this.proc.killed;
+    if (spawnedForCall) {
       this.spawnWorker(params.deps);
     }
 
     const isReady = await this.waitForReady(Math.min(8_000, params.timeoutMs), params.signal);
     if (params.signal?.aborted) {
+      if (spawnedForCall && !this.ready) {
+        const killed = this.destroyInternal();
+        await waitForProcessClose(killed);
+      }
       return {
         output: "Command aborted by user.",
         exitCode: 130,
@@ -510,6 +541,9 @@ class WarmPowerShellManager {
       }
       try {
         proc.stdin?.end();
+        proc.stdin?.destroy();
+        proc.stdout?.destroy();
+        proc.stderr?.destroy();
       } catch {
         // ignore
       }

@@ -63,11 +63,13 @@ export interface LocalShellCommandResult {
   rawOutput?: string;
 }
 
+const closedColdProcs = new WeakSet<ReturnType<typeof spawn>>();
+
 function waitForChildExit(
   proc: ReturnType<typeof spawn> | null,
-  timeoutMs = 1500
+  timeoutMs = 2500
 ): Promise<void> {
-  if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
+  if (!proc || closedColdProcs.has(proc)) {
     return Promise.resolve();
   }
   return new Promise((resolve) => {
@@ -77,11 +79,20 @@ function waitForChildExit(
       done = true;
       clearTimeout(t);
       proc.removeListener("close", onDone);
+      proc.removeListener("error", onDone);
       resolve();
     };
     const t = setTimeout(onDone, timeoutMs);
     t.unref?.();
     proc.once("close", onDone);
+    proc.once("error", onDone);
+    if (
+      (proc.exitCode !== null || proc.signalCode !== null) &&
+      (!proc.stdout || proc.stdout.destroyed) &&
+      (!proc.stderr || proc.stderr.destroyed)
+    ) {
+      onDone();
+    }
   });
 }
 
@@ -142,7 +153,15 @@ function runColdShellProcess(opts: {
     const onAbort = () => {
       if (settled) return;
       aborted = true;
-      if (proc) killCommandProcessTree(proc.pid, proc);
+      if (proc) {
+        killCommandProcessTree(proc.pid, proc);
+        try {
+          proc.stdout?.destroy();
+          proc.stderr?.destroy();
+        } catch {
+          // ignore
+        }
+      }
       const partial = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n");
       finish(
         partial
@@ -175,7 +194,15 @@ function runColdShellProcess(opts: {
 
     timer = setTimeout(() => {
       timedOut = true;
-      if (proc) killCommandProcessTree(proc.pid, proc);
+      if (proc) {
+        killCommandProcessTree(proc.pid, proc);
+        try {
+          proc.stdout?.destroy();
+          proc.stderr?.destroy();
+        } catch {
+          // ignore
+        }
+      }
       const secs = Math.round(timeoutMs / 1000);
       const hint = SLOW_GIT_HISTORY_RE.test(trimmed) ? SLOW_GIT_HINT : "";
       const partial = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n");
@@ -198,6 +225,7 @@ function runColdShellProcess(opts: {
       if (!aborted) finish(err.message || "Failed to run command", 1);
     });
     proc.on("close", (code) => {
+      if (proc) closedColdProcs.add(proc);
       if (timedOut || aborted) return;
       const exitCode = typeof code === "number" ? code : 0;
       const rawCombined = [stdout.trim() ? stdout.trimEnd() : "", stderr.trim() ? stderr.trimEnd() : ""]

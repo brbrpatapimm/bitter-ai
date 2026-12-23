@@ -18,6 +18,7 @@ import {
   writeFileAtomicSync,
 } from "@/lib/local-fs/atomic-write";
 import { executeLocalShellCommand } from "@/lib/local-fs/shell-command";
+import { removeOwnedTempDirBounded } from "@/lib/testing/temp-cleanup";
 
 const tmpDirs: string[] = [];
 
@@ -36,7 +37,7 @@ afterEach(() => {
   while (tmpDirs.length > 0) {
     const dir = tmpDirs.pop()!;
     closeCodeGraphDb(dir);
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeOwnedTempDirBounded(dir, { maxAttempts: 6, retryDelayMs: 60 });
   }
 });
 
