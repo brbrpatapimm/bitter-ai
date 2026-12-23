@@ -89,6 +89,7 @@ export async function POST(request: Request) {
       evidenceRefs: Array.isArray(body.evidenceRefs)
         ? (body.evidenceRefs as Array<Omit<TimelineEvidenceRef, "workspaceId" | "runId">>)
         : undefined,
+      source: "api_ingestion",
     });
     if (!res.ok) {
       return NextResponse.json(res, { status: 409 });

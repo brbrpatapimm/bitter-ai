@@ -106,4 +106,6 @@ export interface MutatingExecutionContext {
   mandatoryClaims?: ReadonlyArray<import("@/lib/workflow/review-loop-guard").ReviewClaim>;
   previousFileHashes?: Record<string, string>;
   currentFileHashes?: Record<string, string>;
+  timelineOwnerId?: string;
+  timelineBaseDataDir?: string;
 }

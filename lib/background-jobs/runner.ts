@@ -26,6 +26,13 @@ import {
   JobInterruptScope,
   transitionJobTerminal,
 } from "@/lib/background-jobs/job-lease-coordinator";
+import {
+  emitStoppedEvent,
+  emitTerminalEvent,
+  emitToolEffectEvent,
+  emitTurnStartedEvent,
+  type TimelineProducerContext,
+} from "@/lib/workflow/timeline-producer";
 
 const PROCESS_WORKER_ID = `bg_worker_${process.pid}`;
 
@@ -204,6 +211,24 @@ async function runJobInternal(jobId: string, generation = 1): Promise<void> {
     const job = ensureInitialized().find((j) => j.key === jobId);
     if (!job || isStaleGeneration(job)) return;
 
+    const timelineCtx: TimelineProducerContext | null =
+      job.localCwd && fs.existsSync(job.localCwd)
+        ? {
+            ownerId: "local",
+            workspaceRoot: job.localCwd,
+            runId: jobId,
+            taskId: job.conversationId ?? jobId,
+            attempt: job.attempt ?? 1,
+            generation,
+          }
+        : null;
+    if (timelineCtx) {
+      emitTurnStartedEvent(timelineCtx, {
+        modelRequested: job.modelPreset || "balanced",
+        summary: `Background job started: ${job.title}`,
+      });
+    }
+
     const canUseLocalFs = isLocalDesktopRuntime() && Boolean(job.localCwd && fs.existsSync(job.localCwd));
     const wtInfo = canUseLocalFs
       ? await setupJobWorktree(jobId, job, ac)
@@ -276,6 +301,30 @@ async function runJobInternal(jobId: string, generation = 1): Promise<void> {
     const cleanSummary = (res.summary || "").trim();
     const wasAborted = ac.signal.aborted;
     const now = Date.now();
+    if (timelineCtx) {
+      if (changedFiles.length > 0) {
+        emitToolEffectEvent(timelineCtx, {
+          summary: `Background job modified ${changedFiles.length} file(s).`,
+          changedFiles,
+          receiptId: `bg-${jobId}-g${generation}`,
+        });
+      }
+      if (wasAborted) {
+        emitStoppedEvent(timelineCtx, { summary: "Background job stopped by user." });
+      } else {
+        emitTerminalEvent(timelineCtx, {
+          status: res.status === "done" ? "completed" : "failed",
+          reasonCode: res.status === "done" ? "background_completed" : "background_failed",
+          modelActual: res.modelUsed || job.modelUsed || null,
+          summary:
+            res.status === "done"
+              ? changedFiles.length > 0
+                ? `Background job ready for review (${changedFiles.length} files changed).`
+                : "Background job completed."
+              : res.error || "Background job failed.",
+        });
+      }
+    }
     try {
       transitionJobTerminal({
         jobId,
@@ -388,6 +437,22 @@ export function stopBackgroundJob(jobId: string): BackgroundAgentSession | null 
       latestStep: "Stopped by user",
     };
   });
+  if (updated) {
+    const rawJob = ensureInitialized().find((j) => j.key === jobId);
+    if (rawJob?.localCwd && fs.existsSync(rawJob.localCwd)) {
+      emitStoppedEvent(
+        {
+          ownerId: "local",
+          workspaceRoot: rawJob.localCwd,
+          runId: jobId,
+          taskId: rawJob.conversationId ?? jobId,
+          attempt: rawJob.attempt ?? 1,
+          generation: rawJob.generation ?? 1,
+        },
+        { summary: "Background job stopped by user." }
+      );
+    }
+  }
   pumpBackgroundJobQueue();
   return updated;
 }

@@ -44,6 +44,7 @@ interface RequestStepCompletionInput {
   earlyComplexity: PreparedChatTurn["earlyComplexity"];
   modelChain: PreparedChatTurn["modelChain"];
   agentPrefs: PreparedChatTurn["agentPrefs"];
+  timelineContext?: import("@/lib/workflow/timeline-producer").TimelineProducerContext;
 }
 
 export async function requestStepCompletion(context: RequestStepCompletionInput) {

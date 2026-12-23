@@ -33,6 +33,13 @@ import { runPlanningStage } from "@/lib/workflow/stages/planning";
 import { runIndependentReviewStage } from "@/lib/workflow/stages/review";
 import { runVerificationGateStage } from "@/lib/workflow/stages/verification";
 import type { MutatingExecutionContext, ResolvedWorkflowModels } from "@/lib/workflow/types";
+import {
+  emitReplanEvent,
+  emitStoppedEvent,
+  emitVerificationEvent,
+  emitWaitingApprovalEvent,
+  type TimelineProducerContext,
+} from "@/lib/workflow/timeline-producer";
 
 async function ensureIsolatedWorktree(
   run: WorkflowRunData,
@@ -138,10 +145,25 @@ export async function runReviewFixVerifyLoop(
     maxRounds: MAX_WORKFLOW_AUTOFIX_ROUNDS,
   });
 
+  const makeTimelineCtx = (attempt: number): TimelineProducerContext | null =>
+    ctx.timelineOwnerId && ctx.gitRoot
+      ? {
+          ownerId: ctx.timelineOwnerId,
+          workspaceRoot: ctx.gitRoot,
+          runId,
+          taskId: ctx.run.taskId ?? runId,
+          attempt,
+          generation: Math.max(1, replanBudget.getGeneration()),
+          baseDataDir: ctx.timelineBaseDataDir,
+        }
+      : null;
+
   while (!signal.aborted) {
     const revOut = await runIndependentReviewStage(ctx, reviewIdx);
     if (revOut.aborted || signal.aborted) {
       replanBudget.stop();
+      const tl = makeTimelineCtx(autoFixRounds + 1);
+      if (tl) emitStoppedEvent(tl, { summary: "Workflow stopped during review stage." });
       return {
         aborted: true,
         reviewSucceeded,
@@ -198,6 +220,15 @@ export async function runReviewFixVerifyLoop(
         signal,
         plan: ctx.taskPlan,
       });
+      const revTl = makeTimelineCtx(autoFixRounds + 1);
+      if (revTl) {
+        emitReplanEvent(revTl, {
+          reasonCode: replanGate.decision.reasonCode,
+          summary: replanGate.allowed
+            ? `Replanned after blocking review findings (round ${autoFixRounds + 1}).`
+            : `Replan stopped (${replanGate.decision.reasonCode}): ${replanGate.decision.message}`,
+        });
+      }
       if (!replanGate.allowed) {
         loopStopReason = replanGate.decision.reasonCode;
         stuckHandoff = replanGate.stuckHandoff;
@@ -246,12 +277,25 @@ export async function runReviewFixVerifyLoop(
     });
     if (verOut.aborted || signal.aborted) {
       replanBudget.stop();
+      const tl = makeTimelineCtx(autoFixRounds + 1);
+      if (tl) emitStoppedEvent(tl, { summary: "Workflow stopped during verification stage." });
       break;
     }
     verifyStatus = verOut.verifyStatus;
     verifyCommand = verOut.verifyCommand;
     verifyOutput = verOut.verifyOutput;
     verificationEvidence = verOut.verificationEvidence ?? [];
+    const verTl = makeTimelineCtx(autoFixRounds + 1);
+    if (verTl && (verifyStatus === "passed" || verifyStatus === "failed")) {
+      emitVerificationEvent(verTl, {
+        passed: verifyStatus === "passed",
+        commandRaw: verifyCommand,
+        summary:
+          verifyStatus === "passed"
+            ? `Verification passed (${verifyCommand || "checks"}).`
+            : `Verification failed (${verifyCommand || "checks"}, exit ${verOut.exitCode ?? 1}).`,
+      });
+    }
     verifiedPatchFingerprint =
       verOut.patchFingerprint ??
       verDiffBefore.patchFingerprint ??
@@ -296,6 +340,14 @@ export async function runReviewFixVerifyLoop(
         signal,
         plan: ctx.taskPlan,
       });
+      if (verTl) {
+        emitReplanEvent(verTl, {
+          reasonCode: replanGate.decision.reasonCode,
+          summary: replanGate.allowed
+            ? `Replanned after verification failure (round ${autoFixRounds + 1}).`
+            : `Verification replan stopped (${replanGate.decision.reasonCode}): ${replanGate.decision.message}`,
+        });
+      }
       if (!replanGate.allowed) {
         loopStopReason = replanGate.decision.reasonCode;
         stuckHandoff = replanGate.stuckHandoff;
@@ -419,6 +471,23 @@ export async function runMutatingWorkflow(params: {
 
   const loop = await runReviewFixVerifyLoop(ctx, autoFixRounds, userFeedback);
   if (loop.aborted || signal.aborted) return;
+
+  if (ctx.timelineOwnerId) {
+    emitWaitingApprovalEvent(
+      {
+        ownerId: ctx.timelineOwnerId,
+        workspaceRoot: gitRoot,
+        runId,
+        taskId: run.taskId ?? runId,
+        attempt: loop.autoFixRounds + 1,
+        generation: loop.generation,
+        baseDataDir: ctx.timelineBaseDataDir,
+      },
+      {
+        summary: `Workflow entering approval gate (verify=${loop.verifyStatus}).`,
+      }
+    );
+  }
 
   await finalizeApprovalGateStage(ctx, {
     mergeIdx: stageIdxOf("merge_gate"),

@@ -9,12 +9,15 @@ export interface TimelineEvidenceRef {
   label: string; href: string; workspaceId: string; runId: string;
 }
 
+export type TimelineEventSource = "server_producer" | "api_ingestion";
+
 export interface DecisionTimelineEvent {
-  eventId: string; runId: string; taskId: string | null; workspaceId: string;
-  attempt: number; serverSeq: number; causeId: string | null; kind: TimelineEventKind;
+  eventId: string; runId: string; taskId: string | null; parentTaskId?: string | null; workspaceId: string;
+  attempt: number; generation?: number; serverSeq: number; causeId: string | null; kind: TimelineEventKind;
   stage: string; reasonCode: string; timestamp: number; modelActual: string | null;
   summary: string; commandFiltered: string | null; changedFiles: string[];
   evidenceRefs: TimelineEvidenceRef[];
+  source?: TimelineEventSource;
 }
 
 export interface TimelineDisplayGroup {
@@ -39,9 +42,20 @@ const TERMINAL_KINDS = new Set<TimelineEventKind>(["failed", "stopped", "complet
 const ALLOWED_COMMAND_PREFIX_RE =
   /^(?:npm|npx|node|git|vitest|playwright|cargo|tsc|eslint|pytest)\b/i;
 
+const PRIVATE_HOME_PATH_RE =
+  /(?:[A-Za-z]:\\Users\\[^\\\s"'`]+|\/Users\/[^/\s"'`]+|\/home\/[^/\s"'`]+)/g;
+const ENV_SECRET_ASSIGN_RE =
+  /\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|AUTH)[A-Z0-9_]*)=([^\s"'`]+)/g;
+
+export function maskTimelineSensitiveText(raw: string): string {
+  return maskBoardSensitiveText(raw)
+    .replace(PRIVATE_HOME_PATH_RE, "[private-path]")
+    .replace(ENV_SECRET_ASSIGN_RE, "$1=[redacted]");
+}
+
 export function filterTimelineCommand(raw: string | null | undefined): string | null {
   if (!raw) return null;
-  const masked = maskBoardSensitiveText(raw).replace(/\s+/g, " ").trim();
+  const masked = maskTimelineSensitiveText(raw).replace(/\s+/g, " ").trim();
   if (!masked) return null;
   if (!ALLOWED_COMMAND_PREFIX_RE.test(masked)) {
     return "[filtered command]";
@@ -59,19 +73,21 @@ export function sanitizeTimelineEvent(
     eventId: event.eventId.trim(),
     runId: event.runId.trim(),
     taskId: event.taskId ? event.taskId.trim() : null,
+    parentTaskId: event.parentTaskId ? event.parentTaskId.trim() : null,
     workspaceId: activeWorkspaceId,
     attempt: Math.max(1, Math.floor(event.attempt || 1)),
+    generation: Math.max(1, Math.floor(event.generation || 1)),
     serverSeq: Math.max(1, Math.floor(event.serverSeq || 1)),
     causeId: event.causeId ? event.causeId.trim() : null,
     kind: event.kind,
-    stage: maskBoardSensitiveText(event.stage || "general").slice(0, 48),
+    stage: maskTimelineSensitiveText(event.stage || "general").slice(0, 48),
     reasonCode: (event.reasonCode || "event").replace(/[^a-zA-Z0-9_.:-]/g, "_").slice(0, 64),
     timestamp: Number.isFinite(event.timestamp) ? event.timestamp : 0,
-    modelActual: event.modelActual ? maskBoardSensitiveText(event.modelActual).slice(0, 96) : null,
-    summary: maskBoardSensitiveText(event.summary).slice(0, 260),
+    modelActual: event.modelActual ? maskTimelineSensitiveText(event.modelActual).slice(0, 96) : null,
+    summary: maskTimelineSensitiveText(event.summary).slice(0, 260),
     commandFiltered: filterTimelineCommand(event.commandFiltered),
     changedFiles: Array.isArray(event.changedFiles)
-      ? event.changedFiles.map((f) => maskBoardSensitiveText(String(f)).slice(0, 200)).slice(0, 30)
+      ? event.changedFiles.map((f) => maskTimelineSensitiveText(String(f)).slice(0, 200)).slice(0, 30)
       : [],
     evidenceRefs: Array.isArray(event.evidenceRefs)
       ? event.evidenceRefs
@@ -79,12 +95,13 @@ export function sanitizeTimelineEvent(
           .map((ev) => ({
             id: ev.id,
             kind: ev.kind,
-            label: maskBoardSensitiveText(ev.label).slice(0, 100),
+            label: maskTimelineSensitiveText(ev.label).slice(0, 100),
             href: ev.href,
             workspaceId: activeWorkspaceId,
             runId: event.runId,
           }))
       : [],
+    source: event.source === "api_ingestion" ? "api_ingestion" : "server_producer",
   };
 }
 
