@@ -34,8 +34,14 @@ export async function handleRunVerification(
       ? rawKind
       : "auto";
   const patchSnap = inspectTurnPatchEvidence(collectedToolItems, toolTurn.currentLocalCwd, canUseLocalFs);
+  const touchedPaths =
+    patchSnap.manifest.effectiveAppliedPaths.length > 0
+      ? patchSnap.manifest.effectiveAppliedPaths
+      : patchSnap.manifest.writtenPaths;
   const res: ProjectVerificationResult = canUseLocalFs
-    ? await runProjectVerification(toolTurn.currentLocalCwd, kind)
+    ? await runProjectVerification(toolTurn.currentLocalCwd, kind, {
+        ...(touchedPaths.length > 0 ? { touchedPaths } : {}),
+      })
     : { status: "unavailable", ok: false, command: "", exitCode: 1, output: "Requires local desktop mode" };
   toolTurn.verification = projectVerificationState(res);
   toolTurn.verificationEvidence = {
