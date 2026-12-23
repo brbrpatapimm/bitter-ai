@@ -79,6 +79,12 @@ export interface RepoMapResult {
   formattedMap: string;
 }
 
+export interface SemanticCapabilityInfo {
+  level: "semantic" | "ast_only" | "textual_only";
+  completeCallersGuaranteed: boolean;
+  note: string;
+}
+
 export interface FindCallersResult {
   ok: boolean;
   symbol: string;
@@ -88,6 +94,12 @@ export interface FindCallersResult {
   clarificationRequired?: boolean;
   clarificationPrompt?: string;
   writeTargetSafe?: boolean;
+  verifiedOnDisk?: boolean;
+  staleReason?: string | null;
+  nonExhaustive?: boolean;
+  semanticCapability?: SemanticCapabilityInfo;
+  readAt?: string;
+  reindexedAfterStale?: boolean;
   filesRead?: number;
   definitions: Array<{
     file: string;
@@ -100,6 +112,11 @@ export interface FindCallersResult {
     source?: NavigationSource;
     confidence?: NavigationConfidence;
     contentHash?: string;
+    symbolId?: string;
+    packageName?: string;
+    verifiedOnDisk?: boolean;
+    staleReason?: string | null;
+    semanticCapability?: SemanticCapabilityInfo;
     writeTargetSafe?: boolean;
   }>;
   callers: Array<{
@@ -124,6 +141,14 @@ export interface ReadSymbolResult {
   source?: NavigationSource;
   confidence?: NavigationConfidence;
   contentHash?: string;
+  symbolId?: string;
+  packageName?: string;
+  verifiedOnDisk?: boolean;
+  staleReason?: string | null;
+  nonExhaustive?: boolean;
+  semanticCapability?: SemanticCapabilityInfo;
+  readAt?: string;
+  reindexedAfterStale?: boolean;
   ambiguous?: boolean;
   clarificationRequired?: boolean;
   clarificationPrompt?: string;
@@ -142,6 +167,8 @@ export interface ReadSymbolResult {
     startLine: number;
     endLine: number;
     contentHash?: string;
+    symbolId?: string;
+    packageName?: string;
   }>;
   error?: string;
 }

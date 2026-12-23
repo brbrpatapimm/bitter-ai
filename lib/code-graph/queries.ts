@@ -6,6 +6,11 @@ import path from "node:path";
 import { formatFileWithHashAnchors } from "@/lib/local-fs";
 import { getOrOpenCodeGraphDb } from "./db";
 import { syncCodeGraph } from "./indexer";
+import {
+  buildCanonicalSymbolId,
+  describeSemanticCapability,
+  verifySymbolRangeAgainstDisk,
+} from "./symbol-provenance";
 import type {
   FindCallersResult,
   NavigationConfidence,
@@ -122,11 +127,11 @@ export function findSymbolCallers(
 ): FindCallersResult {
   const clean = symbolName.trim();
   const root = path.resolve(cwd);
-  const stats = syncCodeGraph(root, {
+  let stats = syncCodeGraph(root, {
     baseDataDir: options?.baseDataDir,
     force: options?.forceSync,
   });
-  const opened = getOrOpenCodeGraphDb(root, options?.baseDataDir);
+  let opened = getOrOpenCodeGraphDb(root, options?.baseDataDir);
 
   if (!clean || !opened || !stats.ok) {
     return {
@@ -135,6 +140,10 @@ export function findSymbolCallers(
       source: "ast",
       confidence: "low",
       writeTargetSafe: false,
+      verifiedOnDisk: false,
+      staleReason: !clean ? "empty_symbol" : "index_unavailable",
+      nonExhaustive: true,
+      readAt: new Date().toISOString(),
       definitions: [],
       callers: [],
       totalCallers: 0,
@@ -147,24 +156,49 @@ export function findSymbolCallers(
     };
   }
 
-  const { db } = opened;
+  let { db } = opened;
   const maxCallers = Math.min(Math.max(options?.limit ?? 40, 1), 100);
   const fileHintNorm = options?.fileHint?.trim().replace(/\\/g, "/").toLowerCase() || "";
   const shortName = clean.includes(".") ? clean.split(".").pop() || clean : clean;
-  const rawDefRows = lookupSymbolRows(db, clean, shortName, fileHintNorm, 20);
-  const hashMap = getFileHashMap(db);
 
-  const hintMatchedRows = fileHintNorm
-    ? rawDefRows.filter((r) => String(r.file_path).toLowerCase().includes(fileHintNorm))
-    : [];
-  const effectiveDefRows = hintMatchedRows.length > 0 ? hintMatchedRows : rawDefRows;
+  const queryDefs = () => {
+    const rawDefRows = lookupSymbolRows(db, clean, shortName, fileHintNorm, 20);
+    const hashMap = getFileHashMap(db);
+    const hintMatchedRows = fileHintNorm
+      ? rawDefRows.filter((r) => String(r.file_path).toLowerCase().includes(fileHintNorm))
+      : [];
+    return { effectiveDefRows: hintMatchedRows.length > 0 ? hintMatchedRows : rawDefRows, hashMap };
+  };
+
+  let { effectiveDefRows, hashMap } = queryDefs();
+  let reindexedAfterStale = false;
+
+  // Verify every candidate definition against live disk bytes; if stale, reindex ONCE.
+  const anyStale = effectiveDefRows.some((r) => {
+    const fp = String(r.file_path);
+    const check = verifySymbolRangeAgainstDisk({
+      cwd: root,
+      file: fp,
+      startLine: Number(r.start_line),
+      endLine: Number(r.end_line),
+      expectedSymbol: shortName,
+      expectedContentHash: hashMap.get(fp) || undefined,
+    });
+    return !check.valid;
+  });
+
+  if (anyStale && !options?.forceSync) {
+    stats = syncCodeGraph(root, { baseDataDir: options?.baseDataDir, force: true });
+    opened = getOrOpenCodeGraphDb(root, options?.baseDataDir);
+    if (opened) {
+      db = opened.db;
+      ({ effectiveDefRows, hashMap } = queryDefs());
+      reindexedAfterStale = true;
+    }
+  }
+
   const distinctDefFiles = Array.from(new Set(effectiveDefRows.map((r) => String(r.file_path))));
   const ambiguous = distinctDefFiles.length > 1;
-  const confidence: NavigationConfidence = ambiguous
-    ? "medium"
-    : distinctDefFiles.length === 1
-      ? "high"
-      : "low";
   const clarificationPrompt = ambiguous
     ? `Multiple definitions found for "${clean}" (${distinctDefFiles.slice(0, 5).join(", ")}). Provide file_hint or line/column before refactoring.`
     : undefined;
@@ -176,22 +210,67 @@ export function findSymbolCallers(
 
   const definitions = effectiveDefRows.map((r) => {
     const fp = String(r.file_path);
+    const startLine = Number(r.start_line);
+    const endLine = Number(r.end_line);
+    const kind = String(r.kind);
     const reachable = reachableByDef.get(fp) ?? new Set<string>([fp]);
     const importers = Array.from(reachable).filter((f) => f !== fp).slice(0, 25);
+    const diskCheck = verifySymbolRangeAgainstDisk({
+      cwd: root,
+      file: fp,
+      startLine,
+      endLine,
+      expectedSymbol: shortName,
+      expectedContentHash: hashMap.get(fp) || undefined,
+    });
+    const cap = describeSemanticCapability(fp);
+    const versionHash = diskCheck.currentContentHash || hashMap.get(fp) || "unknown";
+    const canonical = buildCanonicalSymbolId({
+      root,
+      file: fp,
+      startLine,
+      endLine,
+      kind,
+      versionHash,
+    });
+    const defSafe = !ambiguous && diskCheck.valid && cap.completeCallersGuaranteed;
+    const defConfidence: NavigationConfidence = !diskCheck.valid
+      ? "low"
+      : ambiguous || !cap.completeCallersGuaranteed
+        ? "medium"
+        : "high";
     return {
       file: fp,
       qualifiedName: String(r.qualified_name),
-      kind: String(r.kind),
-      startLine: Number(r.start_line),
-      endLine: Number(r.end_line),
+      kind,
+      startLine,
+      endLine,
       signature: String(r.signature),
       importedBy: importers,
       source: "ast" as const,
-      confidence,
-      contentHash: hashMap.get(fp) || undefined,
-      writeTargetSafe: !ambiguous,
+      confidence: defConfidence,
+      contentHash: versionHash.slice(0, 16),
+      symbolId: canonical.id,
+      packageName: canonical.packageName,
+      verifiedOnDisk: diskCheck.valid,
+      staleReason: diskCheck.reason,
+      semanticCapability: cap,
+      writeTargetSafe: defSafe,
     };
   });
+
+  const verifiedOnDisk = definitions.length > 0 && definitions.every((d) => d.verifiedOnDisk);
+  const firstStaleReason = definitions.find((d) => !d.verifiedOnDisk)?.staleReason ?? null;
+  const primaryCap = definitions[0]?.semanticCapability ?? (fileHintNorm ? describeSemanticCapability(fileHintNorm) : undefined);
+  const nonExhaustive = definitions.length === 0 || definitions.some((d) => !d.semanticCapability?.completeCallersGuaranteed);
+  const confidence: NavigationConfidence = !verifiedOnDisk
+    ? "low"
+    : ambiguous || nonExhaustive
+      ? "medium"
+      : distinctDefFiles.length === 1
+        ? "high"
+        : "low";
+  const readAt = new Date().toISOString();
 
   const allCallerRows = db
     .prepare(
@@ -223,7 +302,7 @@ export function findSymbolCallers(
     }
     const targetDef = matchingDefs.length === 1 ? matchingDefs[0] : singleDefFile ?? undefined;
     const callerConfidence: NavigationConfidence =
-      !ambiguous && targetDef ? "high" : matchingDefs.length === 1 ? "medium" : "low";
+      !ambiguous && !nonExhaustive && verifiedOnDisk && targetDef ? "high" : matchingDefs.length === 1 ? "medium" : "low";
     filteredCallers.push({
       callerFile,
       callerSymbol: String(r.caller_symbol),
@@ -232,7 +311,7 @@ export function findSymbolCallers(
       source: "ast" as const,
       confidence: callerConfidence,
       contentHash: hashMap.get(callerFile) || undefined,
-      writeTargetSafe: !ambiguous && callerConfidence === "high",
+      writeTargetSafe: !ambiguous && verifiedOnDisk && !nonExhaustive && callerConfidence === "high",
       ...(targetDef ? { targetDefinitionFile: targetDef } : {}),
     });
   }
@@ -245,7 +324,13 @@ export function findSymbolCallers(
     ambiguous,
     clarificationRequired: ambiguous,
     ...(clarificationPrompt ? { clarificationPrompt } : {}),
-    writeTargetSafe: !ambiguous && distinctDefFiles.length === 1,
+    writeTargetSafe: !ambiguous && distinctDefFiles.length === 1 && verifiedOnDisk && !nonExhaustive,
+    verifiedOnDisk,
+    staleReason: firstStaleReason,
+    nonExhaustive,
+    ...(primaryCap ? { semanticCapability: primaryCap } : {}),
+    readAt,
+    reindexedAfterStale,
     filesRead: stats.indexedNow,
     definitions,
     callers: filteredCallers.slice(0, maxCallers),
@@ -269,29 +354,70 @@ export function readSymbolSource(
     fileHint?: string;
     maxLines?: number;
     baseDataDir?: string;
+    forceSync?: boolean;
   }
 ): ReadSymbolResult {
   const clean = symbolName.trim();
   const root = path.resolve(cwd);
-  const stats = syncCodeGraph(root, { baseDataDir: options?.baseDataDir });
-  const opened = getOrOpenCodeGraphDb(root, options?.baseDataDir);
+  let stats = syncCodeGraph(root, { baseDataDir: options?.baseDataDir, force: options?.forceSync });
+  let opened = getOrOpenCodeGraphDb(root, options?.baseDataDir);
 
   if (!clean || !opened || !stats.ok) {
     return {
       ok: false,
       symbol: clean,
+      verifiedOnDisk: false,
+      writeTargetSafe: false,
+      readAt: new Date().toISOString(),
       error: !clean ? "Empty symbol name." : "SQLite code index unavailable.",
     };
   }
 
-  const { db } = opened;
+  let { db } = opened;
   const shortName = clean.includes(".") ? clean.split(".").pop() || clean : clean;
   const fileHintNorm = options?.fileHint?.trim().replace(/\\/g, "/").toLowerCase() || "";
-  const rawRows = lookupSymbolRows(db, clean, shortName, fileHintNorm, 15);
-  const hintMatches = fileHintNorm
-    ? rawRows.filter((r) => String(r.file_path).toLowerCase().includes(fileHintNorm))
-    : [];
-  const rows = hintMatches.length > 0 ? hintMatches : rawRows;
+
+  const queryRows = () => {
+    const rawRows = lookupSymbolRows(db, clean, shortName, fileHintNorm, 15);
+    const hintMatches = fileHintNorm
+      ? rawRows.filter((r) => String(r.file_path).toLowerCase().includes(fileHintNorm))
+      : [];
+    return { rows: hintMatches.length > 0 ? hintMatches : rawRows, hashMap: getFileHashMap(db) };
+  };
+
+  let { rows, hashMap } = queryRows();
+  let reindexedAfterStale = false;
+
+  if (rows.length > 0 && !options?.forceSync) {
+    const p0 = rows[0];
+    const rel0 = String(p0.file_path);
+    const preCheck = verifySymbolRangeAgainstDisk({
+      cwd: root,
+      file: rel0,
+      startLine: Math.max(1, Number(p0.start_line)),
+      endLine: Math.max(1, Number(p0.end_line)),
+      expectedSymbol: shortName,
+      expectedContentHash: hashMap.get(rel0) || undefined,
+    });
+    if (!preCheck.valid) {
+      stats = syncCodeGraph(root, { baseDataDir: options?.baseDataDir, force: true });
+      opened = getOrOpenCodeGraphDb(root, options?.baseDataDir);
+      if (opened) {
+        db = opened.db;
+        ({ rows, hashMap } = queryRows());
+        reindexedAfterStale = true;
+      }
+    }
+  } else if (rows.length === 0 && !options?.forceSync) {
+    // Retry once with forced sync in case an external rename happened inside throttle window
+    stats = syncCodeGraph(root, { baseDataDir: options?.baseDataDir, force: true });
+    opened = getOrOpenCodeGraphDb(root, options?.baseDataDir);
+    if (opened) {
+      db = opened.db;
+      ({ rows, hashMap } = queryRows());
+      reindexedAfterStale = true;
+    }
+  }
 
   if (rows.length === 0) {
     return {
@@ -300,54 +426,114 @@ export function readSymbolSource(
       source: "ast",
       confidence: "low",
       writeTargetSafe: false,
+      verifiedOnDisk: false,
+      staleReason: "symbol_not_found",
+      nonExhaustive: true,
+      readAt: new Date().toISOString(),
+      reindexedAfterStale,
       error: `Symbol "${clean}" not found in workspace index (${stats.totalFiles} files, ${stats.totalSymbols} symbols).`,
     };
   }
 
-  const hashMap = getFileHashMap(db);
   const distinctFiles = Array.from(new Set(rows.map((r) => String(r.file_path))));
   const ambiguous = distinctFiles.length > 1;
   const primary = rows[0];
   const relFile = String(primary.file_path);
   const absFile = path.join(root, relFile);
   if (!fs.existsSync(absFile)) {
-    return { ok: false, symbol: clean, source: "ast", confidence: "low", writeTargetSafe: false, error: `Indexed file no longer exists: ${relFile}` };
+    return {
+      ok: false,
+      symbol: clean,
+      source: "ast",
+      confidence: "low",
+      writeTargetSafe: false,
+      verifiedOnDisk: false,
+      staleReason: "file_missing",
+      readAt: new Date().toISOString(),
+      error: `Indexed file no longer exists: ${relFile}`,
+    };
   }
 
   const startLine = Math.max(1, Number(primary.start_line));
   const rawEnd = Math.max(startLine, Number(primary.end_line));
   const maxLines = Math.min(Math.max(options?.maxLines ?? 240, 20), 600);
   const endLine = Math.min(rawEnd, startLine + maxLines - 1);
+  const diskCheck = verifySymbolRangeAgainstDisk({
+    cwd: root,
+    file: relFile,
+    startLine,
+    endLine,
+    expectedSymbol: shortName,
+    expectedContentHash: hashMap.get(relFile) || undefined,
+  });
   const content = fs.readFileSync(absFile, "utf8");
-  const contentHash = hashContent(content);
+  const contentHash = (diskCheck.currentContentHash || hashContent(content)).slice(0, 16);
+  const fullHash = diskCheck.currentContentHash || hashContent(content);
   const code = formatFileWithHashAnchors(content, startLine, endLine);
+  const cap = describeSemanticCapability(relFile);
+  const nonExhaustive = !cap.completeCallersGuaranteed;
+  const canonical = buildCanonicalSymbolId({
+    root,
+    file: relFile,
+    startLine,
+    endLine,
+    kind: String(primary.kind),
+    versionHash: fullHash,
+  });
 
   const otherMatches = rows.slice(1, 8).map((r) => {
     const otherFile = String(r.file_path);
+    const oStart = Number(r.start_line);
+    const oEnd = Number(r.end_line);
+    const oKind = String(r.kind);
+    const oHash = hashMap.get(otherFile) || "unknown";
+    const oCanon = buildCanonicalSymbolId({
+      root,
+      file: otherFile,
+      startLine: oStart,
+      endLine: oEnd,
+      kind: oKind,
+      versionHash: oHash,
+    });
     return {
       file: otherFile,
       qualifiedName: String(r.qualified_name),
-      kind: String(r.kind),
-      startLine: Number(r.start_line),
-      endLine: Number(r.end_line),
+      kind: oKind,
+      startLine: oStart,
+      endLine: oEnd,
       contentHash: hashMap.get(otherFile) || undefined,
+      symbolId: oCanon.id,
+      packageName: oCanon.packageName,
     };
   });
 
   const clarificationPrompt = ambiguous
     ? `Multiple definitions found for "${clean}" (${distinctFiles.slice(0, 5).join(", ")}). Provide file_hint before modifying.`
     : undefined;
+  const confidence: NavigationConfidence = !diskCheck.valid
+    ? "low"
+    : ambiguous || nonExhaustive
+      ? "medium"
+      : "high";
 
   return {
     ok: true,
     symbol: clean,
     source: "ast",
-    confidence: ambiguous ? "medium" : "high",
+    confidence,
     contentHash,
+    symbolId: canonical.id,
+    packageName: canonical.packageName,
+    verifiedOnDisk: diskCheck.valid,
+    staleReason: diskCheck.reason,
+    nonExhaustive,
+    semanticCapability: cap,
+    readAt: new Date().toISOString(),
+    reindexedAfterStale,
     ambiguous,
     clarificationRequired: ambiguous,
     ...(clarificationPrompt ? { clarificationPrompt } : {}),
-    writeTargetSafe: !ambiguous,
+    writeTargetSafe: !ambiguous && diskCheck.valid && !nonExhaustive,
     file: relFile,
     resolvedPath: absFile,
     qualifiedName: String(primary.qualified_name),
