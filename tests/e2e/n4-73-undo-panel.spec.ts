@@ -208,8 +208,8 @@ test.describe("Card 73 E2E — Refactor group Undo panel with active proposal & 
     const regionA = tabA.getByRole("region", { name: "Refactor group review and safe Undo" });
     await expect(regionA).toBeVisible({ timeout: 20_000 });
     await expect(regionA).toContainText(groupId);
-    // Active pending proposal Apply/Reject buttons are visible at the same time
-    await expect(tabA.getByRole("button", { name: /^Apply$/ })).toBeVisible();
+    // Active pending proposal Apply/Reject buttons are visible inside the right-panel editor at the same time
+    await expect(tabA.locator("#bitter-panel-editor").getByRole("button", { name: /^Apply$/ })).toBeVisible();
 
     // Reload Tab A and prove the group is still discovered via server read-model
     await openConversationReviewTab(tabA, "N73 Two-Tab Undo");
