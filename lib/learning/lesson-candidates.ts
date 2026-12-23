@@ -551,3 +551,38 @@ export function freezeLessonLearning(params: {
 }): LearningPolicy {
   return setLearningPolicy(params);
 }
+
+export function wipeLessonCandidatesForScope(params: {
+  ownerId: string;
+  workspaceScope: string;
+  nowMs?: number;
+  baseDataDir?: string;
+}): { deletedCount: number; scopeGeneration: number } {
+  const db = ensureLessonSchema(params.baseDataDir);
+  if (!db) return { deletedCount: 0, scopeGeneration: 0 };
+  const ownerId = params.ownerId.trim();
+  const workspaceScope = params.workspaceScope.trim();
+  const now = params.nowMs ?? Date.now();
+  const rows = db
+    .prepare("SELECT candidate_id FROM lesson_candidates WHERE owner_id = ? AND workspace_scope = ?")
+    .all(ownerId, workspaceScope);
+  let deletedCount = 0;
+  let scopeGeneration = bumpLearningScopeGeneration(db, ownerId, workspaceScope, now, params.baseDataDir);
+  for (const r of rows) {
+    const res = deleteLessonCandidate({
+      ownerId,
+      workspaceScope,
+      candidateId: String(r.candidate_id),
+      nowMs: now,
+      baseDataDir: params.baseDataDir,
+    });
+    if (res.deleted) deletedCount += 1;
+    scopeGeneration = res.scopeGeneration;
+  }
+  db.prepare(
+    `UPDATE lesson_candidate_jobs
+     SET status = 'dropped_tombstone', processed_at = ?, error_reason = 'Cancelled by workspace wipe'
+     WHERE owner_id = ? AND workspace_scope = ? AND status = 'queued'`
+  ).run(now, ownerId, workspaceScope);
+  return { deletedCount, scopeGeneration };
+}

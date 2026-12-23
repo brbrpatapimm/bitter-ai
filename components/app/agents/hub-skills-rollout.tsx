@@ -47,6 +47,17 @@ interface ReplayRunSummary {
   }>;
 }
 
+interface HeldoutRunSummary {
+  evalId: string;
+  skillId: string;
+  baselineVersion: number;
+  candidateVersion: number;
+  status: string;
+  eligibleForPromotion: boolean;
+  ineligibleReasons: string[];
+  pairs: Array<{ caseId: string; outcome: string }>;
+}
+
 interface RolloutSnapshot {
   workspaceKey: string;
   authorities: RolloutAuthority[];
@@ -67,6 +78,7 @@ const STATUS_BADGE_STYLE: Record<RolloutVersion["status"], string> = {
 export function AgentHubSkillsRollout({ workspaceRoot }: { workspaceRoot: string | null }) {
   const [snapshot, setSnapshot] = React.useState<RolloutSnapshot | null>(null);
   const [replayRuns, setReplayRuns] = React.useState<ReplayRunSummary[]>([]);
+  const [heldoutRuns, setHeldoutRuns] = React.useState<HeldoutRunSummary[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [errorBanner, setErrorBanner] = React.useState<string | null>(null);
   const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
@@ -83,9 +95,11 @@ export function AgentHubSkillsRollout({ workspaceRoot }: { workspaceRoot: string
       const data = (await res.json()) as {
         rollout?: RolloutSnapshot;
         replayRuns?: ReplayRunSummary[];
+        heldoutRuns?: HeldoutRunSummary[];
       };
       setSnapshot(data.rollout ?? null);
       setReplayRuns(Array.isArray(data.replayRuns) ? data.replayRuns : []);
+      setHeldoutRuns(Array.isArray(data.heldoutRuns) ? data.heldoutRuns : []);
       setErrorBanner(null);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Failed to load rollout state");
@@ -208,55 +222,116 @@ export function AgentHubSkillsRollout({ workspaceRoot }: { workspaceRoot: string
                   </p>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {ver.status !== "active" && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={isBusy}
-                      aria-label={`Run Replay ${ver.skillId} v${ver.version}`}
-                      onClick={() =>
-                        void postAction(
-                          {
-                            action: "paired_replay",
-                            skillId: ver.skillId,
-                            baselineVersion: auth?.activeVersion ?? Math.max(1, ver.version - 1),
-                            candidateVersion: ver.version,
-                          },
-                          rowKey,
-                          `Isolated paired replay completed for ${ver.skillId} v${ver.version}.`
-                        )
-                      }
-                      className="h-7 gap-1 text-xs"
-                    >
-                      <Play className="size-3" />
-                      Run Replay
-                    </Button>
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={isBusy}
+                        aria-label={`Run Replay ${ver.skillId} v${ver.version}`}
+                        onClick={() =>
+                          void postAction(
+                            {
+                              action: "paired_replay",
+                              skillId: ver.skillId,
+                              baselineVersion: auth?.activeVersion ?? Math.max(1, ver.version - 1),
+                              candidateVersion: ver.version,
+                            },
+                            rowKey,
+                            `Isolated paired replay completed for ${ver.skillId} v${ver.version}.`
+                          )
+                        }
+                        className="h-7 gap-1 text-xs"
+                      >
+                        <Play className="size-3" />
+                        Run Replay
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={isBusy}
+                        aria-label={`Run Holdout ${ver.skillId} v${ver.version}`}
+                        onClick={() =>
+                          void postAction(
+                            {
+                              action: "heldout_eval",
+                              skillId: ver.skillId,
+                              baselineVersion: auth?.activeVersion ?? Math.max(1, ver.version - 1),
+                              candidateVersion: ver.version,
+                            },
+                            rowKey,
+                            `Heldout benchmark completed for ${ver.skillId} v${ver.version}.`
+                          )
+                        }
+                        className="h-7 gap-1 text-xs"
+                      >
+                        Run Holdout
+                      </Button>
+                    </>
                   )}
-                  {ver.status === "shadow" && auth && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={isBusy}
-                      aria-label={`Promote ${ver.skillId} v${ver.version}`}
-                      onClick={() =>
-                        void postAction(
-                          {
-                            action: "rollout_promote",
-                            skillId: ver.skillId,
-                            targetVersion: ver.version,
-                            expectedActiveVersion: auth.activeVersion,
-                            expectedRevision: auth.revision,
-                          },
-                          rowKey,
-                          `Promoted ${ver.skillId} to v${ver.version}.`
-                        )
-                      }
-                      className="h-7 gap-1 text-xs"
-                    >
-                      <ShieldCheck className="size-3" />
-                      Promote
-                    </Button>
+                  {(ver.status === "shadow" || ver.status === "candidate" || ver.status === "replayed") && auth && (
+                    <>
+                      {!auth.optInWorkspace && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={isBusy}
+                          aria-label={`Enable Opt-In ${ver.skillId}`}
+                          onClick={() =>
+                            void postAction(
+                              {
+                                action: "rollout_opt_in",
+                                skillId: ver.skillId,
+                                optInWorkspace: true,
+                              },
+                              rowKey,
+                              `Opt-in enabled for ${ver.skillId}.`
+                            )
+                          }
+                          className="h-7 gap-1 text-xs"
+                        >
+                          Enable Opt-In
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={isBusy}
+                        aria-label={`Promote ${ver.skillId} v${ver.version}`}
+                        onClick={() => {
+                          const matchedReplay = replayRuns.find(
+                            (r) =>
+                              r.skillId === ver.skillId &&
+                              r.candidateVersion === ver.version &&
+                              r.promotionReady
+                          );
+                          const matchedHoldout = heldoutRuns.find(
+                            (h) =>
+                              h.skillId === ver.skillId &&
+                              h.candidateVersion === ver.version &&
+                              h.eligibleForPromotion
+                          );
+                          void postAction(
+                            {
+                              action: "rollout_promote",
+                              skillId: ver.skillId,
+                              targetVersion: ver.version,
+                              expectedActiveVersion: auth.activeVersion,
+                              expectedRevision: auth.revision,
+                              replayRunId: matchedReplay?.runId ?? null,
+                              heldoutEvalId: matchedHoldout?.evalId ?? null,
+                            },
+                            rowKey,
+                            `Promoted ${ver.skillId} to v${ver.version}.`
+                          );
+                        }}
+                        className="h-7 gap-1 text-xs"
+                      >
+                        <ShieldCheck className="size-3" />
+                        Promote
+                      </Button>
+                    </>
                   )}
                   {ver.status === "active" && (
                     <>

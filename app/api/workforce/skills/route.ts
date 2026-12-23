@@ -24,6 +24,7 @@ import {
   type PinnedReplayRegistry,
 } from "@/lib/learning/skill-replay";
 import {
+  computeVersionedSkillContentHash,
   executeServerPairedSkillReplay,
   listServerReplayRegistries,
   registerServerReplayRegistry,
@@ -34,12 +35,15 @@ import {
   runSkillVersionHeldoutEvaluation,
   wipeSkillHeldoutEvaluationsForScope,
 } from "@/lib/learning/heldout-service";
+import { getLearningPolicy } from "@/lib/learning/lesson-candidates";
 import {
   getWorkspaceSkillRolloutSnapshot,
   pauseOrQuarantineSkillVersion,
   promoteSkillRolloutVersion,
   recordShadowDecision,
   registerSkillRolloutVersion,
+  setWorkspaceSkillRolloutOptIn,
+  wipeSkillRolloutAndLearningScope,
   type SkillRolloutEvidence,
   type SkillRolloutStatus,
 } from "@/lib/learning/skill-rollout";
@@ -217,15 +221,35 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "approve") {
+    const skillId = String(body.skillId ?? "");
+    const version = Number(body.version ?? 1);
+    const skill = getSkillVersion({ skillId, version, ownerId: auth.userId, workspaceRoot });
+    if (!skill) return NextResponse.json({ ok: false, error: "Skill version not found." }, { status: 404 });
+    const rolloutSnap = getWorkspaceSkillRolloutSnapshot({ ownerId: auth.userId, workspaceRoot });
+    const managedByRollout = rolloutSnap.authorities.some((a) => a.skillId === skillId);
+    if (
+      (managedByRollout || body.evidence !== undefined || body.promoteToRollout === true) &&
+      skill.evaluationReport?.mode === "simulated" &&
+      !body.replayRunId
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Simulated-only replay cannot promote a rollout-managed skill; run server paired replay and holdout evaluation.",
+        },
+        { status: 409 }
+      );
+    }
     const res = approveSkillVersion({
-      skillId: String(body.skillId ?? ""),
-      version: Number(body.version ?? 1),
+      skillId,
+      version,
       ownerId: auth.userId,
       workspaceRoot,
       decisionSource: "user",
     });
     if (!res.ok) return NextResponse.json(res, { status: 409 });
-    return NextResponse.json(res);
+    return NextResponse.json({ ...res, rolloutPromoted: false });
   }
 
   if (body.action === "pin_routine") {
@@ -270,20 +294,65 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "rollout_register") {
+    const skillId = String(body.skillId ?? "");
+    const version = Number(body.version ?? 1);
+    const storedSkill = getSkillVersion({ skillId, version, ownerId: auth.userId, workspaceRoot });
+    const authoritativeHash = storedSkill
+      ? computeVersionedSkillContentHash(storedSkill)
+      : String(body.contentHash ?? "hash-v1");
+    const status = String(body.status ?? "candidate") as SkillRolloutStatus;
+    // Candidate registration NEVER trusts client-forged isolated_replay/holdoutVerified claims
+    // and NEVER silently turns workspace opt-in ON (opt-in defaults to OFF!).
+    const sanitizedEvidence: Omit<SkillRolloutEvidence, "modelWeightsAdapted"> = {
+      replayMode: "simulated",
+      replayRunId: null,
+      heldoutEvalId: null,
+      holdoutVerified: false,
+      holdoutComparable: false,
+      holdoutWinDelta: 0,
+      requiredControlsPassed: false,
+      policyViolations: 0,
+      sampleSize: 0,
+      worsenedCases: 0,
+      comparisonSummary:
+        status === "active" ? "Initial active baseline version" : "Awaiting server replay & holdout",
+    };
     const res = registerSkillRolloutVersion({
       ownerId: auth.userId,
       workspaceRoot,
-      skillId: String(body.skillId ?? ""),
-      version: Number(body.version ?? 1),
+      skillId,
+      version,
       parentVersion: body.parentVersion == null ? null : Number(body.parentVersion),
-      contentHash: String(body.contentHash ?? "hash-v1"),
-      status: String(body.status ?? "candidate") as SkillRolloutStatus,
-      allowedTools: Array.isArray(body.allowedTools) ? body.allowedTools.map(String) : ["read_file"],
+      contentHash: authoritativeHash,
+      status,
+      allowedTools: storedSkill
+        ? storedSkill.requiredTools
+        : Array.isArray(body.allowedTools)
+          ? body.allowedTools.map(String)
+          : ["read_file"],
       permissionWidened: Boolean(body.permissionWidened),
-      evidence: (body.evidence ?? {}) as Omit<SkillRolloutEvidence, "modelWeightsAdapted">,
-      optInWorkspace: Boolean(body.optInWorkspace),
+      evidence: sanitizedEvidence,
+      optInWorkspace: false,
     });
     return NextResponse.json({ ok: true, ...res }, { status: 201 });
+  }
+
+  if (body.action === "rollout_opt_in") {
+    const authority = setWorkspaceSkillRolloutOptIn({
+      ownerId: auth.userId,
+      workspaceRoot,
+      skillId: String(body.skillId ?? ""),
+      optInWorkspace: Boolean(body.optInWorkspace),
+    });
+    return NextResponse.json({ ok: true, authority });
+  }
+
+  if (body.action === "rollout_wipe") {
+    const wiped = wipeSkillRolloutAndLearningScope({
+      ownerId: auth.userId,
+      workspaceRoot,
+    });
+    return NextResponse.json({ ok: true, ...wiped });
   }
 
   if (body.action === "rollout_shadow") {
@@ -301,6 +370,8 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "rollout_promote") {
+    const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(workspaceRoot));
+    const learningPolicy = getLearningPolicy({ ownerId: auth.userId, workspaceScope: workspaceKey });
     const res = promoteSkillRolloutVersion({
       ownerId: auth.userId,
       workspaceRoot,
@@ -309,6 +380,13 @@ export async function POST(request: Request) {
       expectedActiveVersion: body.expectedActiveVersion == null ? null : Number(body.expectedActiveVersion),
       expectedRevision: Number(body.expectedRevision ?? 1),
       decisionSource: "user",
+      replayRunId: typeof body.replayRunId === "string" ? body.replayRunId : null,
+      heldoutEvalId: typeof body.heldoutEvalId === "string" ? body.heldoutEvalId : null,
+      requireServerEvidence: true,
+      autoMemoryEnabled:
+        typeof body.autoMemoryEnabled === "boolean"
+          ? body.autoMemoryEnabled && learningPolicy.autoMemoryEnabled
+          : learningPolicy.autoMemoryEnabled,
       approvePolicyChange: Boolean(body.approvePolicyChange),
       reason: typeof body.reason === "string" ? body.reason : undefined,
     });
