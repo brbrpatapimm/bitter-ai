@@ -225,12 +225,18 @@ export async function POST(request: Request) {
     const version = Number(body.version ?? 1);
     const skill = getSkillVersion({ skillId, version, ownerId: auth.userId, workspaceRoot });
     if (!skill) return NextResponse.json({ ok: false, error: "Skill version not found." }, { status: 404 });
-    if (skill.evaluationReport?.mode === "simulated" && !body.replayRunId) {
+    const rolloutSnap = getWorkspaceSkillRolloutSnapshot({ ownerId: auth.userId, workspaceRoot });
+    const managedByRollout = rolloutSnap.authorities.some((a) => a.skillId === skillId);
+    if (
+      (managedByRollout || body.evidence !== undefined || body.promoteToRollout === true) &&
+      skill.evaluationReport?.mode === "simulated" &&
+      !body.replayRunId
+    ) {
       return NextResponse.json(
         {
           ok: false,
           error:
-            "Simulated-only replay cannot approve a skill version; run server paired replay and holdout evaluation.",
+            "Simulated-only replay cannot promote a rollout-managed skill; run server paired replay and holdout evaluation.",
         },
         { status: 409 }
       );
@@ -243,7 +249,7 @@ export async function POST(request: Request) {
       decisionSource: "user",
     });
     if (!res.ok) return NextResponse.json(res, { status: 409 });
-    return NextResponse.json(res);
+    return NextResponse.json({ ...res, rolloutPromoted: false });
   }
 
   if (body.action === "pin_routine") {
