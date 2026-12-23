@@ -127,6 +127,15 @@ export type LegacyPauseReason =
   | "no_changes"
   | "blocked";
 
+export interface CanonicalVerificationDecisionRef {
+  decisionId: string;
+  patchFingerprint: string;
+  generation: number;
+  status: "untested" | "cancelled" | "failed" | "stale" | "blocked" | "verified";
+  allowMerge: boolean;
+  reasons: string[];
+}
+
 export interface TurnOutcomeDecisionInput {
   aborted?: boolean;
   errored?: boolean;
@@ -151,6 +160,7 @@ export interface TurnOutcomeDecisionInput {
   testIntegrity?: TestIntegrityReport | null;
   checkpointId?: string | null;
   evidence?: TurnEvidenceManifest;
+  verificationDecision?: CanonicalVerificationDecisionRef | null;
 }
 
 export interface UnifiedTurnOutcome {
@@ -166,6 +176,7 @@ export interface UnifiedTurnOutcome {
   noChangesReason?: NoChangesReason | null;
   partialDetails?: TurnPartialDetails | null;
   verification?: VerificationEvidence | null;
+  verificationDecision?: CanonicalVerificationDecisionRef | null;
   evidence?: TurnEvidenceManifest;
 }
 
@@ -181,5 +192,6 @@ export interface TurnOutcomeItem {
   checkpointId?: string | null;
   noChangesReason?: NoChangesReason | null;
   verification?: VerificationEvidence | null;
+  verificationDecision?: CanonicalVerificationDecisionRef | null;
   evidence?: TurnEvidenceManifest;
 }

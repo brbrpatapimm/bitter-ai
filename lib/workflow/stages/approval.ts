@@ -104,6 +104,14 @@ export async function finalizeApprovalGateStage(
       reason: blockedReason,
       stale: decision.status === "stale",
     },
+    verificationDecision: {
+      decisionId: decision.decisionId,
+      patchFingerprint: decision.patchFingerprint,
+      generation: decision.generation,
+      status: decision.status,
+      allowMerge: decision.allowMerge,
+      reasons: decision.reasons,
+    },
   });
 
   upsertWorkflowStageRun({
@@ -164,6 +172,7 @@ export async function finalizeApprovalGateStage(
       allowFromInternalAutoMerge: true,
       expectedPatchFingerprint: currentFingerprint,
       expectedGeneration: generation,
+      ...(params.artifactScope ? { artifactScope: params.artifactScope } : {}),
     });
     if (!mergeOutcome.ok) {
       updateWorkflowRun(runId, { error: mergeOutcome.message });

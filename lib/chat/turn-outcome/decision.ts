@@ -330,7 +330,11 @@ export function evaluateCanonicalTurnOutcome(signals: TurnOutcomeDecisionInput):
       evaluatePartialPriority(signals, meta, applied) ??
       evaluateCompletionOutcome(signals, meta, applied, verification);
   }
-  return verification ? { ...result, verification } : result;
+  return {
+    ...result,
+    ...(verification ? { verification } : {}),
+    ...(signals.verificationDecision ? { verificationDecision: signals.verificationDecision } : {}),
+  };
 }
 
 export function mapOutcomeToLegacyTrace(
@@ -376,6 +380,7 @@ export function buildTurnOutcomeItem(id: string, outcome: UnifiedTurnOutcome): T
     ...(outcome.checkpointId ? { checkpointId: outcome.checkpointId } : {}),
     ...(outcome.noChangesReason ? { noChangesReason: outcome.noChangesReason } : {}),
     ...(outcome.verification ? { verification: outcome.verification } : {}),
+    ...(outcome.verificationDecision ? { verificationDecision: outcome.verificationDecision } : {}),
     ...(outcome.evidence ? { evidence: outcome.evidence } : {}),
   };
 }

@@ -72,10 +72,30 @@ export function AgentHubReview({
         const highCount = run.reviewFindings.filter((f) => f.severity === "high").length;
         const feedback = feedbackByRun[run.id] ?? "";
         const allDiffLines = run.diffPreview ? run.diffPreview.split(/\r?\n/) : [];
+        const mergeStage = run.stages.find((s) => s.stageKey === "merge_gate");
+        const rawDec = mergeStage?.handoff?.verificationDecision as
+          | {
+              decisionId?: string;
+              status?: string;
+              allowMerge?: boolean;
+              patchFingerprint?: string;
+              reasons?: string[];
+            }
+          | null
+          | undefined;
+        const decisionId = rawDec?.decisionId ?? null;
+        const decisionStatus = rawDec?.status ?? (run.verifyStatus === "failed" ? "failed" : "untested");
+        const decisionFingerprint =
+          rawDec?.patchFingerprint ?? mergeStage?.handoff?.patchFingerprint ?? null;
+        const decisionReasons = Array.isArray(rawDec?.reasons) ? rawDec.reasons : [];
+        const mergeBlockedByDecision = Boolean(rawDec && rawDec.allowMerge === false);
 
         return (
           <div
             key={run.id}
+            data-decision-id={decisionId ?? undefined}
+            data-patch-fingerprint={decisionFingerprint ?? undefined}
+            data-decision-status={decisionStatus}
             className="rounded-xl border border-border bg-card/60 p-4"
           >
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -123,8 +143,32 @@ export function AgentHubReview({
                 >
                   Verify: {run.verifyStatus}
                 </Badge>
+                <Badge
+                  variant="outline"
+                  className={cn(
+                    decisionStatus === "verified"
+                      ? "border-[#8ab89d]/35 bg-[#8ab89d]/10 text-[#8ab89d]"
+                      : decisionStatus === "failed"
+                        ? "border-[#cf8a92]/35 bg-[#cf8a92]/10 text-[#cf8a92]"
+                        : decisionStatus === "stale" || decisionStatus === "blocked"
+                          ? "border-[#d6b277]/35 bg-[#d6b277]/10 text-[#d6b277]"
+                          : "text-muted-foreground"
+                  )}
+                >
+                  Gate: {decisionStatus}
+                  {decisionId ? ` (${decisionId.slice(0, 10)})` : ""}
+                </Badge>
               </div>
             </div>
+
+            {decisionReasons.length > 0 && decisionStatus !== "verified" && (
+              <div
+                role="alert"
+                className="mt-2 rounded-lg border border-[#d6b277]/35 bg-[#d6b277]/10 px-2.5 py-1.5 text-[11px] text-[#d6b277]"
+              >
+                {decisionReasons.join(" ")}
+              </div>
+            )}
 
             {run.reviewSummary && (
               <p className="mt-2.5 whitespace-pre-wrap text-xs text-muted-foreground">
@@ -216,7 +260,8 @@ export function AgentHubReview({
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={isBusy}
+                      disabled={isBusy || mergeBlockedByDecision}
+                      title={mergeBlockedByDecision ? decisionReasons.join(" ") : undefined}
                       onClick={() => onApproveMerge(run.id)}
                       className="h-7 gap-1.5 border-[#2f6f4f]/30 bg-[#2f6f4f]/10 text-xs text-[#2f6f4f] hover:bg-[#2f6f4f]/15 dark:border-[#8ab89d]/35 dark:bg-[#8ab89d]/10 dark:text-[#8ab89d] dark:hover:bg-[#8ab89d]/20 dark:hover:text-[#a8d0b8]"
                     >

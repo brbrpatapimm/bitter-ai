@@ -275,7 +275,18 @@ export async function POST(request: Request) {
     if (action === "approve_merge") {
       const runId = String(body.runId ?? body.id ?? "").trim();
       if (!runId) return NextResponse.json({ error: "runId is required" }, { status: 400 });
-      const res = await approveAndMergeWorkflowRun(runId);
+      const expectedPatchFingerprint =
+        typeof body.expectedPatchFingerprint === "string" && body.expectedPatchFingerprint.trim()
+          ? body.expectedPatchFingerprint.trim()
+          : undefined;
+      const expectedGeneration =
+        typeof body.expectedGeneration === "number" && Number.isFinite(body.expectedGeneration)
+          ? body.expectedGeneration
+          : undefined;
+      const res = await approveAndMergeWorkflowRun(runId, {
+        ...(expectedPatchFingerprint ? { expectedPatchFingerprint } : {}),
+        ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+      });
       return NextResponse.json(
         { ...res, ...(await snapshot()) },
         { status: res.ok ? 200 : 409 }

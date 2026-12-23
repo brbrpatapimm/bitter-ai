@@ -34,6 +34,10 @@ export interface WorkflowActionResult {
   ok: boolean;
   message: string;
   run?: WorkflowRunData | null;
+  decisionId?: string | null;
+  patchFingerprint?: string | null;
+  decisionStatus?: "untested" | "cancelled" | "failed" | "stale" | "blocked" | "verified" | null;
+  reasons?: string[];
 }
 
 export interface PatchManifestEntry {
