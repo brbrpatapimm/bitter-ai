@@ -78,6 +78,11 @@ export interface RunSubagentOptions {
   localCwd: string;
   persistLocalCwd?: string;
   allowMutations: boolean;
+  isPlanMode?: boolean;
+  pinnedModel?: string | null;
+  contextWindowByModel?: ReadonlyMap<string, number>;
+  teamBudget?: import("./team-budget").TeamBudgetLedger;
+  reservationId?: string;
   fileMap: Map<string, string>;
   signal: AbortSignal;
   checkpointId?: string;

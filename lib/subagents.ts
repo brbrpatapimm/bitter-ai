@@ -36,6 +36,18 @@ export {
 } from "./subagents/parallel";
 
 export {
+  TeamBudgetLedger,
+  createTeamBudgetLedger,
+  type BudgetReservationStatus,
+  type DispatchBudgetPlan,
+  type TeamBudgetConfig,
+  type TeamBudgetDecisionEntry,
+  type TeamBudgetReservationRecord,
+  type TeamBudgetSnapshot,
+  type TeamBudgetUsageRecord,
+} from "./subagents/team-budget";
+
+export {
   buildIsolatedDelegationPacket,
   DelegationBudgetPool,
   DelegationStopTree,

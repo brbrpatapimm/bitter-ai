@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { updateWorkflowRun, upsertWorkflowStageRun } from "@/lib/engineering-store";
 import type { WorkflowReviewFinding, WorkflowRunData } from "@/lib/types";
 import { resolveGitRoot } from "@/lib/workflow/git/git-exec";
+import { createTeamBudgetLedger } from "@/lib/subagents/team-budget";
 import { createWorkflowWorktree, removeWorkflowWorktree } from "@/lib/workflow/git/worktree";
 import { hasBlockingReviewFindings } from "@/lib/workflow/parsers/findings-parser";
 import { MAX_WORKFLOW_AUTOFIX_ROUNDS } from "@/lib/workflow/presets";
@@ -279,6 +280,14 @@ export async function runMutatingWorkflow(params: {
   const wt = await ensureIsolatedWorktree(run, runId, gitRoot, signal, userFeedback);
   if (!wt || signal.aborted) return;
 
+  const teamBudget = createTeamBudgetLedger({
+    rootRunId: runId,
+    totalTokens: 96_000,
+    synthesisReserveTokens: 12_000,
+    verificationReserveTokens: 8_000,
+    pinnedModel: models.isExplicitCustomModel ? (models.effectiveSmart[0] ?? null) : null,
+  });
+
   const ctx: MutatingExecutionContext = {
     run,
     runId,
@@ -288,6 +297,7 @@ export async function runMutatingWorkflow(params: {
     emptyFileMap,
     signal,
     stageIdxOf,
+    teamBudget,
   };
 
   let planContext = "";
