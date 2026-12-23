@@ -154,6 +154,18 @@ export function killCommandProcessTree(
         // Retry once or fall back to direct kill below
       }
     }
+    // Scoped Windows orphan reap: if parent PID died mid-CreateProcess, taskkill /PID <pid> /T
+    // stops walking once <pid> exits, leaving direct children with ParentProcessId == <pid> alive.
+    // Reap strictly by exact owned ParentProcessId (never by global process name).
+    try {
+      const reapCmd = `Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${pid}' -ErrorAction SilentlyContinue | ForEach-Object { & taskkill /PID $_.ProcessId /T /F 2>$null | Out-Null }`;
+      spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", reapCmd], {
+        windowsHide: true,
+        timeout: 4000,
+      });
+    } catch {
+      // Best-effort scoped orphan reap
+    }
   }
   try {
     proc?.kill("SIGKILL");

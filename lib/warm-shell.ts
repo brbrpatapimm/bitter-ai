@@ -228,8 +228,10 @@ class WarmPowerShellManager {
       }
     });
 
-    const handleTermination = (code: number | null) => {
-      markProcessClosed(proc);
+    const handleTermination = (code: number | null, isCloseEvent: boolean) => {
+      if (isCloseEvent) {
+        markProcessClosed(proc);
+      }
       if (this.proc !== proc) return;
       this.proc = null;
       this.ready = false;
@@ -259,9 +261,9 @@ class WarmPowerShellManager {
       }
     };
 
-    proc.stdin?.on("error", () => handleTermination(1));
-    proc.on("error", () => handleTermination(1));
-    proc.on("close", (code) => handleTermination(code));
+    proc.stdin?.on("error", () => handleTermination(1, false));
+    proc.on("error", () => handleTermination(1, false));
+    proc.on("close", (code) => handleTermination(code, true));
     this.scheduleIdleReap();
   }
 
@@ -393,7 +395,7 @@ class WarmPowerShellManager {
 
     const isReady = await this.waitForReady(Math.min(8_000, params.timeoutMs), params.signal);
     if (params.signal?.aborted) {
-      if (spawnedForCall && !this.ready) {
+      if (spawnedForCall && !this.activeJob) {
         const killed = this.destroyInternal();
         await waitForProcessClose(killed);
       }
