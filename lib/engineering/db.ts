@@ -237,7 +237,13 @@ export function openEngineeringDb(baseDataDir?: string): SqliteDatabaseLike | nu
   return db;
 }
 
-export function recoverInterruptedWorkflowRuns(baseDataDir?: string): number {
+export function recoverInterruptedWorkflowRuns(
+  baseDataDir?: string,
+  options?: { hasLiveResidentLease?: boolean }
+): number {
+  if (options?.hasLiveResidentLease) {
+    return 0;
+  }
   const db = openEngineeringDb(baseDataDir);
   if (!db) return 0;
   return recoverInterruptedRunsInternal(db);
