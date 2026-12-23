@@ -1,6 +1,8 @@
+import path from "node:path";
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { computeCanonicalWorkspaceKey } from "@/lib/workforce/agent-profiles";
 import { getTeachDraft } from "@/lib/workforce/teach-recorder";
 import {
   approveSkillVersion,
@@ -14,7 +16,18 @@ import {
   revokeSkillVersion,
   type SkillReplayFixture,
 } from "@/lib/workforce/versioned-skills";
-import { buildReplayDashboardView, getPairedSkillReplay } from "@/lib/learning/skill-replay";
+import {
+  buildReplayDashboardView,
+  getPairedSkillReplay,
+  listPairedSkillReplays,
+  wipePairedSkillReplaysForScope,
+  type PinnedReplayRegistry,
+} from "@/lib/learning/skill-replay";
+import {
+  executeServerPairedSkillReplay,
+  listServerReplayRegistries,
+  registerServerReplayRegistry,
+} from "@/lib/learning/skill-replay-server";
 import {
   getWorkspaceSkillRolloutSnapshot,
   pauseOrQuarantineSkillVersion,
@@ -39,13 +52,26 @@ export async function GET(request: Request) {
   if (!workspaceRoot) return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
   const routineId = url.searchParams.get("routineId")?.trim();
   const replayRunId = url.searchParams.get("replayRunId")?.trim();
+  const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(workspaceRoot));
   const replayRecord = replayRunId ? getPairedSkillReplay(replayRunId) : null;
+  const scopedReplayRecord =
+    replayRecord && replayRecord.ownerId === auth.userId && replayRecord.workspaceKey === workspaceKey
+      ? replayRecord
+      : null;
+  const replayRuns = listPairedSkillReplays({
+    ownerId: auth.userId,
+    workspaceRoot,
+    skillId: url.searchParams.get("skillId")?.trim() || undefined,
+    limit: 12,
+  }).map(buildReplayDashboardView);
   return NextResponse.json({
     matches: matchApprovedSkillsWithReason({ ownerId: auth.userId, workspaceRoot }),
     rollout: getWorkspaceSkillRolloutSnapshot({ ownerId: auth.userId, workspaceRoot }),
+    replayRuns,
+    registries: listServerReplayRegistries(),
     ...(routineId ? { pin: getRoutineSkillPin({ routineId, ownerId: auth.userId, workspaceRoot }) } : {}),
-    ...(replayRecord && replayRecord.ownerId === auth.userId
-      ? { replayDashboard: buildReplayDashboardView(replayRecord) }
+    ...(scopedReplayRecord
+      ? { replayDashboard: buildReplayDashboardView(scopedReplayRecord) }
       : {}),
   });
 }
@@ -88,7 +114,54 @@ export async function POST(request: Request) {
       fixtures: Array.isArray(body.fixtures) ? (body.fixtures as SkillReplayFixture[]) : [],
     });
     if (!res.ok) return NextResponse.json(res, { status: 404 });
-    return NextResponse.json(res);
+    return NextResponse.json({ ...res, mode: "simulated", promotionEligible: false });
+  }
+
+  if (body.action === "register_replay_registry") {
+    const reg = body.registry as PinnedReplayRegistry | undefined;
+    if (!reg || typeof reg !== "object") {
+      return NextResponse.json({ error: "registry payload is required" }, { status: 400 });
+    }
+    const res = registerServerReplayRegistry({ registry: reg });
+    if (!res.ok) return NextResponse.json(res, { status: 400 });
+    return NextResponse.json(res, { status: 201 });
+  }
+
+  if (body.action === "paired_replay" || body.action === "paired_replay_resume") {
+    const res = executeServerPairedSkillReplay({
+      ownerId: auth.userId,
+      workspaceRoot,
+      skillId: String(body.skillId ?? ""),
+      baselineVersion: Number(body.baselineVersion ?? 1),
+      candidateVersion: Number(body.candidateVersion ?? 2),
+      registryId: typeof body.registryId === "string" && body.registryId.trim() ? body.registryId.trim() : undefined,
+      runId:
+        body.action === "paired_replay_resume" && typeof body.runId === "string" && body.runId.trim()
+          ? body.runId.trim()
+          : undefined,
+      allowedTools: Array.isArray(body.allowedTools) ? body.allowedTools.map(String) : undefined,
+      budgetUsd: typeof body.budgetUsd === "number" ? body.budgetUsd : undefined,
+      seed: typeof body.seed === "number" ? body.seed : undefined,
+      autoMemoryEnabled:
+        typeof body.autoMemoryEnabled === "boolean" ? body.autoMemoryEnabled : undefined,
+      interruptAfterSide: body.interruptAfterSide === "baseline" ? "baseline" : undefined,
+    });
+    if (!res.ok) {
+      return NextResponse.json(
+        { ok: false, setupFailure: res.setupFailure, error: res.error },
+        { status: res.status }
+      );
+    }
+    return NextResponse.json(res, { status: 200 });
+  }
+
+  if (body.action === "replay_wipe") {
+    const deleted = wipePairedSkillReplaysForScope({
+      ownerId: auth.userId,
+      workspaceRoot,
+      skillId: typeof body.skillId === "string" && body.skillId.trim() ? body.skillId.trim() : undefined,
+    });
+    return NextResponse.json({ ok: true, deleted });
   }
 
   if (body.action === "approve") {
