@@ -25,6 +25,32 @@ export interface ThreeStateComparison {
 export interface RefactorGroupPreview {
   groupId: string; taskId: string; workspaceKey: string; protectingTests: string[];
   previewFingerprint: string; hasConflict: boolean; entries: ThreeStateComparison[]; stagedPaths: string[];
+  groupVersion: number; latestReceipt: ReviewUndoReceipt | null;
+}
+
+export type RefactorGroupCategory = "restorable" | "conflict" | "restored";
+
+export interface RefactorGroupListItem {
+  groupId: string;
+  taskId: string;
+  workspaceKey: string;
+  category: RefactorGroupCategory;
+  fileCount: number;
+  protectingTests: string[];
+  hasConflict: boolean;
+  previewFingerprint: string;
+  groupVersion: number;
+  createdAt: number;
+  latestReceipt: ReviewUndoReceipt | null;
+}
+
+export interface RefactorGroupListing {
+  workspaceKey: string;
+  groups: RefactorGroupListItem[];
+  restorable: RefactorGroupListItem[];
+  conflict: RefactorGroupListItem[];
+  restored: RefactorGroupListItem[];
+  recommendedGroupId: string | null;
 }
 
 export interface ReviewUndoReceipt {
@@ -187,6 +213,108 @@ function buildPreviewEntries(
   };
 }
 
+function mapReceiptRow(row: Record<string, unknown>, idempotent: boolean): ReviewUndoReceipt {
+  return {
+    receiptId: String(row.receipt_id),
+    receiptKey: String(row.receipt_key),
+    groupId: String(row.group_id),
+    status: String(row.status) as ReviewUndoReceipt["status"],
+    idempotent,
+    restoredPaths: JSON.parse(String(row.restored_paths_json ?? "[]")) as string[],
+    deletedPaths: JSON.parse(String(row.deleted_paths_json ?? "[]")) as string[],
+    conflictPaths: JSON.parse(String(row.conflict_paths_json ?? "[]")) as string[],
+    evidenceInvalidated: true,
+    previewFingerprint: String(row.preview_fingerprint),
+    recordedAt: Number(row.recorded_at ?? 0),
+  };
+}
+
+function findLatestReceiptForGroup(
+  db: ReturnType<typeof openWorkforceDb>,
+  ownerId: string,
+  workspaceKey: string,
+  groupId: string
+): ReviewUndoReceipt | null {
+  const row = db
+    .prepare(
+      `SELECT * FROM refactor_undo_receipts
+       WHERE owner_id = ? AND workspace_key = ? AND group_id = ?
+       ORDER BY recorded_at DESC LIMIT 1`
+    )
+    .get(ownerId, workspaceKey, groupId) as Record<string, unknown> | undefined;
+  return row ? mapReceiptRow(row, false) : null;
+}
+
+export function listRefactorGroupsForWorkspace(params: {
+  ownerId: string;
+  workspaceRoot: string;
+  taskId?: string | null;
+  limit?: number;
+  baseDataDir?: string;
+}): RefactorGroupListing {
+  const db = ensureSchema(params.baseDataDir);
+  const ownerId = params.ownerId.trim();
+  const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(params.workspaceRoot));
+  const limit = Math.max(1, Math.min(50, Math.floor(params.limit ?? 20)));
+  const rows = db
+    .prepare(
+      `SELECT * FROM refactor_undo_groups
+       WHERE owner_id = ? AND workspace_key = ?
+       ORDER BY created_at DESC LIMIT ?`
+    )
+    .all(ownerId, workspaceKey, limit) as Array<Record<string, unknown>>;
+
+  const groups: RefactorGroupListItem[] = [];
+  for (const row of rows) {
+    const groupId = String(row.group_id ?? "");
+    const taskId = String(row.task_id ?? "");
+    const createdAt = Number(row.created_at ?? 0);
+    const files = JSON.parse(String(row.files_json ?? "[]")) as RefactorGroupFileSpec[];
+    const protectingTests = JSON.parse(String(row.protecting_tests_json ?? "[]")) as string[];
+    const computed = buildPreviewEntries(params.workspaceRoot, files);
+    const latestReceipt = findLatestReceiptForGroup(db, ownerId, workspaceKey, groupId);
+    const allAlreadyRestored =
+      computed.entries.length > 0 && computed.entries.every((e) => e.status === "already_restored");
+    const category: RefactorGroupCategory =
+      latestReceipt?.status === "restored" || allAlreadyRestored
+        ? "restored"
+        : computed.hasConflict
+          ? "conflict"
+          : "restorable";
+
+    groups.push({
+      groupId,
+      taskId,
+      workspaceKey,
+      category,
+      fileCount: files.length,
+      protectingTests,
+      hasConflict: computed.hasConflict,
+      previewFingerprint: computed.fingerprint,
+      groupVersion: createdAt,
+      createdAt,
+      latestReceipt,
+    });
+  }
+
+  const restorable = groups.filter((g) => g.category === "restorable");
+  const conflict = groups.filter((g) => g.category === "conflict");
+  const restored = groups.filter((g) => g.category === "restored");
+
+  // Never auto-select a group belonging to a different conversation/task when taskId is supplied
+  const requestedTaskId = params.taskId?.trim() || "";
+  let recommendedGroupId: string | null = null;
+  if (requestedTaskId) {
+    const sameTask = groups.find((g) => g.taskId === requestedTaskId && g.category !== "restored")
+      ?? groups.find((g) => g.taskId === requestedTaskId);
+    recommendedGroupId = sameTask ? sameTask.groupId : null;
+  } else {
+    recommendedGroupId = restorable[0]?.groupId ?? conflict[0]?.groupId ?? restored[0]?.groupId ?? null;
+  }
+
+  return { workspaceKey, groups, restorable, conflict, restored, recommendedGroupId };
+}
+
 export function previewRefactorGroupUndo(params: {
   ownerId: string;
   workspaceRoot: string;
@@ -194,14 +322,16 @@ export function previewRefactorGroupUndo(params: {
   baseDataDir?: string;
 }): RefactorGroupPreview | null {
   const db = ensureSchema(params.baseDataDir);
+  const ownerId = params.ownerId.trim();
   const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(params.workspaceRoot));
   const row = db
     .prepare("SELECT * FROM refactor_undo_groups WHERE owner_id = ? AND workspace_key = ? AND group_id = ?")
-    .get(params.ownerId.trim(), workspaceKey, params.groupId.trim());
+    .get(ownerId, workspaceKey, params.groupId.trim()) as Record<string, unknown> | undefined;
   if (!row) return null;
   const files = JSON.parse(String(row.files_json ?? "[]")) as RefactorGroupFileSpec[];
   const protectingTests = JSON.parse(String(row.protecting_tests_json ?? "[]")) as string[];
   const computed = buildPreviewEntries(params.workspaceRoot, files);
+  const latestReceipt = findLatestReceiptForGroup(db, ownerId, workspaceKey, String(row.group_id));
   return {
     groupId: String(row.group_id),
     taskId: String(row.task_id),
@@ -211,6 +341,8 @@ export function previewRefactorGroupUndo(params: {
     hasConflict: computed.hasConflict,
     entries: computed.entries,
     stagedPaths: computed.stagedPaths,
+    groupVersion: Number(row.created_at ?? 0),
+    latestReceipt,
   };
 }
 
@@ -220,6 +352,7 @@ export function applyRefactorGroupUndo(params: {
   groupId: string;
   previewFingerprint: string;
   receiptKey: string;
+  expectedGroupVersion?: number;
   nowMs?: number;
   baseDataDir?: string;
 }):
@@ -228,36 +361,40 @@ export function applyRefactorGroupUndo(params: {
   const db = ensureSchema(params.baseDataDir);
   const ownerId = params.ownerId.trim();
   const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(params.workspaceRoot));
+  const groupId = params.groupId.trim();
+  const receiptKey = params.receiptKey.trim();
   const now = params.nowMs ?? Date.now();
 
-  // Idempotent retry check (FK54C): return exact committed receipt without re-touching disk!
+  // Idempotent retry check (FK54C / N73C): return exact committed receipt without re-touching disk!
   const existingReceipt = db
     .prepare("SELECT * FROM refactor_undo_receipts WHERE owner_id = ? AND workspace_key = ? AND receipt_key = ?")
-    .get(ownerId, workspaceKey, params.receiptKey.trim());
+    .get(ownerId, workspaceKey, receiptKey) as Record<string, unknown> | undefined;
   if (existingReceipt) {
-    return {
-      ok: true,
-      receipt: {
-        receiptId: String(existingReceipt.receipt_id), receiptKey: String(existingReceipt.receipt_key),
-        groupId: String(existingReceipt.group_id), status: String(existingReceipt.status) as ReviewUndoReceipt["status"],
-        idempotent: true,
-        restoredPaths: JSON.parse(String(existingReceipt.restored_paths_json ?? "[]")) as string[],
-        deletedPaths: JSON.parse(String(existingReceipt.deleted_paths_json ?? "[]")) as string[],
-        conflictPaths: JSON.parse(String(existingReceipt.conflict_paths_json ?? "[]")) as string[],
-        evidenceInvalidated: true, previewFingerprint: String(existingReceipt.preview_fingerprint),
-        recordedAt: Number(existingReceipt.recorded_at ?? 0),
-      },
-    };
+    return { ok: true, receipt: mapReceiptRow(existingReceipt, true) };
+  }
+
+  // Also deduplicate reload-retry after disconnect for the same (groupId, previewFingerprint)
+  const existingGroupReceipt = db
+    .prepare(
+      `SELECT * FROM refactor_undo_receipts
+       WHERE owner_id = ? AND workspace_key = ? AND group_id = ? AND status = 'restored' AND preview_fingerprint = ?
+       ORDER BY recorded_at DESC LIMIT 1`
+    )
+    .get(ownerId, workspaceKey, groupId, params.previewFingerprint) as Record<string, unknown> | undefined;
+  if (existingGroupReceipt) {
+    return { ok: true, receipt: mapReceiptRow(existingGroupReceipt, true) };
   }
 
   const groupRow = db
     .prepare("SELECT * FROM refactor_undo_groups WHERE owner_id = ? AND workspace_key = ? AND group_id = ?")
-    .get(ownerId, workspaceKey, params.groupId.trim());
+    .get(ownerId, workspaceKey, groupId) as Record<string, unknown> | undefined;
   if (!groupRow) return { ok: false, status: 404, reason: "Refactor group not found." };
 
+  const groupVersion = Number(groupRow.created_at ?? 0);
   const files = JSON.parse(String(groupRow.files_json ?? "[]")) as RefactorGroupFileSpec[];
   const protectingTests = JSON.parse(String(groupRow.protecting_tests_json ?? "[]")) as string[];
   const live = buildPreviewEntries(params.workspaceRoot, files);
+  const latestReceipt = findLatestReceiptForGroup(db, ownerId, workspaceKey, groupId);
   const livePreview: RefactorGroupPreview = {
     groupId: String(groupRow.group_id),
     taskId: String(groupRow.task_id),
@@ -267,7 +404,26 @@ export function applyRefactorGroupUndo(params: {
     hasConflict: live.hasConflict,
     entries: live.entries,
     stagedPaths: live.stagedPaths,
+    groupVersion,
+    latestReceipt,
   };
+
+  if (
+    typeof params.expectedGroupVersion === "number" &&
+    Number.isFinite(params.expectedGroupVersion) &&
+    params.expectedGroupVersion !== groupVersion
+  ) {
+    return {
+      ok: false,
+      status: 409,
+      reason: "Stale refactor group version: reload preview before confirming Undo.",
+      preview: livePreview,
+    };
+  }
+
+  if (latestReceipt?.status === "restored") {
+    return { ok: true, receipt: { ...latestReceipt, idempotent: true } };
+  }
 
   if (live.fingerprint !== params.previewFingerprint) {
     return {

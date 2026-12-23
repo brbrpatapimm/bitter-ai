@@ -3,6 +3,7 @@ import { resolveAuth } from "@/lib/auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
 import {
   applyRefactorGroupUndo,
+  listRefactorGroupsForWorkspace,
   previewRefactorGroupUndo,
   recordRefactorGroupCheckpoint,
   type RefactorGroupFileSpec,
@@ -20,8 +21,17 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const workspaceRoot = url.searchParams.get("workspaceRoot")?.trim() || "";
   const groupId = url.searchParams.get("groupId")?.trim() || "";
-  if (!workspaceRoot || !groupId) {
-    return NextResponse.json({ error: "workspaceRoot and groupId are required" }, { status: 400 });
+  const taskId = url.searchParams.get("taskId")?.trim() || null;
+  if (!workspaceRoot) {
+    return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
+  }
+  if (!groupId) {
+    const listing = listRefactorGroupsForWorkspace({
+      ownerId: auth.userId,
+      workspaceRoot,
+      taskId,
+    });
+    return NextResponse.json({ workspaceRoot, ...listing });
   }
   const preview = previewRefactorGroupUndo({ ownerId: auth.userId, workspaceRoot, groupId });
   if (!preview) return NextResponse.json({ error: "Refactor group not found" }, { status: 404 });
@@ -63,6 +73,8 @@ export async function POST(request: Request) {
       groupId,
       previewFingerprint: String(body.previewFingerprint ?? ""),
       receiptKey: String(body.receiptKey ?? ""),
+      expectedGroupVersion:
+        typeof body.expectedGroupVersion === "number" ? body.expectedGroupVersion : undefined,
     });
     return NextResponse.json(res, { status: res.ok ? 200 : res.status });
   }

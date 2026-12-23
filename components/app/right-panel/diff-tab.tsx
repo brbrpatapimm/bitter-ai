@@ -19,6 +19,9 @@ interface RightPanelDiffTabProps {
     action: "apply" | "reject"
   ) => Promise<void>;
   onBackToOverview: () => void;
+  localCwd?: string | null;
+  conversationId?: string | null;
+  onRefreshFiles?: () => void;
   undoGroup?: { workspaceRoot: string; groupId: string } | null;
 }
 
@@ -28,17 +31,25 @@ export function RightPanelDiffTab({
   onSelectProposal,
   onProposalAction,
   onBackToOverview,
+  localCwd,
+  conversationId,
+  onRefreshFiles,
   undoGroup,
 }: RightPanelDiffTabProps) {
+  const effectiveWorkspaceRoot = undoGroup?.workspaceRoot || localCwd || "";
+  const undoGroupNode = effectiveWorkspaceRoot ? (
+    <ReviewUndoGroupPanel
+      workspaceRoot={effectiveWorkspaceRoot}
+      groupId={undoGroup?.groupId ?? null}
+      taskId={conversationId ?? null}
+      onRefreshFiles={onRefreshFiles}
+    />
+  ) : null;
+
   if (proposals.length === 0 || !activeProposal) {
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {undoGroup && (
-          <ReviewUndoGroupPanel
-            workspaceRoot={undoGroup.workspaceRoot}
-            groupId={undoGroup.groupId}
-          />
-        )}
+        {undoGroupNode}
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
           <GitCompare className="size-6 text-muted-foreground/50" />
           <div className="text-xs text-muted-foreground">No pending diffs in this session</div>
@@ -52,6 +63,7 @@ export function RightPanelDiffTab({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {undoGroupNode}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-3 py-2">
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {proposals.map((item) => {

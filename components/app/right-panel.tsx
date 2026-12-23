@@ -149,6 +149,9 @@ function RightPanelTabContent(params: {
           onSelectProposal={props.onSelectProposal}
           onProposalAction={props.onProposalAction}
           onBackToOverview={() => props.onTabChange("overview")}
+          localCwd={props.terminalMode === "local" ? props.localCwd : null}
+          conversationId={props.conversationId}
+          onRefreshFiles={props.onRefreshFiles}
         />
       );
     case "terminal":
