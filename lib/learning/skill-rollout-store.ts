@@ -22,6 +22,7 @@ export interface SkillRolloutPolicySnapshot {
 export interface SkillRolloutEvidence {
   replayMode: "simulated" | "isolated_replay";
   replayRunId: string | null;
+  heldoutEvalId?: string | null;
   holdoutVerified: boolean;
   holdoutComparable: boolean;
   holdoutWinDelta: number;
@@ -231,6 +232,7 @@ export function mapRolloutVersion(row: Record<string, unknown>): SkillRolloutVer
     evidence: {
       replayMode: evidence.replayMode === "isolated_replay" ? "isolated_replay" : "simulated",
       replayRunId: evidence.replayRunId ?? null,
+      heldoutEvalId: evidence.heldoutEvalId ?? null,
       holdoutVerified: Boolean(evidence.holdoutVerified),
       holdoutComparable: Boolean(evidence.holdoutComparable),
       holdoutWinDelta: Number(evidence.holdoutWinDelta ?? 0),

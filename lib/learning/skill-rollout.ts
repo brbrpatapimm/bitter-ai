@@ -1,7 +1,17 @@
 import "server-only";
 
 import crypto from "node:crypto";
+import { getPairedSkillReplay, wipePairedSkillReplaysForScope } from "@/lib/learning/skill-replay";
 import {
+  getSkillHeldoutEvaluation,
+  wipeSkillHeldoutEvaluationsForScope,
+} from "@/lib/learning/heldout-service";
+import {
+  setLearningPolicy,
+  wipeLessonCandidatesForScope,
+} from "@/lib/learning/lesson-candidates";
+import {
+  clearRolloutCacheOnRestart,
   ensureSkillRolloutSchema,
   hashRolloutText,
   mapBoundJob,
@@ -284,6 +294,204 @@ function validatePromotionGuards(params: {
   return null;
 }
 
+export function setWorkspaceSkillRolloutOptIn(params: {
+  ownerId: string;
+  workspaceRoot: string;
+  skillId: string;
+  optInWorkspace: boolean;
+  nowMs?: number;
+  baseDataDir?: string;
+}): SkillRolloutAuthorityRecord {
+  const db = ensureSkillRolloutSchema(params.baseDataDir);
+  const ownerId = params.ownerId.trim();
+  const workspaceKey = resolveRolloutWorkspaceKey(params.workspaceRoot);
+  const skillId = params.skillId.trim();
+  const now = params.nowMs ?? Date.now();
+  getOrCreateAuthority(db, ownerId, workspaceKey, skillId, now, false);
+  db.prepare(
+    "UPDATE skill_rollout_authority SET opt_in_workspace = ?, updated_at = ? WHERE owner_id = ? AND workspace_key = ? AND skill_id = ?"
+  ).run(params.optInWorkspace ? 1 : 0, now, ownerId, workspaceKey, skillId);
+  return mapRolloutAuthority(
+    db
+      .prepare("SELECT * FROM skill_rollout_authority WHERE owner_id = ? AND workspace_key = ? AND skill_id = ?")
+      .get(ownerId, workspaceKey, skillId)!
+  );
+}
+
+export function wipeSkillRolloutAndLearningScope(params: {
+  ownerId: string;
+  workspaceRoot: string;
+  nowMs?: number;
+  baseDataDir?: string;
+}): {
+  wipedRolloutVersions: number;
+  wipedReplays: number;
+  wipedHeldout: number;
+  wipedLessons: number;
+  autoMemoryEnabled: false;
+} {
+  const db = ensureSkillRolloutSchema(params.baseDataDir);
+  const ownerId = params.ownerId.trim();
+  const workspaceKey = resolveRolloutWorkspaceKey(params.workspaceRoot);
+  const now = params.nowMs ?? Date.now();
+
+  const verDel = db
+    .prepare("DELETE FROM skill_rollout_versions WHERE owner_id = ? AND workspace_key = ?")
+    .run(ownerId, workspaceKey);
+  db.prepare("DELETE FROM skill_rollout_authority WHERE owner_id = ? AND workspace_key = ?").run(
+    ownerId,
+    workspaceKey
+  );
+  db.prepare("DELETE FROM skill_rollout_history WHERE owner_id = ? AND workspace_key = ?").run(
+    ownerId,
+    workspaceKey
+  );
+  db.prepare("DELETE FROM skill_rollout_shadow_logs WHERE owner_id = ? AND workspace_key = ?").run(
+    ownerId,
+    workspaceKey
+  );
+  db.prepare(
+    "UPDATE skill_rollout_bound_jobs SET status = 'cancelled_revoked', resolution_reason = 'Workspace learning wiped by user', updated_at = ? WHERE owner_id = ? AND workspace_key = ?"
+  ).run(now, ownerId, workspaceKey);
+  clearRolloutCacheOnRestart();
+
+  const wipedReplays = wipePairedSkillReplaysForScope({
+    ownerId,
+    workspaceRoot: params.workspaceRoot,
+    baseDataDir: params.baseDataDir,
+  });
+  const wipedHeldout = wipeSkillHeldoutEvaluationsForScope({
+    ownerId,
+    workspaceRoot: params.workspaceRoot,
+    baseDataDir: params.baseDataDir,
+  });
+
+  setLearningPolicy({
+    ownerId,
+    workspaceScope: workspaceKey,
+    autoMemoryEnabled: false,
+    allowWrite: false,
+    frozen: true,
+    baseDataDir: params.baseDataDir,
+  });
+  const lessonWipe = wipeLessonCandidatesForScope({
+    ownerId,
+    workspaceScope: workspaceKey,
+    nowMs: now,
+    baseDataDir: params.baseDataDir,
+  });
+
+  return {
+    wipedRolloutVersions: Number(verDel.changes ?? 0),
+    wipedReplays,
+    wipedHeldout,
+    wipedLessons: lessonWipe.deletedCount,
+    autoMemoryEnabled: false,
+  };
+}
+
+function resolveServerVerifiedEvidence(params: {
+  ownerId: string;
+  workspaceKey: string;
+  skillId: string;
+  targetVersion: number;
+  contentHash: string;
+  replayRunId?: string | null;
+  heldoutEvalId?: string | null;
+  baseDataDir?: string;
+}): { ok: true; evidence: SkillRolloutEvidence } | { ok: false; reason: string } {
+  const replayId = params.replayRunId?.trim();
+  const heldoutId = params.heldoutEvalId?.trim();
+  if (!replayId) {
+    return { ok: false, reason: "Server-verified replayRunId is required for promotion." };
+  }
+  if (!heldoutId) {
+    return { ok: false, reason: "Server-verified heldoutEvalId is required for promotion." };
+  }
+
+  const replay = getPairedSkillReplay(replayId, params.baseDataDir);
+  if (
+    !replay ||
+    replay.ownerId !== params.ownerId ||
+    replay.workspaceKey !== params.workspaceKey ||
+    replay.skillId !== params.skillId
+  ) {
+    return { ok: false, reason: "Replay evaluation ID not found in this skill/workspace scope." };
+  }
+  if (replay.candidateVersion !== params.targetVersion) {
+    return {
+      ok: false,
+      reason: `Replay ${replayId} evaluated v${replay.candidateVersion}, not target v${params.targetVersion}.`,
+    };
+  }
+  if (replay.candidateSkillHash !== params.contentHash) {
+    return {
+      ok: false,
+      reason: `Replay ${replayId} skill content hash does not match target v${params.targetVersion}.`,
+    };
+  }
+  if (replay.mode !== "isolated_replay" || replay.status !== "completed" || !replay.promotionReady) {
+    return {
+      ok: false,
+      reason: replay.promotionBlockReason || `Replay ${replayId} is not promotion-ready (${replay.status}).`,
+    };
+  }
+
+  const heldout = getSkillHeldoutEvaluation(heldoutId, params.baseDataDir);
+  if (
+    !heldout ||
+    heldout.ownerId !== params.ownerId ||
+    heldout.workspaceKey !== params.workspaceKey ||
+    heldout.skillId !== params.skillId
+  ) {
+    return { ok: false, reason: "Holdout evaluation ID not found in this skill/workspace scope." };
+  }
+  if (heldout.candidateVersion !== params.targetVersion) {
+    return {
+      ok: false,
+      reason: `Holdout ${heldoutId} evaluated v${heldout.candidateVersion}, not target v${params.targetVersion}.`,
+    };
+  }
+  if (heldout.candidateSkillHash !== params.contentHash) {
+    return {
+      ok: false,
+      reason: `Holdout ${heldoutId} skill content hash does not match target v${params.targetVersion}.`,
+    };
+  }
+  if (heldout.status !== "completed" || !heldout.eligibleForPromotion || !heldout.comparison?.comparable) {
+    return {
+      ok: false,
+      reason:
+        heldout.ineligibleReasons[0] ||
+        `Holdout ${heldoutId} is not eligible for promotion (${heldout.status}).`,
+    };
+  }
+  if (heldout.worsenedCaseIds.length > 0 || heldout.comparison.losses > 0) {
+    return {
+      ok: false,
+      reason: `Holdout ${heldoutId} detected ${heldout.worsenedCaseIds.length} regressed case(s).`,
+    };
+  }
+
+  return {
+    ok: true,
+    evidence: {
+      replayMode: "isolated_replay",
+      replayRunId: replay.runId,
+      heldoutEvalId: heldout.evalId,
+      holdoutVerified: true,
+      holdoutComparable: heldout.comparison.comparable,
+      holdoutWinDelta: heldout.comparison.wins - heldout.comparison.losses,
+      requiredControlsPassed: Boolean(heldout.controls?.controlsValid),
+      policyViolations: replay.candidateResult?.blockedCount ?? 0,
+      sampleSize: heldout.pairs.length,
+      worsenedCases: heldout.worsenedCaseIds.length,
+      comparisonSummary: `replay=${replay.runId} heldout=${heldout.evalId} (+${heldout.comparison.wins} wins, ${heldout.comparison.losses} losses, ${heldout.pairs.length} pairs)`,
+      modelWeightsAdapted: false,
+    },
+  };
+}
+
 export function promoteSkillRolloutVersion(params: {
   ownerId: string;
   workspaceRoot: string;
@@ -292,6 +500,9 @@ export function promoteSkillRolloutVersion(params: {
   expectedActiveVersion: number | null;
   expectedRevision: number;
   decisionSource: "user" | "model";
+  replayRunId?: string | null;
+  heldoutEvalId?: string | null;
+  requireServerEvidence?: boolean;
   approvePolicyChange?: boolean;
   autoMemoryEnabled?: boolean;
   stopped?: boolean;
@@ -334,8 +545,29 @@ export function promoteSkillRolloutVersion(params: {
       return { ok: false, conflict: false, reason: `Skill version v${params.targetVersion} not found.` };
     }
     const ver = mapRolloutVersion(verRow);
+    const mustVerifyServer = Boolean(
+      params.requireServerEvidence || params.replayRunId || params.heldoutEvalId
+    );
+    let effectiveVer = ver;
+    if (mustVerifyServer) {
+      const verified = resolveServerVerifiedEvidence({
+        ownerId,
+        workspaceKey,
+        skillId,
+        targetVersion: params.targetVersion,
+        contentHash: ver.contentHash,
+        replayRunId: params.replayRunId ?? ver.evidence.replayRunId,
+        heldoutEvalId: params.heldoutEvalId ?? ver.evidence.heldoutEvalId,
+        baseDataDir: params.baseDataDir,
+      });
+      if (!verified.ok) {
+        db.exec("ROLLBACK");
+        return { ok: false, conflict: false, reason: verified.reason };
+      }
+      effectiveVer = { ...ver, evidence: verified.evidence };
+    }
     const guardError = validatePromotionGuards({
-      ver,
+      ver: effectiveVer,
       auth,
       decisionSource: params.decisionSource,
       approvePolicyChange: params.approvePolicyChange,
@@ -356,8 +588,16 @@ export function promoteSkillRolloutVersion(params: {
 
     const decision = { source: "user" as const, decision: "promoted", decidedAt: now };
     db.prepare(
-      "UPDATE skill_rollout_versions SET status = 'active', user_decision_json = ?, updated_at = ? WHERE owner_id = ? AND workspace_key = ? AND skill_id = ? AND version = ?"
-    ).run(JSON.stringify(decision), now, ownerId, workspaceKey, skillId, params.targetVersion);
+      "UPDATE skill_rollout_versions SET status = 'active', evidence_json = ?, user_decision_json = ?, updated_at = ? WHERE owner_id = ? AND workspace_key = ? AND skill_id = ? AND version = ?"
+    ).run(
+      JSON.stringify(effectiveVer.evidence),
+      JSON.stringify(decision),
+      now,
+      ownerId,
+      workspaceKey,
+      skillId,
+      params.targetVersion
+    );
 
     const nextRev = auth.revision + 1;
     db.prepare(
@@ -375,7 +615,7 @@ export function promoteSkillRolloutVersion(params: {
       action: "promote",
       actor: "user",
       reason: params.reason ?? "Opt-in workspace promotion after isolated replay and holdout verification",
-      evidenceSummary: ver.evidence.comparisonSummary,
+      evidenceSummary: effectiveVer.evidence.comparisonSummary,
       now,
     });
     db.exec("COMMIT");

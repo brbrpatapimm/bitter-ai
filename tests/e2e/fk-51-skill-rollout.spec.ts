@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { appOrigin } from "./fixtures/settings.mjs";
 
 function makeSessionCookie() {
@@ -38,7 +38,46 @@ async function openSkillsTab(page: Page) {
   await expect(page.getByRole("region", { name: "Skill rollout manager" })).toBeVisible();
 }
 
-test("FK51 E2E: Opt-in promote in Workspace A leaves Workspace B on v1, distinguishes shadow/active/paused/retired badges, and supports Revert", async ({
+async function seedStoredSkillVersion(
+  request: APIRequestContext,
+  headers: Record<string, string>,
+  ws: string,
+  skillId: string,
+  title: string,
+  mode: string
+) {
+  await request.post(`${appOrigin}/api/workforce/teach`, {
+    headers,
+    data: { action: "start", workspaceRoot: ws },
+  });
+  await request.post(`${appOrigin}/api/workforce/teach`, {
+    headers,
+    data: {
+      action: "record_event",
+      workspaceRoot: ws,
+      tool: "draft_patch",
+      args: { path: "src/parser.mjs", mode },
+    },
+  });
+  const fin = await request.post(`${appOrigin}/api/workforce/teach`, {
+    headers,
+    data: { action: "finish", workspaceRoot: ws, title },
+  });
+  expect(fin.status()).toBe(201);
+  const finJson = (await fin.json()) as { draft: { lessonId: string } };
+  const created = await request.post(`${appOrigin}/api/workforce/skills`, {
+    headers,
+    data: {
+      action: "create_from_draft",
+      workspaceRoot: ws,
+      skillId,
+      lessonId: finJson.draft.lessonId,
+    },
+  });
+  expect(created.status()).toBe(201);
+}
+
+test("FK51 E2E: Server-verified replay + holdout opt-in promote in Workspace A leaves Workspace B on v1, distinguishes badges, and supports Revert", async ({
   context,
   request,
 }) => {
@@ -52,25 +91,13 @@ test("FK51 E2E: Opt-in promote in Workspace A leaves Workspace B on v1, distingu
   fs.mkdirSync(wsA, { recursive: true });
   fs.mkdirSync(wsB, { recursive: true });
 
-  const isolatedEvidence = {
-    replayMode: "isolated_replay",
-    replayRunId: "rpl-e2e-51",
-    holdoutVerified: true,
-    holdoutComparable: true,
-    holdoutWinDelta: 2,
-    requiredControlsPassed: true,
-    policyViolations: 0,
-    sampleSize: 12,
-    worsenedCases: 0,
-    comparisonSummary: "Isolated replay + holdout +2 wins, 0 regressions",
-  };
-
   try {
-    // Seed v1 active in both workspaces and v2 shadow in Workspace A (opt-in)
-    for (const [ws, optIn] of [
-      [wsA, true],
-      [wsB, false],
-    ] as const) {
+    // Seed stored skill versions via real teach/create_from_draft routes (no client-forged evidence!)
+    await seedStoredSkillVersion(request, headers, wsA, "skill-e2e-rollout", "v1 baseline", "trim_lines_only");
+    await seedStoredSkillVersion(request, headers, wsA, "skill-e2e-rollout", "v2 candidate", "normalize_crlf_safe");
+    await seedStoredSkillVersion(request, headers, wsB, "skill-e2e-rollout", "v1 baseline", "trim_lines_only");
+
+    for (const ws of [wsA, wsB]) {
       const r1 = await request.post(`${appOrigin}/api/workforce/skills`, {
         headers,
         data: {
@@ -78,11 +105,8 @@ test("FK51 E2E: Opt-in promote in Workspace A leaves Workspace B on v1, distingu
           workspaceRoot: ws,
           skillId: "skill-e2e-rollout",
           version: 1,
-          contentHash: "hash-e2e-v1",
           status: "active",
-          allowedTools: ["read_file"],
-          evidence: isolatedEvidence,
-          optInWorkspace: optIn,
+          allowedTools: ["draft_patch"],
         },
       });
       expect(r1.status()).toBe(201);
@@ -96,11 +120,8 @@ test("FK51 E2E: Opt-in promote in Workspace A leaves Workspace B on v1, distingu
         skillId: "skill-e2e-rollout",
         version: 2,
         parentVersion: 1,
-        contentHash: "hash-e2e-v2",
         status: "shadow",
-        allowedTools: ["read_file"],
-        evidence: isolatedEvidence,
-        optInWorkspace: true,
+        allowedTools: ["draft_patch"],
       },
     });
     expect(r2.status()).toBe(201);
@@ -120,23 +141,30 @@ test("FK51 E2E: Opt-in promote in Workspace A leaves Workspace B on v1, distingu
     await expect(regionA.getByTestId("skill-version-skill-e2e-rollout-v2")).toContainText(/shadow/i);
     await expect(regionA.getByTestId("skill-version-skill-e2e-rollout-v1")).toContainText(/active/i);
 
-    // Promote v2 in Workspace A
+    // Run server replay, run server holdout, explicitly opt in Workspace A, then click Promote!
+    await regionA.getByRole("button", { name: "Run Replay skill-e2e-rollout v2" }).click();
+    await expect(regionA.getByTestId("isolated-replay-dashboard")).toContainText("promotion ready");
+    await regionA.getByRole("button", { name: "Run Holdout skill-e2e-rollout v2" }).click();
+    await expect(regionA.getByRole("status")).toContainText(/Heldout benchmark completed/i);
+    await regionA.getByRole("button", { name: "Enable Opt-In skill-e2e-rollout" }).click();
+    await expect(regionA.getByRole("status")).toContainText(/Opt-in enabled/i);
+
     await regionA.getByRole("button", { name: "Promote skill-e2e-rollout v2" }).click();
     await expect(regionA.getByRole("status")).toContainText(/Promoted skill-e2e-rollout to v2/i);
     await expect(regionA.getByTestId("skill-version-skill-e2e-rollout-v2")).toContainText(/active/i);
     await expect(regionA.getByTestId("skill-version-skill-e2e-rollout-v1")).toContainText(/retired/i);
 
-    // Workspace B stays on v1 active after refresh!
-    await regionB.getByRole("button", { name: /^Refresh$/i }).click();
+    // Workspace B remains strictly on v1 active
+    await regionB.getByRole("button", { name: /Refresh/i }).click();
     await expect(regionB.getByTestId("skill-version-skill-e2e-rollout-v1")).toContainText(/active/i);
     await expect(regionB.getByTestId("skill-version-skill-e2e-rollout-v2")).toHaveCount(0);
 
-    // Revert v2 in Workspace A -> v2 becomes paused and v1 is restored to active!
+    // Click Revert on v2 in Workspace A -> v2 becomes paused and v1 returns to active!
     await regionA.getByRole("button", { name: "Revert skill-e2e-rollout v2" }).click();
     await expect(regionA.getByRole("status")).toContainText(/Reverted skill-e2e-rollout to v1/i);
     await expect(regionA.getByTestId("skill-version-skill-e2e-rollout-v2")).toContainText(/paused/i);
     await expect(regionA.getByTestId("skill-version-skill-e2e-rollout-v1")).toContainText(/active/i);
   } finally {
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    fs.rmSync(tmpBase, { recursive: true, force: true });
   }
 });
