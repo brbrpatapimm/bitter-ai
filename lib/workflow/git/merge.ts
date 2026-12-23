@@ -144,6 +144,7 @@ export async function approveAndMergeWorkflowRun(
       new Map(storedEvidence.map((ev) => [ev.evidenceId, ev])).values()
     );
 
+    const storedEvidenceReview = mergeStage?.handoff?.evidenceReview ?? null;
     const liveDecision = evaluateWorkflowMergeDecision({
       runId: freshRun.id,
       changedFiles: fullLiveFiles,
@@ -156,6 +157,15 @@ export async function approveAndMergeWorkflowRun(
       hasBlockingFindings: hasBlockingReviewFindings(freshRun.reviewFindings ?? []),
       reviewedPatchFingerprint: mergeStage?.handoff?.patchFingerprint ?? null,
       verifiedPatchFingerprint: expectedFingerprint ?? mergeStage?.handoff?.patchFingerprint ?? null,
+      oracleHash: storedEvidenceReview?.oracleHash ?? null,
+      reviewedOracleHash: storedEvidenceReview?.reviewedOracleHash ?? null,
+      hasUnknownMandatoryClaims: storedEvidenceReview
+        ? storedEvidenceReview.unknownMandatoryClaimIds.length > 0
+        : undefined,
+      contradictedClaimIds: storedEvidenceReview?.contradictedClaimIds,
+      echoedAuthorClaimIds: storedEvidenceReview?.echoedAuthorClaimIds,
+      evidenceReviewApproved: storedEvidenceReview ? storedEvidenceReview.approved : undefined,
+      evidenceReviewReasons: storedEvidenceReview?.reasons,
       artifactScope: options?.artifactScope,
     });
 

@@ -7,8 +7,15 @@ import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
 import { parseReviewerFindingsFromText } from "@/lib/workflow/parsers/findings-parser";
 import {
   buildIndependentReviewPrompt,
+  evaluateEvidenceBasedReview,
   validateStructuredReviewFindings,
+  type EvidenceReviewVerdict,
+  type ReviewClaim,
 } from "@/lib/workflow/review-loop-guard";
+import {
+  deriveMandatoryReviewClaims,
+  parseAndBindReviewerClaims,
+} from "@/lib/workflow/review-claims";
 import type { MutatingExecutionContext } from "@/lib/workflow/types";
 
 export interface ReviewStageOutcome {
@@ -19,6 +26,9 @@ export interface ReviewStageOutcome {
   sameModelWarning: boolean;
   summary: string;
   findings: WorkflowReviewFinding[];
+  claims?: ReviewClaim[];
+  evidenceVerdict?: EvidenceReviewVerdict | null;
+  reviewedOracleHash?: string | null;
 }
 
 export async function runIndependentReviewStage(
@@ -176,13 +186,59 @@ export async function runIndependentReviewStage(
       sameModelWarning: promptSpec.sameModelWarning,
       summary: incSummary,
       findings: parsedRev.findings,
+      claims: [],
+      evidenceVerdict: null,
+      reviewedOracleHash: ctx.reviewedOracleHash ?? ctx.oracleHash ?? null,
     };
   }
+
+  const mandatoryClaims =
+    ctx.mandatoryClaims !== undefined
+      ? [...ctx.mandatoryClaims]
+      : deriveMandatoryReviewClaims({
+          prompt: run.prompt,
+          changedFiles: diffSnap.fullChangedFiles ?? diffSnap.changedFiles,
+          patchFingerprint: promptSpec.patchFingerprint,
+          oracleHash: ctx.oracleHash ?? null,
+        });
+  const boundClaims = parseAndBindReviewerClaims({
+    rawText: revRes.summary,
+    mandatoryClaims,
+    currentPatchFingerprint: promptSpec.patchFingerprint,
+    currentOracleHash: ctx.oracleHash ?? null,
+  });
+  const reviewedOracleHash = ctx.reviewedOracleHash ?? ctx.oracleHash ?? null;
+  const rawVerdict = evaluateEvidenceBasedReview({
+    claims: boundClaims.claims,
+    validatedReview: validated,
+    currentPatchFingerprint: promptSpec.patchFingerprint,
+    reviewedPatchFingerprint: promptSpec.patchFingerprint,
+    currentOracleHash: ctx.oracleHash ?? null,
+    reviewedOracleHash,
+    previousFileHashes: ctx.previousFileHashes,
+    currentFileHashes: ctx.currentFileHashes,
+  });
+  const emptyMandatoryGuard =
+    (diffSnap.fullChangedFiles ?? diffSnap.changedFiles).length > 0 &&
+    (boundClaims.explicitEmptyClaims || boundClaims.claims.filter((c) => c.mandatory).length === 0);
+  const evidenceVerdict: EvidenceReviewVerdict = emptyMandatoryGuard
+    ? {
+        ...rawVerdict,
+        approved: false,
+        reasons: [
+          ...rawVerdict.reasons,
+          "Mandatory review claim list is empty for a non-empty patch; refusing unverified approval.",
+        ],
+      }
+    : rawVerdict;
 
   const sameModelNote = promptSpec.sameModelWarning
     ? " [Note: coder and reviewer shared the same model.]"
     : "";
-  const finalSummary = `${parsedRev.summary}${sameModelNote}`.trim();
+  const evidenceNote = !evidenceVerdict.approved && evidenceVerdict.reasons.length > 0
+    ? ` [Evidence held: ${evidenceVerdict.reasons[0]}]`
+    : "";
+  const finalSummary = `${parsedRev.summary}${sameModelNote}${evidenceNote}`.trim();
 
   const revHandoff: WorkflowStageHandoff = {
     scopeFiles: diffSnap.changedFiles,
@@ -192,6 +248,12 @@ export async function runIndependentReviewStage(
     sameModelWarning: promptSpec.sameModelWarning,
     patchFingerprint: promptSpec.patchFingerprint,
     rejectedClaimsCount: validated.rejectedClaims.length,
+    evidenceReview: {
+      ...evidenceVerdict,
+      oracleHash: ctx.oracleHash ?? null,
+      reviewedOracleHash,
+      claimsCount: boundClaims.claims.length,
+    },
   };
   upsertWorkflowStageRun({
     runId,
@@ -218,5 +280,8 @@ export async function runIndependentReviewStage(
     sameModelWarning: promptSpec.sameModelWarning,
     summary: finalSummary,
     findings: validated.findings,
+    claims: boundClaims.claims,
+    evidenceVerdict,
+    reviewedOracleHash,
   };
 }

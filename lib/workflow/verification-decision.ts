@@ -164,6 +164,11 @@ export function evaluateWorkflowMergeDecision(params: {
   verifiedPatchFingerprint?: string | null;
   oracleHash?: string | null;
   reviewedOracleHash?: string | null;
+  hasUnknownMandatoryClaims?: boolean;
+  contradictedClaimIds?: ReadonlyArray<string>;
+  echoedAuthorClaimIds?: ReadonlyArray<string>;
+  evidenceReviewApproved?: boolean;
+  evidenceReviewReasons?: ReadonlyArray<string>;
   artifactScope?: { ownerId: string; workspaceRoot: string; baseDataDir?: string };
 }): WorkflowMergeDecision {
   const changeClasses = classifyWorkflowChangeClasses(params.changedFiles);
@@ -186,6 +191,26 @@ export function evaluateWorkflowMergeDecision(params: {
     params.verifiedPatchFingerprint !== params.currentPatchFingerprint
   ) {
     extraReasons.push("Verification fingerprint does not match the current worktree patch.");
+  }
+  if ((params.contradictedClaimIds?.length ?? 0) > 0) {
+    extraReasons.push(
+      `Independent verifier contradicted mandatory claim(s): ${params.contradictedClaimIds!.join(", ")}.`
+    );
+  }
+  if ((params.echoedAuthorClaimIds?.length ?? 0) > 0) {
+    extraReasons.push(
+      `Review claim(s) rely only on author assertion without independent evidence: ${params.echoedAuthorClaimIds!.join(", ")}.`
+    );
+  }
+  if (params.hasUnknownMandatoryClaims) {
+    extraReasons.push("One or more mandatory review claims remain unknown or unverified.");
+  }
+  if (params.evidenceReviewApproved === false) {
+    if (params.evidenceReviewReasons && params.evidenceReviewReasons.length > 0) {
+      for (const r of params.evidenceReviewReasons) extraReasons.push(r);
+    } else {
+      extraReasons.push("Evidence-based review verdict did not approve this snapshot.");
+    }
   }
 
   const verdict = evaluateUnifiedVerificationGate({

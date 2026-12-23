@@ -101,4 +101,9 @@ export interface MutatingExecutionContext {
   replanBackoffDelayMs?: number;
   taskPlan?: import("@/lib/workflow/task-plan").TaskPlanGraph;
   effectUnknown?: boolean;
+  oracleHash?: string | null;
+  reviewedOracleHash?: string | null;
+  mandatoryClaims?: ReadonlyArray<import("@/lib/workflow/review-loop-guard").ReviewClaim>;
+  previousFileHashes?: Record<string, string>;
+  currentFileHashes?: Record<string, string>;
 }
