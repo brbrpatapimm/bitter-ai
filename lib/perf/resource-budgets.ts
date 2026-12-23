@@ -20,8 +20,14 @@ export interface RuntimeResourceSnapshot {
   queuedJobs: number;
   cdpBrowserContexts: number;
   trackedHandles: number;
+  maxConcurrent: number;
+  maxConcurrentPerWorkspace: number;
+  backpressureActive: boolean;
+  byWorkspace: Record<string, { active: number; queued: number }>;
   timestampMs: number;
 }
+
+export type ScheduledWorkKind = "background_job" | "browser" | "indexing" | "general";
 
 export interface ResourceBudgetConfig {
   maxConcurrent: number;
@@ -32,6 +38,8 @@ export interface ResourceBudgetConfig {
 
 export interface ScheduledWorkItem {
   jobId: string;
+  slotToken: string;
+  workKind: ScheduledWorkKind;
   workspaceId: string;
   enqueuedAt: number;
   startedAt: number | null;
@@ -40,6 +48,7 @@ export interface ScheduledWorkItem {
   workMs: number;
   status: "queued" | "running" | "completed" | "stopped" | "failed";
   generation: number;
+  released: boolean;
 }
 
 export interface CycleTimingSample {
@@ -95,7 +104,10 @@ export class ResourceBudgetScheduler {
   private readonly cfg: ResourceBudgetConfig;
   private readonly items = new Map<string, ScheduledWorkItem>();
   private readonly queue: string[] = [];
-  private readonly running = new Map<string, { workspaceId: string; controller: AbortController; dispose: () => void }>();
+  private readonly running = new Map<
+    string,
+    { workspaceId: string; slotToken: string; controller: AbortController; disposeOnce: () => void }
+  >();
   private readonly runners = new Map<string, (signal: AbortSignal) => Promise<void>>();
   private readonly disposers = new Map<string, () => void>();
   private readonly activeHandles = new Set<string>();
@@ -118,8 +130,31 @@ export class ResourceBudgetScheduler {
     this.activeHandles.delete(handleId);
   }
 
+  hasJob(jobId: string): boolean {
+    const item = this.items.get(jobId);
+    return Boolean(item && (item.status === "queued" || item.status === "running"));
+  }
+
   snapshot(): RuntimeResourceSnapshot {
     const mem = process.memoryUsage();
+    const byWorkspace: Record<string, { active: number; queued: number }> = {};
+    for (const r of this.running.values()) {
+      const entry = byWorkspace[r.workspaceId] ?? { active: 0, queued: 0 };
+      entry.active += 1;
+      byWorkspace[r.workspaceId] = entry;
+    }
+    for (const id of this.queue) {
+      const ws = this.items.get(id)?.workspaceId;
+      if (!ws) continue;
+      const entry = byWorkspace[ws] ?? { active: 0, queued: 0 };
+      entry.queued += 1;
+      byWorkspace[ws] = entry;
+    }
+    const backpressureActive =
+      this.running.size >= this.cfg.maxConcurrent ||
+      this.queue.length >= this.cfg.maxGlobalQueued ||
+      Object.values(byWorkspace).some((w) => w.queued >= this.cfg.maxQueuedPerWorkspace);
+
     return {
       rssBytes: mem.rss,
       heapUsedBytes: mem.heapUsed,
@@ -127,6 +162,10 @@ export class ResourceBudgetScheduler {
       queuedJobs: this.queue.length,
       cdpBrowserContexts: getCdpPool().size,
       trackedHandles: this.activeHandles.size,
+      maxConcurrent: this.cfg.maxConcurrent,
+      maxConcurrentPerWorkspace: this.cfg.maxConcurrentPerWorkspace,
+      backpressureActive,
+      byWorkspace,
       timestampMs: Date.now(),
     };
   }
@@ -138,6 +177,7 @@ export class ResourceBudgetScheduler {
   enqueue(params: {
     jobId: string;
     workspaceId: string;
+    workKind?: ScheduledWorkKind;
     run: (signal: AbortSignal) => Promise<void>;
     dispose?: () => void;
   }): { accepted: true; item: ScheduledWorkItem } | { accepted: false; code: "queue_full" | "workspace_quota_exceeded" | "duplicate_job"; reason: string } {
@@ -156,8 +196,11 @@ export class ResourceBudgetScheduler {
       };
     }
     this.generationCounter += 1;
+    const slotToken = `slot_${this.generationCounter}_${params.jobId}`;
     const item: ScheduledWorkItem = {
       jobId: params.jobId,
+      slotToken,
+      workKind: params.workKind ?? "general",
       workspaceId: params.workspaceId,
       enqueuedAt: Date.now(),
       startedAt: null,
@@ -166,6 +209,7 @@ export class ResourceBudgetScheduler {
       workMs: 0,
       status: "queued",
       generation: this.generationCounter,
+      released: false,
     };
     this.items.set(params.jobId, item);
     this.runners.set(params.jobId, params.run);
@@ -196,11 +240,27 @@ export class ResourceBudgetScheduler {
       if (!item || !runner || item.status !== "queued") continue;
 
       const controller = new AbortController();
-      const dispose = this.disposers.get(jobId) ?? (() => undefined);
+      const rawDispose = this.disposers.get(jobId) ?? (() => undefined);
+      let disposed = false;
+      const disposeOnce = () => {
+        if (disposed) return;
+        disposed = true;
+        item.released = true;
+        try {
+          rawDispose();
+        } catch {
+          // ignore dispose error
+        }
+      };
       item.status = "running";
       item.startedAt = Date.now();
       item.queueWaitMs = Math.max(0, item.startedAt - item.enqueuedAt);
-      this.running.set(jobId, { workspaceId: item.workspaceId, controller, dispose });
+      this.running.set(jobId, {
+        workspaceId: item.workspaceId,
+        slotToken: item.slotToken,
+        controller,
+        disposeOnce,
+      });
 
       void (async () => {
         try {
@@ -215,7 +275,7 @@ export class ResourceBudgetScheduler {
         } finally {
           item.finishedAt = Date.now();
           item.workMs = Math.max(0, item.finishedAt - (item.startedAt ?? item.finishedAt));
-          try { dispose(); } catch { /* ignore */ }
+          disposeOnce();
           this.running.delete(jobId);
           this.runners.delete(jobId);
           this.disposers.delete(jobId);
@@ -235,6 +295,7 @@ export class ResourceBudgetScheduler {
       if (item) {
         item.status = "stopped";
         item.finishedAt = Date.now();
+        item.released = true;
       }
       const disp = this.disposers.get(jobId);
       if (disp) {
@@ -249,7 +310,7 @@ export class ResourceBudgetScheduler {
       const item = this.items.get(jobId);
       if (item) item.status = "stopped";
       active.controller.abort("user_stop");
-      try { active.dispose(); } catch { /* ignore */ }
+      active.disposeOnce();
       return { stopped: true, stopLatencyMs: Date.now() - t0 };
     }
     return { stopped: false, stopLatencyMs: Date.now() - t0 };
@@ -264,4 +325,31 @@ export class ResourceBudgetScheduler {
     }
     return { stoppedCount, stopLatencyMs: Date.now() - t0 };
   }
+}
+
+const gSched = globalThis as unknown as { __bitterResourceScheduler?: ResourceBudgetScheduler };
+
+export function getSharedResourceScheduler(): ResourceBudgetScheduler {
+  if (!gSched.__bitterResourceScheduler) {
+    gSched.__bitterResourceScheduler = new ResourceBudgetScheduler({
+      maxConcurrent: 4,
+      maxConcurrentPerWorkspace: 2,
+      maxQueuedPerWorkspace: 8,
+      maxGlobalQueued: 24,
+    });
+  }
+  return gSched.__bitterResourceScheduler;
+}
+
+export function resetSharedResourceSchedulerForTests(
+  config?: Partial<ResourceBudgetConfig>
+): ResourceBudgetScheduler {
+  gSched.__bitterResourceScheduler?.stopAll();
+  gSched.__bitterResourceScheduler = new ResourceBudgetScheduler(config ?? {
+    maxConcurrent: 4,
+    maxConcurrentPerWorkspace: 2,
+    maxQueuedPerWorkspace: 8,
+    maxGlobalQueued: 24,
+  });
+  return gSched.__bitterResourceScheduler;
 }

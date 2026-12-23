@@ -8,7 +8,6 @@ import { isLocalDesktopRuntime } from "@/lib/local-fs";
 import { runSingleSubagent } from "@/lib/subagents";
 import type { BackgroundAgentSession } from "@/lib/types";
 import {
-  MAX_CONCURRENT_BACKGROUND_JOBS,
   type InternalBackgroundJob,
   createIsolatedWorktree,
   ensureInitialized,
@@ -33,8 +32,16 @@ import {
   emitTurnStartedEvent,
   type TimelineProducerContext,
 } from "@/lib/workflow/timeline-producer";
+import {
+  getSharedResourceScheduler,
+  type RuntimeResourceSnapshot,
+} from "@/lib/perf/resource-budgets";
 
 const PROCESS_WORKER_ID = `bg_worker_${process.pid}`;
+
+export function getBackgroundResourceSnapshot(): RuntimeResourceSnapshot {
+  return getSharedResourceScheduler().snapshot();
+}
 
 function isTerminalJobStatus(status: BackgroundAgentSession["status"]): boolean {
   return status === "completed" || status === "error" || status === "stopped";
@@ -105,53 +112,72 @@ export function enqueueBackgroundJob(input: {
 }
 
 export function pumpBackgroundJobQueue(): void {
-  while (runtimeState.runningIds.size < MAX_CONCURRENT_BACKGROUND_JOBS) {
-    const jobs = ensureInitialized();
-    const activeWorkspaces = new Set(
-      jobs
-        .filter((j) => runtimeState.runningIds.has(j.key))
-        .map((j) => j.workspaceId)
+  const scheduler = getSharedResourceScheduler();
+  const jobs = ensureInitialized();
+  const queuedCandidates = [...jobs]
+    .reverse()
+    .filter(
+      (j) =>
+        j.status === "queued" &&
+        !runtimeState.runningIds.has(j.key) &&
+        !scheduler.hasJob(j.key)
     );
-    const queuedCandidates = [...jobs]
-      .reverse()
-      .filter((j) => j.status === "queued" && !runtimeState.runningIds.has(j.key));
-    const queued =
-      queuedCandidates.find((j) => !activeWorkspaces.has(j.workspaceId)) ??
-      queuedCandidates[0];
-    if (!queued) break;
 
-    let generation = queued.generation ?? 1;
-    let attempt = (queued.attempt ?? 0) + 1;
-    try {
-      const claim = claimJobAtomically({
-        jobId: queued.key,
-        workerId: PROCESS_WORKER_ID,
-        domain: "background_job",
-      });
-      if (!claim.claimed || !claim.lease) {
-        break;
-      }
-      generation = claim.lease.generation;
-      attempt = claim.lease.attempt;
-    } catch {
-      // Fallback when SQLite unavailable in minimal mock environments
+  for (const queued of queuedCandidates) {
+    const jobKey = queued.key;
+    const handleId = `bg_slot_${jobKey}`;
+    const admitted = scheduler.enqueue({
+      jobId: jobKey,
+      workspaceId: queued.workspaceId,
+      workKind: "background_job",
+      run: async (schedulerSignal) => {
+        let generation = queued.generation ?? 1;
+        let attempt = (queued.attempt ?? 0) + 1;
+        try {
+          const claim = claimJobAtomically({
+            jobId: jobKey,
+            workerId: PROCESS_WORKER_ID,
+            domain: "background_job",
+          });
+          if (!claim.claimed || !claim.lease) {
+            return;
+          }
+          generation = claim.lease.generation;
+          attempt = claim.lease.attempt;
+        } catch {
+          // Fallback when SQLite unavailable in minimal mock environments
+        }
+
+        scheduler.registerHandle(handleId);
+        runtimeState.runningIds.add(jobKey);
+        const now = Date.now();
+        updateJobInStore(jobKey, (j) => ({
+          ...j,
+          status: "running",
+          lifecycleState: "active",
+          generation,
+          attempt,
+          revision: (j.revision ?? 0) + 1,
+          startedAt: now,
+          updatedAt: now,
+          lastHeartbeatAt: now,
+          latestStep: "Starting autonomous background agent...",
+        }));
+        await runJobInternal(jobKey, generation, schedulerSignal);
+      },
+      dispose: () => {
+        scheduler.releaseHandle(handleId);
+        runtimeState.scopes.get(jobKey)?.cancel("Scheduler slot disposed");
+        runtimeState.controllers.get(jobKey)?.abort("Scheduler slot disposed");
+      },
+    });
+    if (!admitted.accepted && admitted.code !== "duplicate_job") {
+      updateJobInStore(jobKey, (j) =>
+        j.status === "queued"
+          ? { ...j, updatedAt: Date.now(), latestStep: `Queued (backpressure: ${admitted.code})` }
+          : j
+      );
     }
-
-    runtimeState.runningIds.add(queued.key);
-    const now = Date.now();
-    updateJobInStore(queued.key, (j) => ({
-      ...j,
-      status: "running",
-      lifecycleState: "active",
-      generation,
-      attempt,
-      revision: (j.revision ?? 0) + 1,
-      startedAt: now,
-      updatedAt: now,
-      lastHeartbeatAt: now,
-      latestStep: "Starting autonomous background agent...",
-    }));
-    void runJobInternal(queued.key, generation);
   }
 }
 
@@ -196,9 +222,21 @@ async function setupJobWorktree(
   return { aborted: false, effectiveCwd, gitRoot, worktreePath: wt.worktreePath, worktreeBranch: wt.branch };
 }
 
-async function runJobInternal(jobId: string, generation = 1): Promise<void> {
+async function runJobInternal(
+  jobId: string,
+  generation = 1,
+  externalSignal?: AbortSignal
+): Promise<void> {
   const scope = new JobInterruptScope();
   const ac = new AbortController();
+  const onExternalAbort = () => {
+    scope.cancel("Stopped by scheduler");
+    ac.abort(externalSignal?.reason ?? "Stopped by scheduler");
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) onExternalAbort();
+    else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
   scope.signal.addEventListener("abort", () => ac.abort(scope.signal.reason), { once: true });
   runtimeState.scopes.set(jobId, scope);
   runtimeState.controllers.set(jobId, ac);
@@ -403,6 +441,7 @@ async function runJobInternal(jobId: string, generation = 1): Promise<void> {
       };
     });
   } finally {
+    if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
     runtimeState.scopes.delete(jobId);
     runtimeState.controllers.delete(jobId);
     runtimeState.runningIds.delete(jobId);
@@ -411,6 +450,7 @@ async function runJobInternal(jobId: string, generation = 1): Promise<void> {
 }
 
 export function stopBackgroundJob(jobId: string): BackgroundAgentSession | null {
+  getSharedResourceScheduler().stopJob(jobId);
   runtimeState.scopes.get(jobId)?.cancel("Stopped by user");
   runtimeState.controllers.get(jobId)?.abort();
   const now = Date.now();

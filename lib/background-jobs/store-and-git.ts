@@ -9,7 +9,7 @@ import type { JobInterruptScope } from "@/lib/background-jobs/job-lease-coordina
 
 const execFileAsync = promisify(execFile);
 
-export const MAX_CONCURRENT_BACKGROUND_JOBS = Number.POSITIVE_INFINITY;
+export const MAX_CONCURRENT_BACKGROUND_JOBS = 4;
 
 export interface InternalBackgroundJob extends BackgroundAgentSession {
   localCwd?: string | null;

@@ -5,6 +5,7 @@ import {
   deleteBackgroundJob,
   discardBackgroundJobWorktree,
   enqueueBackgroundJob,
+  getBackgroundResourceSnapshot,
   listBackgroundJobs,
   markAllBackgroundJobsRead,
   mergeBackgroundJobWorktree,
@@ -22,7 +23,10 @@ export async function GET(request: Request) {
   if (!isLocalDesktopRuntime()) {
     return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
   }
-  return NextResponse.json({ jobs: listBackgroundJobs() });
+  return NextResponse.json({
+    jobs: listBackgroundJobs(),
+    resourceSnapshot: getBackgroundResourceSnapshot(),
+  });
 }
 
 export async function POST(request: Request) {
@@ -68,12 +72,18 @@ export async function POST(request: Request) {
   if (body.action === "delete") {
     const id = String(body.id ?? "");
     await deleteBackgroundJob(id);
-    return NextResponse.json({ jobs: listBackgroundJobs() });
+    return NextResponse.json({
+    jobs: listBackgroundJobs(),
+    resourceSnapshot: getBackgroundResourceSnapshot(),
+  });
   }
 
   if (body.action === "mark_read") {
     markAllBackgroundJobsRead();
-    return NextResponse.json({ jobs: listBackgroundJobs() });
+    return NextResponse.json({
+    jobs: listBackgroundJobs(),
+    resourceSnapshot: getBackgroundResourceSnapshot(),
+  });
   }
 
   if (body.action === "merge") {
