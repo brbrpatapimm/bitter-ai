@@ -29,7 +29,7 @@ function markProcessClosed(proc: ChildProcess): void {
   closedProcesses.add(proc);
 }
 
-function waitForProcessClose(proc: ChildProcess | null, timeoutMs = 3000): Promise<void> {
+function waitForProcessClose(proc: ChildProcess | null, timeoutMs = 3500): Promise<void> {
   if (!proc || closedProcesses.has(proc)) {
     return Promise.resolve();
   }
@@ -47,14 +47,6 @@ function waitForProcessClose(proc: ChildProcess | null, timeoutMs = 3000): Promi
     t.unref?.();
     proc.once("close", finish);
     proc.once("error", finish);
-    // If streams already destroyed and process already exited before listener bound
-    if (
-      (proc.exitCode !== null || proc.signalCode !== null) &&
-      (!proc.stdout || proc.stdout.destroyed) &&
-      (!proc.stderr || proc.stderr.destroyed)
-    ) {
-      finish();
-    }
   });
 }
 
@@ -541,9 +533,6 @@ class WarmPowerShellManager {
       }
       try {
         proc.stdin?.end();
-        proc.stdin?.destroy();
-        proc.stdout?.destroy();
-        proc.stderr?.destroy();
       } catch {
         // ignore
       }
@@ -553,6 +542,11 @@ class WarmPowerShellManager {
 
   destroy(): void {
     this.destroyInternal();
+  }
+
+  async destroyAndWait(): Promise<void> {
+    const killed = this.destroyInternal();
+    await waitForProcessClose(killed);
   }
 }
 
@@ -569,4 +563,8 @@ export function getWarmPowerShellManager(): WarmPowerShellManager {
 
 export function shutdownWarmPowerShellWorker(): void {
   gWarmShell.__bitterWarmPowerShell?.destroy();
+}
+
+export async function shutdownWarmPowerShellWorkerAsync(): Promise<void> {
+  await gWarmShell.__bitterWarmPowerShell?.destroyAndWait();
 }

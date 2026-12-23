@@ -139,13 +139,20 @@ export function killCommandProcessTree(
   proc?: { kill: (sig?: NodeJS.Signals) => boolean }
 ): void {
   if (process.platform === "win32" && typeof pid === "number" && pid > 0) {
-    try {
-      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
-        windowsHide: true,
-        timeout: 4000,
-      });
-    } catch {
-      // Fallback to direct kill below
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const res = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+          windowsHide: true,
+          encoding: "utf8",
+          timeout: 8000,
+        });
+        const stderr = String(res.stderr ?? "");
+        if (res.status === 0 || /not found/i.test(stderr)) {
+          break;
+        }
+      } catch {
+        // Retry once or fall back to direct kill below
+      }
     }
   }
   try {

@@ -17,7 +17,10 @@ import {
   writeFileAtomicBuffer,
   writeFileAtomicSync,
 } from "@/lib/local-fs/atomic-write";
-import { executeLocalShellCommand } from "@/lib/local-fs/shell-command";
+import {
+  executeLocalShellCommand,
+  shutdownWarmPowerShellWorkerAsync,
+} from "@/lib/local-fs/shell-command";
 import { removeOwnedTempDirBounded } from "@/lib/testing/temp-cleanup";
 
 const tmpDirs: string[] = [];
@@ -32,12 +35,13 @@ function sha256(text: string): string {
   return crypto.createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex");
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
+  await shutdownWarmPowerShellWorkerAsync();
   while (tmpDirs.length > 0) {
     const dir = tmpDirs.pop()!;
     closeCodeGraphDb(dir);
-    removeOwnedTempDirBounded(dir, { maxAttempts: 6, retryDelayMs: 60 });
+    removeOwnedTempDirBounded(dir, { maxAttempts: 8, retryDelayMs: 80 });
   }
 });
 
