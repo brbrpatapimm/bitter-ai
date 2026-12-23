@@ -118,6 +118,6 @@ test("N66A–N66B / Q10: Rejected promotion without server evidence shows alert;
     await expect(region.getByTestId("skill-version-skill-n66-e2e-v1")).toContainText(/active/i);
   } finally {
     await page.close().catch(() => undefined);
-    fs.rmSync(tmpBase, { recursive: true, force: true });
+    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
