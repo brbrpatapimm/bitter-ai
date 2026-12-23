@@ -6,6 +6,7 @@ import {
   getWarmPowerShellManager,
   shouldUseWarmPowerShell,
   shutdownWarmPowerShellWorker,
+  shutdownWarmPowerShellWorkerAsync,
 } from "@/lib/warm-shell";
 import { getDefaultLocalCwd, resolveLocalPath } from "@/lib/local-fs/paths";
 import {
@@ -26,6 +27,7 @@ export {
   normalizeWindowsPowerShellCommand,
   resolveAdaptiveCommandTimeoutMs,
   shutdownWarmPowerShellWorker,
+  shutdownWarmPowerShellWorkerAsync,
 };
 
 export function prewarmLocalShellWorker(): void {
@@ -67,7 +69,7 @@ const closedColdProcs = new WeakSet<ReturnType<typeof spawn>>();
 
 function waitForChildExit(
   proc: ReturnType<typeof spawn> | null,
-  timeoutMs = 2500
+  timeoutMs = 3500
 ): Promise<void> {
   if (!proc || closedColdProcs.has(proc)) {
     return Promise.resolve();
@@ -86,13 +88,6 @@ function waitForChildExit(
     t.unref?.();
     proc.once("close", onDone);
     proc.once("error", onDone);
-    if (
-      (proc.exitCode !== null || proc.signalCode !== null) &&
-      (!proc.stdout || proc.stdout.destroyed) &&
-      (!proc.stderr || proc.stderr.destroyed)
-    ) {
-      onDone();
-    }
   });
 }
 
@@ -155,12 +150,6 @@ function runColdShellProcess(opts: {
       aborted = true;
       if (proc) {
         killCommandProcessTree(proc.pid, proc);
-        try {
-          proc.stdout?.destroy();
-          proc.stderr?.destroy();
-        } catch {
-          // ignore
-        }
       }
       const partial = [stdout.trimEnd(), stderr.trimEnd()].filter(Boolean).join("\n");
       finish(
@@ -196,12 +185,6 @@ function runColdShellProcess(opts: {
       timedOut = true;
       if (proc) {
         killCommandProcessTree(proc.pid, proc);
-        try {
-          proc.stdout?.destroy();
-          proc.stderr?.destroy();
-        } catch {
-          // ignore
-        }
       }
       const secs = Math.round(timeoutMs / 1000);
       const hint = SLOW_GIT_HISTORY_RE.test(trimmed) ? SLOW_GIT_HINT : "";
