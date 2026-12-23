@@ -31,10 +31,11 @@ export async function POST(request: Request) {
   if (!body || typeof body.workspaceRoot !== "string" || !body.event || typeof body.event !== "object") {
     return NextResponse.json({ error: "workspaceRoot and event are required" }, { status: 400 });
   }
+  const incomingEvent = body.event as ProviderUsageEvent;
   const res = upsertUsageLedgerEvent({
     ownerId: auth.userId,
     workspaceRoot: body.workspaceRoot.trim(),
-    event: body.event as ProviderUsageEvent,
+    event: { ...incomingEvent, source: "api_ingestion" },
   });
   return NextResponse.json(res, { status: res.action === "inserted" ? 201 : 200 });
 }

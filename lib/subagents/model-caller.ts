@@ -8,6 +8,11 @@ import {
 } from "@/lib/llm";
 import { sanitizeHistoryAssistantText } from "@/lib/stream-guard";
 import { estimateMessagesTokens, estimateTextTokens, fitMessagesToModelBudget } from "@/lib/chat/request-budget";
+import {
+  recordProviderUsageFromCall,
+  type RawProviderUsagePayload,
+  type UsageProducerContext,
+} from "@/lib/metrics/usage-producer";
 import type { TeamBudgetLedger } from "./team-budget";
 
 export function stripRawToolMarkup(text: string): string {
@@ -36,6 +41,7 @@ export async function callSubagentModel(params: {
   teamBudget?: TeamBudgetLedger;
   reservationId?: string;
   childId?: string;
+  usageContext?: UsageProducerContext;
   perStepTimeoutMs: number;
   signal: AbortSignal;
   onModelUsed: (id: string) => void;
@@ -122,10 +128,11 @@ export async function callSubagentModel(params: {
       );
       const msg = resp.choices?.[0]?.message;
       const elapsedMs = Date.now() - tReq;
-      const usage = (resp as { usage?: { prompt_tokens?: number; completion_tokens?: number } }).usage;
+      const usage = (resp as { usage?: RawProviderUsagePayload }).usage;
       const hasMeasuredUsage =
         typeof usage?.prompt_tokens === "number" && typeof usage?.completion_tokens === "number";
       const estOutTokens = estimateTextTokens(typeof msg?.content === "string" ? msg.content : "");
+      const fallbackReason = idx > 0 ? `Failover from ${requestedModel} to ${candidate}` : null;
       if (params.teamBudget) {
         params.teamBudget.recordUsage({
           reservationId: params.reservationId ?? null,
@@ -138,7 +145,26 @@ export async function callSubagentModel(params: {
           source: hasMeasuredUsage ? "measured" : "estimated",
           modelRequested: requestedModel,
           modelActual: candidate,
-          fallbackReason: idx > 0 ? `Failover from ${requestedModel} to ${candidate}` : null,
+          fallbackReason,
+        });
+      }
+      if (params.usageContext) {
+        recordProviderUsageFromCall({
+          ctx: {
+            ...params.usageContext,
+            childId: params.childId ?? params.usageContext.childId ?? null,
+            agentRole: params.usageContext.agentRole ?? "subagent",
+          },
+          requestId: publicRequestId,
+          providerRequestId: typeof (resp as { id?: string }).id === "string" ? (resp as { id?: string }).id : null,
+          attempt: idx + 1,
+          modelRequested: requestedModel || candidate,
+          modelActual: candidate,
+          fallbackReason,
+          rawUsage: usage ?? null,
+          waitMs: 0,
+          activeMs: elapsedMs,
+          taskSucceeded: Boolean(msg),
         });
       }
       if (msg) {
@@ -146,6 +172,31 @@ export async function callSubagentModel(params: {
         return msg;
       }
     } catch (err) {
+      const elapsedMs = Date.now() - tReq;
+      if (params.usageContext) {
+        recordProviderUsageFromCall({
+          ctx: {
+            ...params.usageContext,
+            childId: params.childId ?? params.usageContext.childId ?? null,
+            agentRole: params.usageContext.agentRole ?? "subagent",
+          },
+          requestId: publicRequestId,
+          attempt: idx + 1,
+          modelRequested: requestedModel || candidate,
+          modelActual: candidate,
+          fallbackReason: params.signal.aborted
+            ? "aborted"
+            : timedOut
+              ? "timeout"
+              : idx > 0
+                ? `Failover from ${requestedModel} to ${candidate}`
+                : "provider_error",
+          rawUsage: null,
+          waitMs: elapsedMs,
+          activeMs: 0,
+          taskSucceeded: false,
+        });
+      }
       if (params.signal.aborted) {
         if (params.teamBudget && params.reservationId) {
           params.teamBudget.markReservationUnknown(params.reservationId, `Aborted during request ${publicRequestId}`);

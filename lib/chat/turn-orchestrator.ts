@@ -59,6 +59,15 @@ export async function runChatTurn(
           generation: 1,
         }
       : undefined;
+  const usageContext: import("@/lib/metrics/usage-producer").UsageProducerContext | undefined =
+    isLocalMode && localCwd
+      ? {
+          ownerId: prepared.auth.userId,
+          workspaceRoot: localCwd,
+          taskId: activeConversationId ?? prepared.currentTurnId,
+          agentRole: "parent",
+        }
+      : undefined;
   if (timelineContext) {
     emitTurnStartedEvent(timelineContext, {
       modelRequested: modelChain[0] ?? "auto",
@@ -236,6 +245,7 @@ export async function runChatTurn(
                                         verifyRetryTracker,
                                         serialBatchTracker,
                                         timelineContext,
+                                        usageContext,
                                       });
     if (runAgentStepsResult === "return") return;
 

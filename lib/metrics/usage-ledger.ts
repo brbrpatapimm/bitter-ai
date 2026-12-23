@@ -14,6 +14,7 @@ export interface PricingRateEntry {
 
 export interface ProviderUsageEvent {
   requestId: string;
+  providerRequestId?: string | null;
   taskId: string;
   attempt: number;
   childId?: string | null;
@@ -25,11 +26,15 @@ export interface ProviderUsageEvent {
   cacheHit: boolean;
   inputTokens?: number | null;
   cachedInputTokens?: number | null;
+  /** When false, cachedInputTokens is additive (Anthropic style) and is folded into total inputTokens without double counting. Default true (OpenAI inclusive style). */
+  cachedInputInclusive?: boolean;
   outputTokens?: number | null;
   waitMs: number;
   activeMs: number;
   currency?: string | null;
   pricingVersion?: string | null;
+  pricingSource?: string | null;
+  source?: "server_producer" | "api_ingestion";
   revision: number;
   isCorrection?: boolean;
   compactionBeforeChars?: number | null;
@@ -123,6 +128,16 @@ export const DEFAULT_FIXTURE_PRICING_TABLE: ReadonlyArray<PricingRateEntry> = [
     cachedInputPer1MMicro: 300_000,
     outputPer1MMicro: 5_000_000,
   },
+  {
+    modelId: "gemini-fixture",
+    currency: "USD",
+    pricingVersion: "2026-12-01",
+    effectiveFrom: "2026-12-01T00:00:00Z",
+    source: "fixture-ledger",
+    inputPer1MMicro: 1_000_000,
+    cachedInputPer1MMicro: 250_000,
+    outputPer1MMicro: 4_000_000,
+  },
 ];
 
 export function formatMicroCurrency(micro: number | null, currency: string | null): string {
@@ -143,9 +158,11 @@ function computeIntegerCostMicro(
   if (!rate) {
     return { costMicro: null, currency: ev.currency ?? null, status: "unknown_rate" };
   }
-  const inputTokens = Math.max(0, Math.floor(ev.inputTokens!));
-  const cachedTokens = Math.max(0, Math.min(inputTokens, Math.floor(ev.cachedInputTokens ?? 0)));
-  const uncachedTokens = Math.max(0, inputTokens - cachedTokens);
+  const rawInput = Math.max(0, Math.floor(ev.inputTokens!));
+  const rawCached = Math.max(0, Math.floor(ev.cachedInputTokens ?? 0));
+  const inclusive = ev.cachedInputInclusive !== false;
+  const cachedTokens = inclusive ? Math.min(rawInput, rawCached) : rawCached;
+  const uncachedTokens = inclusive ? Math.max(0, rawInput - cachedTokens) : rawInput;
   const outputTokens = Math.max(0, Math.floor(ev.outputTokens!));
 
   const rawMicro =
@@ -182,7 +199,10 @@ export function reconcileUsageLedger(
       byRequestId.set(ev.requestId, ev);
       continue;
     }
-    if (ev.revision > existing.revision || (ev.isCorrection && ev.revision >= existing.revision)) {
+    if (
+      ev.revision > existing.revision ||
+      (ev.isCorrection && ev.revision === existing.revision && !existing.isCorrection)
+    ) {
       byRequestId.set(ev.requestId, ev);
       correctionsApplied += 1;
     } else {

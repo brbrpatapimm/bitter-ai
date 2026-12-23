@@ -239,12 +239,15 @@ async function handleMockOpenAiCompletions(request, response) {
         }],
       });
     }
+    const nonStreamUsage = { prompt_tokens: 120, completion_tokens: 45, prompt_tokens_details: { cached_tokens: 20 } };
+    llmLog[llmLog.length - 1].usage = nonStreamUsage;
     return json(response, {
       id: "chatcmpl-fixture-done",
       object: "chat.completion",
       created: Math.floor(Date.now() / 1000),
       model: body.model || "gemini-fixture",
       choices: [{ index: 0, message: { role: "assistant", content: replyText }, finish_reason: "stop" }],
+      usage: nonStreamUsage,
     });
   }
 
@@ -287,6 +290,8 @@ async function handleMockOpenAiCompletions(request, response) {
       choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
     });
   } else {
+    const streamUsage = { prompt_tokens: 120, completion_tokens: 45, prompt_tokens_details: { cached_tokens: 20 } };
+    llmLog[llmLog.length - 1].usage = streamUsage;
     sendOpenAiChunk(response, {
       id: "chatcmpl-fixture-done",
       object: "chat.completion.chunk",
@@ -300,6 +305,7 @@ async function handleMockOpenAiCompletions(request, response) {
       created,
       model,
       choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      usage: streamUsage,
     });
   }
   response.write("data: [DONE]\n\n");

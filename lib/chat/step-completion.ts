@@ -13,6 +13,11 @@ import { clearProviderRateLimit, getProviderRateLimitState } from "@/lib/provide
 import { StreamSanitizer } from "@/lib/stream-guard";
 import { filterModelChainForLocalPrivacy } from "@/lib/local-llm-hub";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
+import {
+  createPhysicalRequestId,
+  recordProviderUsageFromCall,
+  type UsageProducerContext,
+} from "@/lib/metrics/usage-producer";
 
 interface RequestStepCompletionInput {
   turnProgress: import("@/lib/chat/turn-progress").TurnRunProgress;
@@ -45,6 +50,7 @@ interface RequestStepCompletionInput {
   modelChain: PreparedChatTurn["modelChain"];
   agentPrefs: PreparedChatTurn["agentPrefs"];
   timelineContext?: import("@/lib/workflow/timeline-producer").TimelineProducerContext;
+  usageContext?: UsageProducerContext;
 }
 
 export async function requestStepCompletion(context: RequestStepCompletionInput) {
@@ -150,8 +156,12 @@ export async function requestStepCompletion(context: RequestStepCompletionInput)
         backupTimeoutMs,
       });
 
+      const attemptStartedAt = Date.now();
+      const physicalRequestId = createPhysicalRequestId("parentreq");
+      let firstTokenAt = attemptStartedAt;
       try {
         const winner = await raceFirstToken();
+        firstTokenAt = Date.now();
         attempt.activeWinner = winner;
         attempt.winnerRole = winner.role;
         if (winner.role === "backup") {
@@ -176,6 +186,29 @@ export async function requestStepCompletion(context: RequestStepCompletionInput)
 
         stepProgress.completionOk = true;
         turnProgress.stickyWorkingModel = attempt.winningModel;
+        if (context.usageContext) {
+          const requestedPrimary = rawCandidates[0] ?? candidateModel;
+          const actualModel = attempt.winningModel;
+          const fallbackReason =
+            actualModel !== requestedPrimary
+              ? turnProgress.fallbackFrom
+                ? `Fallback from ${turnProgress.fallbackFrom}`
+                : `Fallback from ${requestedPrimary}`
+              : null;
+          recordProviderUsageFromCall({
+            ctx: context.usageContext,
+            requestId: physicalRequestId,
+            providerRequestId: attempt.providerRequestId,
+            attempt: cursor.index + 1,
+            modelRequested: requestedPrimary,
+            modelActual: actualModel,
+            fallbackReason,
+            rawUsage: attempt.providerUsage,
+            waitMs: Math.max(0, firstTokenAt - attemptStartedAt),
+            activeMs: Math.max(0, Date.now() - firstTokenAt),
+            taskSucceeded: true,
+          });
+        }
         clearModelCooldown(attempt.winningModel);
         const winClientMeta = getClientForModel(attempt.winningModel);
         clearProviderRateLimit(winClientMeta.providerId, winClientMeta.apiKey);
@@ -184,6 +217,26 @@ export async function requestStepCompletion(context: RequestStepCompletionInput)
         }
         return;
       } catch (err) {
+        if (context.usageContext) {
+          const requestedPrimary = rawCandidates[0] ?? candidateModel;
+          recordProviderUsageFromCall({
+            ctx: context.usageContext,
+            requestId: physicalRequestId,
+            providerRequestId: attempt.providerRequestId,
+            attempt: cursor.index + 1,
+            modelRequested: requestedPrimary,
+            modelActual: attempt.winningModel,
+            fallbackReason: request.signal.aborted
+              ? "aborted"
+              : err instanceof Error
+                ? err.message.slice(0, 120)
+                : "provider_error",
+            rawUsage: attempt.providerUsage,
+            waitMs: Math.max(0, firstTokenAt - attemptStartedAt),
+            activeMs: Math.max(0, Date.now() - firstTokenAt),
+            taskSucceeded: false,
+          });
+        }
         const handleCandidateFailureResult = await handleCandidateFailure({
           ...context,
           attempt,

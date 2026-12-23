@@ -91,6 +91,7 @@ interface RunAgentStepsInput {
   verifyRetryTracker: import("@/lib/swe-diagnostics").VerifyRetryBudgetTracker;
   serialBatchTracker: import("@/lib/efficiency-engine").SerialToolBatchTracker;
   timelineContext?: import("@/lib/workflow/timeline-producer").TimelineProducerContext;
+  usageContext?: import("@/lib/metrics/usage-producer").UsageProducerContext;
 }
 
 export async function runAgentSteps(context: RunAgentStepsInput) {
