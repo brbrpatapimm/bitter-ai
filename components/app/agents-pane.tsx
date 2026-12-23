@@ -16,6 +16,7 @@ import { AgentHubActionsInbox } from "./agents/hub-actions-inbox";
 import { AgentHubSkillsRollout } from "./agents/hub-skills-rollout";
 import { DecisionTimelinePanel } from "./overview/decision-timeline-panel";
 import { HubInteractiveBoard } from "./agents/hub-interactive-board";
+import { HubUsageDashboard } from "./agents/hub-usage-dashboard";
 
 export function AgentsPane({
   sessions,
@@ -181,10 +182,13 @@ export function AgentsPane({
           )}
 
           {hub.section === "metrics" && (
-            <AgentHubMetrics
-              metrics={hub.metrics}
-              onPruneWorktrees={() => void hub.postHubAction({ action: "prune_worktrees" })}
-            />
+            <div className="space-y-4">
+              <AgentHubMetrics
+                metrics={hub.metrics}
+                onPruneWorktrees={() => void hub.postHubAction({ action: "prune_worktrees" })}
+              />
+              <HubUsageDashboard workspaceRoot={hub.effectiveLocalCwd} />
+            </div>
           )}
 
           {hub.section === "background" && (
