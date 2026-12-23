@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Pause, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
+import { Pause, Play, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 
@@ -30,6 +30,23 @@ interface RolloutVersion {
   };
 }
 
+interface ReplayRunSummary {
+  runId: string;
+  mode: "isolated_replay";
+  skillId: string;
+  baselineVersion: number;
+  candidateVersion: number;
+  status: string;
+  promotionReady: boolean;
+  promotionBlockReason: string | null;
+  cases: Array<{
+    caseId: string;
+    kind: string;
+    baselineVerdict: string;
+    candidateVerdict: string;
+  }>;
+}
+
 interface RolloutSnapshot {
   workspaceKey: string;
   authorities: RolloutAuthority[];
@@ -49,6 +66,7 @@ const STATUS_BADGE_STYLE: Record<RolloutVersion["status"], string> = {
 
 export function AgentHubSkillsRollout({ workspaceRoot }: { workspaceRoot: string | null }) {
   const [snapshot, setSnapshot] = React.useState<RolloutSnapshot | null>(null);
+  const [replayRuns, setReplayRuns] = React.useState<ReplayRunSummary[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [errorBanner, setErrorBanner] = React.useState<string | null>(null);
   const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
@@ -62,8 +80,12 @@ export function AgentHubSkillsRollout({ workspaceRoot }: { workspaceRoot: string
         cache: "no-store",
       });
       if (!res.ok) throw new Error(`Failed to load skill rollout (${res.status})`);
-      const data = (await res.json()) as { rollout?: RolloutSnapshot };
+      const data = (await res.json()) as {
+        rollout?: RolloutSnapshot;
+        replayRuns?: ReplayRunSummary[];
+      };
       setSnapshot(data.rollout ?? null);
+      setReplayRuns(Array.isArray(data.replayRuns) ? data.replayRuns : []);
       setErrorBanner(null);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Failed to load rollout state");
@@ -187,6 +209,30 @@ export function AgentHubSkillsRollout({ workspaceRoot }: { workspaceRoot: string
                 </div>
 
                 <div className="flex items-center gap-1.5">
+                  {ver.status !== "active" && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={isBusy}
+                      aria-label={`Run Replay ${ver.skillId} v${ver.version}`}
+                      onClick={() =>
+                        void postAction(
+                          {
+                            action: "paired_replay",
+                            skillId: ver.skillId,
+                            baselineVersion: auth?.activeVersion ?? Math.max(1, ver.version - 1),
+                            candidateVersion: ver.version,
+                          },
+                          rowKey,
+                          `Isolated paired replay completed for ${ver.skillId} v${ver.version}.`
+                        )
+                      }
+                      className="h-7 gap-1 text-xs"
+                    >
+                      <Play className="size-3" />
+                      Run Replay
+                    </Button>
+                  )}
                   {ver.status === "shadow" && auth && (
                     <Button
                       size="sm"
@@ -266,6 +312,48 @@ export function AgentHubSkillsRollout({ workspaceRoot }: { workspaceRoot: string
               </div>
             );
           })}
+        </div>
+      )}
+
+      {replayRuns.length > 0 && (
+        <div
+          data-testid="isolated-replay-dashboard"
+          className="space-y-2 rounded-lg border border-border/70 bg-card/30 p-3 text-xs"
+        >
+          <div className="font-medium text-foreground">Isolated Paired Replay Evidence</div>
+          {replayRuns.slice(0, 5).map((run) => (
+            <div
+              key={run.runId}
+              data-replay-run-id={run.runId}
+              className="rounded-md border border-border/60 bg-background/60 px-2.5 py-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                <span>
+                  {run.skillId} (v{run.baselineVersion} → v{run.candidateVersion}) · {run.mode}
+                </span>
+                <span
+                  className={cn(
+                    "rounded border px-1.5 py-0.5 text-[10px]",
+                    run.promotionReady
+                      ? "border-[#8ab89d]/40 bg-[#8ab89d]/15 text-[#8ab89d]"
+                      : "border-[#cf8a92]/40 bg-[#cf8a92]/15 text-[#cf8a92]"
+                  )}
+                >
+                  {run.promotionReady ? "promotion ready" : run.status}
+                </span>
+              </div>
+              {run.promotionBlockReason && (
+                <p className="mt-1 text-[11px] text-[#cf8a92]">{run.promotionBlockReason}</p>
+              )}
+              <div className="mt-1 flex flex-wrap gap-2 font-mono text-[10px] text-muted-foreground">
+                {run.cases.map((c) => (
+                  <span key={c.caseId}>
+                    {c.caseId}: base={c.baselineVerdict} / cand={c.candidateVerdict}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>

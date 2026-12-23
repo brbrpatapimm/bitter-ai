@@ -289,6 +289,9 @@ export function runPairedSkillReplay(params: {
   if (params.runId) {
     const existing = getPairedSkillReplay(params.runId, params.baseDataDir);
     if (!existing) return { ok: false, error: "Replay run not found." };
+    if (existing.ownerId !== params.ownerId.trim() || existing.workspaceKey !== workspaceKey) {
+      return { ok: false, error: "Replay run does not belong to this owner/workspace scope." };
+    }
     if (
       existing.baselineSkillHash !== params.baselineSkillHash ||
       existing.candidateSkillHash !== params.candidateSkillHash ||
@@ -390,6 +393,65 @@ export function runPairedSkillReplay(params: {
   record.updatedAt = now;
   saveReplayRow(db, record);
   return { ok: true, record, executedSides };
+}
+
+export function listPairedSkillReplays(params: {
+  ownerId: string;
+  workspaceRoot: string;
+  skillId?: string;
+  limit?: number;
+  baseDataDir?: string;
+}): PairedSkillReplayRecord[] {
+  const db = ensurePairedReplaySchema(params.baseDataDir);
+  const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(params.workspaceRoot));
+  const limit = Math.max(1, Math.min(100, params.limit ?? 20));
+  const rows = params.skillId
+    ? db
+        .prepare(
+          `SELECT * FROM skill_paired_replays
+           WHERE owner_id = ? AND workspace_key = ? AND skill_id = ?
+           ORDER BY updated_at DESC LIMIT ?`
+        )
+        .all(params.ownerId.trim(), workspaceKey, params.skillId.trim(), limit)
+    : db
+        .prepare(
+          `SELECT * FROM skill_paired_replays
+           WHERE owner_id = ? AND workspace_key = ?
+           ORDER BY updated_at DESC LIMIT ?`
+        )
+        .all(params.ownerId.trim(), workspaceKey, limit);
+  return rows.map((r) => mapReplayRow(r as Record<string, unknown>));
+}
+
+export function wipePairedSkillReplaysForScope(params: {
+  ownerId: string;
+  workspaceRoot: string;
+  skillId?: string;
+  baseDataDir?: string;
+}): number {
+  const db = ensurePairedReplaySchema(params.baseDataDir);
+  const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(params.workspaceRoot));
+  const res = params.skillId
+    ? db
+        .prepare(
+          "DELETE FROM skill_paired_replays WHERE owner_id = ? AND workspace_key = ? AND skill_id = ?"
+        )
+        .run(params.ownerId.trim(), workspaceKey, params.skillId.trim())
+    : db
+        .prepare("DELETE FROM skill_paired_replays WHERE owner_id = ? AND workspace_key = ?")
+        .run(params.ownerId.trim(), workspaceKey);
+  return Number(res.changes ?? 0);
+}
+
+export function purgeExpiredSkillReplays(params: {
+  maxAgeMs: number;
+  nowMs?: number;
+  baseDataDir?: string;
+}): number {
+  const db = ensurePairedReplaySchema(params.baseDataDir);
+  const cutoff = (params.nowMs ?? Date.now()) - Math.max(1_000, params.maxAgeMs);
+  const res = db.prepare("DELETE FROM skill_paired_replays WHERE updated_at < ?").run(cutoff);
+  return Number(res.changes ?? 0);
 }
 
 export function buildReplayDashboardView(record: PairedSkillReplayRecord): SkillReplayDashboardView {
