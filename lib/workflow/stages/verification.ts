@@ -5,6 +5,12 @@ import { runProjectVerification } from "@/lib/project-intel";
 import { parseVerificationOutput } from "@/lib/chat/turn-outcome/verifier";
 import { extractVerifyErrorWindow } from "@/lib/swe-diagnostics";
 import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
+import { computePatchFingerprint } from "@/lib/workflow/review-loop-guard";
+import {
+  buildUnitEvidenceFromStageResult,
+  classifyWorkflowChangeClasses,
+} from "@/lib/workflow/verification-decision";
+import type { TrustedVerificationEvidence, VerificationChangeClass } from "@/lib/testing/verification-gate";
 import type { MutatingExecutionContext } from "@/lib/workflow/types";
 
 export interface VerificationStageOutcome {
@@ -13,11 +19,15 @@ export interface VerificationStageOutcome {
   verifyCommand: string | null;
   verifyOutput: string | null;
   exitCode: number;
+  patchFingerprint?: string;
+  changeClasses?: VerificationChangeClass[];
+  verificationEvidence?: TrustedVerificationEvidence[];
 }
 
 export async function runVerificationGateStage(
   ctx: MutatingExecutionContext,
-  verifyIdx: number
+  verifyIdx: number,
+  options?: { generation?: number; extraEvidence?: TrustedVerificationEvidence[] }
 ): Promise<VerificationStageOutcome> {
   const { runId, gitRoot, workCwd, signal } = ctx;
   const tVer = Date.now();
@@ -74,6 +84,26 @@ export async function runVerificationGateStage(
         ? "skipped"
         : "failed";
 
+  const generation = options?.generation ?? (ctx.run?.autoFixRounds ?? 0) + 1;
+  const patchFingerprint = computePatchFingerprint({
+    changedFiles: latestDiffForVer.changedFiles,
+    diffPreview: latestDiffForVer.diffPreview,
+  });
+  const changeClasses = classifyWorkflowChangeClasses(latestDiffForVer.changedFiles);
+  const unitEvidence = buildUnitEvidenceFromStageResult({
+    runId,
+    patchFingerprint,
+    generation,
+    verifyCommand,
+    verifyStatus,
+    exitCode: verRes.exitCode,
+    parsed: parsedOutput,
+  });
+  const verificationEvidence: TrustedVerificationEvidence[] = [
+    unitEvidence,
+    ...(options?.extraEvidence ?? []),
+  ];
+
   upsertWorkflowStageRun({
     runId,
     stageIndex: verifyIdx,
@@ -85,15 +115,19 @@ export async function runVerificationGateStage(
     finishedAt: Date.now(),
     handoff: {
       scopeFiles: latestDiffForVer.changedFiles,
-        summary:
-          verifyStatus === "passed"
-            ? `${verifyCommand} passed (exit 0).`
-            : verifyStatus === "skipped"
-              ? parsedOutput.zeroTestsDetected || parsedOutput.allTestsSkipped
-                ? parsedOutput.reason || "Verification skipped (0 passing tests)."
-                : "No automatic test runner detected."
-              : `${verifyCommand} failed (exit ${verRes.exitCode}).`,
+      summary:
+        verifyStatus === "passed"
+          ? `${verifyCommand} passed (exit 0).`
+          : verifyStatus === "skipped"
+            ? parsedOutput.zeroTestsDetected || parsedOutput.allTestsSkipped
+              ? parsedOutput.reason || "Verification skipped (0 passing tests)."
+              : "No automatic test runner detected."
+            : `${verifyCommand} failed (exit ${verRes.exitCode}).`,
       findings: [],
+      patchFingerprint,
+      generation,
+      changeClasses,
+      verificationEvidence: verificationEvidence as unknown as Array<Record<string, unknown>>,
       verification: {
         command: verifyCommand,
         exitCode: verRes.exitCode,
@@ -117,5 +151,8 @@ export async function runVerificationGateStage(
     verifyCommand,
     verifyOutput,
     exitCode: verRes.exitCode,
+    patchFingerprint,
+    changeClasses,
+    verificationEvidence,
   };
 }

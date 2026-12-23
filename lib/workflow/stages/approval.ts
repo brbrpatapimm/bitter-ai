@@ -5,14 +5,16 @@ import {
   updateWorkflowRun,
   upsertWorkflowStageRun,
 } from "@/lib/engineering-store";
+import type { TrustedVerificationEvidence } from "@/lib/testing/verification-gate";
 import type { WorkflowReviewFinding } from "@/lib/types";
 import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
 import { approveAndMergeWorkflowRun } from "@/lib/workflow/git/merge";
 import { hasBlockingReviewFindings } from "@/lib/workflow/parsers/findings-parser";
+import { computePatchFingerprint } from "@/lib/workflow/review-loop-guard";
 import {
-  computePatchFingerprint,
-  evaluateApprovalValidity,
-} from "@/lib/workflow/review-loop-guard";
+  evaluateWorkflowMergeDecision,
+  type WorkflowMergeDecision,
+} from "@/lib/workflow/verification-decision";
 import { evaluateTurnOutcome } from "@/lib/prompt-queue";
 import type { MutatingExecutionContext } from "@/lib/workflow/types";
 
@@ -31,48 +33,70 @@ export async function finalizeApprovalGateStage(
     verifyStatus: "pending" | "passed" | "failed" | "skipped";
     verifyCommand: string | null;
     verifyOutput: string | null;
+    verificationEvidence?: ReadonlyArray<TrustedVerificationEvidence>;
+    generation?: number;
+    oracleHash?: string | null;
+    reviewedOracleHash?: string | null;
+    artifactScope?: { ownerId: string; workspaceRoot: string; baseDataDir?: string };
   }
-): Promise<void> {
+): Promise<WorkflowMergeDecision | null> {
   const { run, runId, gitRoot, workCwd, signal } = ctx;
   const finalDiff = await inspectWorktreeDiff(workCwd, gitRoot);
-  if (signal.aborted) return;
+  if (signal.aborted) return null;
 
   const currentFingerprint = computePatchFingerprint({
     changedFiles: finalDiff.changedFiles,
     diffPreview: finalDiff.diffPreview,
   });
+  const generation = params.generation ?? params.autoFixRounds + 1;
   const hasBlockingFindings = hasBlockingReviewFindings(params.latestFindings);
-  const approvalCheck = evaluateApprovalValidity({
+
+  const decision = evaluateWorkflowMergeDecision({
+    runId,
+    changedFiles: finalDiff.changedFiles,
+    currentPatchFingerprint: currentFingerprint,
+    currentGeneration: generation,
+    evidence: params.verificationEvidence ?? [],
     reviewSucceeded: params.reviewSucceeded,
     reviewIncomplete: params.reviewIncomplete,
     hasBlockingFindings,
-    verifyStatus: params.verifyStatus,
-    currentPatchFingerprint: currentFingerprint,
     reviewedPatchFingerprint: params.reviewedPatchFingerprint,
     verifiedPatchFingerprint: params.verifiedPatchFingerprint,
+    oracleHash: params.oracleHash,
+    reviewedOracleHash: params.reviewedOracleHash,
+    artifactScope: params.artifactScope,
   });
-  const canAutoMerge = run.autonomy === "full_auto" && approvalCheck.allowed;
 
-  const blockedReason = !approvalCheck.allowed
-    ? approvalCheck.reasons[0] || "Review or verification evidence is incomplete or stale."
+  const canAutoMerge = run.autonomy === "full_auto" && decision.allowMerge;
+  const blockedReason = !decision.allowMerge
+    ? decision.reasons[0] || "Verification evidence is incomplete, failed, or stale."
     : !canAutoMerge
       ? "Waiting for human approval before merge."
       : null;
 
+  const effectiveVerifyStatus: "pending" | "passed" | "failed" | "skipped" =
+    decision.status === "failed"
+      ? "failed"
+      : decision.allowMerge
+        ? "passed"
+        : params.verifyStatus === "skipped"
+          ? "skipped"
+          : "pending";
+
   const stageOutcome = evaluateTurnOutcome({
     taskKind: "edit",
     effectiveAppliedCount: finalDiff.changedFiles.length,
-    verificationFailed: params.verifyStatus === "failed",
-    awaitingApproval: !canAutoMerge && params.verifyStatus !== "failed" && !hasBlockingFindings,
+    verificationFailed: decision.status === "failed" || params.verifyStatus === "failed",
+    awaitingApproval: !canAutoMerge && decision.status !== "failed" && !hasBlockingFindings,
     blockedReason,
     verification: {
-      status: params.verifyStatus,
+      status: effectiveVerifyStatus,
       command: params.verifyCommand,
-      exitCode: params.verifyStatus === "passed" ? 0 : params.verifyStatus === "failed" ? 1 : null,
+      exitCode: effectiveVerifyStatus === "passed" ? 0 : effectiveVerifyStatus === "failed" ? 1 : null,
       ranAt: new Date().toISOString(),
       kind: "auto",
-      reason: params.verifyStatus === "skipped" ? "Verification skipped or unavailable." : null,
-      stale: approvalCheck.staleVerification,
+      reason: blockedReason,
+      stale: decision.status === "stale",
     },
   });
 
@@ -89,6 +113,23 @@ export async function finalizeApprovalGateStage(
       findings: params.latestFindings,
       reviewIncomplete: Boolean(params.reviewIncomplete || !params.reviewSucceeded),
       patchFingerprint: currentFingerprint,
+      generation,
+      changeClasses: decision.changeClasses,
+      verificationEvidence: (params.verificationEvidence ?? []) as unknown as Array<
+        Record<string, unknown>
+      >,
+      verificationDecision: {
+        decisionId: decision.decisionId,
+        status: decision.status,
+        allowMerge: decision.allowMerge,
+        reasons: decision.reasons,
+        missingEvidence: decision.missingEvidence,
+        evidenceIds: decision.evidenceIds,
+        patchFingerprint: decision.patchFingerprint,
+        generation: decision.generation,
+        policy: decision.policy,
+        surfaces: decision.verdict.surfaces,
+      },
       loopStopReason: params.loopStopReason ?? null,
       turnOutcome: stageOutcome as unknown as Record<string, unknown>,
     },
@@ -102,7 +143,7 @@ export async function finalizeApprovalGateStage(
     reviewSummary: params.latestReviewSummary,
     reviewFindings: params.latestFindings,
     autoFixRounds: params.autoFixRounds,
-    verifyStatus: params.verifyStatus,
+    verifyStatus: effectiveVerifyStatus,
     verifyCommand: params.verifyCommand,
     verifyOutput: params.verifyOutput,
     finishedAt: Date.now(),
@@ -116,9 +157,12 @@ export async function finalizeApprovalGateStage(
     const mergeOutcome = await approveAndMergeWorkflowRun(runId, {
       allowFromInternalAutoMerge: true,
       expectedPatchFingerprint: currentFingerprint,
+      expectedGeneration: generation,
     });
     if (!mergeOutcome.ok) {
       updateWorkflowRun(runId, { error: mergeOutcome.message });
     }
   }
+
+  return decision;
 }

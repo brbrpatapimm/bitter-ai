@@ -13,6 +13,7 @@ import {
   ReviewFixLoopTracker,
 } from "@/lib/workflow/review-loop-guard";
 import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
+import type { TrustedVerificationEvidence } from "@/lib/testing/verification-gate";
 import { finalizeApprovalGateStage } from "@/lib/workflow/stages/approval";
 import { runAutoFixStage } from "@/lib/workflow/stages/auto-fix";
 import {
@@ -76,6 +77,8 @@ interface LoopSummary {
   verifyStatus: "pending" | "passed" | "failed" | "skipped";
   verifyCommand: string | null;
   verifyOutput: string | null;
+  verificationEvidence: TrustedVerificationEvidence[];
+  generation: number;
 }
 
 async function runReviewFixVerifyLoop(
@@ -99,6 +102,7 @@ async function runReviewFixVerifyLoop(
   let verifyStatus: "pending" | "passed" | "failed" | "skipped" = "pending";
   let verifyCommand: string | null = null;
   let verifyOutput: string | null = null;
+  let verificationEvidence: TrustedVerificationEvidence[] = [];
 
   const tracker = new ReviewFixLoopTracker({
     maxRounds: MAX_WORKFLOW_AUTOFIX_ROUNDS,
@@ -120,6 +124,8 @@ async function runReviewFixVerifyLoop(
         verifyStatus,
         verifyCommand,
         verifyOutput,
+        verificationEvidence,
+        generation: autoFixRounds + 1,
       };
     }
     reviewSucceeded = revOut.reviewSucceeded;
@@ -170,15 +176,20 @@ async function runReviewFixVerifyLoop(
     }
 
     const verDiffBefore = await inspectWorktreeDiff(workCwd, gitRoot);
-    const verOut = await runVerificationGateStage(ctx, verifyIdx);
+    const verOut = await runVerificationGateStage(ctx, verifyIdx, {
+      generation: autoFixRounds + 1,
+    });
     if (verOut.aborted || signal.aborted) break;
     verifyStatus = verOut.verifyStatus;
     verifyCommand = verOut.verifyCommand;
     verifyOutput = verOut.verifyOutput;
-    verifiedPatchFingerprint = computePatchFingerprint({
-      changedFiles: verDiffBefore.changedFiles,
-      diffPreview: verDiffBefore.diffPreview,
-    });
+    verificationEvidence = verOut.verificationEvidence ?? [];
+    verifiedPatchFingerprint =
+      verOut.patchFingerprint ??
+      computePatchFingerprint({
+        changedFiles: verDiffBefore.changedFiles,
+        diffPreview: verDiffBefore.diffPreview,
+      });
 
     const failureSignature = buildFailureSignature({
       verifyStatus,
@@ -236,6 +247,8 @@ async function runReviewFixVerifyLoop(
     verifyStatus,
     verifyCommand,
     verifyOutput,
+    verificationEvidence,
+    generation: autoFixRounds + 1,
   };
 }
 
@@ -307,5 +320,7 @@ export async function runMutatingWorkflow(params: {
     verifyStatus: loop.verifyStatus,
     verifyCommand: loop.verifyCommand,
     verifyOutput: loop.verifyOutput,
+    verificationEvidence: loop.verificationEvidence,
+    generation: loop.generation,
   });
 }

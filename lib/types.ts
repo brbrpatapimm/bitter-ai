@@ -442,6 +442,10 @@ export interface WorkflowStageHandoff {
     insertions: number;
     deletions: number;
   } | null;
+  generation?: number;
+  changeClasses?: string[];
+  verificationEvidence?: Array<Record<string, unknown>>;
+  verificationDecision?: Record<string, unknown> | null;
   turnOutcome?: Record<string, unknown> | null;
 }
 

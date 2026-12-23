@@ -8,8 +8,11 @@ import {
   createWorkflowRun,
   getWorkflowRun,
   updateWorkflowRun,
+  upsertWorkflowStageRun,
 } from "@/lib/engineering-store";
+import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
 import { createWorkflowWorktree } from "@/lib/workflow/git/worktree";
+import { computePatchFingerprint } from "@/lib/workflow/review-loop-guard";
 import {
   approveAndMergeWorkflowRun,
   convertAuditRunToTasks,
@@ -101,6 +104,58 @@ describe("workflow orchestrator guards & real git worktree pruning", () => {
     const worktree = await createWorkflowWorktree(repoDir, run.id);
     expect(worktree).toMatchObject({ ok: true, targetBranch: "refs/heads/main" });
     fs.writeFileSync(path.join(worktree.worktreePath!, "change.txt"), "workflow");
+    const wtDiff = await inspectWorktreeDiff(worktree.worktreePath!, repoDir);
+    const wtFp = computePatchFingerprint({
+      changedFiles: wtDiff.changedFiles,
+      diffPreview: wtDiff.diffPreview,
+    });
+    upsertWorkflowStageRun({
+      runId: run.id,
+      stageIndex: 1,
+      stageKey: "merge_gate",
+      role: "Approve & Merge",
+      status: "waiting",
+      handoff: {
+        scopeFiles: wtDiff.changedFiles,
+        summary: "Verified backend fixture",
+        findings: [],
+        reviewIncomplete: false,
+        patchFingerprint: wtFp,
+        generation: 1,
+        verificationEvidence: [
+          {
+            evidenceId: "ev-lc-unit",
+            runner: "vitest",
+            kind: "unit",
+            status: "passed",
+            exitCode: 0,
+            assertionsExecuted: 2,
+            assertionsSkipped: 0,
+            consoleErrors: 0,
+            patchFingerprint: wtFp,
+            generation: 1,
+            runId: run.id,
+            artifactIds: [],
+            finishedAt: "2026-12-23T00:00:00.000Z",
+          },
+          {
+            evidenceId: "ev-lc-neg",
+            runner: "vitest",
+            kind: "negative_control",
+            status: "passed",
+            exitCode: 0,
+            assertionsExecuted: 1,
+            assertionsSkipped: 0,
+            consoleErrors: 0,
+            patchFingerprint: wtFp,
+            generation: 1,
+            runId: run.id,
+            artifactIds: [],
+            finishedAt: "2026-12-23T00:00:01.000Z",
+          },
+        ],
+      },
+    });
     updateWorkflowRun(run.id, {
       status: "awaiting_approval",
       worktreePath: worktree.worktreePath,
