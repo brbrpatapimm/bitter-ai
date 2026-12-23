@@ -112,12 +112,16 @@ async function openConversationReviewTab(page: Page, convTitle: string) {
   );
   await page.getByText(convTitle).first().click();
   expect((await convLoad).status()).toBe(200);
+  // Wait for loaded messages & automatic showEditor(loadedMessages.length > 0) state commit
+  await expect(page.getByText("Rename parseFmt and also draft a pending proposal")).toBeVisible({ timeout: 20_000 });
 
-  const openEditorBtn = page.getByRole("button", { name: /^Open Editor$/i });
-  if (await openEditorBtn.isVisible().catch(() => false)) {
-    await openEditorBtn.click();
-  }
   const nav = page.getByRole("navigation", { name: "Workspace navigation" });
+  if (!(await nav.isVisible().catch(() => false))) {
+    const openEditorBtn = page.getByRole("button", { name: /^Open Editor$/i });
+    if (await openEditorBtn.isVisible().catch(() => false)) {
+      await openEditorBtn.click();
+    }
+  }
   await expect(nav).toBeVisible({ timeout: 20_000 });
   await nav.getByRole("button", { name: /Review/i }).click();
 }
