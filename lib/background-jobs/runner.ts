@@ -100,9 +100,17 @@ export function enqueueBackgroundJob(input: {
 export function pumpBackgroundJobQueue(): void {
   while (runtimeState.runningIds.size < MAX_CONCURRENT_BACKGROUND_JOBS) {
     const jobs = ensureInitialized();
-    const queued = [...jobs]
+    const activeWorkspaces = new Set(
+      jobs
+        .filter((j) => runtimeState.runningIds.has(j.key))
+        .map((j) => j.workspaceId)
+    );
+    const queuedCandidates = [...jobs]
       .reverse()
-      .find((j) => j.status === "queued" && !runtimeState.runningIds.has(j.key));
+      .filter((j) => j.status === "queued" && !runtimeState.runningIds.has(j.key));
+    const queued =
+      queuedCandidates.find((j) => !activeWorkspaces.has(j.workspaceId)) ??
+      queuedCandidates[0];
     if (!queued) break;
 
     let generation = queued.generation ?? 1;

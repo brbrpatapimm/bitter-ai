@@ -59,6 +59,30 @@ export function invalidateCdpTabsCache(port = DEFAULT_CDP_PORT): void {
   getCdpTabsCache().delete(port);
 }
 
+export function disposeCdpPoolSession(key: string): boolean {
+  const pool = getCdpPool();
+  const entry = pool.get(key);
+  if (!entry) return false;
+  clearTimeout(entry.idleTimer);
+  try {
+    entry.session.forceClose();
+  } catch {
+    // Non-fatal socket close error
+  }
+  pool.delete(key);
+  return true;
+}
+
+export function disposeAllCdpPoolSessions(): number {
+  const pool = getCdpPool();
+  let disposed = 0;
+  for (const key of Array.from(pool.keys())) {
+    if (disposeCdpPoolSession(key)) disposed += 1;
+  }
+  getCdpTabsCache().clear();
+  return disposed;
+}
+
 export async function getCdpStatus(
   port = DEFAULT_CDP_PORT,
   forceRefresh = false
