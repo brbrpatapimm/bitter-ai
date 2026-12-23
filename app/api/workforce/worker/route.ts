@@ -10,9 +10,20 @@ import {
   fullExitResidentWorker,
   getResidentWorkerConfig,
   listResidentQueueAndHistory,
+  recordResidentEffectIntent,
   setWindowClosedToTray,
   updateResidentWorkerConfig,
 } from "@/lib/workforce/resident-worker";
+import {
+  acquireNativeInstanceLock,
+  evaluateWindowCloseTransition,
+  executeNativeFullExit,
+  reconcileNativeResume,
+  releaseNativeInstanceLock,
+  restoreFromResidentTray,
+} from "@/lib/workforce/native-resident-lifecycle";
+import { computeCanonicalWorkspaceKey } from "@/lib/workforce/agent-profiles";
+import path from "node:path";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -123,6 +134,79 @@ export async function POST(request: Request) {
         workspaceRoot,
         workerId: String(body.workerId ?? "worker-1"),
       }),
+    });
+  }
+  if (body.action === "acquire_instance") {
+    return NextResponse.json({
+      ok: true,
+      ...acquireNativeInstanceLock({
+        instanceId: String(body.instanceId ?? "inst-1"),
+        ownerId: auth.userId,
+        workspaceRoot,
+        pid: typeof body.pid === "number" ? body.pid : process.pid,
+      }),
+    });
+  }
+  if (body.action === "release_instance") {
+    return NextResponse.json({
+      ok: true,
+      released: releaseNativeInstanceLock({ instanceId: String(body.instanceId ?? "inst-1") }),
+    });
+  }
+  if (body.action === "native_close") {
+    return NextResponse.json({
+      ok: true,
+      ...evaluateWindowCloseTransition({
+        ownerId: auth.userId,
+        workspaceRoot,
+        restorePathVerified: body.restorePathVerified !== false,
+      }),
+    });
+  }
+  if (body.action === "native_restore") {
+    return NextResponse.json({
+      ok: true,
+      ...restoreFromResidentTray({ ownerId: auth.userId, workspaceRoot }),
+    });
+  }
+  if (body.action === "record_effect_intent") {
+    return NextResponse.json({
+      ok: recordResidentEffectIntent({
+        jobId: String(body.jobId ?? ""),
+        workerId: String(body.workerId ?? "worker-1"),
+        expectedGeneration: Number(body.generation ?? 1),
+      }),
+    });
+  }
+  if (body.action === "native_resume_check") {
+    const receiptMap = (body.receiptStates as Record<string, "effect_proven" | "ambiguous" | "not_executed"> | undefined) ?? {};
+    const expectedScopeKey =
+      typeof body.expectedScopeKey === "string"
+        ? body.expectedScopeKey
+        : computeCanonicalWorkspaceKey(path.resolve(workspaceRoot));
+    return NextResponse.json({
+      ok: true,
+      ...reconcileNativeResume({
+        ownerId: auth.userId,
+        workspaceRoot,
+        expectedScopeKey,
+        loggedIn: body.loggedIn !== false,
+        stopRequested: body.stopRequested === true,
+        ttlValid: body.ttlValid !== false,
+        approvalValid: body.approvalValid !== false,
+        verifyReceiptState: (job) => receiptMap[job.effectKey] ?? "ambiguous",
+      }),
+    });
+  }
+  if (body.action === "native_full_exit") {
+    return NextResponse.json({
+      ok: true,
+      ...(await executeNativeFullExit({
+        instanceId: String(body.instanceId ?? "inst-1"),
+        ownerId: auth.userId,
+        workspaceRoot,
+        workerId: String(body.workerId ?? "worker-1"),
+      })),
     });
   }
   return NextResponse.json({ error: "Unknown action" }, { status: 400 });

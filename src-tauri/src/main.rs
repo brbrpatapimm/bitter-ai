@@ -17,7 +17,7 @@ use process::{
     is_gateway_http_ready, load_env_file, pick_gateway_port, pick_port, terminate_child_tree,
     wait_for_http_ready,
 };
-use resident::ResidentLifecycle;
+use resident::{CloseAction, ResidentLifecycle, ResidentLifecycleSnapshot};
 use window::{reveal_main_and_close_splash, set_splash_status};
 
 #[cfg(target_os = "windows")]
@@ -176,6 +176,24 @@ fn get_resident_worker_mode(app: tauri::AppHandle) -> bool {
 }
 
 #[tauri::command]
+fn get_resident_lifecycle_state(app: tauri::AppHandle) -> ResidentLifecycleSnapshot {
+    app.state::<ResidentLifecycle>().snapshot()
+}
+
+#[tauri::command]
+fn restore_main_window(app: tauri::AppHandle) -> bool {
+    let state = app.state::<ResidentLifecycle>();
+    state.restore_visible();
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        return true;
+    }
+    false
+}
+
+#[tauri::command]
 fn request_full_exit(app: tauri::AppHandle) {
     app.state::<ResidentLifecycle>().request_full_exit();
     app.exit(0);
@@ -191,9 +209,16 @@ fn main() {
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     let lifecycle = window.app_handle().state::<ResidentLifecycle>();
-                    if lifecycle.should_hide_on_window_close() {
-                        api.prevent_close();
-                        let _ = window.hide();
+                    match lifecycle.handle_window_close_request() {
+                        CloseAction::HideToTray => {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
+                        CloseAction::KeepVisibleTrayUnavailable => {
+                            // Never hide into an unreachable background worker when tray restore is unavailable.
+                            api.prevent_close();
+                        }
+                        CloseAction::ExitNormally => {}
                     }
                 }
             }
@@ -229,6 +254,8 @@ fn main() {
             window::window_set_mode,
             set_resident_worker_mode,
             get_resident_worker_mode,
+            get_resident_lifecycle_state,
+            restore_main_window,
             request_full_exit,
             workspace::get_default_local_dir,
             workspace::run_local_command,
@@ -436,6 +463,7 @@ fn main() {
                 api.prevent_exit();
                 return;
             }
+            lifecycle.request_full_exit();
             if let Ok(mut guard) = app_handle.state::<ServerChild>().0.lock() {
                 if let Some(mut child) = guard.take() {
                     terminate_child_tree(&mut child);
@@ -446,8 +474,10 @@ fn main() {
                     terminate_child_tree(&mut child);
                 }
             }
+            lifecycle.mark_stopped();
         }
         RunEvent::Exit => {
+            let lifecycle = app_handle.state::<ResidentLifecycle>();
             if let Ok(mut guard) = app_handle.state::<ServerChild>().0.lock() {
                 if let Some(mut child) = guard.take() {
                     terminate_child_tree(&mut child);
@@ -458,6 +488,7 @@ fn main() {
                     terminate_child_tree(&mut child);
                 }
             }
+            lifecycle.mark_stopped();
         }
         _ => {}
     });
