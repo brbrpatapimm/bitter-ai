@@ -100,11 +100,20 @@ test("N66A–N66B / Q10: Rejected promotion without server evidence shows alert;
     await region.getByRole("button", { name: "Promote skill-n66-e2e v2" }).click();
     await expect(region.getByRole("alert")).toContainText(/replayRunId is required/i);
 
-    // 2. Run server replay -> run server holdout -> enable opt-in -> Promote succeeds!
+    // 2. Run server replay -> run real sandboxed node --test holdout -> enable opt-in -> Promote succeeds!
     await region.getByRole("button", { name: "Run Replay skill-n66-e2e v2" }).click();
-    await expect(region.getByTestId("isolated-replay-dashboard")).toContainText("promotion ready");
+    await expect(region.getByTestId("isolated-replay-dashboard")).toContainText("promotion ready", {
+      timeout: 20_000,
+    });
+    const holdoutRes = page.waitForResponse(
+      (res) => res.url().includes("/api/workforce/skills") && res.request().method() === "POST",
+      { timeout: 60_000 }
+    );
     await region.getByRole("button", { name: "Run Holdout skill-n66-e2e v2" }).click();
-    await expect(region.getByRole("status")).toContainText(/Heldout benchmark completed/i);
+    expect((await holdoutRes).status()).toBe(200);
+    await expect(region.getByRole("status")).toContainText(/Heldout benchmark completed/i, {
+      timeout: 20_000,
+    });
     await region.getByRole("button", { name: "Enable Opt-In skill-n66-e2e" }).click();
     await region.getByRole("button", { name: "Promote skill-n66-e2e v2" }).click();
     await expect(region.getByTestId("skill-version-skill-n66-e2e-v2")).toContainText(/active/i);
