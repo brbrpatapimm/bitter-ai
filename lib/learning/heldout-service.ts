@@ -131,6 +131,29 @@ function ensureHeldoutSchema(baseDataDir?: string) {
   if (!cols.has("oracle_isolated")) {
     db.exec("ALTER TABLE skill_heldout_evaluations ADD COLUMN oracle_isolated INTEGER NOT NULL DEFAULT 0");
   }
+  // Idempotent legacy backfill: historical simulated or non-isolated rows can NEVER stay marked eligible.
+  const staleEligible = db
+    .prepare(
+      `SELECT eval_id, ineligible_reasons_json FROM skill_heldout_evaluations
+       WHERE eligible_for_promotion = 1
+         AND (executor_kind != 'real_sandbox_runner' OR oracle_isolated != 1)`
+    )
+    .all() as Array<{ eval_id: string; ineligible_reasons_json: string }>;
+  for (const row of staleEligible) {
+    let reasons: string[] = [];
+    try {
+      reasons = JSON.parse(String(row.ineligible_reasons_json ?? "[]")) as string[];
+    } catch {
+      reasons = [];
+    }
+    const reason = "legacy_simulated_executor_not_eligible";
+    if (!reasons.includes(reason)) reasons.push(reason);
+    db.prepare(
+      `UPDATE skill_heldout_evaluations
+       SET eligible_for_promotion = 0, ineligible_reasons_json = ?
+       WHERE eval_id = ?`
+    ).run(JSON.stringify(reasons), row.eval_id);
+  }
   return db;
 }
 
@@ -149,7 +172,15 @@ export function computeManifestOracleHash(manifest: HeldoutEvalManifest): string
 }
 
 function mapRow(row: Record<string, unknown>): SkillHeldoutEvaluationRecord {
-  return {
+    const executorKind: SkillHeldoutEvaluationRecord["executorKind"] =
+      String(row.executor_kind ?? "simulated_fixture") === "real_sandbox_runner"
+        ? "real_sandbox_runner"
+        : "simulated_fixture";
+    const oracleIsolated = Number(row.oracle_isolated ?? 0) === 1;
+    const rawEligible = Number(row.eligible_for_promotion ?? 0) === 1;
+    const effectiveEligible =
+      rawEligible && executorKind === "real_sandbox_runner" && oracleIsolated;
+    return {
     evalId: String(row.eval_id ?? ""),
     ownerId: String(row.owner_id ?? ""),
     workspaceKey: String(row.workspace_key ?? ""),
@@ -164,13 +195,10 @@ function mapRow(row: Record<string, unknown>): SkillHeldoutEvaluationRecord {
     seed: Number(row.seed ?? 0),
     budgetUsd: Number(row.budget_usd ?? 0),
     executorVersion: String(row.executor_version ?? SIMULATED_HELDOUT_EXECUTOR_VERSION),
-    executorKind:
-      String(row.executor_kind ?? "simulated_fixture") === "real_sandbox_runner"
-        ? "real_sandbox_runner"
-        : "simulated_fixture",
-    oracleIsolated: Number(row.oracle_isolated ?? 0) === 1,
+    executorKind,
+    oracleIsolated,
     status: String(row.status ?? "ineligible") as SkillHeldoutEvaluationRecord["status"],
-    eligibleForPromotion: Number(row.eligible_for_promotion ?? 0) === 1,
+    eligibleForPromotion: effectiveEligible,
     ineligibleReasons: JSON.parse(String(row.ineligible_reasons_json ?? "[]")) as string[],
     sampleLabel: (String(row.sample_label ?? "pilot") === "full" ? "full" : "pilot"),
     sampleDisclosure: String(row.sample_disclosure ?? ""),

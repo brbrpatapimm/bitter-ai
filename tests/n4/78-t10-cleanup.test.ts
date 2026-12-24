@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   executeLocalShellCommand,
-  shutdownWarmPowerShellWorker,
+  shutdownWarmPowerShellWorkerAsync,
 } from "@/lib/local-fs/shell-command";
 import { removeOwnedTempDirBounded } from "@/lib/testing/temp-cleanup";
 
@@ -17,12 +17,12 @@ describe("Card 78 · Windows process tree close, warm worker fencing & bounded f
     return dir;
   }
 
-  afterEach(() => {
-    shutdownWarmPowerShellWorker();
+  afterEach(async () => {
+    await shutdownWarmPowerShellWorkerAsync();
     while (ownedDirs.length > 0) {
       const dir = ownedDirs.pop()!;
       if (fs.existsSync(dir)) {
-        removeOwnedTempDirBounded(dir, { maxAttempts: 6, retryDelayMs: 50 });
+        removeOwnedTempDirBounded(dir, { maxAttempts: 10, retryDelayMs: 100 });
       }
     }
   });
@@ -66,8 +66,8 @@ describe("Card 78 · Windows process tree close, warm worker fencing & bounded f
       clearTimeout(stopTimer);
     }
 
-    // Immediate bounded cleanup succeeds cleanly
-    const cleanup = removeOwnedTempDirBounded(abortDir, { maxAttempts: 6, retryDelayMs: 50 });
+    // Immediate bounded cleanup succeeds cleanly once Windows finishes releasing terminated handles
+    const cleanup = removeOwnedTempDirBounded(abortDir, { maxAttempts: 10, retryDelayMs: 100 });
     expect(cleanup.removed).toBe(true);
     expect(fs.existsSync(abortDir)).toBe(false);
 
