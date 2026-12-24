@@ -12,7 +12,7 @@ import { runProjectVerification } from "@/lib/project-intel";
 import type { SubagentRunResult } from "@/lib/types";
 import type { RunSubagentOptions } from "./types";
 import { compressSubagentOutput, saveSubagentSession, trimSubagentMessagesAtomically } from "./sessions";
-import { getSubagentCapabilities, resolveSubagentPreset } from "./routing";
+import { getSubagentCapabilities, isCliModelId, resolveSubagentPreset } from "./routing";
 import { buildSubagentTools } from "./tool-defs";
 import { executeSubagentToolCall, type SubagentToolContext } from "./tool-executor";
 import { buildInitialSubagentMessages, callSubagentModel, classifySubagentFailureKind, getAbortError, stripRawToolMarkup } from "./model-caller";
@@ -243,7 +243,9 @@ function buildSubagentRunSetup(opts: RunSubagentOptions) {
     disableTools,
     planLocked,
     effectiveMaxTokens: opts.maxTokens ?? (disableTools ? 8192 : 4096),
-    perStepTimeoutMs: opts.perStepTimeoutMs ?? 35_000,
+    perStepTimeoutMs:
+      opts.perStepTimeoutMs ??
+      (isCliModelId(opts.pinnedModel ?? opts.modelChain[0]) ? 90_000 : 35_000),
     boundedMaxSteps: disableTools ? 1 : Math.max(4, Math.min(18, maxSteps)),
     preset,
     caps,
