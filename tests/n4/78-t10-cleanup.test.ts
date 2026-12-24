@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   executeLocalShellCommand,
-  shutdownWarmPowerShellWorker,
+  shutdownWarmPowerShellWorkerAsync,
 } from "@/lib/local-fs/shell-command";
 import { removeOwnedTempDirBounded } from "@/lib/testing/temp-cleanup";
 
@@ -17,8 +17,8 @@ describe("Card 78 · Windows process tree close, warm worker fencing & bounded f
     return dir;
   }
 
-  afterEach(() => {
-    shutdownWarmPowerShellWorker();
+  afterEach(async () => {
+    await shutdownWarmPowerShellWorkerAsync();
     while (ownedDirs.length > 0) {
       const dir = ownedDirs.pop()!;
       if (fs.existsSync(dir)) {
