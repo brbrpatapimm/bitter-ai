@@ -2,6 +2,7 @@ import "server-only";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import crypto from "crypto";
 import { getTrustedOrigin } from "@/lib/request-security";
 import { getBitterDataDir } from "@/lib/mcp-store";
 
@@ -114,6 +115,7 @@ function buildSendPromptPayload(
     message: prompt,
     executionMode: args.execution_mode === "plan" ? "plan" : "auto",
     localContext: { enabled: true, cwd: targetCwd },
+    clientRequestId: crypto.randomUUID(),
     ...(convId ? { conversationId: convId } : {}),
     ...(modelPreset ? { modelPreset } : {}),
   };
@@ -166,7 +168,13 @@ export async function handleBitterSendPrompt(
 
   const startedAt = Date.now();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 420_000);
+  const onRequestAbort = () => controller.abort(request.signal.reason);
+  if (request.signal.aborted) {
+    controller.abort(request.signal.reason);
+  } else {
+    request.signal.addEventListener("abort", onRequestAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(new Error("bitter_send_prompt timed out")), 420_000);
   try {
     const chatRes = await fetch(`${getTrustedOrigin(request)}/api/chat`, {
       method: "POST",
@@ -202,7 +210,21 @@ export async function handleBitterSendPrompt(
       },
       isError: Boolean(acc.streamError && !acc.responseText.trim()),
     };
+  } catch (err) {
+    if (request.signal.aborted) {
+      return {
+        payload: {
+          ok: false,
+          aborted: true,
+          durationMs: Date.now() - startedAt,
+          error: "Request aborted by client.",
+        },
+        isError: true,
+      };
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
+    request.signal.removeEventListener("abort", onRequestAbort);
   }
 }
