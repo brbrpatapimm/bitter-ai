@@ -146,7 +146,7 @@ test("FK51 E2E: Server-verified replay + holdout opt-in promote in Workspace A l
     await expect(regionA.getByTestId("isolated-replay-dashboard")).toContainText("promotion ready", {
       timeout: 20_000,
     });
-    const holdoutRes = page.waitForResponse(
+    const holdoutRes = pageA.waitForResponse(
       (res) => res.url().includes("/api/workforce/skills") && res.request().method() === "POST",
       { timeout: 60_000 }
     );
