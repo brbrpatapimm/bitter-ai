@@ -1,14 +1,18 @@
 import "server-only";
 
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { updateWorkflowRun, upsertWorkflowStageRun } from "@/lib/engineering-store";
 import { appendVerificationEvidenceRecord } from "@/lib/engineering/verification-evidence-store";
+import { executeLocalShellCommand } from "@/lib/local-fs/shell-command";
 import { runProjectVerification } from "@/lib/project-intel";
 import { parseVerificationOutput } from "@/lib/chat/turn-outcome/verifier";
 import { extractVerifyErrorWindow } from "@/lib/swe-diagnostics";
 import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
 import { computePatchFingerprint } from "@/lib/workflow/review-loop-guard";
 import {
-  buildNegativeControlEvidenceFromStageResult,
+  buildExplicitNegativeControlEvidence,
   buildUnitEvidenceFromStageResult,
   classifyWorkflowChangeClasses,
 } from "@/lib/workflow/verification-decision";
@@ -31,6 +35,56 @@ export interface VerificationStageOutcome {
   verificationEvidence?: TrustedVerificationEvidence[];
   impactSelection?: ImpactVerificationSelection;
   impactPlanRefreshed?: boolean;
+}
+
+const TRIVIAL_NOOP_CMD_RE = /^(?:true|:|echo\b.*|exit\s+0)$/i;
+
+/**
+ * Resolves an explicit, runner-configured independent negative-control check.
+ * Never infers negative controls from free-form test names in stdout.
+ */
+function resolveExplicitNegativeControlSpec(workCwd: string): {
+  command: string;
+  controlId: string;
+} | null {
+  try {
+    const manifestPath = path.join(workCwd, ".bitter", "verification.json");
+    if (fs.existsSync(manifestPath)) {
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+      const cmd = typeof parsed.negativeControlCommand === "string" ? parsed.negativeControlCommand.trim() : "";
+      if (cmd && !TRIVIAL_NOOP_CMD_RE.test(cmd)) {
+        const declaredId =
+          typeof parsed.negativeControlId === "string" && parsed.negativeControlId.trim()
+            ? parsed.negativeControlId.trim()
+            : `manifest_${crypto.createHash("sha256").update(cmd).digest("hex").slice(0, 10)}`;
+        return { command: cmd, controlId: declaredId };
+      }
+    }
+  } catch {
+    // Malformed manifest fails closed (no negative_control evidence)
+    return null;
+  }
+
+  try {
+    const pkgPath = path.join(workCwd, "package.json");
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { scripts?: Record<string, unknown> };
+      const scripts = pkg.scripts ?? {};
+      for (const key of ["test:negative-control", "test:negative", "negative-control"]) {
+        const scriptBody = typeof scripts[key] === "string" ? scripts[key].trim() : "";
+        if (scriptBody && !TRIVIAL_NOOP_CMD_RE.test(scriptBody)) {
+          return {
+            command: `npm run ${key}`,
+            controlId: `pkg_${key.replace(/[^a-z0-9_-]/gi, "_")}`,
+          };
+        }
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
 }
 
 export async function runVerificationGateStage(
@@ -149,20 +203,34 @@ export async function runVerificationGateStage(
     exitCode: verRes.exitCode,
     parsed: parsedOutput,
   });
-  const negativeControlEvidence =
+  let negativeControlEvidence: TrustedVerificationEvidence | null = null;
+  if (
     unitEvidence.kind === "unit" &&
+    unitEvidence.status === "passed" &&
     unitEvidence.assertionsCountKnown !== false &&
     unitEvidence.assertionsExecuted > 0
-      ? buildNegativeControlEvidenceFromStageResult({
+  ) {
+    const negSpec = resolveExplicitNegativeControlSpec(workCwd);
+    if (negSpec && !signal.aborted) {
+      const negRes = await executeLocalShellCommand(negSpec.command, workCwd, {
+        timeoutMs: 60_000,
+        signal,
+      });
+      if (!signal.aborted) {
+        const negParsed = parseVerificationOutput(negSpec.command, negRes.output || "", negRes.exitCode);
+        negativeControlEvidence = buildExplicitNegativeControlEvidence({
           runId,
           patchFingerprint,
           generation,
-          verifyCommand,
-          rawOutput: verRes.output || "",
-          exitCode: verRes.exitCode,
-          verifyStatus,
-        })
-      : null;
+          controlId: negSpec.controlId,
+          command: negSpec.command,
+          exitCode: negRes.exitCode,
+          parsed: negParsed,
+          rawOutput: negRes.output || "",
+        });
+      }
+    }
+  }
   const verificationEvidence: TrustedVerificationEvidence[] = [
     unitEvidence,
     ...(negativeControlEvidence ? [negativeControlEvidence] : []),

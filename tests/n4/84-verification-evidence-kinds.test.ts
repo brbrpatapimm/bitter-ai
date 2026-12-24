@@ -11,10 +11,9 @@ import {
 } from "@/lib/engineering-store";
 import { parseVerificationOutput } from "@/lib/chat/turn-outcome/verifier";
 import {
-  buildNegativeControlEvidenceFromStageResult,
+  buildExplicitNegativeControlEvidence,
   buildUnitEvidenceFromStageResult,
   evaluateWorkflowMergeDecision,
-  extractPassingNegativeControlTests,
 } from "@/lib/workflow/verification-decision";
 import { runVerificationGateStage } from "@/lib/workflow/stages/verification";
 import { finalizeApprovalGateStage } from "@/lib/workflow/stages/approval";
@@ -169,25 +168,81 @@ describe("Review-83 P1 · Honest evidence kinds, unknown counts, and real pipeli
     expect(decision.allowMerge).toBe(false);
     expect(decision.reasons.some((r) => /unknown/i.test(r))).toBe(true);
 
-    // 5. Negative control parser skips # SKIP lines and counts real passing rejection tests
-    const tap = [
-      "ok 1 - addition",
-      "ok 2 - rejects strings",
-      "ok 3 - rejects null # SKIP",
+    // 5. Explicit negative-control builder rejects skip-only, todo-only, zero-test, and failed runs;
+    //    accepts valid passing explicit control bound to controlId/runId/fingerprint/generation.
+    const skipOnlyTap = [
+      "TAP version 13",
+      "ok 1 - rejects null # SKIP",
+      "ok 2 - rejects empty # TODO",
     ].join("\n");
-    expect(extractPassingNegativeControlTests(tap)).toEqual(["rejects strings"]);
-    const negEv = buildNegativeControlEvidenceFromStageResult({
+    expect(
+      buildExplicitNegativeControlEvidence({
+        runId: "r-skip",
+        patchFingerprint: "fp1",
+        generation: 1,
+        controlId: "ctrl-neg-1",
+        command: "npm run test:negative-control",
+        exitCode: 0,
+        parsed: parseVerificationOutput("npm run test:negative-control", skipOnlyTap, 0),
+        rawOutput: skipOnlyTap,
+      })
+    ).toBeNull();
+
+    const validNegTap = [
+      "TAP version 13",
+      "ok 1 - rejects strings",
+      "1..1",
+      "# tests 1",
+      "# pass 1",
+      "# fail 0",
+    ].join("\n");
+    const negEv = buildExplicitNegativeControlEvidence({
       runId: "r-ok",
       patchFingerprint: "fp1",
       generation: 1,
-      verifyCommand: "node --test sum.test.mjs",
-      rawOutput: tap,
+      controlId: "ctrl-neg-1",
+      command: "npm run test:negative-control",
       exitCode: 0,
-      verifyStatus: "passed",
+      parsed: parseVerificationOutput("npm run test:negative-control", validNegTap, 0),
+      rawOutput: validNegTap,
     });
     expect(negEv?.kind).toBe("negative_control");
+    expect(negEv?.controlId).toBe("ctrl-neg-1");
     expect(negEv?.assertionsExecuted).toBe(1);
     expect(negEv?.assertionsCountKnown).toBe(true);
+
+    // Stale fingerprint / generation negative_control must NOT satisfy merge gate
+    const staleDecision = evaluateWorkflowMergeDecision({
+      runId: "r-ok",
+      changedFiles: ["src/sum.js"],
+      currentPatchFingerprint: "fp-new",
+      currentGeneration: 2,
+      evidence: [
+        {
+          evidenceId: "ev_u1",
+          runner: "node --test",
+          kind: "unit",
+          status: "passed",
+          exitCode: 0,
+          assertionsExecuted: 1,
+          assertionsSkipped: 0,
+          assertionsCountKnown: true,
+          consoleErrors: 0,
+          patchFingerprint: "fp-new",
+          generation: 2,
+          runId: "r-ok",
+          artifactIds: [],
+          finishedAt: new Date().toISOString(),
+        },
+        negEv!,
+      ],
+      reviewSucceeded: true,
+      hasBlockingFindings: false,
+      reviewedPatchFingerprint: "fp-new",
+      verifiedPatchFingerprint: "fp-new",
+    });
+    expect(staleDecision.allowMerge).toBe(false);
+    expect(staleDecision.missingEvidence).toContain("negative_control");
   });
 
   test("Lint-only repo emits kind=lint (0 unit assertions) and performs 0 merges", async () => {
@@ -227,17 +282,28 @@ describe("Review-83 P1 · Honest evidence kinds, unknown counts, and real pipeli
     expect(getWorkflowRun(ctx.runId)?.status).not.toBe("merged");
   });
 
-  test("Real backend workflow with happy-path + negative-control test merges once with ZERO test-injected extraEvidence", async () => {
+  test("Real backend workflow with explicit independent negative-control script merges once with ZERO test-injected extraEvidence", async () => {
     const { repoDir, wtDir } = initFixtureRepo(
       tmpRoot,
       {
-        "package.json": JSON.stringify({ name: "backend-full", scripts: { test: "node --test sum.test.mjs" } }),
+        "package.json": JSON.stringify({
+          name: "backend-full",
+          scripts: {
+            test: "node --test sum.test.mjs",
+            "test:negative-control": "node --test controls/sum.negative.mjs",
+          },
+        }),
         "sum.js": "exports.sum = (x, y) => 0;\n",
         "sum.test.mjs": [
           'import test from "node:test";',
           'import assert from "node:assert/strict";',
           'import { sum } from "./sum.js";',
           'test("addition", () => assert.equal(sum(2, 3), 5));',
+        ].join("\n"),
+        "controls/sum.negative.mjs": [
+          'import test from "node:test";',
+          'import assert from "node:assert/strict";',
+          'import { sum } from "../sum.js";',
           'test("rejects strings", () => assert.throws(() => sum("a", 1)));',
         ].join("\n"),
       },
@@ -247,11 +313,13 @@ describe("Review-83 P1 · Honest evidence kinds, unknown counts, and real pipeli
     );
     const ctx = makeCtx(repoDir, wtDir, "full_auto");
 
-    // ZERO extraEvidence supplied — stage collects BOTH unit:2 AND negative_control:1 from real node --test run!
+    // ZERO extraEvidence supplied — stage runs BOTH unit AND explicit independent negative-control script!
     const verOut = await runVerificationGateStage(ctx, 0, { generation: 1 });
     expect(verOut.verifyStatus).toBe("passed");
-    expect(verOut.verificationEvidence?.find((e) => e.kind === "unit")?.assertionsExecuted).toBe(2);
-    expect(verOut.verificationEvidence?.find((e) => e.kind === "negative_control")?.assertionsExecuted).toBe(1);
+    expect(verOut.verificationEvidence?.find((e) => e.kind === "unit")?.assertionsExecuted).toBe(1);
+    const neg = verOut.verificationEvidence?.find((e) => e.kind === "negative_control");
+    expect(neg?.assertionsExecuted).toBe(1);
+    expect(neg?.controlId).toBe("pkg_test_negative-control");
 
     const decision = await finalizeApprovalGateStage(ctx, {
       mergeIdx: 1,
@@ -275,44 +343,47 @@ describe("Review-83 P1 · Honest evidence kinds, unknown counts, and real pipeli
     expect(getWorkflowRun(ctx.runId)?.status).toBe("merged");
   });
 
-  test("Happy-path-only unit suite (no negative control test executed) holds merge at 0 calls", async () => {
-    const { repoDir, wtDir } = initFixtureRepo(
-      tmpRoot,
-      {
-        "package.json": JSON.stringify({ name: "happy-only", scripts: { test: "node --test sum.test.mjs" } }),
-        "sum.js": "exports.sum = (x, y) => 0;\n",
-        "sum.test.mjs": [
-          'import test from "node:test";',
-          'import assert from "node:assert/strict";',
-          'import { sum } from "./sum.js";',
-          'test("addition", () => assert.equal(sum(2, 3), 5));',
-        ].join("\n"),
-      },
-      {
-        "sum.js": "exports.sum = (x, y) => x + y;\n",
-      }
-    );
-    const ctx = makeCtx(repoDir, wtDir, "full_auto");
-    const verOut = await runVerificationGateStage(ctx, 0, { generation: 1 });
-    expect(verOut.verificationEvidence?.find((e) => e.kind === "unit")?.assertionsExecuted).toBe(1);
-    expect(verOut.verificationEvidence?.some((e) => e.kind === "negative_control")).toBe(false);
+  test.each(["adds two numbers", "adds two negative numbers"])(
+    "R1: Test title alone (%s) NEVER satisfies negative_control and holds merge at 0 calls",
+    async (testName) => {
+      const { repoDir, wtDir } = initFixtureRepo(
+        tmpRoot,
+        {
+          "package.json": JSON.stringify({ name: "happy-only", scripts: { test: "node --test sum.test.mjs" } }),
+          "sum.js": "exports.sum = (x, y) => 0;\n",
+          "sum.test.mjs": [
+            'import test from "node:test";',
+            'import assert from "node:assert/strict";',
+            'import { sum } from "./sum.js";',
+            `test(${JSON.stringify(testName)}, () => assert.equal(sum(-2, -3), -5));`,
+          ].join("\n"),
+        },
+        {
+          "sum.js": "exports.sum = (x, y) => x + y;\n",
+        }
+      );
+      const ctx = makeCtx(repoDir, wtDir, "full_auto");
+      const verOut = await runVerificationGateStage(ctx, 0, { generation: 1 });
+      expect(verOut.verificationEvidence?.find((e) => e.kind === "unit")?.assertionsExecuted).toBe(1);
+      expect(verOut.verificationEvidence?.some((e) => e.kind === "negative_control")).toBe(false);
 
-    const decision = await finalizeApprovalGateStage(ctx, {
-      mergeIdx: 1,
-      reviewSucceeded: true,
-      reviewedPatchFingerprint: verOut.patchFingerprint,
-      verifiedPatchFingerprint: verOut.patchFingerprint,
-      latestReviewSummary: "ok",
-      latestFindings: [],
-      autoFixRounds: 0,
-      verifyStatus: verOut.verifyStatus,
-      verifyCommand: verOut.verifyCommand,
-      verifyOutput: verOut.verifyOutput,
-      verificationEvidence: verOut.verificationEvidence,
-      generation: 1,
-    });
-    expect(decision?.allowMerge).toBe(false);
-    expect(decision?.missingEvidence).toContain("negative_control");
-    expect(fs.readFileSync(path.join(repoDir, "sum.js"), "utf8")).toContain("=> 0");
-  });
+      const decision = await finalizeApprovalGateStage(ctx, {
+        mergeIdx: 1,
+        reviewSucceeded: true,
+        reviewedPatchFingerprint: verOut.patchFingerprint,
+        verifiedPatchFingerprint: verOut.patchFingerprint,
+        latestReviewSummary: "ok",
+        latestFindings: [],
+        autoFixRounds: 0,
+        verifyStatus: verOut.verifyStatus,
+        verifyCommand: verOut.verifyCommand,
+        verifyOutput: verOut.verifyOutput,
+        verificationEvidence: verOut.verificationEvidence,
+        generation: 1,
+      });
+      expect(decision?.allowMerge).toBe(false);
+      expect(decision?.missingEvidence).toContain("negative_control");
+      expect(fs.readFileSync(path.join(repoDir, "sum.js"), "utf8")).toContain("=> 0");
+    }
+  );
 });

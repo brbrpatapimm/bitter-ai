@@ -51,32 +51,68 @@ export function classifyWorkflowChangeClasses(
   return classes.size > 0 ? Array.from(classes) : ["backend"];
 }
 
-const NEGATIVE_TEST_NAME_RE =
-  /\b(?:reject|rejects|rejected|throw|throws|invalid|error|errors|deny|denied|forbid|forbidden|block|blocked|negative|unauthorized|conflict|stale|missing|refuse|refuses|guard|guards|401|403|409)\b/i;
-
 /**
- * Extracts real passing negative-control test case names from structured test runner output
- * (node --test TAP/spec, Vitest, Jest). Skipped/todo/failed lines are never counted.
+ * Builds trusted `negative_control` evidence strictly from an explicit, runner-configured
+ * independent negative-control check (NEVER inferred from free-form test names).
+ * Rejects skipped-only, todo-only, zero-test, unknown-count, or failed runs.
  */
-export function extractPassingNegativeControlTests(rawOutput: string): string[] {
-  if (!rawOutput) return [];
-  const matched: string[] = [];
-  const seen = new Set<string>();
-  for (const rawLine of rawOutput.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || /#\s*(?:SKIP|TODO)\b/i.test(line)) continue;
-    let name: string | null = null;
-    const tapMatch = /^ok\s+\d+\s+-\s+(.+)$/i.exec(line);
-    const specMatch = /^[✔✓]\s+(.+?)(?:\s+\(\d+(?:\.\d+)?\s*m?s\))?$/.exec(line);
-    if (tapMatch) name = tapMatch[1].trim();
-    else if (specMatch) name = specMatch[1].trim();
-    if (!name) continue;
-    if (NEGATIVE_TEST_NAME_RE.test(name) && !seen.has(name)) {
-      seen.add(name);
-      matched.push(name);
-    }
+export function buildExplicitNegativeControlEvidence(params: {
+  runId: string;
+  patchFingerprint: string;
+  generation: number;
+  controlId: string;
+  command: string;
+  exitCode: number | null;
+  parsed: ParsedVerificationOutput;
+  rawOutput: string;
+  finishedAt?: string;
+}): TrustedVerificationEvidence | null {
+  const controlId = params.controlId.trim();
+  const command = params.command.trim();
+  if (!controlId || !command) return null;
+  if (params.exitCode !== 0 || params.parsed.effectiveStatus !== "passed") return null;
+  if (params.parsed.zeroTestsDetected || params.parsed.allTestsSkipped) return null;
+
+  const passed = params.parsed.testCounts.passed;
+  const failed = params.parsed.testCounts.failed ?? 0;
+  const skipped = params.parsed.testCounts.skipped ?? 0;
+  if (passed === null || passed <= 0 || failed > 0) return null;
+
+  // Reject TAP output where every reported test line is # SKIP or # TODO
+  const tapLines = params.rawOutput
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => /^ok\s+\d+\s+-/i.test(l));
+  if (tapLines.length > 0 && tapLines.every((l) => /#\s*(?:SKIP|TODO)\b/i.test(l))) {
+    return null;
   }
-  return matched;
+
+  const finishedAt = params.finishedAt ?? new Date().toISOString();
+  const evidenceId = `ev_neg_${crypto
+    .createHash("sha256")
+    .update(
+      `${params.runId}|${params.patchFingerprint}|${params.generation}|${controlId}|${command}|${finishedAt}`
+    )
+    .digest("hex")
+    .slice(0, 12)}`;
+
+  return {
+    evidenceId,
+    runner: `negative-control:${controlId}`,
+    kind: "negative_control",
+    status: "passed",
+    exitCode: 0,
+    assertionsExecuted: passed,
+    assertionsSkipped: skipped,
+    assertionsCountKnown: true,
+    consoleErrors: 0,
+    patchFingerprint: params.patchFingerprint,
+    generation: params.generation,
+    runId: params.runId,
+    controlId,
+    artifactIds: [],
+    finishedAt,
+  };
 }
 
 /**
@@ -159,51 +195,6 @@ export function buildUnitEvidenceFromStageResult(params: {
   };
 }
 
-/**
- * Derives genuine `negative_control` evidence strictly from actual passing negative/rejection
- * test cases executed in the runner output. Returns null when no negative-control test ran.
- */
-export function buildNegativeControlEvidenceFromStageResult(params: {
-  runId: string;
-  patchFingerprint: string;
-  generation: number;
-  verifyCommand: string;
-  rawOutput: string;
-  exitCode: number | null;
-  verifyStatus: "pending" | "passed" | "failed" | "skipped";
-  finishedAt?: string;
-}): TrustedVerificationEvidence | null {
-  if (params.verifyStatus !== "passed" || params.exitCode !== 0) return null;
-  const matchedTests = extractPassingNegativeControlTests(params.rawOutput);
-  if (matchedTests.length === 0) return null;
-
-  const finishedAt = params.finishedAt ?? new Date().toISOString();
-  const evidenceId = `ev_neg_${crypto
-    .createHash("sha256")
-    .update(
-      `${params.runId}|${params.patchFingerprint}|${params.generation}|${params.verifyCommand}|${matchedTests.join("|")}|${finishedAt}`
-    )
-    .digest("hex")
-    .slice(0, 12)}`;
-
-  return {
-    evidenceId,
-    runner: `${params.verifyCommand.trim() || "verify:auto"}#negative_control`,
-    kind: "negative_control",
-    status: "passed",
-    exitCode: 0,
-    assertionsExecuted: matchedTests.length,
-    assertionsSkipped: 0,
-    assertionsCountKnown: true,
-    consoleErrors: 0,
-    patchFingerprint: params.patchFingerprint,
-    generation: params.generation,
-    runId: params.runId,
-    artifactIds: [],
-    finishedAt,
-  };
-}
-
 export function normalizeStoredEvidence(raw: unknown): TrustedVerificationEvidence[] {
   if (!Array.isArray(raw)) return [];
   const out: TrustedVerificationEvidence[] = [];
@@ -235,6 +226,9 @@ export function normalizeStoredEvidence(raw: unknown): TrustedVerificationEviden
         patchFingerprint: rec.patchFingerprint,
         generation: rec.generation,
         runId: rec.runId,
+        ...(typeof rec.controlId === "string" && rec.controlId.trim()
+          ? { controlId: rec.controlId.trim() }
+          : {}),
         artifactIds: Array.isArray(rec.artifactIds) ? rec.artifactIds.map(String) : [],
         finishedAt: rec.finishedAt,
       });
