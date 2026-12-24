@@ -22,6 +22,7 @@ import {
   invalidateMcpToolsCache,
 } from "@/lib/mcp-client";
 import { resolveGitHubAvatarUrl } from "@/lib/marketplace";
+import { BITTER_MCP_TOOLS } from "@/lib/mcp-server/tool-definitions";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -91,7 +92,8 @@ function buildOverviewResponse(request: Request, cwd?: string) {
     selfServer: {
       name: "bitter-ai",
       endpoint: selfEndpoint,
-      toolCount: 8,
+      toolCount: BITTER_MCP_TOOLS.length,
+      toolNames: BITTER_MCP_TOOLS.map((t) => t.name),
       configSnippet: JSON.stringify(
         {
           mcpServers: {

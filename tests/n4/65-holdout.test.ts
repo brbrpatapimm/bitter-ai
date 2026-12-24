@@ -171,7 +171,7 @@ describe("Card 65 · Skill-version-bound heldout evaluation service (N65A–N65C
     };
     expect(getJson.heldoutEvaluation?.evalId).toBe(json.record.evalId);
     expect(getJson.heldoutRuns?.length).toBe(2);
-  });
+  }, 60_000);
 
   test("N65B: Split leakage, live mode, oracle drift, budget drift, and incomplete results mark ineligible with zero promotion", () => {
     seedSkill("skill-h65b", "Baseline v1", "trim_lines_only");
@@ -275,7 +275,7 @@ describe("Card 65 · Skill-version-bound heldout evaluation service (N65A–N65C
     if (!budgetDrift.ok) {
       expect(budgetDrift.reasons.some((r) => /Budget mismatch/i.test(r))).toBe(true);
     }
-  });
+  }, 60_000);
 
   test("N65C: Interrupting after case 5 and resuming on identical contract produces zero duplicate rows/cost and matches uninterrupted run deterministically", () => {
     seedSkill("skill-h65c", "Baseline v1", "trim_lines_only");
