@@ -51,9 +51,38 @@ export function classifyWorkflowChangeClasses(
   return classes.size > 0 ? Array.from(classes) : ["backend"];
 }
 
+const NEGATIVE_TEST_NAME_RE =
+  /\b(?:reject|rejects|rejected|throw|throws|invalid|error|errors|deny|denied|forbid|forbidden|block|blocked|negative|unauthorized|conflict|stale|missing|refuse|refuses|guard|guards|401|403|409)\b/i;
+
+/**
+ * Extracts real passing negative-control test case names from structured test runner output
+ * (node --test TAP/spec, Vitest, Jest). Skipped/todo/failed lines are never counted.
+ */
+export function extractPassingNegativeControlTests(rawOutput: string): string[] {
+  if (!rawOutput) return [];
+  const matched: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of rawOutput.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /#\s*(?:SKIP|TODO)\b/i.test(line)) continue;
+    let name: string | null = null;
+    const tapMatch = /^ok\s+\d+\s+-\s+(.+)$/i.exec(line);
+    const specMatch = /^[✔✓]\s+(.+?)(?:\s+\(\d+(?:\.\d+)?\s*m?s\))?$/.exec(line);
+    if (tapMatch) name = tapMatch[1].trim();
+    else if (specMatch) name = specMatch[1].trim();
+    if (!name) continue;
+    if (NEGATIVE_TEST_NAME_RE.test(name) && !seen.has(name)) {
+      seen.add(name);
+      matched.push(name);
+    }
+  }
+  return matched;
+}
+
 /**
  * Converts actual project verification runner output into a TrustedVerificationEvidence record.
- * Never fabricates passing assertions when zero tests ran or all tests were skipped.
+ * - Classifies lint/typecheck/build/shell accurately — NEVER labels them as `unit`.
+ * - Never fabricates `assertionsExecuted: 1` when a test runner's assertion count is unknown.
  */
 export function buildUnitEvidenceFromStageResult(params: {
   runId: string;
@@ -65,19 +94,38 @@ export function buildUnitEvidenceFromStageResult(params: {
   parsed: ParsedVerificationOutput;
   finishedAt?: string;
 }): TrustedVerificationEvidence {
+  const category = params.parsed.commandCategory;
+  const kind: EvidenceRequirementKind =
+    category === "test"
+      ? "unit"
+      : category === "lint"
+        ? "lint"
+        : category === "typecheck"
+          ? "typecheck"
+          : category === "build"
+            ? "build"
+            : "other_check";
+
   const counts = params.parsed.testCounts;
   const passed = counts.passed ?? 0;
   const failed = counts.failed ?? 0;
   const skipped = counts.skipped ?? 0;
   const explicitExecuted = passed + failed;
+  const hasExplicitCount =
+    kind === "unit" &&
+    (counts.passed !== null || counts.failed !== null || counts.total !== null);
+
   const assertionsExecuted =
-    params.parsed.zeroTestsDetected || params.parsed.allTestsSkipped
+    kind !== "unit" || params.parsed.zeroTestsDetected || params.parsed.allTestsSkipped
       ? 0
-      : explicitExecuted > 0
-        ? explicitExecuted
-        : params.verifyStatus === "passed"
-          ? 1
-          : 0;
+      : explicitExecuted;
+  const assertionsCountKnown =
+    kind === "unit"
+      ? params.parsed.zeroTestsDetected || params.parsed.allTestsSkipped
+        ? true
+        : hasExplicitCount && explicitExecuted > 0
+      : false;
+
   const status: TrustedVerificationEvidence["status"] =
     params.verifyStatus === "passed"
       ? "passed"
@@ -87,7 +135,7 @@ export function buildUnitEvidenceFromStageResult(params: {
           ? "blocked"
           : "failed";
   const finishedAt = params.finishedAt ?? new Date().toISOString();
-  const evidenceId = `ev_unit_${crypto
+  const evidenceId = `ev_${kind}_${crypto
     .createHash("sha256")
     .update(`${params.runId}|${params.patchFingerprint}|${params.generation}|${params.verifyCommand}|${finishedAt}`)
     .digest("hex")
@@ -96,11 +144,57 @@ export function buildUnitEvidenceFromStageResult(params: {
   return {
     evidenceId,
     runner: params.verifyCommand.trim() || "verify:auto",
-    kind: "unit",
+    kind,
     status,
     exitCode: params.exitCode,
     assertionsExecuted,
     assertionsSkipped: skipped,
+    assertionsCountKnown,
+    consoleErrors: 0,
+    patchFingerprint: params.patchFingerprint,
+    generation: params.generation,
+    runId: params.runId,
+    artifactIds: [],
+    finishedAt,
+  };
+}
+
+/**
+ * Derives genuine `negative_control` evidence strictly from actual passing negative/rejection
+ * test cases executed in the runner output. Returns null when no negative-control test ran.
+ */
+export function buildNegativeControlEvidenceFromStageResult(params: {
+  runId: string;
+  patchFingerprint: string;
+  generation: number;
+  verifyCommand: string;
+  rawOutput: string;
+  exitCode: number | null;
+  verifyStatus: "pending" | "passed" | "failed" | "skipped";
+  finishedAt?: string;
+}): TrustedVerificationEvidence | null {
+  if (params.verifyStatus !== "passed" || params.exitCode !== 0) return null;
+  const matchedTests = extractPassingNegativeControlTests(params.rawOutput);
+  if (matchedTests.length === 0) return null;
+
+  const finishedAt = params.finishedAt ?? new Date().toISOString();
+  const evidenceId = `ev_neg_${crypto
+    .createHash("sha256")
+    .update(
+      `${params.runId}|${params.patchFingerprint}|${params.generation}|${params.verifyCommand}|${matchedTests.join("|")}|${finishedAt}`
+    )
+    .digest("hex")
+    .slice(0, 12)}`;
+
+  return {
+    evidenceId,
+    runner: `${params.verifyCommand.trim() || "verify:auto"}#negative_control`,
+    kind: "negative_control",
+    status: "passed",
+    exitCode: 0,
+    assertionsExecuted: matchedTests.length,
+    assertionsSkipped: 0,
+    assertionsCountKnown: true,
     consoleErrors: 0,
     patchFingerprint: params.patchFingerprint,
     generation: params.generation,
@@ -134,6 +228,9 @@ export function normalizeStoredEvidence(raw: unknown): TrustedVerificationEviden
         exitCode: typeof rec.exitCode === "number" ? rec.exitCode : null,
         assertionsExecuted: Number(rec.assertionsExecuted ?? 0),
         assertionsSkipped: Number(rec.assertionsSkipped ?? 0),
+        ...(typeof rec.assertionsCountKnown === "boolean"
+          ? { assertionsCountKnown: rec.assertionsCountKnown }
+          : {}),
         consoleErrors: typeof rec.consoleErrors === "number" ? rec.consoleErrors : 0,
         patchFingerprint: rec.patchFingerprint,
         generation: rec.generation,

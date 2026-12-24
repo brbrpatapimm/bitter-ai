@@ -127,13 +127,17 @@ export async function approveAndMergeWorkflowRun(
         : typeof verifyStage?.handoff?.generation === "number"
           ? verifyStage.handoff.generation
           : freshRun.autoFixRounds + 1;
+    const effectiveArtifactScope = options?.artifactScope ?? {
+      ownerId: `ws-owner:${freshRun.workspaceId}`,
+      workspaceRoot: gitRoot,
+    };
     const persisted = loadVerificationEvidenceForRun({
       ownerId: `ws-owner:${freshRun.workspaceId}`,
       workspaceId: freshRun.workspaceId,
       runId: freshRun.id,
       activePatchFingerprint: liveFingerprint,
       activeGeneration: storedGeneration,
-      artifactScope: options?.artifactScope,
+      artifactScope: effectiveArtifactScope,
     });
     const storedEvidence = [
       ...persisted.fresh,
@@ -144,6 +148,7 @@ export async function approveAndMergeWorkflowRun(
       new Map(storedEvidence.map((ev) => [ev.evidenceId, ev])).values()
     );
 
+    const hasArtifactsToCheck = dedupedEvidence.some((ev) => (ev.artifactIds?.length ?? 0) > 0);
     const storedEvidenceReview = mergeStage?.handoff?.evidenceReview ?? null;
     const liveDecision = evaluateWorkflowMergeDecision({
       runId: freshRun.id,
@@ -166,7 +171,7 @@ export async function approveAndMergeWorkflowRun(
       echoedAuthorClaimIds: storedEvidenceReview?.echoedAuthorClaimIds,
       evidenceReviewApproved: storedEvidenceReview ? storedEvidenceReview.approved : undefined,
       evidenceReviewReasons: storedEvidenceReview?.reasons,
-      artifactScope: options?.artifactScope,
+      artifactScope: options?.artifactScope ?? (hasArtifactsToCheck ? effectiveArtifactScope : undefined),
     });
 
     if (!liveDecision.allowMerge) {
