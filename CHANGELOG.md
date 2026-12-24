@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.16.0-beta.8 — Local MCP Loopback Fix & Live Activity Stream
+
+- Fixed local MCP server `403 Forbidden` caused by Next.js 15 populating loopback `x-forwarded-for` headers while still blocking non-loopback proxy hops and spoofed hosts (#142).
+- Added real-time SSE activity feed (`/api/mcp/events`) and a **Live Activity** viewer in the Bitter AI MCP Server card with secret-redacted call summaries (#142).
+- Replaced hardcoded `toolCount: 8` with real `BITTER_MCP_TOOLS.length` (`20`) and exposed `toolNames` (#142).
+
+
 ## v0.16.0-beta.7 — Verification Gate Hardening & Self-Learning Safety
 
 - Required explicit, independent negative-control checks (`.bitter/verification.json` or `scripts["test:negative-control"]`) instead of inferring controls from test names (#139).
