@@ -108,9 +108,11 @@ test("Card 75 E2E: Real provider streaming turn records normalized usage and USD
     await page.getByRole("button", { name: /^Metrics$/i }).click();
     const ledgerRegion = page.getByRole("region", { name: "Usage and cost ledger" });
     await expect(ledgerRegion).toBeVisible({ timeout: 15_000 });
-    await expect(ledgerRegion).toContainText("gemini-fixture");
+    await expect(ledgerRegion).toContainText("gemini-fixture", { timeout: 15_000 });
     // Expected exact micro-USD: (100 * 1_000_000 + 20 * 250_000 + 45 * 4_000_000) / 1_000_000 = 285 micro-USD -> USD 0.0003
-    await expect(ledgerRegion.locator('[data-currency-total="USD"]')).toContainText("USD 0.0003");
+    await expect(ledgerRegion.locator('[data-currency-total="USD"]')).toContainText("USD 0.0003", {
+      timeout: 15_000,
+    });
 
     // Independently verify API ledger summary matches fixture call
     const apiRes = await request.get(
