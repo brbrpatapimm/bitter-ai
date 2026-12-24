@@ -8,6 +8,7 @@ import { extractVerifyErrorWindow } from "@/lib/swe-diagnostics";
 import { inspectWorktreeDiff } from "@/lib/workflow/git/diff";
 import { computePatchFingerprint } from "@/lib/workflow/review-loop-guard";
 import {
+  buildNegativeControlEvidenceFromStageResult,
   buildUnitEvidenceFromStageResult,
   classifyWorkflowChangeClasses,
 } from "@/lib/workflow/verification-decision";
@@ -148,8 +149,23 @@ export async function runVerificationGateStage(
     exitCode: verRes.exitCode,
     parsed: parsedOutput,
   });
+  const negativeControlEvidence =
+    unitEvidence.kind === "unit" &&
+    unitEvidence.assertionsCountKnown !== false &&
+    unitEvidence.assertionsExecuted > 0
+      ? buildNegativeControlEvidenceFromStageResult({
+          runId,
+          patchFingerprint,
+          generation,
+          verifyCommand,
+          rawOutput: verRes.output || "",
+          exitCode: verRes.exitCode,
+          verifyStatus,
+        })
+      : null;
   const verificationEvidence: TrustedVerificationEvidence[] = [
     unitEvidence,
+    ...(negativeControlEvidence ? [negativeControlEvidence] : []),
     ...(options?.extraEvidence ?? []),
   ];
   const ownerId = ctx.run?.workspaceId ? `ws-owner:${ctx.run.workspaceId}` : "local";

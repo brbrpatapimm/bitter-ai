@@ -13,7 +13,11 @@ export type EvidenceRequirementKind =
   | "dom"
   | "visual"
   | "native_build"
-  | "native_smoke";
+  | "native_smoke"
+  | "lint"
+  | "typecheck"
+  | "build"
+  | "other_check";
 
 export interface VerificationPolicy {
   classes: VerificationChangeClass[];
@@ -28,6 +32,7 @@ export interface TrustedVerificationEvidence {
   exitCode: number | null;
   assertionsExecuted: number;
   assertionsSkipped: number;
+  assertionsCountKnown?: boolean;
   consoleErrors?: number;
   patchFingerprint: string;
   generation: number;
@@ -218,6 +223,11 @@ export function evaluateUnifiedVerificationGate(params: {
       reasons.push(`${reqKind} is blocked.`);
     } else if (latest.status === "skipped") {
       reasons.push(`${reqKind} was skipped.`);
+    } else if (latest.assertionsCountKnown === false) {
+      hasHardFailure = true;
+      reasons.push(
+        `${reqKind} assertion count is unknown; structured runner test count is required.`
+      );
     } else if (
       latest.assertionsExecuted <= 0 ||
       latest.assertionsSkipped >= latest.assertionsExecuted
