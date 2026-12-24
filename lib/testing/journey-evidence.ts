@@ -17,6 +17,8 @@ export type JourneyId =
 
 export type JourneyStatus = "PASS" | "FAIL" | "NOT_RUN" | "BLOCKED" | "FIXTURE_BROKEN" | "PENDING";
 
+export type JourneyEvidenceTier = "synthetic" | "component" | "partial" | "connected" | "not_run";
+
 export interface JourneyManifestDefinition {
   id: JourneyId;
   cards: string;
@@ -66,6 +68,8 @@ export interface JourneyEvidenceRecord {
   artifacts: string[];
   limitations: string[];
   historical?: boolean;
+  /** Distinguishes unit/synthetic fixtures from partial or fully connected runtime journeys. */
+  evidenceTier?: JourneyEvidenceTier;
 }
 
 export interface JourneyAuditResult {
@@ -95,6 +99,10 @@ export interface QualityMetricsReport {
   retryCount: number;
   pendingCount: number;
   writerIncidentsTotal: number;
+  syntheticCount: number;
+  componentCount: number;
+  partialCount: number;
+  connectedCount: number;
 }
 
 export interface ResumableJourneyReport {
@@ -215,12 +223,30 @@ export function computeQualityMetrics(records: ReadonlyArray<JourneyEvidenceReco
   let retryCount = 0;
   let pendingCount = 0;
   let writerIncidentsTotal = 0;
+  let syntheticCount = 0;
+  let componentCount = 0;
+  let partialCount = 0;
+  let connectedCount = 0;
 
   for (const rec of records) {
     writerIncidentsTotal += Math.max(0, rec.writerIncidents ?? 0);
     if (rec.attempt > 1) retryCount += rec.attempt - 1;
 
-    if (rec.status === "NOT_RUN") {
+    if (rec.evidenceTier === "synthetic") {
+      syntheticCount += 1;
+      continue;
+    }
+    if (rec.evidenceTier === "component") {
+      componentCount += 1;
+      continue;
+    }
+    if (rec.evidenceTier === "partial") {
+      partialCount += 1;
+    } else if (rec.evidenceTier === "connected") {
+      connectedCount += 1;
+    }
+
+    if (rec.status === "NOT_RUN" || rec.evidenceTier === "not_run") {
       notRunCount += 1;
       continue;
     }
@@ -276,6 +302,10 @@ export function computeQualityMetrics(records: ReadonlyArray<JourneyEvidenceReco
     retryCount,
     pendingCount,
     writerIncidentsTotal,
+    syntheticCount,
+    componentCount,
+    partialCount,
+    connectedCount,
   };
 }
 

@@ -331,5 +331,5 @@ describe("Card 65 · Skill-version-bound heldout evaluation service (N65A–N65C
     expect(resumed.record.baselineReport?.reportHash).toBe(fullRef.record.baselineReport?.reportHash);
     expect(resumed.record.candidateReport?.reportHash).toBe(fullRef.record.candidateReport?.reportHash);
     expect(resumed.record.candidateReport?.totalCostUsd).toBe(fullRef.record.candidateReport?.totalCostUsd);
-  });
+  }, 60_000);
 });

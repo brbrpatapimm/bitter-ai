@@ -1,3 +1,4 @@
+import { execSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -169,12 +170,13 @@ test("Card 82 E2E (Q11 connected journey): Real browser chat turn produces serve
       "utf8"
     );
 
+    const currentSha = execSync("git rev-parse HEAD", { encoding: "utf8" }).trim();
     const record: JourneyEvidenceRecord = {
       id: "Q11",
       journeyId: `e2e-q11-${convId}`,
       rootRunId,
       childRunIds: [],
-      sha: "e2e-local",
+      sha: currentSha,
       environment: "browser-fixture",
       attempt: 1,
       expected: "Real browser chat turn produces server timeline and usage ledger with zero client POSTs",
@@ -189,17 +191,22 @@ test("Card 82 E2E (Q11 connected journey): Real browser chat turn produces serve
       exitCode: 0,
       claimedStatus: "PASS",
       status: "PASS",
+      evidenceTier: "partial",
       scopeOk: true,
       writerIncidents: 0,
       artifacts: [artifactFile],
-      limitations: [],
+      limitations: [
+        "Covers single browser turn -> server timeline + usage ledger; does not chain transfer, fallback, reconnect, correction, and export in one connected journey.",
+      ],
     };
 
-    const audit = evaluateJourneyEvidenceRecord(record, { expectedSha: "e2e-local", checkArtifactsOnDisk: true });
+    const audit = evaluateJourneyEvidenceRecord(record, { expectedSha: currentSha, checkArtifactsOnDisk: true });
     expect(audit.valid).toBe(true);
     expect(audit.falseClaimDetected).toBe(false);
 
     const metrics = computeQualityMetrics([record]);
+    expect(metrics.partialCount).toBe(1);
+    expect(metrics.connectedCount).toBe(0);
     expect(metrics.verifiedCompletionRate).toBe(1);
     expect(metrics.observedFalseClaimRate).toBe(0);
   } finally {
