@@ -206,9 +206,10 @@ test("Card 82 E2E (Q11 connected journey): Real browser chat turn produces serve
 
     const metrics = computeQualityMetrics([record]);
     expect(metrics.partialCount).toBe(1);
+    expect(metrics.partialPassRate).toBe(1);
     expect(metrics.connectedCount).toBe(0);
-    expect(metrics.verifiedCompletionRate).toBe(1);
-    expect(metrics.observedFalseClaimRate).toBe(0);
+    expect(metrics.verifiedCompletionRate).toBeNull();
+    expect(metrics.observedFalseClaimRate).toBeNull();
   } finally {
     await page.close().catch(() => undefined);
     fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

@@ -102,6 +102,8 @@ export interface QualityMetricsReport {
   syntheticCount: number;
   componentCount: number;
   partialCount: number;
+  partialVerifiedCount: number;
+  partialPassRate: number | null;
   connectedCount: number;
 }
 
@@ -226,6 +228,7 @@ export function computeQualityMetrics(records: ReadonlyArray<JourneyEvidenceReco
   let syntheticCount = 0;
   let componentCount = 0;
   let partialCount = 0;
+  let partialVerifiedCount = 0;
   let connectedCount = 0;
 
   for (const rec of records) {
@@ -242,6 +245,11 @@ export function computeQualityMetrics(records: ReadonlyArray<JourneyEvidenceReco
     }
     if (rec.evidenceTier === "partial") {
       partialCount += 1;
+      if (rec.status === "PASS" && rec.oracle?.checked && rec.oracle.passed && rec.scopeOk !== false) {
+        partialVerifiedCount += 1;
+      }
+      // Partial journeys are tracked separately and MUST NOT inflate full E2E connected completion rates!
+      continue;
     } else if (rec.evidenceTier === "connected") {
       connectedCount += 1;
     }
@@ -305,6 +313,8 @@ export function computeQualityMetrics(records: ReadonlyArray<JourneyEvidenceReco
     syntheticCount,
     componentCount,
     partialCount,
+    partialVerifiedCount,
+    partialPassRate: partialCount > 0 ? partialVerifiedCount / partialCount : null,
     connectedCount,
   };
 }

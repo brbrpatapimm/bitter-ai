@@ -672,27 +672,67 @@ export function pauseOrQuarantineSkillVersion(params: {
       return { ok: false, affectedJobIds: [], error: "Skill rollout authority not found." };
     }
     const auth = mapRolloutAuthority(authRow);
+    const targetVerRow = db
+      .prepare(
+        "SELECT version FROM skill_rollout_versions WHERE owner_id = ? AND workspace_key = ? AND skill_id = ? AND version = ?"
+      )
+      .get(ownerId, workspaceKey, skillId, params.version);
+    if (!targetVerRow) {
+      db.exec("ROLLBACK");
+      return { ok: false, affectedJobIds: [], error: `Skill rollout version v${params.version} not found.` };
+    }
     db.prepare(
       `UPDATE skill_rollout_versions
        SET status = 'paused', quarantined = ?, quarantine_reason = ?, updated_at = ?
        WHERE owner_id = ? AND workspace_key = ? AND skill_id = ? AND version = ?`
     ).run(params.quarantine ? 1 : 0, params.reason, now, ownerId, workspaceKey, skillId, params.version);
 
+    // Healthy fallback candidates exclude paused/quarantined versions and the failing version itself.
+    // Note: previously active versions superseded by promotion carry status='retired' with quarantined=0.
+    const healthyCandidates = (
+      db
+        .prepare(
+          `SELECT version FROM skill_rollout_versions
+           WHERE owner_id = ? AND workspace_key = ? AND skill_id = ?
+             AND version != ?
+             AND quarantined = 0
+             AND status != 'paused'
+           ORDER BY version DESC`
+        )
+        .all(ownerId, workspaceKey, skillId, params.version) as Array<{ version: number }>
+    ).map((r) => Number(r.version));
+    const healthySet = new Set(healthyCandidates);
+
     let nextActive = auth.activeVersion;
+    let nextPrevious = auth.previousActiveVersion;
     if (auth.activeVersion === params.version) {
-      nextActive = params.revertToPrevious && auth.previousActiveVersion !== null ? auth.previousActiveVersion : null;
+      if (params.revertToPrevious) {
+        if (auth.previousActiveVersion !== null && healthySet.has(auth.previousActiveVersion)) {
+          nextActive = auth.previousActiveVersion;
+        } else {
+          nextActive = healthyCandidates[0] ?? null;
+        }
+      } else {
+        nextActive = null;
+      }
       if (nextActive !== null) {
         db.prepare(
           "UPDATE skill_rollout_versions SET status = 'active', updated_at = ? WHERE owner_id = ? AND workspace_key = ? AND skill_id = ? AND version = ?"
         ).run(now, ownerId, workspaceKey, skillId, nextActive);
+        nextPrevious = healthyCandidates.find((v) => v !== nextActive) ?? null;
+      } else {
+        nextPrevious = null;
       }
+    } else if (nextPrevious !== null && !healthySet.has(nextPrevious)) {
+      nextPrevious = healthyCandidates.find((v) => v !== nextActive) ?? null;
     }
+
     const nextRev = auth.revision + 1;
     db.prepare(
       `UPDATE skill_rollout_authority
-       SET active_version = ?, auto_promotion_enabled = 0, revision = ?, updated_at = ?
+       SET active_version = ?, previous_active_version = ?, auto_promotion_enabled = 0, revision = ?, updated_at = ?
        WHERE owner_id = ? AND workspace_key = ? AND skill_id = ?`
-    ).run(nextActive, nextRev, now, ownerId, workspaceKey, skillId);
+    ).run(nextActive, nextPrevious, nextRev, now, ownerId, workspaceKey, skillId);
 
     const queuedJobs = db
       .prepare(
@@ -821,6 +861,32 @@ export function claimBoundSkillJob(params: {
 
   db.prepare("UPDATE skill_rollout_bound_jobs SET status = 'running', updated_at = ? WHERE job_id = ?").run(now, job.jobId);
   return { runnable: true, action: "run", reason: "Bound version active and policy verified.", job: { ...job, status: "running" } };
+}
+
+export function completeBoundSkillJob(params: {
+  jobId: string;
+  outcome: "success" | "failure" | "user_correction";
+  reason?: string;
+  nowMs?: number;
+  baseDataDir?: string;
+}): { ok: true; job: BoundSkillJobRecord } | { ok: false; error: string } {
+  const db = ensureSkillRolloutSchema(params.baseDataDir);
+  const now = params.nowMs ?? Date.now();
+  const row = db.prepare("SELECT * FROM skill_rollout_bound_jobs WHERE job_id = ?").get(params.jobId);
+  if (!row) return { ok: false, error: "Bound job not found." };
+  const job = mapBoundJob(row);
+  if (job.status === "cancelled_revoked") {
+    return { ok: false, error: "Bound job was already revoked." };
+  }
+  const nextStatus = params.outcome === "success" ? "completed" : "failed";
+  const reason = params.reason?.trim().slice(0, 300) || null;
+  db.prepare(
+    "UPDATE skill_rollout_bound_jobs SET status = ?, resolution_reason = ?, updated_at = ? WHERE job_id = ?"
+  ).run(nextStatus, reason, now, job.jobId);
+  const updated = mapBoundJob(
+    db.prepare("SELECT * FROM skill_rollout_bound_jobs WHERE job_id = ?").get(job.jobId)!
+  );
+  return { ok: true, job: updated };
 }
 
 export function getWorkspaceSkillRolloutSnapshot(params: {

@@ -2,7 +2,7 @@ import "server-only";
 
 import path from "node:path";
 import { computeCanonicalWorkspaceKey, openWorkforceDb } from "@/lib/workforce/agent-profiles";
-import { pauseOrQuarantineSkillVersion } from "@/lib/learning/skill-rollout";
+import { completeBoundSkillJob, pauseOrQuarantineSkillVersion } from "@/lib/learning/skill-rollout";
 
 export const SKILL_AUTO_DEMOTE_CONSECUTIVE_FAILURES = 3;
 export const SKILL_DEGRADED_CORRECTION_RATE = 0.5;
@@ -48,6 +48,13 @@ function ensureSkillHealthSchema(baseDataDir?: string) {
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (owner_id, workspace_key, skill_id, version)
     );
+    CREATE TABLE IF NOT EXISTS skill_telemetry_events (
+      owner_id TEXT NOT NULL,
+      workspace_key TEXT NOT NULL,
+      event_key TEXT NOT NULL,
+      recorded_at INTEGER NOT NULL,
+      PRIMARY KEY (owner_id, workspace_key, event_key)
+    );
   `);
   return db;
 }
@@ -59,7 +66,7 @@ function classifyHealth(params: {
   consecutiveFailures: number;
   autoDemoted: boolean;
 }): SkillHealthStatus {
-  if (params.autoDemoted || params.consecutiveFailures >= SKILL_AUTO_DEMOTE_CONSECUTIVE_FAILURES) {
+  if (params.autoDemoted) {
     return "auto_demoted";
   }
   const correctionRate = params.runs > 0 ? params.corrections / params.runs : 0;
@@ -101,9 +108,9 @@ function mapHealthRow(row: Record<string, unknown>): SkillHealthRecord {
 
 /**
  * Hermes-style closed-loop skill telemetry: tracks real invocation outcomes per
- * (owner, workspace, skill, version). Automatically quarantines & demotes an active
- * learned skill back to the prior healthy version once consecutive failures cross
- * threshold (default: 3), keeping scope isolation and disabling auto-promotion.
+ * (owner, workspace, skill, version). Persists `auto_demoted = 1` strictly AFTER
+ * `pauseOrQuarantineSkillVersion` succeeds inside its rollout transaction.
+ * Failed/unregistered demotions stay retryable (`autoDemoted = false`, `demotionStatus = "pending_retry"`).
  */
 export function recordSkillInvocationOutcome(params: {
   ownerId: string;
@@ -112,19 +119,49 @@ export function recordSkillInvocationOutcome(params: {
   version: number;
   outcome: "success" | "failure" | "user_correction";
   errorMessage?: string;
+  eventKey?: string;
   nowMs?: number;
   baseDataDir?: string;
 }): {
   health: SkillHealthRecord;
   demoted: boolean;
   revertedToVersion: number | null;
+  demotionStatus?: "none" | "demoted" | "pending_retry" | "duplicate_ignored";
+  demotionError?: string;
 } {
   const db = ensureSkillHealthSchema(params.baseDataDir);
   const ownerId = params.ownerId.trim();
   const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(params.workspaceRoot));
   const skillId = params.skillId.trim();
-  const version = Math.max(1, Math.floor(params.version));
+  const version = Math.floor(params.version);
+  if (!ownerId || !skillId || !Number.isFinite(version) || version < 1) {
+    throw new Error("Invalid skill telemetry scope (ownerId, skillId, version >= 1 required).");
+  }
   const now = params.nowMs ?? Date.now();
+  const eventKey = params.eventKey?.trim();
+  if (eventKey) {
+    const dup = db
+      .prepare(
+        "SELECT 1 FROM skill_telemetry_events WHERE owner_id = ? AND workspace_key = ? AND event_key = ?"
+      )
+      .get(ownerId, workspaceKey, eventKey);
+    if (dup) {
+      const existingRow = db
+        .prepare(
+          `SELECT * FROM skill_version_telemetry
+           WHERE owner_id = ? AND workspace_key = ? AND skill_id = ? AND version = ?`
+        )
+        .get(ownerId, workspaceKey, skillId, version) as Record<string, unknown> | undefined;
+      if (existingRow) {
+        return {
+          health: mapHealthRow(existingRow),
+          demoted: false,
+          revertedToVersion: null,
+          demotionStatus: "duplicate_ignored",
+        };
+      }
+    }
+  }
 
   const existing = db
     .prepare(
@@ -140,10 +177,12 @@ export function recordSkillInvocationOutcome(params: {
   const consecutiveFailures =
     params.outcome === "success" ? 0 : Number(existing?.consecutive_failures ?? 0) + 1;
   const wasDemoted = Number(existing?.auto_demoted ?? 0) === 1;
-  const shouldDemote = !wasDemoted && consecutiveFailures >= SKILL_AUTO_DEMOTE_CONSECUTIVE_FAILURES;
+  const shouldAttemptDemote =
+    !wasDemoted && consecutiveFailures >= SKILL_AUTO_DEMOTE_CONSECUTIVE_FAILURES;
   const lastError =
     params.outcome === "success" ? null : (params.errorMessage?.trim().slice(0, 300) || null);
 
+  // Record counters with auto_demoted preserved as-is (NEVER mark auto_demoted before rollout succeeds!)
   db.prepare(
     `INSERT OR REPLACE INTO skill_version_telemetry
       (owner_id, workspace_key, skill_id, version, runs, successes, failures, corrections,
@@ -159,29 +198,53 @@ export function recordSkillInvocationOutcome(params: {
     failures,
     corrections,
     consecutiveFailures,
-    wasDemoted || shouldDemote ? 1 : 0,
+    wasDemoted ? 1 : 0,
     params.outcome,
     lastError,
     now
   );
 
+  if (eventKey) {
+    db.prepare(
+      `INSERT OR IGNORE INTO skill_telemetry_events (owner_id, workspace_key, event_key, recorded_at)
+       VALUES (?, ?, ?, ?)`
+    ).run(ownerId, workspaceKey, eventKey, now);
+  }
+
   let demoted = false;
   let revertedToVersion: number | null = null;
-  if (shouldDemote) {
-    const res = pauseOrQuarantineSkillVersion({
-      ownerId,
-      workspaceRoot: params.workspaceRoot,
-      skillId,
-      version,
-      quarantine: true,
-      revertToPrevious: true,
-      reason: `Auto-demoted after ${consecutiveFailures} consecutive failure(s)/correction(s): ${lastError ?? "runtime degradation"}`,
-      nowMs: now,
-      baseDataDir: params.baseDataDir,
-    });
-    if (res.ok) {
-      demoted = true;
-      revertedToVersion = res.authority?.activeVersion ?? null;
+  let demotionStatus: "none" | "demoted" | "pending_retry" = wasDemoted ? "demoted" : "none";
+  let demotionError: string | undefined;
+
+  if (shouldAttemptDemote) {
+    try {
+      const res = pauseOrQuarantineSkillVersion({
+        ownerId,
+        workspaceRoot: params.workspaceRoot,
+        skillId,
+        version,
+        quarantine: true,
+        revertToPrevious: true,
+        reason: `Auto-demoted after ${consecutiveFailures} consecutive failure(s)/correction(s): ${lastError ?? "runtime degradation"}`,
+        nowMs: now,
+        baseDataDir: params.baseDataDir,
+      });
+      if (res.ok) {
+        db.prepare(
+          `UPDATE skill_version_telemetry
+           SET auto_demoted = 1, updated_at = ?
+           WHERE owner_id = ? AND workspace_key = ? AND skill_id = ? AND version = ?`
+        ).run(now, ownerId, workspaceKey, skillId, version);
+        demoted = true;
+        revertedToVersion = res.authority?.activeVersion ?? null;
+        demotionStatus = "demoted";
+      } else {
+        demotionStatus = "pending_retry";
+        demotionError = res.error ?? "Quarantine/rollback did not complete.";
+      }
+    } catch (err) {
+      demotionStatus = "pending_retry";
+      demotionError = err instanceof Error ? err.message : String(err);
     }
   }
 
@@ -192,7 +255,48 @@ export function recordSkillInvocationOutcome(params: {
     )
     .get(ownerId, workspaceKey, skillId, version) as Record<string, unknown>;
 
-  return { health: mapHealthRow(row), demoted, revertedToVersion };
+  return {
+    health: mapHealthRow(row),
+    demoted,
+    revertedToVersion,
+    demotionStatus,
+    ...(demotionError ? { demotionError } : {}),
+  };
+}
+
+/**
+ * Automatic execution-path completion hook for regular bound skill jobs:
+ * closes the job record and automatically feeds outcome telemetry into Hermes-style
+ * auto-demotion without requiring manual API reporting.
+ */
+export function finalizeBoundSkillJob(params: {
+  jobId: string;
+  workspaceRoot: string;
+  outcome: "success" | "failure" | "user_correction";
+  errorMessage?: string;
+  nowMs?: number;
+  baseDataDir?: string;
+}) {
+  const completed = completeBoundSkillJob({
+    jobId: params.jobId,
+    outcome: params.outcome,
+    reason: params.errorMessage,
+    nowMs: params.nowMs,
+    baseDataDir: params.baseDataDir,
+  });
+  if (!completed.ok) return { ok: false as const, error: completed.error };
+  const telemetry = recordSkillInvocationOutcome({
+    ownerId: completed.job.ownerId,
+    workspaceRoot: params.workspaceRoot,
+    skillId: completed.job.skillId,
+    version: completed.job.boundVersion,
+    outcome: params.outcome,
+    errorMessage: params.errorMessage,
+    eventKey: `bound-job:${completed.job.jobId}:${params.outcome}`,
+    nowMs: params.nowMs,
+    baseDataDir: params.baseDataDir,
+  });
+  return { ok: true as const, job: completed.job, telemetry };
 }
 
 export function getSkillHealthStatus(params: {

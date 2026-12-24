@@ -53,6 +53,8 @@ interface HeldoutRunSummary {
   baselineVersion: number;
   candidateVersion: number;
   status: string;
+  executorKind?: string;
+  oracleIsolated?: boolean;
   eligibleForPromotion: boolean;
   ineligibleReasons: string[];
   pairs: Array<{ caseId: string; outcome: string }>;
@@ -311,7 +313,9 @@ export function AgentHubSkillsRollout({ workspaceRoot }: { workspaceRoot: string
                             (h) =>
                               h.skillId === ver.skillId &&
                               h.candidateVersion === ver.version &&
-                              h.eligibleForPromotion
+                              h.eligibleForPromotion &&
+                              h.executorKind === "real_sandbox_runner" &&
+                              h.oracleIsolated === true
                           );
                           void postAction(
                             {
