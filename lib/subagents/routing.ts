@@ -35,14 +35,23 @@ export function resolveSubagentModelChain(
   liveModels: AvailableModel[],
   fallbackChain: string[]
 ): string[] {
+  const byId = new Map(liveModels.map(model => [model.id, model]));
+  const eligible = (id: string) => {
+    const model = byId.get(id);
+    return model?.available !== false && model?.supportsTools !== false &&
+      model?.executionStatus !== "exhausted";
+  };
   const nonCliLive = liveModels.filter(
-    (m) => !CLI_MODEL_PREFIX_RE.test(m.id) && m.supportsTools !== false
+    m => !CLI_MODEL_PREFIX_RE.test(m.id) && eligible(m.id) && !m.excludeFromAutoPool
   );
-  const nonCliFallback = fallbackChain.filter((id) => !CLI_MODEL_PREFIX_RE.test(id));
-  const fastNonCli = resolveDesktopFastModelChain(nonCliLive, nonCliFallback).filter(
-    (id) => !CLI_MODEL_PREFIX_RE.test(id)
-  );
-  return dedupeIds([fastNonCli, nonCliFallback, fallbackChain]);
+  const fallback = fallbackChain.filter(eligible);
+  const nonCliFallback = fallback.filter(id => !CLI_MODEL_PREFIX_RE.test(id));
+  // An empty desktop catalog generates synthetic aliases. For reviewers those
+  // can fill every attempt slot before we reach the user's configured model.
+  const fastNonCli = nonCliLive.length
+    ? resolveDesktopFastModelChain(nonCliLive, nonCliFallback)
+    : [];
+  return dedupeIds([fastNonCli, nonCliFallback, fallback]);
 }
 
 export function resolveTieredSubagentModelChain(params: {
@@ -165,8 +174,12 @@ export function planAutoSubagents(input: AutoSubagentPlanInput): AutoSubagentPla
   if (shouldSkipAutoSubagents(input, trimmed)) return null;
 
   const clippedRequest = trimmed.slice(0, 700);
+  // Local fixes and acceptance checks alone do not justify two repo-wide scouts.
+  const scopedAudit = /\baudit\b/i.test(trimmed) &&
+    /\b(repo(?:sitory)?|repositori|proyek|project|codebase|sistem|system|aplikasi|app|modul|modules?|security|keamanan|arsitektur|architecture|performance|performa|menyeluruh|mendalam|lintas|seluruh|semua|pr)\b/i.test(trimmed);
   const hasExplicitActionAuditIntent =
-    /\b(audit|analisa\s+mendalam|analisis\s+mendalam|deep\s+(?:dive|analysis|audit)|investigate|investigasi|diagnos[ae]|root\s+cause|kenapa\s+(?:error|gagal|berat|lambat|lemot|crash|lag)|why\s+is\s+(?:it|this)\s+(?:slow|failing|crashing|heavy)|optimi[sz]e|optimasi|bottleneck|memory\s+leak|security\s+(?:audit|review)|review\s+(?:codebase|project|pr|diff)|cek\s+semua|perbaiki|fix\s+(?:bug|error|issue|perf|performance|leak))\b/i.test(trimmed);
+    scopedAudit ||
+    /\b(analisa\s+mendalam|analisis\s+mendalam|deep\s+(?:dive|analysis|audit)|investigate|investigasi|diagnos[ae]|root\s+cause|kenapa\s+(?:error|gagal|berat|lambat|lemot|crash|lag)|why\s+is\s+(?:it|this)\s+(?:slow|failing|crashing|heavy)|optimi[sz]e|optimasi|bottleneck|memory\s+leak|security\s+(?:audit|review)|review\s+(?:codebase|project|pr|diff)|cek\s+semua|fix\s+(?:perf|performance|leak))\b/i.test(trimmed);
   const isCasualStatusOrRatingQuestion =
     /\b(apakah\s+sudah|sudah\s+berjalan|gimana\s+(?:performa|hasil|status|menurutmu)|bagaimana\s+(?:performa|hasil|status)|rating|skor|kesimpulan|menurutmu|apakah\s+normal|sudah\s+normal|how\s+is\s+(?:the\s+)?performance|is\s+it\s+working)\b/i.test(trimmed);
 

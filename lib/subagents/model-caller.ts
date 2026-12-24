@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type OpenAI from "openai";
 import {
   getClientForModel,
+  isModelOnCooldown,
   isRateLimitOrRetryableError,
   markModelTemporarilyUnavailable,
 } from "@/lib/llm";
@@ -29,6 +30,18 @@ export function getAbortError(signal: AbortSignal): Error {
   return new Error("Aborted");
 }
 
+function selectCandidates(modelChain: string[], pinnedModel?: string | null) {
+  const pin = pinnedModel?.trim();
+  const requestedModel = pin || modelChain[0] || null;
+  const candidates = pin
+    ? [pin]
+    : [...new Set(modelChain)].filter(id => !isModelOnCooldown(id)).slice(0, 6);
+  if (!candidates.length) {
+    throw new Error(requestedModel ? "All sub-agent models are on cooldown." : "No eligible sub-agent model.");
+  }
+  return { pin, candidates, requestedModel };
+}
+
 export async function callSubagentModel(params: {
   modelChain: string[];
   messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[];
@@ -44,12 +57,11 @@ export async function callSubagentModel(params: {
   usageContext?: UsageProducerContext;
   perStepTimeoutMs: number;
   signal: AbortSignal;
+  onModelAttempt?: (id: string) => void;
   onModelUsed: (id: string) => void;
 }): Promise<OpenAI.Chat.Completions.ChatCompletionMessage> {
-  const candidates = params.pinnedModel?.trim()
-    ? [params.pinnedModel.trim()]
-    : params.modelChain.slice(0, 6);
-  const requestedModel = candidates[0] ?? null;
+  if (params.signal.aborted) throw getAbortError(params.signal);
+  const { pin, candidates, requestedModel } = selectCandidates(params.modelChain, params.pinnedModel);
   let lastErr: unknown = null;
 
   for (let idx = 0; idx < candidates.length; idx++) {
@@ -65,7 +77,6 @@ export async function callSubagentModel(params: {
       throw new Error("Child token budget exhausted before model dispatch (zero allowance blocked).");
     }
 
-    const { client, upstreamModel } = getClientForModel(candidate);
     const attemptAbort = new AbortController();
     let timedOut = false;
     const onParentAbort = () => attemptAbort.abort(params.signal.reason);
@@ -78,6 +89,8 @@ export async function callSubagentModel(params: {
     const publicRequestId = `subreq_${randomUUID().slice(0, 12)}`;
     const tReq = Date.now();
     try {
+      params.onModelAttempt?.(candidate);
+      const { client, upstreamModel } = getClientForModel(candidate);
       const candidateWindow = params.contextWindowByModel?.get(candidate) ?? params.contextWindow;
       const requestedOutCap =
         remainingBudgetTokens !== null
@@ -132,7 +145,7 @@ export async function callSubagentModel(params: {
       const hasMeasuredUsage =
         typeof usage?.prompt_tokens === "number" && typeof usage?.completion_tokens === "number";
       const estOutTokens = estimateTextTokens(typeof msg?.content === "string" ? msg.content : "");
-      const fallbackReason = idx > 0 ? `Failover from ${requestedModel} to ${candidate}` : null;
+      const fallbackReason = requestedModel !== candidate ? `Failover from ${requestedModel} to ${candidate}` : null;
       if (params.teamBudget) {
         params.teamBudget.recordUsage({
           reservationId: params.reservationId ?? null,
@@ -188,7 +201,7 @@ export async function callSubagentModel(params: {
             ? "aborted"
             : timedOut
               ? "timeout"
-              : idx > 0
+              : requestedModel !== candidate
                 ? `Failover from ${requestedModel} to ${candidate}`
                 : "provider_error",
           rawUsage: null,
@@ -204,9 +217,9 @@ export async function callSubagentModel(params: {
         throw getAbortError(params.signal);
       }
       lastErr = timedOut ? new Error(`Sub-agent model ${candidate} timed out`) : err;
-      if (params.pinnedModel?.trim()) {
+      if (pin) {
         throw new Error(
-          `Pinned model "${params.pinnedModel.trim()}" failed; silent provider fallback is blocked (${lastErr instanceof Error ? lastErr.message : String(lastErr)}).`
+          `Pinned model "${pin}" failed; silent provider fallback is blocked (${lastErr instanceof Error ? lastErr.message : String(lastErr)}).`
         );
       }
       const info = isRateLimitOrRetryableError(lastErr);

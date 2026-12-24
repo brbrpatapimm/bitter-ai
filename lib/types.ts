@@ -95,6 +95,7 @@ export interface SubagentRunResult {
   prompt: string;
   status: "running" | "done" | "failed";
   modelUsed?: string;
+  lastAttemptedModel?: string;
   stepsCount: number;
   summary: string;
   durationMs?: number;

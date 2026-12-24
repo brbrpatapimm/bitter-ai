@@ -42,6 +42,7 @@ vi.mock("@/lib/llm", () => ({
     },
   }),
   isRateLimitOrRetryableError: () => ({ retryable: false }),
+  isModelOnCooldown: () => false,
   markModelTemporarilyUnavailable: () => undefined,
 }));
 

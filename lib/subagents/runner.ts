@@ -333,6 +333,7 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
       reservationId: activeReservationId,
       childId: state.id,
       perStepTimeoutMs: setup.perStepTimeoutMs, signal: opts.signal,
+      onModelAttempt: (m) => { state.lastAttemptedModel = m; },
       onModelUsed: (m) => { state.modelUsed = m; },
     });
 
@@ -391,8 +392,9 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
     }
 
     if (opts.signal.aborted) throw getAbortError(opts.signal);
+    if (!finalSummary.trim()) throw new Error("Sub-agent returned an empty report after synthesis.");
     state.status = "done";
-    state.summary = compressSubagentOutput(finalSummary || "Sub-agent completed its inspection.");
+    state.summary = compressSubagentOutput(finalSummary);
     state.durationMs = Date.now() - t0;
     saveSubagentSession({
       id: state.id, role: state.role, preset, allowWrite: canWrite, canUseLocalFs: opts.canUseLocalFs,
