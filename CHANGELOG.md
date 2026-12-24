@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.16.0-beta.7 — Verification Gate Hardening & Self-Learning Safety
+
+- Required explicit, independent negative-control checks (`.bitter/verification.json` or `scripts["test:negative-control"]`) instead of inferring controls from test names (#139).
+- Separated `lint`, `typecheck`, and `build` evidence from `unit`, rejected unknown assertion counts, and enforced real oracle-isolated `node --test` sandboxes for skill holdout evaluation (#136, #137).
+- Fixed consecutive rollback selection so quarantined versions are never re-selected, persisted `auto_demoted` only after successful quarantine/rollback with retryable status and `eventKey` idempotency, and backfilled legacy heldout rows as ineligible (#140).
+- Added automatic bound-job outcome telemetry (`finalizeBoundSkillJob`), journey evidence tiers separating `synthetic`/`component`/`partial` from `connected` completion rates, connected backend Q02 proof, and faster Windows process-tree stop handling (#138, #140).
+
+
 ## v0.16.0-beta.6 — Universal GitHub Skills & Multi-Round Question Dock
 
 - Added a universal skill runtime bridge mapping Claude Code, Codex, and Antigravity tool names (`Skill`, `AskUserQuestion`, `Bash`, `TodoWrite`, etc.) and auto-resolving wrapper skill delegations (#44).
