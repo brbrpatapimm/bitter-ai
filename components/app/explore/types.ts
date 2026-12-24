@@ -63,6 +63,7 @@ export interface SelfServerClient {
   name: string;
   endpoint: string;
   toolCount: number;
+  toolNames?: string[];
   configSnippet: string;
 }
 

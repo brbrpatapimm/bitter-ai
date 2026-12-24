@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { getDefaultLocalCwd, isLocalDesktopRuntime } from "@/lib/local-fs";
-import { isExactLoopbackHost } from "@/lib/request-security";
+import { getDefaultLocalCwd } from "@/lib/local-fs";
+import { recordMcpActivityFinish, recordMcpActivityStart } from "@/lib/mcp-server/activity-log";
+import { isLoopbackMcpRequest } from "@/lib/mcp-server/request-guard";
 import {
   BITTER_MCP_TOOLS,
   DEFAULT_PROTOCOL_VERSION,
@@ -10,26 +11,6 @@ import { dispatchBitterMcpTool } from "@/lib/mcp-server/handlers";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-function isLoopbackOrigin(origin: string): boolean {
-  try {
-    const host = new URL(origin).hostname.toLowerCase();
-    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
-  } catch {
-    return false;
-  }
-}
-
-function isLocalhostRequest(request: Request): boolean {
-  if (!isLocalDesktopRuntime()) return false;
-  if (!isExactLoopbackHost((request.headers.get("host") || "").trim())) return false;
-  if ((request.headers.get("x-forwarded-for") || "").trim()) return false;
-  const origin = (request.headers.get("origin") || "").trim();
-  if (origin && !isLoopbackOrigin(origin)) return false;
-  const secFetchSite = (request.headers.get("sec-fetch-site") || "").toLowerCase();
-  if (secFetchSite === "cross-site" || secFetchSite === "same-site") return false;
-  return true;
-}
 
 function rpcOk(id: unknown, result: unknown) {
   return NextResponse.json({ jsonrpc: "2.0", id: id ?? null, result }, { headers: { "Cache-Control": "no-store" } });
@@ -43,7 +24,7 @@ function rpcError(id: unknown, code: number, message: string, status = 200) {
 }
 
 export async function GET(request: Request) {
-  if (!isLocalhostRequest(request)) {
+  if (!isLoopbackMcpRequest(request)) {
     return NextResponse.json(
       { error: "Bitter AI MCP Server is restricted to local loopback connections." },
       { status: 403 }
@@ -58,12 +39,13 @@ export async function GET(request: Request) {
     version: "0.1.0",
     protocol: "MCP Streamable HTTP (JSON-RPC 2.0)",
     protocolVersion: DEFAULT_PROTOCOL_VERSION,
+    toolCount: BITTER_MCP_TOOLS.length,
     tools: BITTER_MCP_TOOLS.map((t) => ({ name: t.name, description: t.description })),
   });
 }
 
 export async function DELETE(request: Request) {
-  if (!isLocalhostRequest(request)) return new NextResponse(null, { status: 403 });
+  if (!isLoopbackMcpRequest(request)) return new NextResponse(null, { status: 403 });
   return new NextResponse(null, { status: 204 });
 }
 
@@ -94,12 +76,19 @@ async function handleToolCall(
       ...(isError ? { isError: true } : {}),
     });
 
+  const started = recordMcpActivityStart(toolName, args);
   try {
     const outcome = await dispatchBitterMcpTool(toolName, args, getDefaultLocalCwd(), request);
-    if (!outcome) return rpcError(id, -32602, `Unknown tool: ${toolName}`);
+    if (!outcome) {
+      recordMcpActivityFinish(started, { ok: false, error: `Unknown tool: ${toolName}` });
+      return rpcError(id, -32602, `Unknown tool: ${toolName}`);
+    }
+    recordMcpActivityFinish(started, { ok: !outcome.isError, payload: outcome.payload });
     return textResult(outcome.payload, Boolean(outcome.isError));
   } catch (err) {
-    return textResult({ error: err instanceof Error ? err.message : "Tool execution failed" }, true);
+    const msg = err instanceof Error ? err.message : "Tool execution failed";
+    recordMcpActivityFinish(started, { ok: false, error: msg });
+    return textResult({ error: msg }, true);
   }
 }
 
@@ -111,7 +100,7 @@ const STATIC_RPC_RESULTS: Record<string, () => unknown> = {
 };
 
 export async function POST(request: Request) {
-  if (!isLocalhostRequest(request)) {
+  if (!isLoopbackMcpRequest(request)) {
     return rpcError(null, -32001, "Bitter AI MCP Server only accepts local loopback requests.", 403);
   }
   if (!(request.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
