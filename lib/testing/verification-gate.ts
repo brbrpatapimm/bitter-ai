@@ -37,6 +37,7 @@ export interface TrustedVerificationEvidence {
   patchFingerprint: string;
   generation: number;
   runId: string;
+  controlId?: string;
   artifactIds?: string[];
   finishedAt: string;
 }
