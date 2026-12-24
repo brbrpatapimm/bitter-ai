@@ -46,10 +46,17 @@ interface ChildEvidence {
   role?: string;
   status: "running" | "done" | "failed";
   autoSpawned: boolean;
+  routingMode?: string;
+  requestedModel?: string;
   modelUsed?: string;
   lastAttemptedModel?: string;
   stepsCount?: number;
   durationMs?: number;
+  queueWaitMs?: number;
+  attemptCount?: number;
+  attemptedModels?: string[];
+  usageSource?: string;
+  tokensTotal?: number;
   failureKind?: string;
   dismissed?: boolean;
 }
@@ -57,21 +64,33 @@ interface ChildEvidence {
 function classifyFailure(error: unknown): string {
   const message = typeof error === "string" ? error : "";
   if (/abort|cancel/i.test(message)) return "aborted";
+  if (/\b401\b|\b403\b|invalid api key|unauthorized|forbidden|authentication/i.test(message)) return "auth";
+  if (/\b429\b|rate[\s-]*limit|quota/i.test(message)) return "rate_limit";
   if (/timed?\s*out/i.test(message)) return "timeout";
   if (/cooldown/i.test(message)) return "cooldown";
-  if (/budget/i.test(message)) return "budget";
+  if (/budget|allowance/i.test(message)) return "budget";
+  if (/empty report/i.test(message)) return "empty_report";
   if (/connection|econn|fetch failed/i.test(message)) return "connection";
   return "unknown";
 }
 
 function copyChildMetrics(agent: Record<string, unknown>, item: ChildEvidence) {
-  for (const field of ["role", "modelUsed", "lastAttemptedModel"] as const) {
+  for (const field of ["role", "routingMode", "requestedModel", "modelUsed", "lastAttemptedModel", "usageSource"] as const) {
     const value = agent[field];
     if (typeof value === "string") item[field] = value.slice(0, 160);
   }
-  for (const field of ["stepsCount", "durationMs"] as const) {
+  for (const field of ["stepsCount", "durationMs", "queueWaitMs", "tokensTotal"] as const) {
     const value = agent[field];
     if (typeof value === "number" && Number.isFinite(value) && value >= 0) item[field] = value;
+  }
+  if (Array.isArray(agent.attempts)) {
+    item.attemptCount = agent.attempts.length;
+    item.attemptedModels = agent.attempts
+      .map((a) => (a && typeof a === "object" && typeof (a as Record<string, unknown>).model === "string"
+        ? String((a as Record<string, unknown>).model).slice(0, 160)
+        : null))
+      .filter((v): v is string => Boolean(v))
+      .slice(0, 12);
   }
 }
 
@@ -96,8 +115,12 @@ function collectChildEvidence(data: Record<string, unknown>, children: Map<strin
       autoSpawned: data.autoSpawned === true || previous?.autoSpawned === true,
     };
     copyChildMetrics(agent, item);
-    if (status === "failed") item.failureKind = classifyFailure(agent.error);
-    else delete item.failureKind;
+    if (status === "failed") {
+      item.failureKind =
+        typeof agent.failureKind === "string" && agent.failureKind.trim()
+          ? agent.failureKind.trim().slice(0, 40)
+          : classifyFailure(agent.error);
+    } else delete item.failureKind;
     children.set(key, item);
   }
 }

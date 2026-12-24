@@ -89,13 +89,43 @@ export interface PlanApprovalItem {
   lang?: "id" | "en";
 }
 
+export type SubagentFailureKind =
+  | "auth"
+  | "rate_limit"
+  | "timeout"
+  | "connection"
+  | "aborted"
+  | "client_init"
+  | "cooldown"
+  | "budget"
+  | "empty_report"
+  | "config_conflict"
+  | "unknown";
+
+export interface SubagentAttemptRecord {
+  model: string;
+  outcome: "success" | "failed";
+  failureKind?: SubagentFailureKind;
+  durationMs: number;
+  phase?: "client_init" | "request" | "synthesis";
+  reason?: string;
+}
+
 export interface SubagentRunResult {
   id: string;
+  groupId?: string;
   role: string;
   prompt: string;
   status: "running" | "done" | "failed";
+  routingMode?: "inherit_parent" | "auto" | "custom";
+  requestedModel?: string;
   modelUsed?: string;
   lastAttemptedModel?: string;
+  failureKind?: SubagentFailureKind;
+  attempts?: SubagentAttemptRecord[];
+  queueWaitMs?: number;
+  usageSource?: "measured" | "estimated" | "na";
+  tokensTotal?: number;
   stepsCount: number;
   summary: string;
   durationMs?: number;

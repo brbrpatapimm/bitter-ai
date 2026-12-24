@@ -83,6 +83,22 @@ const postSchema = z.discriminatedUnion("action", [
     outputStyle: z.enum(["concise", "detailed", "explanatory", "custom"]).optional(),
     customStylePrompt: z.string().max(4000).optional(),
     personalization: personalizationPatchSchema.optional(),
+    subagentRouting: z
+      .object({
+        mode: z.enum(["inherit_parent", "auto", "custom"]).optional(),
+        allowCrossProviderFallback: z.boolean().optional(),
+        roleModels: z
+          .object({
+            planner: z.string().max(200).optional(),
+            explorer: z.string().max(200).optional(),
+            coder: z.string().max(200).optional(),
+            reviewer: z.string().max(200).optional(),
+            verifier: z.string().max(200).optional(),
+          })
+          .optional(),
+        allowedFallbackModels: z.array(z.string().max(200)).max(12).optional(),
+      })
+      .optional(),
   }),
   z.object({
     action: z.literal("write_memory"),
@@ -311,6 +327,22 @@ export async function POST(request: Request) {
             personalization: {
               ...readAgentPreferences().personalization,
               ...parsed.data.personalization,
+            },
+          }
+        : {}),
+      ...(parsed.data.subagentRouting
+        ? {
+            subagentRouting: {
+              ...(readAgentPreferences().subagentRouting ?? {
+                mode: "inherit_parent" as const,
+                allowCrossProviderFallback: false,
+                roleModels: {},
+              }),
+              ...parsed.data.subagentRouting,
+              roleModels: {
+                ...(readAgentPreferences().subagentRouting?.roleModels ?? {}),
+                ...(parsed.data.subagentRouting.roleModels ?? {}),
+              },
             },
           }
         : {}),

@@ -14,6 +14,9 @@ import {
   type RawProviderUsagePayload,
   type UsageProducerContext,
 } from "@/lib/metrics/usage-producer";
+import type { AvailableModel } from "@/lib/models";
+import type { SubagentAttemptRecord, SubagentFailureKind } from "@/lib/types";
+import { getProviderIdFromModel } from "./routing";
 import type { TeamBudgetLedger } from "./team-budget";
 
 export function stripRawToolMarkup(text: string): string {
@@ -30,16 +33,80 @@ export function getAbortError(signal: AbortSignal): Error {
   return new Error("Aborted");
 }
 
-function selectCandidates(modelChain: string[], pinnedModel?: string | null) {
-  const pin = pinnedModel?.trim();
-  const requestedModel = pin || modelChain[0] || null;
-  const candidates = pin
-    ? [pin]
-    : [...new Set(modelChain)].filter(id => !isModelOnCooldown(id)).slice(0, 6);
+export function classifySubagentFailureKind(
+  err: unknown,
+  flags?: { aborted?: boolean; timedOut?: boolean; isClientInit?: boolean }
+): SubagentFailureKind {
+  if (flags?.aborted) return "aborted";
+  if (flags?.timedOut) return "timeout";
+  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  if (/abort|cancel/i.test(msg)) return "aborted";
+  if (/\b401\b|\b403\b|invalid api key|unauthorized|forbidden|authentication/i.test(msg)) return "auth";
+  if (/\b429\b|rate[\s-]*limit|quota/i.test(msg)) return "rate_limit";
+  if (/timed?\s*out/i.test(msg)) return "timeout";
+  if (/cooldown/i.test(msg)) return "cooldown";
+  if (/budget|allowance/i.test(msg)) return "budget";
+  if (/empty report/i.test(msg)) return "empty_report";
+  if (flags?.isClientInit) return "client_init";
+  if (/connection|econn|enotfound|fetch failed|503|502|504/i.test(msg)) return "connection";
+  return "unknown";
+}
+
+function selectCandidates(params: {
+  modelChain: string[];
+  pinnedModel?: string | null;
+  liveModels?: AvailableModel[];
+  withTools: boolean;
+  allowCrossProviderFallback?: boolean;
+  allowedFallbackModels?: string[];
+}) {
+  const pin = params.pinnedModel?.trim();
+  const byId = new Map((params.liveModels ?? []).map((m) => [m.id, m]));
+  const hasCatalog = Boolean(params.liveModels && params.liveModels.length > 0);
+
+  if (pin) {
+    if (hasCatalog) {
+      const entry = byId.get(pin);
+      if (!entry || entry.available === false) {
+        throw new Error(`Pinned model "${pin}" is not available in the active catalog; fallback is blocked.`);
+      }
+      if (params.withTools && entry.supportsTools === false) {
+        throw new Error(`Pinned model "${pin}" does not support required tools; fallback is blocked.`);
+      }
+      if (entry.executionStatus === "exhausted") {
+        throw new Error(`Pinned model "${pin}" is exhausted; fallback is blocked.`);
+      }
+    }
+    return { pin, candidates: [pin], requestedModel: pin };
+  }
+
+  const deduped = [...new Set(params.modelChain.filter(Boolean))];
+  const requestedModel = deduped[0] || null;
+  const primaryProvider = requestedModel ? getProviderIdFromModel(requestedModel) : null;
+  const allowCross = params.allowCrossProviderFallback !== false;
+  const allowSet =
+    Array.isArray(params.allowedFallbackModels) && params.allowedFallbackModels.length > 0
+      ? new Set(params.allowedFallbackModels.map((s) => s.trim()).filter(Boolean))
+      : null;
+
+  const eligible = deduped.filter((id, index) => {
+    if (hasCatalog) {
+      const entry = byId.get(id);
+      if (entry && (entry.available === false || entry.executionStatus === "exhausted")) return false;
+      if (entry && params.withTools && entry.supportsTools === false) return false;
+    }
+    if (index > 0) {
+      if (allowSet && !allowSet.has(id)) return false;
+      if (!allowCross && primaryProvider && getProviderIdFromModel(id) !== primaryProvider) return false;
+    }
+    return !isModelOnCooldown(id);
+  });
+
+  const candidates = eligible.slice(0, 6);
   if (!candidates.length) {
     throw new Error(requestedModel ? "All sub-agent models are on cooldown." : "No eligible sub-agent model.");
   }
-  return { pin, candidates, requestedModel };
+  return { pin: undefined, candidates, requestedModel };
 }
 
 export async function callSubagentModel(params: {
@@ -50,18 +117,29 @@ export async function callSubagentModel(params: {
   maxTokens: number;
   contextWindow?: number;
   contextWindowByModel?: ReadonlyMap<string, number>;
+  liveModels?: AvailableModel[];
   pinnedModel?: string | null;
+  allowCrossProviderFallback?: boolean;
+  allowedFallbackModels?: string[];
   teamBudget?: TeamBudgetLedger;
   reservationId?: string;
   childId?: string;
   usageContext?: UsageProducerContext;
   perStepTimeoutMs: number;
   signal: AbortSignal;
+  onAttempt?: (attempt: SubagentAttemptRecord) => void;
   onModelAttempt?: (id: string) => void;
   onModelUsed: (id: string) => void;
 }): Promise<OpenAI.Chat.Completions.ChatCompletionMessage> {
   if (params.signal.aborted) throw getAbortError(params.signal);
-  const { pin, candidates, requestedModel } = selectCandidates(params.modelChain, params.pinnedModel);
+  const { pin, candidates, requestedModel } = selectCandidates({
+    modelChain: params.modelChain,
+    pinnedModel: params.pinnedModel,
+    liveModels: params.liveModels,
+    withTools: params.withTools,
+    allowCrossProviderFallback: params.allowCrossProviderFallback,
+    allowedFallbackModels: params.allowedFallbackModels,
+  });
   let lastErr: unknown = null;
 
   for (let idx = 0; idx < candidates.length; idx++) {
@@ -88,9 +166,11 @@ export async function callSubagentModel(params: {
 
     const publicRequestId = `subreq_${randomUUID().slice(0, 12)}`;
     const tReq = Date.now();
+    let phase: "client_init" | "request" = "client_init";
     try {
       params.onModelAttempt?.(candidate);
       const { client, upstreamModel } = getClientForModel(candidate);
+      phase = "request";
       const candidateWindow = params.contextWindowByModel?.get(candidate) ?? params.contextWindow;
       const requestedOutCap =
         remainingBudgetTokens !== null
@@ -181,11 +261,31 @@ export async function callSubagentModel(params: {
         });
       }
       if (msg) {
+        params.onAttempt?.({
+          model: candidate,
+          outcome: "success",
+          durationMs: elapsedMs,
+          phase: "request",
+          ...(fallbackReason ? { reason: fallbackReason } : {}),
+        });
         params.onModelUsed(candidate);
         return msg;
       }
     } catch (err) {
       const elapsedMs = Date.now() - tReq;
+      const failureKind = classifySubagentFailureKind(err, {
+        aborted: params.signal.aborted,
+        timedOut,
+        isClientInit: phase === "client_init",
+      });
+      params.onAttempt?.({
+        model: candidate,
+        outcome: "failed",
+        failureKind,
+        durationMs: elapsedMs,
+        phase,
+        reason: failureKind,
+      });
       if (params.usageContext) {
         recordProviderUsageFromCall({
           ctx: {
@@ -201,9 +301,11 @@ export async function callSubagentModel(params: {
             ? "aborted"
             : timedOut
               ? "timeout"
-              : requestedModel !== candidate
-                ? `Failover from ${requestedModel} to ${candidate}`
-                : "provider_error",
+              : failureKind === "auth"
+                ? "auth_error"
+                : requestedModel !== candidate
+                  ? `Failover from ${requestedModel} to ${candidate}`
+                  : "provider_error",
           rawUsage: null,
           waitMs: elapsedMs,
           activeMs: 0,
@@ -216,11 +318,20 @@ export async function callSubagentModel(params: {
         }
         throw getAbortError(params.signal);
       }
-      lastErr = timedOut ? new Error(`Sub-agent model ${candidate} timed out`) : err;
+      lastErr =
+        failureKind === "auth"
+          ? new Error(`Authentication failed (401/403) for model "${candidate}". Re-authenticate or verify provider credentials.`)
+          : timedOut
+            ? new Error(`Sub-agent model ${candidate} timed out`)
+            : err;
       if (pin) {
         throw new Error(
           `Pinned model "${pin}" failed; silent provider fallback is blocked (${lastErr instanceof Error ? lastErr.message : String(lastErr)}).`
         );
+      }
+      // Never blindly retry rejected credentials against other models sharing the same auth scope
+      if (failureKind === "auth") {
+        throw lastErr;
       }
       const info = isRateLimitOrRetryableError(lastErr);
       if (timedOut || info.retryable) markModelTemporarilyUnavailable(candidate);

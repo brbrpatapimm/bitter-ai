@@ -10,6 +10,7 @@ import {
   sanitizeMemoryText,
 } from "@/lib/memory/workspace-identity";
 import type { EffortLevel, OutputStyle, PersonalizationConfig } from "@/lib/types";
+import type { SubagentRoleKey, SubagentRoutingMode, SubagentRoutingPreferences } from "@/lib/subagents/types";
 import {
   DEFAULT_PERSONALIZATION,
   compilePersonalizationPrompt,
@@ -28,7 +29,45 @@ export interface AgentPreferences {
   localOnlyPrivacyMode: boolean;
   /** Optional custom local OpenAI-compatible inference URL (e.g. http://127.0.0.1:8080/v1). */
   customLocalLlmUrl: string;
+  /** Session sub-agent routing policy (R01-R06): default inherit_parent with cross-provider fallback OFF. */
+  subagentRouting?: SubagentRoutingPreferences;
 }
+
+const VALID_SUBAGENT_ROLES: SubagentRoleKey[] = ["planner", "explorer", "coder", "reviewer", "verifier"];
+
+function normalizeSubagentRouting(raw: unknown): SubagentRoutingPreferences {
+  const rec = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const mode: SubagentRoutingMode =
+    rec.mode === "auto" || rec.mode === "custom" || rec.mode === "inherit_parent"
+      ? rec.mode
+      : "inherit_parent";
+  const allowCrossProviderFallback =
+    typeof rec.allowCrossProviderFallback === "boolean"
+      ? rec.allowCrossProviderFallback
+      : mode === "auto";
+  const roleModels: Partial<Record<SubagentRoleKey, string>> = {};
+  if (rec.roleModels && typeof rec.roleModels === "object") {
+    for (const role of VALID_SUBAGENT_ROLES) {
+      const val = (rec.roleModels as Record<string, unknown>)[role];
+      if (typeof val === "string" && val.trim()) roleModels[role] = val.trim().slice(0, 200);
+    }
+  }
+  const allowedFallbackModels = Array.isArray(rec.allowedFallbackModels)
+    ? [...new Set(rec.allowedFallbackModels.map((v) => String(v ?? "").trim()).filter(Boolean))].slice(0, 12)
+    : undefined;
+  return {
+    mode,
+    allowCrossProviderFallback,
+    roleModels,
+    ...(allowedFallbackModels ? { allowedFallbackModels } : {}),
+  };
+}
+
+const DEFAULT_SUBAGENT_ROUTING: SubagentRoutingPreferences = {
+  mode: "inherit_parent",
+  allowCrossProviderFallback: false,
+  roleModels: {},
+};
 
 const DEFAULT_PREFERENCES: AgentPreferences = {
   autoMemoryEnabled: true,
@@ -42,6 +81,7 @@ const DEFAULT_PREFERENCES: AgentPreferences = {
   },
   localOnlyPrivacyMode: false,
   customLocalLlmUrl: "",
+  subagentRouting: DEFAULT_SUBAGENT_ROUTING,
 };
 
 function getPreferencesPath(): string {
@@ -127,6 +167,7 @@ export function readAgentPreferences(): AgentPreferences {
         typeof raw.customLocalLlmUrl === "string"
           ? raw.customLocalLlmUrl.trim().slice(0, 300)
           : "",
+      subagentRouting: normalizeSubagentRouting(raw.subagentRouting),
     };
   } catch {
     return {
@@ -135,6 +176,7 @@ export function readAgentPreferences(): AgentPreferences {
         ...DEFAULT_PERSONALIZATION,
         traits: [...DEFAULT_PERSONALIZATION.traits],
       },
+      subagentRouting: { ...DEFAULT_SUBAGENT_ROUTING, roleModels: {} },
     };
   }
 }
@@ -170,6 +212,9 @@ export function writeAgentPreferences(patch: Partial<AgentPreferences>): AgentPr
     personalization: nextPersonalization,
     outputStyle: patch.outputStyle ?? deriveLegacyOutputStyle(nextPersonalization),
     customStylePrompt: nextPersonalization.customInstructions,
+    subagentRouting: patch.subagentRouting
+      ? normalizeSubagentRouting({ ...current.subagentRouting, ...patch.subagentRouting })
+      : current.subagentRouting,
   };
   fs.writeFileSync(getPreferencesPath(), JSON.stringify(next, null, 2), "utf8");
   return next;

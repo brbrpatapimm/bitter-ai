@@ -12,6 +12,16 @@ export type SubagentPreset =
   | "custom";
 
 export type SubagentRoutingTier = "fast" | "smart";
+export type SubagentRoutingMode = "inherit_parent" | "auto" | "custom";
+export type SubagentRoleKey = "planner" | "explorer" | "coder" | "reviewer" | "verifier";
+
+export interface SubagentRoutingPreferences {
+  mode: SubagentRoutingMode;
+  allowCrossProviderFallback: boolean;
+  roleModels: Partial<Record<SubagentRoleKey, string>>;
+  allowedFallbackModels?: string[];
+  pinnedRoles?: Partial<Record<SubagentRoleKey, boolean>>;
+}
 
 export interface SubagentTaskSpec {
   role: string;
@@ -22,6 +32,11 @@ export interface SubagentTaskSpec {
   workspace?: "inherit" | "worktree";
   /** Optional explicit model chain override (used by Tiered Routing & Multi-Model Tournament). */
   modelChainOverride?: string[];
+  /** Optional explicit routing mode / pin / fallback policy for this child task (R01-R05). */
+  routingMode?: SubagentRoutingMode;
+  pinnedModel?: string | null;
+  allowCrossProviderFallback?: boolean;
+  allowedFallbackModels?: string[];
   /** Optional least-privilege allowed relative file/folder targets for write isolation. */
   allowedTargets?: string[];
   /** Optional forbidden relative file/folder targets that must never be modified. */
@@ -64,6 +79,10 @@ export interface PersistedSubagentSession {
   localCwd: string;
   allowMutations: boolean;
   modelChain: string[];
+  pinnedModel?: string | null;
+  routingMode?: SubagentRoutingMode;
+  allowCrossProviderFallback?: boolean;
+  allowedFallbackModels?: string[];
   messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[];
   lastUsedAt: number;
   agentProfileId?: string;
@@ -79,7 +98,13 @@ export interface RunSubagentOptions {
   persistLocalCwd?: string;
   allowMutations: boolean;
   isPlanMode?: boolean;
+  routingMode?: SubagentRoutingMode;
+  parentGroupId?: string;
+  queueWaitMs?: number;
+  liveModels?: import("@/lib/models").AvailableModel[];
   pinnedModel?: string | null;
+  allowCrossProviderFallback?: boolean;
+  allowedFallbackModels?: string[];
   contextWindowByModel?: ReadonlyMap<string, number>;
   teamBudget?: import("./team-budget").TeamBudgetLedger;
   reservationId?: string;
