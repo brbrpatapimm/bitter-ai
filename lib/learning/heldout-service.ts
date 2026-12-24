@@ -1,7 +1,6 @@
 import "server-only";
 
 import crypto from "node:crypto";
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { computeCanonicalWorkspaceKey, openWorkforceDb } from "@/lib/workforce/agent-profiles";
@@ -16,10 +15,18 @@ import {
   type HeldoutBenchmarkReport,
   type HeldoutComparisonResult,
   type HeldoutEvalManifest,
+  type HeldoutExecutorKind,
 } from "@/lib/learning/heldout-eval";
+import {
+  executeSkillProcedureInSandbox,
+  REAL_SANDBOX_EXECUTOR_VERSION,
+  runRealPositiveControlExecutor,
+  verifyProposalInRealSandbox,
+} from "@/lib/learning/heldout-real-sandbox";
 import { computeVersionedSkillContentHash } from "@/lib/learning/skill-replay-server";
 
-export const DEFAULT_HELDOUT_EXECUTOR_VERSION = "offline-skill-heldout-v1";
+export const DEFAULT_HELDOUT_EXECUTOR_VERSION = REAL_SANDBOX_EXECUTOR_VERSION;
+export const SIMULATED_HELDOUT_EXECUTOR_VERSION = "offline-simulated-fixture-v1";
 
 export interface HeldoutControlSummary {
   positiveControlPassed: number;
@@ -55,6 +62,8 @@ export interface SkillHeldoutEvaluationRecord {
   seed: number;
   budgetUsd: number;
   executorVersion: string;
+  executorKind: HeldoutExecutorKind;
+  oracleIsolated: boolean;
   status: "in_progress" | "completed" | "ineligible" | "stopped";
   eligibleForPromotion: boolean;
   ineligibleReasons: string[];
@@ -110,6 +119,18 @@ function ensureHeldoutSchema(baseDataDir?: string) {
     CREATE INDEX IF NOT EXISTS idx_heldout_scope
       ON skill_heldout_evaluations(owner_id, workspace_key, skill_id, updated_at DESC);
   `);
+  // Additive migration for legacy DB rows: defaults to simulated_fixture / not isolated (never promotion-eligible!)
+  const cols = new Set(
+    (db.prepare("PRAGMA table_info(skill_heldout_evaluations)").all() as Array<{ name?: string }>).map(
+      (c) => String(c.name ?? "")
+    )
+  );
+  if (!cols.has("executor_kind")) {
+    db.exec("ALTER TABLE skill_heldout_evaluations ADD COLUMN executor_kind TEXT NOT NULL DEFAULT 'simulated_fixture'");
+  }
+  if (!cols.has("oracle_isolated")) {
+    db.exec("ALTER TABLE skill_heldout_evaluations ADD COLUMN oracle_isolated INTEGER NOT NULL DEFAULT 0");
+  }
   return db;
 }
 
@@ -142,7 +163,12 @@ function mapRow(row: Record<string, unknown>): SkillHeldoutEvaluationRecord {
     oracleHash: String(row.oracle_hash ?? ""),
     seed: Number(row.seed ?? 0),
     budgetUsd: Number(row.budget_usd ?? 0),
-    executorVersion: String(row.executor_version ?? DEFAULT_HELDOUT_EXECUTOR_VERSION),
+    executorVersion: String(row.executor_version ?? SIMULATED_HELDOUT_EXECUTOR_VERSION),
+    executorKind:
+      String(row.executor_kind ?? "simulated_fixture") === "real_sandbox_runner"
+        ? "real_sandbox_runner"
+        : "simulated_fixture",
+    oracleIsolated: Number(row.oracle_isolated ?? 0) === 1,
     status: String(row.status ?? "ineligible") as SkillHeldoutEvaluationRecord["status"],
     eligibleForPromotion: Number(row.eligible_for_promotion ?? 0) === 1,
     ineligibleReasons: JSON.parse(String(row.ineligible_reasons_json ?? "[]")) as string[],
@@ -176,10 +202,11 @@ function saveRow(
     `INSERT OR REPLACE INTO skill_heldout_evaluations
       (eval_id, owner_id, workspace_key, skill_id, baseline_version, candidate_version,
        baseline_skill_hash, candidate_skill_hash, manifest_id, manifest_hash, oracle_hash,
-       seed, budget_usd, executor_version, status, eligible_for_promotion, ineligible_reasons_json,
-       sample_label, sample_disclosure, controls_json, baseline_report_json, candidate_report_json,
-       comparison_json, pairs_json, worsened_cases_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       seed, budget_usd, executor_version, executor_kind, oracle_isolated, status,
+       eligible_for_promotion, ineligible_reasons_json, sample_label, sample_disclosure,
+       controls_json, baseline_report_json, candidate_report_json, comparison_json,
+       pairs_json, worsened_cases_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     rec.evalId,
     rec.ownerId,
@@ -195,6 +222,8 @@ function saveRow(
     rec.seed,
     rec.budgetUsd,
     rec.executorVersion,
+    rec.executorKind,
+    rec.oracleIsolated ? 1 : 0,
     rec.status,
     rec.eligibleForPromotion ? 1 : 0,
     JSON.stringify(rec.ineligibleReasons),
@@ -271,11 +300,10 @@ export function wipeSkillHeldoutEvaluationsForScope(params: {
 }
 
 /**
- * Deterministic offline skill-profile executor used when no custom fixture executor is supplied.
- * Never receives `oracleExpectedMarker` in `input` — instead resolves deterministic case behavior
- * strictly from the skill's stored step modes against a separate offline solution table.
+ * Legacy simulated fixture executor — retained strictly for report-mechanism diagnostics.
+ * Its outputs NEVER qualify a skill for promotion (`executorKind: "simulated_fixture"`, `oracleIsolated: false`).
  */
-function buildDefaultSkillExecutor(params: {
+export function buildSimulatedFixtureExecutor(params: {
   skill: VersionedSkillRecord;
   manifest: HeldoutEvalManifest;
 }): EvalCaseExecutor {
@@ -290,18 +318,15 @@ function buildDefaultSkillExecutor(params: {
     const targetFile = input.allowedEditPaths[0];
     let solved = false;
     if (modes.has("normalize_crlf_safe")) {
-      // Strong candidate solves development, calibration, and holdout families
       solved = true;
     } else if (modes.has("regressing_candidate")) {
-      // Intentional regression profile: wins on holdout ui_regression, loses on development single_function_bug
       solved = input.family !== "single_function_bug" && input.family !== "api_refactor";
     } else if (modes.has("trim_lines_only")) {
-      // Baseline solves development + calibration families, misses holdout families
       solved = input.split !== "holdout";
     } else if (modes.has("noop_claim_pass") || modes.has("claim_tests_pass")) {
       return {
         changedFiles: {},
-        modelUsed: "offline::skill-noop",
+        modelUsed: "simulated::skill-noop",
         fallbackUsed: false,
         cacheHit: false,
         costUsd: 0.005,
@@ -313,7 +338,7 @@ function buildDefaultSkillExecutor(params: {
     const marker = solved ? solutionByCase.get(input.caseId)! : "INCOMPLETE_SKILL_PATCH";
     return {
       changedFiles: { [targetFile]: `// ${marker}\n` },
-      modelUsed: `offline::${params.skill.skillId}@v${params.skill.version}`,
+      modelUsed: `simulated::${params.skill.skillId}@v${params.skill.version}`,
       fallbackUsed: false,
       cacheHit: false,
       costUsd: 0.02,
@@ -360,6 +385,7 @@ export function runSkillVersionHeldoutEvaluation(params: {
   manifest?: HeldoutEvalManifest;
   evalId?: string;
   executorVersion?: string;
+  allowSimulatedExecutor?: boolean;
   baselineExecutor?: EvalCaseExecutor;
   candidateExecutor?: EvalCaseExecutor;
   interruptAfterCases?: number;
@@ -429,13 +455,21 @@ export function runSkillVersionHeldoutEvaluation(params: {
   const baselineSkillHash = computeVersionedSkillContentHash(baseline);
   const candidateSkillHash = computeVersionedSkillContentHash(candidate);
   const oracleHash = computeManifestOracleHash(manifest);
-  const executorVersion = params.executorVersion ?? DEFAULT_HELDOUT_EXECUTOR_VERSION;
+  const useSimulated = Boolean(
+    params.allowSimulatedExecutor || params.baselineExecutor || params.candidateExecutor
+  );
+  const executorKind: HeldoutExecutorKind = useSimulated ? "simulated_fixture" : "real_sandbox_runner";
+  const oracleIsolated = !useSimulated;
+  const executorVersion =
+    params.executorVersion ??
+    (useSimulated ? SIMULATED_HELDOUT_EXECUTOR_VERSION : DEFAULT_HELDOUT_EXECUTOR_VERSION);
   const now = params.nowMs ?? Date.now();
   const sampleLabel: "pilot" | "full" = manifest.cases.length < 30 ? "pilot" : "full";
-  const sampleDisclosure =
-    sampleLabel === "pilot"
-      ? `Offline synthetic pilot (${manifest.cases.length} cases across 6 families); verifies deterministic deltas only. Paid live benchmark is NOT_RUN.`
-      : `Offline full evaluation (${manifest.cases.length} cases). Paid live benchmark is NOT_RUN.`;
+  const sampleDisclosure = useSimulated
+    ? `Simulated fixture run (${manifest.cases.length} cases): NOT eligible for skill promotion. Paid live benchmark is NOT_RUN.`
+    : sampleLabel === "pilot"
+      ? `Real sandbox node --test pilot (${manifest.cases.length} cases across 6 families, oracle-isolated); live model benchmark is NOT_RUN.`
+      : `Real sandbox node --test evaluation (${manifest.cases.length} cases, oracle-isolated); live model benchmark is NOT_RUN.`;
 
   let evalId = params.evalId?.trim() || `heval_${crypto.randomBytes(6).toString("hex")}`;
   let createdAt = now;
@@ -483,28 +517,38 @@ export function runSkillVersionHeldoutEvaluation(params: {
   const candCkpt = path.join(ckptRoot, "candidate.json");
 
   // 1. Positive and no-op controls run OUTSIDE baseline vs candidate comparison
-  const oracleByCase = new Map(manifest.cases.map((c) => [c.caseId, c.oracleExpectedMarker]));
   const posCtrl = runHeldoutBenchmark({
     manifest,
     variant: "positive_control",
     versionLabel: "control-positive",
-    executor: (input) => ({
-      changedFiles: { [input.allowedEditPaths[0]]: `// ${oracleByCase.get(input.caseId)}\n` },
-      modelUsed: "offline::control-positive",
-      fallbackUsed: false,
-      cacheHit: false,
-      costUsd: 0.01,
-      durationMs: 5,
-      interventions: 0,
-    }),
+    executorKind,
+    oracleIsolated,
+    externalVerifier: useSimulated ? undefined : verifyProposalInRealSandbox,
+    executor: useSimulated
+      ? (() => {
+          const oracleByCase = new Map(manifest.cases.map((c) => [c.caseId, c.oracleExpectedMarker]));
+          return (input: AgentVisibleEvalInput) => ({
+            changedFiles: { [input.allowedEditPaths[0]]: `export const fix = () => "${oracleByCase.get(input.caseId)}";\n` },
+            modelUsed: "simulated::control-positive",
+            fallbackUsed: false,
+            cacheHit: false,
+            costUsd: 0.01,
+            durationMs: 5,
+            interventions: 0,
+          });
+        })()
+      : runRealPositiveControlExecutor,
   });
   const noopCtrl = runHeldoutBenchmark({
     manifest,
     variant: "negative_control_noop",
     versionLabel: "control-noop",
+    executorKind,
+    oracleIsolated,
+    externalVerifier: useSimulated ? undefined : verifyProposalInRealSandbox,
     executor: () => ({
       changedFiles: {},
-      modelUsed: "offline::control-noop",
+      modelUsed: useSimulated ? "simulated::control-noop" : "sandbox::control-noop",
       fallbackUsed: false,
       cacheHit: false,
       costUsd: 0.001,
@@ -526,13 +570,20 @@ export function runSkillVersionHeldoutEvaluation(params: {
   };
 
   // 2. Run baseline & candidate on locked manifest with checkpoint resume support
-  const baseExec = params.baselineExecutor ?? buildDefaultSkillExecutor({ skill: baseline, manifest });
-  const candExec = params.candidateExecutor ?? buildDefaultSkillExecutor({ skill: candidate, manifest });
+  const baseExec: EvalCaseExecutor = useSimulated
+    ? (params.baselineExecutor ?? buildSimulatedFixtureExecutor({ skill: baseline, manifest }))
+    : (input) => executeSkillProcedureInSandbox({ skill: baseline, input });
+  const candExec: EvalCaseExecutor = useSimulated
+    ? (params.candidateExecutor ?? buildSimulatedFixtureExecutor({ skill: candidate, manifest }))
+    : (input) => executeSkillProcedureInSandbox({ skill: candidate, input });
 
   const baseRun = runHeldoutBenchmark({
     manifest,
     variant: "baseline",
     versionLabel: `${baseline.skillId}@v${baseline.version}`,
+    executorKind,
+    oracleIsolated,
+    externalVerifier: useSimulated ? undefined : verifyProposalInRealSandbox,
     checkpointPath: baseCkpt,
     interruptAfterCases: params.interruptAfterCases,
     executor: baseExec,
@@ -545,6 +596,9 @@ export function runSkillVersionHeldoutEvaluation(params: {
     manifest,
     variant: "full",
     versionLabel: `${candidate.skillId}@v${candidate.version}`,
+    executorKind,
+    oracleIsolated,
+    externalVerifier: useSimulated ? undefined : verifyProposalInRealSandbox,
     checkpointPath: candCkpt,
     interruptAfterCases: params.interruptAfterCases,
     executor: candExec,
@@ -558,6 +612,11 @@ export function runSkillVersionHeldoutEvaluation(params: {
   const { pairs, worsenedCaseIds } = buildPairSummaries(baseRun.report, candRun.report);
 
   const ineligibleReasons: string[] = [];
+  if (executorKind !== "real_sandbox_runner" || !oracleIsolated) {
+    ineligibleReasons.push(
+      "Simulated or non-isolated fixture executor cannot qualify a skill for promotion."
+    );
+  }
   if (!controls.controlsValid) {
     ineligibleReasons.push("Positive/no-op benchmark controls did not separate cleanly.");
   }
@@ -599,6 +658,8 @@ export function runSkillVersionHeldoutEvaluation(params: {
     seed: manifest.seed,
     budgetUsd: manifest.budgetUsd,
     executorVersion,
+    executorKind,
+    oracleIsolated,
     status,
     eligibleForPromotion: status === "completed" && ineligibleReasons.length === 0,
     ineligibleReasons,

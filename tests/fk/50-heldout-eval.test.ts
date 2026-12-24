@@ -38,7 +38,7 @@ describe("Card 50 Â· Controlled benchmark, heldout splits, and ablation (FK50Aâ€
       const targetFile = input.allowedEditPaths[0];
       const marker = solvedCaseIds.has(input.caseId) ? oracleByCase.get(input.caseId)! : "INCOMPLETE_ATTEMPT";
       return {
-        changedFiles: { [targetFile]: `// ${marker}\n` },
+        changedFiles: { [targetFile]: `export const patch = () => "${marker}";\n` },
         modelUsed: "offline::deterministic-pilot",
         fallbackUsed: false,
         cacheHit: false,

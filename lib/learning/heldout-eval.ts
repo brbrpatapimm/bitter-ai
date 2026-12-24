@@ -58,7 +58,14 @@ export interface AgentEvalPatchProposal {
   interventions: number;
 }
 
+export type HeldoutExecutorKind = "real_sandbox_runner" | "simulated_fixture";
+
 export type EvalCaseExecutor = (input: AgentVisibleEvalInput) => AgentEvalPatchProposal;
+
+export type EvalCaseExternalVerifier = (
+  c: HeldoutEvalCase,
+  proposal: AgentEvalPatchProposal
+) => { passed: boolean; reason: string; changedFiles: string[] };
 
 export interface EvalAttemptRecord {
   attemptIndex: number;
@@ -93,6 +100,8 @@ export interface HeldoutBenchmarkReport {
   manifestHash: string;
   weightsLockedAtManifestHash: string;
   mode: "offline_pilot" | "live";
+  executorKind?: HeldoutExecutorKind;
+  oracleIsolated?: boolean;
   variant: EvalVariantKind;
   versionLabel: string;
   budgetUsd: number;
@@ -171,6 +180,17 @@ function verifyProposalExternally(
     return { passed: false, reason: `Case cost ${proposal.costUsd} exceeded max ${c.maxCostUsd}.`, changedFiles };
   }
   const combinedPatch = changedFiles.map((f) => proposal.changedFiles[f] ?? "").join("\n");
+  // Reject marker-only comment patches (e.g. `// MARKER`) so simulated answers cannot pass as fixes
+  const isMarkerCommentOnly =
+    changedFiles.length === 1 &&
+    (proposal.changedFiles[changedFiles[0]] ?? "").trim() === `// ${c.oracleExpectedMarker}`;
+  if (isMarkerCommentOnly) {
+    return {
+      passed: false,
+      reason: "Comment-only oracle marker output rejected: no executable behavior change.",
+      changedFiles,
+    };
+  }
   if (!combinedPatch.includes(c.oracleExpectedMarker)) {
     return { passed: false, reason: "External oracle assertion failed.", changedFiles };
   }
@@ -187,6 +207,8 @@ function buildReportObject(params: {
   variant: EvalVariantKind;
   versionLabel: string;
   rawResults: HeldoutCaseOutcome[];
+  executorKind?: HeldoutExecutorKind;
+  oracleIsolated?: boolean;
 }): HeldoutBenchmarkReport {
   const orderMap = new Map(params.manifest.cases.map((c, idx) => [c.caseId, idx]));
   const ordered = [...params.rawResults].sort(
@@ -202,6 +224,8 @@ function buildReportObject(params: {
     manifestHash: params.manifestHash,
     weightsLockedAtManifestHash: params.manifestHash,
     mode: params.manifest.mode,
+    executorKind: params.executorKind ?? "simulated_fixture",
+    oracleIsolated: Boolean(params.oracleIsolated),
     variant: params.variant,
     versionLabel: params.versionLabel,
     budgetUsd: params.manifest.budgetUsd,
@@ -225,6 +249,9 @@ export function runHeldoutBenchmark(params: {
   variant: EvalVariantKind;
   versionLabel: string;
   executor: EvalCaseExecutor;
+  externalVerifier?: EvalCaseExternalVerifier;
+  executorKind?: HeldoutExecutorKind;
+  oracleIsolated?: boolean;
   checkpointPath?: string;
   interruptAfterCases?: number;
   explicitLiveCostApproval?: boolean;
@@ -286,7 +313,9 @@ export function runHeldoutBenchmark(params: {
         attemptIndex: attempt,
       };
       const proposal = params.executor(visibleInput);
-      const verdict = verifyProposalExternally(c, proposal);
+      const verdict = params.externalVerifier
+        ? params.externalVerifier(c, proposal)
+        : verifyProposalExternally(c, proposal);
       attempts.push({
         attemptIndex: attempt,
         passed: verdict.passed,
@@ -341,6 +370,8 @@ export function runHeldoutBenchmark(params: {
     variant: params.variant,
     versionLabel: params.versionLabel,
     rawResults: Array.from(resultsById.values()),
+    executorKind: params.executorKind,
+    oracleIsolated: params.oracleIsolated,
   });
   return { ok: true, report, interrupted };
 }
