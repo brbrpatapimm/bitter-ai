@@ -687,8 +687,9 @@ export function pauseOrQuarantineSkillVersion(params: {
        WHERE owner_id = ? AND workspace_key = ? AND skill_id = ? AND version = ?`
     ).run(params.quarantine ? 1 : 0, params.reason, now, ownerId, workspaceKey, skillId, params.version);
 
-    // Healthy fallback candidates exclude paused/quarantined versions and the failing version itself.
-    // Note: previously active versions superseded by promotion carry status='retired' with quarantined=0.
+    // Only previously approved/superseded stable versions ('active' or 'retired')
+    // are eligible rollback targets. Unapproved draft/candidate/shadow versions
+    // and paused/quarantined versions must never be auto-activated on rollback.
     const healthyCandidates = (
       db
         .prepare(
@@ -696,7 +697,7 @@ export function pauseOrQuarantineSkillVersion(params: {
            WHERE owner_id = ? AND workspace_key = ? AND skill_id = ?
              AND version != ?
              AND quarantined = 0
-             AND status != 'paused'
+             AND status IN ('active', 'retired')
            ORDER BY version DESC`
         )
         .all(ownerId, workspaceKey, skillId, params.version) as Array<{ version: number }>
@@ -872,19 +873,42 @@ export function completeBoundSkillJob(params: {
 }): { ok: true; job: BoundSkillJobRecord } | { ok: false; error: string } {
   const db = ensureSkillRolloutSchema(params.baseDataDir);
   const now = params.nowMs ?? Date.now();
-  const row = db.prepare("SELECT * FROM skill_rollout_bound_jobs WHERE job_id = ?").get(params.jobId);
-  if (!row) return { ok: false, error: "Bound job not found." };
-  const job = mapBoundJob(row);
-  if (job.status === "cancelled_revoked") {
-    return { ok: false, error: "Bound job was already revoked." };
-  }
   const nextStatus = params.outcome === "success" ? "completed" : "failed";
   const reason = params.reason?.trim().slice(0, 300) || null;
-  db.prepare(
-    "UPDATE skill_rollout_bound_jobs SET status = ?, resolution_reason = ?, updated_at = ? WHERE job_id = ?"
-  ).run(nextStatus, reason, now, job.jobId);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const row = db.prepare("SELECT * FROM skill_rollout_bound_jobs WHERE job_id = ?").get(params.jobId);
+    if (!row) {
+      db.exec("ROLLBACK");
+      return { ok: false, error: "Bound job not found." };
+    }
+    const job = mapBoundJob(row);
+    if (
+      job.status === "cancelled_revoked" ||
+      job.status === "completed" ||
+      job.status === "failed"
+    ) {
+      db.exec("ROLLBACK");
+      return { ok: false, error: `Bound job is already terminal (${job.status}).` };
+    }
+    const upd = db
+      .prepare(
+        `UPDATE skill_rollout_bound_jobs
+         SET status = ?, resolution_reason = ?, updated_at = ?
+         WHERE job_id = ? AND status NOT IN ('completed', 'failed', 'cancelled_revoked')`
+      )
+      .run(nextStatus, reason, now, job.jobId);
+    if (Number(upd.changes ?? 0) === 0) {
+      db.exec("ROLLBACK");
+      return { ok: false, error: "Bound job already transitioned to a terminal state." };
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    try { db.exec("ROLLBACK"); } catch { /* ignore */ }
+    throw err;
+  }
   const updated = mapBoundJob(
-    db.prepare("SELECT * FROM skill_rollout_bound_jobs WHERE job_id = ?").get(job.jobId)!
+    db.prepare("SELECT * FROM skill_rollout_bound_jobs WHERE job_id = ?").get(params.jobId)!
   );
   return { ok: true, job: updated };
 }

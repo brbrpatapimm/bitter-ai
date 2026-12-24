@@ -139,76 +139,88 @@ export function recordSkillInvocationOutcome(params: {
   }
   const now = params.nowMs ?? Date.now();
   const eventKey = params.eventKey?.trim();
-  if (eventKey) {
-    const dup = db
-      .prepare(
-        "SELECT 1 FROM skill_telemetry_events WHERE owner_id = ? AND workspace_key = ? AND event_key = ?"
-      )
-      .get(ownerId, workspaceKey, eventKey);
-    if (dup) {
-      const existingRow = db
+  let shouldAttemptDemote = false;
+  let wasDemoted = false;
+  let consecutiveFailures = 0;
+  let lastError: string | null = null;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (eventKey) {
+      const dup = db
         .prepare(
-          `SELECT * FROM skill_version_telemetry
-           WHERE owner_id = ? AND workspace_key = ? AND skill_id = ? AND version = ?`
+          "SELECT 1 FROM skill_telemetry_events WHERE owner_id = ? AND workspace_key = ? AND event_key = ?"
         )
-        .get(ownerId, workspaceKey, skillId, version) as Record<string, unknown> | undefined;
-      if (existingRow) {
-        return {
-          health: mapHealthRow(existingRow),
-          demoted: false,
-          revertedToVersion: null,
-          demotionStatus: "duplicate_ignored",
-        };
+        .get(ownerId, workspaceKey, eventKey);
+      if (dup) {
+        const existingRow = db
+          .prepare(
+            `SELECT * FROM skill_version_telemetry
+             WHERE owner_id = ? AND workspace_key = ? AND skill_id = ? AND version = ?`
+          )
+          .get(ownerId, workspaceKey, skillId, version) as Record<string, unknown> | undefined;
+        if (existingRow) {
+          db.exec("COMMIT");
+          return {
+            health: mapHealthRow(existingRow),
+            demoted: false,
+            revertedToVersion: null,
+            demotionStatus: "duplicate_ignored",
+          };
+        }
       }
     }
-  }
 
-  const existing = db
-    .prepare(
-      `SELECT * FROM skill_version_telemetry
-       WHERE owner_id = ? AND workspace_key = ? AND skill_id = ? AND version = ?`
-    )
-    .get(ownerId, workspaceKey, skillId, version) as Record<string, unknown> | undefined;
+    const existing = db
+      .prepare(
+        `SELECT * FROM skill_version_telemetry
+         WHERE owner_id = ? AND workspace_key = ? AND skill_id = ? AND version = ?`
+      )
+      .get(ownerId, workspaceKey, skillId, version) as Record<string, unknown> | undefined;
 
-  const runs = Number(existing?.runs ?? 0) + 1;
-  const successes = Number(existing?.successes ?? 0) + (params.outcome === "success" ? 1 : 0);
-  const failures = Number(existing?.failures ?? 0) + (params.outcome === "failure" ? 1 : 0);
-  const corrections = Number(existing?.corrections ?? 0) + (params.outcome === "user_correction" ? 1 : 0);
-  const consecutiveFailures =
-    params.outcome === "success" ? 0 : Number(existing?.consecutive_failures ?? 0) + 1;
-  const wasDemoted = Number(existing?.auto_demoted ?? 0) === 1;
-  const shouldAttemptDemote =
-    !wasDemoted && consecutiveFailures >= SKILL_AUTO_DEMOTE_CONSECUTIVE_FAILURES;
-  const lastError =
-    params.outcome === "success" ? null : (params.errorMessage?.trim().slice(0, 300) || null);
+    const runs = Number(existing?.runs ?? 0) + 1;
+    const successes = Number(existing?.successes ?? 0) + (params.outcome === "success" ? 1 : 0);
+    const failures = Number(existing?.failures ?? 0) + (params.outcome === "failure" ? 1 : 0);
+    const corrections = Number(existing?.corrections ?? 0) + (params.outcome === "user_correction" ? 1 : 0);
+    consecutiveFailures =
+      params.outcome === "success" ? 0 : Number(existing?.consecutive_failures ?? 0) + 1;
+    wasDemoted = Number(existing?.auto_demoted ?? 0) === 1;
+    shouldAttemptDemote =
+      !wasDemoted && consecutiveFailures >= SKILL_AUTO_DEMOTE_CONSECUTIVE_FAILURES;
+    lastError =
+      params.outcome === "success" ? null : (params.errorMessage?.trim().slice(0, 300) || null);
 
-  // Record counters with auto_demoted preserved as-is (NEVER mark auto_demoted before rollout succeeds!)
-  db.prepare(
-    `INSERT OR REPLACE INTO skill_version_telemetry
-      (owner_id, workspace_key, skill_id, version, runs, successes, failures, corrections,
-       consecutive_failures, auto_demoted, last_outcome, last_error, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    ownerId,
-    workspaceKey,
-    skillId,
-    version,
-    runs,
-    successes,
-    failures,
-    corrections,
-    consecutiveFailures,
-    wasDemoted ? 1 : 0,
-    params.outcome,
-    lastError,
-    now
-  );
-
-  if (eventKey) {
+    // Record counters with auto_demoted preserved as-is (NEVER mark auto_demoted before rollout succeeds!)
     db.prepare(
-      `INSERT OR IGNORE INTO skill_telemetry_events (owner_id, workspace_key, event_key, recorded_at)
-       VALUES (?, ?, ?, ?)`
-    ).run(ownerId, workspaceKey, eventKey, now);
+      `INSERT OR REPLACE INTO skill_version_telemetry
+        (owner_id, workspace_key, skill_id, version, runs, successes, failures, corrections,
+         consecutive_failures, auto_demoted, last_outcome, last_error, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      ownerId,
+      workspaceKey,
+      skillId,
+      version,
+      runs,
+      successes,
+      failures,
+      corrections,
+      consecutiveFailures,
+      wasDemoted ? 1 : 0,
+      params.outcome,
+      lastError,
+      now
+    );
+
+    if (eventKey) {
+      db.prepare(
+        `INSERT OR IGNORE INTO skill_telemetry_events (owner_id, workspace_key, event_key, recorded_at)
+         VALUES (?, ?, ?, ?)`
+      ).run(ownerId, workspaceKey, eventKey, now);
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    try { db.exec("ROLLBACK"); } catch { /* ignore */ }
+    throw err;
   }
 
   let demoted = false;
@@ -292,7 +304,7 @@ export function finalizeBoundSkillJob(params: {
     version: completed.job.boundVersion,
     outcome: params.outcome,
     errorMessage: params.errorMessage,
-    eventKey: `bound-job:${completed.job.jobId}:${params.outcome}`,
+    eventKey: `bound-job:${completed.job.jobId}`,
     nowMs: params.nowMs,
     baseDataDir: params.baseDataDir,
   });
