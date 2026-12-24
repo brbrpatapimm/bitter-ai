@@ -89,7 +89,7 @@ export interface BoundSkillJobRecord {
   skillId: string;
   boundVersion: number;
   boundPolicyHash: string;
-  status: "queued" | "running" | "completed" | "cancelled_revoked" | "needs_reevaluation";
+  status: "queued" | "running" | "completed" | "failed" | "cancelled_revoked" | "needs_reevaluation";
   resolutionReason: string | null;
   createdAt: number;
   updatedAt: number;

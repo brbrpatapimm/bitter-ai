@@ -211,6 +211,7 @@ export async function POST(request: Request) {
       version: Number(body.version ?? 1),
       outcome,
       errorMessage: typeof body.errorMessage === "string" ? body.errorMessage : undefined,
+      eventKey: typeof body.eventKey === "string" ? body.eventKey : undefined,
     });
     return NextResponse.json({ ok: true, ...result });
   }

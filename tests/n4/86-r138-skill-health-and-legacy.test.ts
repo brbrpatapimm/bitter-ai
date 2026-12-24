@@ -58,8 +58,8 @@ describe("Review-138 R2/R3/R4, automatic job telemetry, and partial/connected me
 
   test("R2: consecutive rollbacks step v3 -> v2 -> v1 -> null without re-selecting quarantined versions", () => {
     for (const [v, status] of [
-      [1, "shadow"],
-      [2, "shadow"],
+      [1, "retired"],
+      [2, "retired"],
       [3, "active"],
     ] as const) {
       registerSkillRolloutVersion({

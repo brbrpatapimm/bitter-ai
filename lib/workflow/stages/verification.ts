@@ -40,19 +40,82 @@ export interface VerificationStageOutcome {
 const TRIVIAL_NOOP_CMD_RE = /^(?:true|:|echo\b.*|exit\s+0)$/i;
 
 /**
- * Resolves an explicit, runner-configured independent negative-control check.
- * Never infers negative controls from free-form test names in stdout.
+ * Normalizes a shell/npm command string for duplicate-check comparison so
+ * trivial whitespace or casing differences cannot bypass independence checks.
  */
-function resolveExplicitNegativeControlSpec(workCwd: string): {
+function normalizeCommandSignature(cmd: string): string {
+  return cmd.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/**
+ * Resolves the effective underlying script body for an `npm test` or
+ * `npm run <script>` command using package.json, falling back to the raw command.
+ */
+function resolveEffectiveCommandBody(
+  cmd: string,
+  scripts: Record<string, unknown>
+): string {
+  const normalized = normalizeCommandSignature(cmd);
+  if (/^npm\s+test(?:\s+--.*)?$/.test(normalized) && typeof scripts.test === "string") {
+    return normalizeCommandSignature(scripts.test);
+  }
+  const runMatch = normalized.match(/^npm\s+run(?:-script)?\s+([^\s]+)(?:\s+--.*)?$/);
+  if (runMatch) {
+    const scriptKey = Object.keys(scripts).find((k) => k.toLowerCase() === runMatch[1]);
+    if (scriptKey && typeof scripts[scriptKey] === "string") {
+      return normalizeCommandSignature(scripts[scriptKey] as string);
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Resolves an explicit, runner-configured independent negative-control check.
+ * Never infers negative controls from free-form test names in stdout, and rejects
+ * commands whose invocation or underlying package.json script body duplicates the
+ * primary verification command.
+ */
+function resolveExplicitNegativeControlSpec(
+  workCwd: string,
+  primaryVerifyCommand?: string | null
+): {
   command: string;
   controlId: string;
 } | null {
+  let scripts: Record<string, unknown> = {};
+  try {
+    const pkgPath = path.join(workCwd, "package.json");
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { scripts?: Record<string, unknown> };
+      scripts = pkg.scripts ?? {};
+    }
+  } catch {
+    scripts = {};
+  }
+
+  const primaryRaw = primaryVerifyCommand ? normalizeCommandSignature(primaryVerifyCommand) : "";
+  const primaryBody = primaryVerifyCommand ? resolveEffectiveCommandBody(primaryVerifyCommand, scripts) : "";
+  const isDuplicateOfPrimary = (candidateCmd: string, candidateBody?: string): boolean => {
+    if (!primaryRaw) return false;
+    const candRaw = normalizeCommandSignature(candidateCmd);
+    const candBody = candidateBody
+      ? normalizeCommandSignature(candidateBody)
+      : resolveEffectiveCommandBody(candidateCmd, scripts);
+    return (
+      candRaw === primaryRaw ||
+      (Boolean(candBody) && candBody === primaryBody) ||
+      (Boolean(candBody) && candBody === primaryRaw) ||
+      (Boolean(primaryBody) && candRaw === primaryBody)
+    );
+  };
+
   try {
     const manifestPath = path.join(workCwd, ".bitter", "verification.json");
     if (fs.existsSync(manifestPath)) {
       const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
       const cmd = typeof parsed.negativeControlCommand === "string" ? parsed.negativeControlCommand.trim() : "";
       if (cmd && !TRIVIAL_NOOP_CMD_RE.test(cmd)) {
+        if (isDuplicateOfPrimary(cmd)) return null;
         const declaredId =
           typeof parsed.negativeControlId === "string" && parsed.negativeControlId.trim()
             ? parsed.negativeControlId.trim()
@@ -65,23 +128,16 @@ function resolveExplicitNegativeControlSpec(workCwd: string): {
     return null;
   }
 
-  try {
-    const pkgPath = path.join(workCwd, "package.json");
-    if (fs.existsSync(pkgPath)) {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { scripts?: Record<string, unknown> };
-      const scripts = pkg.scripts ?? {};
-      for (const key of ["test:negative-control", "test:negative", "negative-control"]) {
-        const scriptBody = typeof scripts[key] === "string" ? scripts[key].trim() : "";
-        if (scriptBody && !TRIVIAL_NOOP_CMD_RE.test(scriptBody)) {
-          return {
-            command: `npm run ${key}`,
-            controlId: `pkg_${key.replace(/[^a-z0-9_-]/gi, "_")}`,
-          };
-        }
-      }
+  for (const key of ["test:negative-control", "test:negative", "negative-control"]) {
+    const scriptBody = typeof scripts[key] === "string" ? (scripts[key] as string).trim() : "";
+    if (scriptBody && !TRIVIAL_NOOP_CMD_RE.test(scriptBody)) {
+      const command = `npm run ${key}`;
+      if (isDuplicateOfPrimary(command, scriptBody)) return null;
+      return {
+        command,
+        controlId: `pkg_${key.replace(/[^a-z0-9_-]/gi, "_")}`,
+      };
     }
-  } catch {
-    return null;
   }
 
   return null;
@@ -210,7 +266,7 @@ export async function runVerificationGateStage(
     unitEvidence.assertionsCountKnown !== false &&
     unitEvidence.assertionsExecuted > 0
   ) {
-    const negSpec = resolveExplicitNegativeControlSpec(workCwd);
+    const negSpec = resolveExplicitNegativeControlSpec(workCwd, verifyCommand);
     if (negSpec && !signal.aborted) {
       const negRes = await executeLocalShellCommand(negSpec.command, workCwd, {
         timeoutMs: 60_000,
