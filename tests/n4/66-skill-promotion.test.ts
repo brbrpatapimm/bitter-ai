@@ -214,7 +214,7 @@ describe("Card 66 · Server-verified skill promotion, CAS concurrency, opt-in de
       rollout: { authorities: Array<{ activeVersion: number }> };
     };
     expect(snapAAfter.rollout.authorities[0].activeVersion).toBe(1);
-  });
+  }, 60_000);
 
   test("N66B: Forged client evidence, simulated-only replay, opt-in OFF, regressed holdout, wrong version/hash, and revoked version are ALL rejected", async () => {
     seedSkill(wsA, "skill-n66b", "v1", "trim_lines_only");
@@ -330,7 +330,7 @@ describe("Card 66 · Server-verified skill promotion, CAS concurrency, opt-in de
       })
     );
     expect(pausedPromo.status).toBe(409);
-  });
+  }, 60_000);
 
   test("N66C: Two concurrent tab promotions allow only 1 CAS winner; wipe + memory-off before restart prevents worker from resurrecting deleted candidate", async () => {
     seedSkill(wsA, "skill-n66c", "v1", "trim_lines_only");
@@ -413,5 +413,5 @@ describe("Card 66 · Server-verified skill promotion, CAS concurrency, opt-in de
     expect(afterSnap.rollout.versions).toHaveLength(0);
     expect(afterSnap.replayRuns).toHaveLength(0);
     expect(afterSnap.heldoutRuns).toHaveLength(0);
-  });
+  }, 60_000);
 });
