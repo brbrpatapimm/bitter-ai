@@ -66,6 +66,7 @@ describe("Card 82 · Unified Q01–Q12 journey evidence & anti-false-claim metri
           assertions: null,
           exitCode: null,
           status: "NOT_RUN",
+          evidenceTier: "not_run",
           artifacts: [],
           limitations: ["No disposable Windows VM available on this host for interactive NSIS/tray smoke"],
         };
@@ -91,6 +92,7 @@ describe("Card 82 · Unified Q01–Q12 journey evidence & anti-false-claim metri
         exitCode: 0,
         claimedStatus: "PASS",
         status: "PASS",
+        evidenceTier: "synthetic",
         scopeOk: true,
         writerIncidents: 0,
         artifacts: [artifactPath],
@@ -107,10 +109,13 @@ describe("Card 82 · Unified Q01–Q12 journey evidence & anti-false-claim metri
     }
 
     const summary = computeQualityMetrics(records);
-    expect(summary.validTasksTotal).toBe(11);
-    expect(summary.verifiedCompletedCount).toBe(11);
+    expect(summary.syntheticCount).toBe(11);
+    expect(summary.connectedCount).toBe(0);
+    expect(summary.validTasksTotal).toBe(0); // Synthetic fixtures must never be folded into real task completion %
+    expect(summary.verifiedCompletedCount).toBe(0);
+    expect(summary.verifiedCompletionRate).toBeNull();
     expect(summary.notRunCount).toBe(1); // Q12 honestly separated as NOT_RUN
-    expect(summary.observedFalseClaimRate).toBe(0);
+    expect(summary.observedFalseClaimRate).toBeNull();
 
     // Exact Section 7.2 arithmetic verification (10 valid tasks, 8 claimed, 7 checked, 1 refuted, 6 verified, 4 first-pass)
     const section72Sample: JourneyEvidenceRecord[] = [
