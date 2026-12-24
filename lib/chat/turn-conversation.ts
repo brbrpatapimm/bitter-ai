@@ -49,9 +49,12 @@ export async function prepareChatConversation({
           recentNewConvMap.delete(k);
         }
       }
+      const normalizedCwd = data.localContext?.enabled
+        ? (data.localContext.cwd ?? "").trim().replace(/[\\/]+/g, "/").toLowerCase()
+        : "";
       const dedupKey = data.clientRequestId
         ? `req:${auth.userId}:${data.clientRequestId}`
-        : `msg:${auth.userId}:${workspaceId}:${titleSeed.slice(0, 80).toLowerCase()}`;
+        : `msg:${auth.userId}:${workspaceId}:${normalizedCwd}:${titleSeed.slice(0, 80).toLowerCase()}`;
       const existingRecent = recentNewConvMap.get(dedupKey);
       if (existingRecent && nowTs - existingRecent.ts <= NEW_CONV_DEDUP_WINDOW_MS) {
         conversationId = existingRecent.conversationId;
