@@ -139,7 +139,6 @@ export function killCommandProcessTree(
   proc?: { kill: (sig?: NodeJS.Signals) => boolean }
 ): void {
   if (process.platform === "win32" && typeof pid === "number" && pid > 0) {
-    let treeKilledCleanly = false;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const res = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
@@ -148,31 +147,24 @@ export function killCommandProcessTree(
           timeout: 8000,
         });
         const stderr = String(res.stderr ?? "");
-        if (res.status === 0) {
-          treeKilledCleanly = true;
-          break;
-        }
-        if (/not found/i.test(stderr)) {
+        if (res.status === 0 || /not found/i.test(stderr)) {
           break;
         }
       } catch {
         // Retry once or fall back to direct kill below
       }
     }
-    // Scoped Windows orphan reap: only needed when taskkill /PID <pid> /T /F did NOT exit 0
-    // (for example, parent PID died mid-CreateProcess leaving direct children with ParentProcessId == <pid> alive).
-    // Skipping this ~2s synchronous PowerShell/WMI query on clean taskkill success eliminates abort contention
-    // without weakening owned-child termination safety.
-    if (!treeKilledCleanly) {
-      try {
-        const reapCmd = `Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${pid}' -ErrorAction SilentlyContinue | ForEach-Object { & taskkill /PID $_.ProcessId /T /F 2>$null | Out-Null }`;
-        spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", reapCmd], {
-          windowsHide: true,
-          timeout: 4000,
-        });
-      } catch {
-        // Best-effort scoped orphan reap
-      }
+    // Always run scoped Windows orphan reap strictly by owned ParentProcessId:
+    // CI runs on PR #139/#140/#141 proved skipping this left surviving child handles (N78C EPERM 10/10)
+    // even when taskkill /PID /T /F returned exit code 0.
+    try {
+      const reapCmd = `Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${pid}' -ErrorAction SilentlyContinue | ForEach-Object { & taskkill /PID $_.ProcessId /T /F 2>$null | Out-Null }`;
+      spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", reapCmd], {
+        windowsHide: true,
+        timeout: 4000,
+      });
+    } catch {
+      // Best-effort scoped orphan reap
     }
   }
   try {
