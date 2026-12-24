@@ -35,6 +35,7 @@ import {
   runSkillVersionHeldoutEvaluation,
   wipeSkillHeldoutEvaluationsForScope,
 } from "@/lib/learning/heldout-service";
+import { getSkillHealthStatus, recordSkillInvocationOutcome } from "@/lib/learning/skill-health";
 import { getLearningPolicy } from "@/lib/learning/lesson-candidates";
 import {
   getWorkspaceSkillRolloutSnapshot,
@@ -193,6 +194,34 @@ export async function POST(request: Request) {
       skillId: typeof body.skillId === "string" && body.skillId.trim() ? body.skillId.trim() : undefined,
     });
     return NextResponse.json({ ok: true, deleted: deletedReplays, deletedHeldout });
+  }
+
+  if (body.action === "record_outcome") {
+    const outcomeRaw = String(body.outcome ?? "success");
+    const outcome: "success" | "failure" | "user_correction" =
+      outcomeRaw === "failure"
+        ? "failure"
+        : outcomeRaw === "user_correction"
+          ? "user_correction"
+          : "success";
+    const result = recordSkillInvocationOutcome({
+      ownerId: auth.userId,
+      workspaceRoot,
+      skillId: String(body.skillId ?? ""),
+      version: Number(body.version ?? 1),
+      outcome,
+      errorMessage: typeof body.errorMessage === "string" ? body.errorMessage : undefined,
+    });
+    return NextResponse.json({ ok: true, ...result });
+  }
+
+  if (body.action === "health_status") {
+    const items = getSkillHealthStatus({
+      ownerId: auth.userId,
+      workspaceRoot,
+      skillId: typeof body.skillId === "string" && body.skillId.trim() ? body.skillId.trim() : undefined,
+    });
+    return NextResponse.json({ ok: true, items });
   }
 
   if (body.action === "heldout_eval" || body.action === "heldout_resume") {

@@ -143,9 +143,18 @@ test("FK51 E2E: Server-verified replay + holdout opt-in promote in Workspace A l
 
     // Run server replay, run server holdout, explicitly opt in Workspace A, then click Promote!
     await regionA.getByRole("button", { name: "Run Replay skill-e2e-rollout v2" }).click();
-    await expect(regionA.getByTestId("isolated-replay-dashboard")).toContainText("promotion ready");
+    await expect(regionA.getByTestId("isolated-replay-dashboard")).toContainText("promotion ready", {
+      timeout: 20_000,
+    });
+    const holdoutRes = pageA.waitForResponse(
+      (res) => res.url().includes("/api/workforce/skills") && res.request().method() === "POST",
+      { timeout: 60_000 }
+    );
     await regionA.getByRole("button", { name: "Run Holdout skill-e2e-rollout v2" }).click();
-    await expect(regionA.getByRole("status")).toContainText(/Heldout benchmark completed/i);
+    expect((await holdoutRes).status()).toBe(200);
+    await expect(regionA.getByRole("status")).toContainText(/Heldout benchmark completed/i, {
+      timeout: 20_000,
+    });
     await regionA.getByRole("button", { name: "Enable Opt-In skill-e2e-rollout" }).click();
     await expect(regionA.getByRole("status")).toContainText(/Opt-in enabled/i);
 

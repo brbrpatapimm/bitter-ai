@@ -458,6 +458,12 @@ function resolveServerVerifiedEvidence(params: {
       reason: `Holdout ${heldoutId} skill content hash does not match target v${params.targetVersion}.`,
     };
   }
+  if (heldout.executorKind !== "real_sandbox_runner" || !heldout.oracleIsolated) {
+    return {
+      ok: false,
+      reason: `Holdout ${heldoutId} used simulated or non-isolated executor (${heldout.executorKind}) and cannot promote a skill.`,
+    };
+  }
   if (heldout.status !== "completed" || !heldout.eligibleForPromotion || !heldout.comparison?.comparable) {
     return {
       ok: false,
