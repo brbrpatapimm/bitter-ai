@@ -574,9 +574,13 @@ export async function runParallelSubagents(params: {
   // Per-provider concurrency gates (R07): single-session CLI daemons stay serialized (1), API providers cap at 2.
   const providerActive = new Map<string, number>();
   const providerWaiters = new Map<string, Array<() => void>>();
-  const acquireProviderSlot = async (modelId: string | undefined, signal: AbortSignal): Promise<void> => {
+  const acquireProviderSlot = async (
+    modelId: string | undefined,
+    signal: AbortSignal,
+    readOnly = false
+  ): Promise<void> => {
     const provider = getProviderIdFromModel(modelId);
-    const cap = Math.min(globalConcurrency, getProviderConcurrencyLimit(modelId));
+    const cap = Math.min(globalConcurrency, getProviderConcurrencyLimit(modelId, { readOnly }));
     while ((providerActive.get(provider) ?? 0) >= cap) {
       if (signal.aborted) throw new Error("Aborted while waiting for provider slot");
       await new Promise<void>((resolve) => {
@@ -718,7 +722,7 @@ export async function runParallelSubagents(params: {
       let acquiredSlot = false;
       let res: SubagentRunResult;
       try {
-        await acquireProviderSlot(effectiveChain[0], params.signal);
+        await acquireProviderSlot(effectiveChain[0], params.signal, !wantsWrite);
         acquiredSlot = true;
         const queueWaitMs = Date.now() - waitStart;
         const commonOpts: RunSubagentOptions = {

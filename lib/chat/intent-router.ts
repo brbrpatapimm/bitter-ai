@@ -12,6 +12,28 @@ import { isDeepResearchPrompt } from "@/lib/deep-research";
 import { isVaneSearchPrompt } from "@/lib/vane-search";
 
 export type ChatTurnMode = "plan" | "desktop" | "research" | "coding" | "general";
+
+export const AUTO_RESEARCH_CONFIDENCE_THRESHOLD = 0.8;
+
+export function computeDeepResearchConfidence(
+  message: string,
+  isVaneSearchTurn: boolean,
+  hasAnyAttachments: boolean
+): number {
+  const trimmed = (message ?? "").trim();
+  if (!trimmed) return 0;
+  if (/https?:\/\/\S+/i.test(trimmed)) return 0.98;
+  if (/\b(deep_research|web_search|scrape_url|cari\s+di\s+(?:web|internet|google)|riset|research|citation|sumber|source|referensi|wikipedia)\b/i.test(trimmed)) {
+    return 0.95;
+  }
+  if (isVaneSearchTurn) return 0.88;
+  const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
+  if (wordCount <= 2 && !hasAnyAttachments) return 0.45;
+  if (/\b(berita|news|terbaru|latest|harga|price|cuaca|weather|release|rilis)\b/i.test(trimmed)) {
+    return 0.85;
+  }
+  return 0.72;
+}
 export type ControlDeviceParseResult = ReturnType<typeof parseControlDeviceCommand>;
 
 export interface HistoryRowLike {
@@ -129,11 +151,17 @@ export function classifyChatTurnIntent(input: ChatTurnIntentInput): ChatTurnInte
       !hasImageAttachments &&
       isVaneSearchPrompt(message, hasAnyAttachments);
 
+    const researchConfidence = computeDeepResearchConfidence(
+      message,
+      isVaneSearchTurn,
+      hasAnyAttachments
+    );
     const autoDeepResearch =
       !isDesktopControlTurn &&
       !controlCmd.invoked &&
       !isPlanMode &&
       !hasImageAttachments &&
+      researchConfidence >= AUTO_RESEARCH_CONFIDENCE_THRESHOLD &&
       (isVaneSearchTurn || isDeepResearchPrompt(message, hasAnyAttachments));
 
     const isDeepCoding = isDeepCodingTurn(message, canUseLocalFs, isDesktopControlTurn);

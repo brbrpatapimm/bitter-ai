@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { redactSecrets } from "@/lib/secret-mask";
-import type { PermissionCapability } from "./policy";
+import type { PermissionCapability, PermissionRiskTier } from "./policy";
 
 export interface PermissionAuditEntry {
   timestamp: string;
@@ -12,6 +12,8 @@ export interface PermissionAuditEntry {
   decision: "allow" | "deny" | "prompt" | "revoked";
   outcome: "executed" | "blocked" | "pending" | "error";
   reason: string;
+  riskTier?: PermissionRiskTier;
+  tainted?: boolean;
 }
 
 export interface AuditWriteResult {
@@ -37,6 +39,8 @@ export function buildSafeAuditEntry(
     decision: params.decision,
     outcome: params.outcome,
     reason: redactSecrets(params.reason, extraSecrets).slice(0, 240),
+    ...(params.riskTier ? { riskTier: params.riskTier } : {}),
+    ...(typeof params.tainted === "boolean" ? { tainted: params.tainted } : {}),
   };
 }
 

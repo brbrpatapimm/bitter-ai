@@ -209,6 +209,48 @@ export function attemptSurgicalMatchWithPrefixFallback(
   return attemptSurgicalMatch(normalizedOrig, strippedTarget, strippedRepl, replaceAll);
 }
 
+export function buildMismatchContextSnippet(
+  normalizedOriginal: string,
+  normalizedTarget: string,
+  windowLines = 10
+): string | undefined {
+  const fileLines = normalizedOriginal.split("\n");
+  if (fileLines.length === 0) return undefined;
+  const targetTokens = new Set(
+    normalizedTarget
+      .toLowerCase()
+      .split(/[^a-z0-9_]+/)
+      .filter((t) => t.length >= 3)
+  );
+  if (targetTokens.size === 0) return undefined;
+
+  let bestIdx = -1;
+  let bestScore = 0;
+  for (let i = 0; i < fileLines.length; i += 1) {
+    const lineTokens = fileLines[i]
+      .toLowerCase()
+      .split(/[^a-z0-9_]+/)
+      .filter((t) => t.length >= 3);
+    if (lineTokens.length === 0) continue;
+    let score = 0;
+    for (const tok of lineTokens) {
+      if (targetTokens.has(tok)) score += 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  if (bestIdx < 0 || bestScore === 0) return undefined;
+  const half = Math.floor(windowLines / 2);
+  const start = Math.max(0, bestIdx - half);
+  const end = Math.min(fileLines.length, start + windowLines);
+  return fileLines
+    .slice(start, end)
+    .map((line, offset) => `${start + offset + 1}: ${line}`)
+    .join("\n");
+}
+
 export function editLocalFileSurgical(
   rawPath: string,
   target: string,
@@ -224,6 +266,7 @@ export function editLocalFileSurgical(
   replacementsCount: number;
   matchStrategy?: SurgicalMatchStrategy;
   editPreview?: string;
+  mismatchContext?: string;
   error?: string;
 } {
   const replaceAll = typeof replaceAllOrOptions === "boolean" ? replaceAllOrOptions : Boolean(replaceAllOrOptions.replaceAll);
@@ -282,12 +325,18 @@ export function editLocalFileSurgical(
     };
   }
 
+  const mismatchContext = buildMismatchContextSnippet(
+    originalContent.replace(/\r\n/g, "\n"),
+    target.replace(/\r\n/g, "\n"),
+    10
+  );
   return {
     ok: false,
     resolvedPath,
     originalContent,
     proposedContent: originalContent,
     replacementsCount: 0,
+    ...(mismatchContext ? { mismatchContext } : {}),
     error: attempt.error || "Target text not found in file. Read the file first and copy the exact lines including indentation.",
   };
 }

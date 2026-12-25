@@ -35,6 +35,7 @@ export interface ToolTurnState {
   hadDesktopControl: boolean;
   lastDesktopAction: string | undefined;
   hadMouseOrTypeAction: boolean;
+  taintSources?: string[];
   teamBudget?: import("@/lib/subagents/team-budget").TeamBudgetLedger;
 }
 
@@ -167,6 +168,7 @@ export function createToolTurnState(modelUsed: string, currentLocalCwd: string):
     tournamentEscalationSuggested: false,
     hadDesktopControl: false,
     hadMouseOrTypeAction: false,
+    taintSources: [],
     lastDesktopAction: undefined,
     turnEmittedInteractivePlan: false,
   };
