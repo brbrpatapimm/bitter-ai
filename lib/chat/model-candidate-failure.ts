@@ -3,6 +3,16 @@ import { getClientForModel, isModelOnCooldown, isRateLimitOrRetryableError, mark
 import { recordProviderRateLimit } from "@/lib/provider-queue";
 import { emitModelFallbackEvent, type TimelineProducerContext } from "@/lib/workflow/timeline-producer";
 
+const STALE_MODEL_COOLDOWN_MS = 30 * 60_000;
+
+function isStaleModelError(status: number | undefined, msgLower: string): boolean {
+  return (
+    status === 404 ||
+    msgLower.includes("model_not_found") ||
+    msgLower.includes("not found or removed upstream")
+  );
+}
+
 function coolDownCandidates(
   candidates: string[],
   skipped: Set<string>,
@@ -102,10 +112,19 @@ export async function handleCandidateFailure({
     // If parallel hedged backup also failed during attempt 0, put it on cooldown and skip double-trying it
     if (nextCandidate && (attempt.backupErr !== null || attempt.backupTimedOut)) {
       const backupInfo = isRateLimitOrRetryableError(attempt.backupErr, errorClassifyOpts);
-      if (attempt.backupTimedOut || backupInfo.retryable) {
+      const backupStatus =
+        typeof attempt.backupErr === "object" && attempt.backupErr !== null && "status" in attempt.backupErr
+          ? Number((attempt.backupErr as { status?: unknown }).status)
+          : undefined;
+      const backupStale = isStaleModelError(backupStatus, backupInfo.message.toLowerCase());
+      if (attempt.backupTimedOut || backupInfo.retryable || backupStale) {
         markModelTemporarilyUnavailable(
           nextCandidate,
-          backupInfo.rateLimited ? 60_000 : 90_000
+          backupStale
+            ? STALE_MODEL_COOLDOWN_MS
+            : backupInfo.rateLimited
+              ? 60_000
+              : 90_000
         );
       }
       skippedAfterHedge.add(nextCandidate);
@@ -287,10 +306,17 @@ export async function handleCandidateFailure({
         info.retryAfterMs
       );
     }
-    if (isPrimaryFirstTokenTimeout || info.retryable || isHardQuotaError) {
+    const staleModel = isStaleModelError(errStatus, errMsg);
+    if (isPrimaryFirstTokenTimeout || info.retryable || isHardQuotaError || staleModel) {
       markModelTemporarilyUnavailable(
         attempt.winningModel,
-        isHardQuotaError ? 300_000 : info.rateLimited ? 60_000 : 90_000
+        staleModel
+          ? STALE_MODEL_COOLDOWN_MS
+          : isHardQuotaError
+            ? 300_000
+            : info.rateLimited
+              ? 60_000
+              : 90_000
       );
       // If a custom-* gateway (e.g. offline local proxy/router) fails with a non-rate-limit hiccup,
       // skip & cool down all sibling models on that same custom prefix so failover jumps to a healthy provider immediately.

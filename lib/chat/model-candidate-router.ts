@@ -63,6 +63,11 @@ export function resolveTurnModels({
       parsedSelection.preset === "custom" && Boolean(parsedSelection.customModel);
 
     const buildExplicitWithFailoverChain = (primaryModel: string): string[] => {
+      // Honor explicit model selection strictly by default; only append cross-provider
+      // backups when the user explicitly opts into cross-provider fallback.
+      if (!agentPrefs.subagentRouting?.allowCrossProviderFallback) {
+        return [primaryModel];
+      }
       const smartBackups = resolveModelChain("smartest", liveCatalog.models);
       const balancedBackups = resolveModelChain("balanced", liveCatalog.models);
       // Keep user's explicit model strictly first; guarantee provider-diverse backups

@@ -21,6 +21,31 @@ interface HandleFailedChatTurnInput {
   localCwd: PreparedChatTurn["localCwd"];
 }
 
+export function isInternalRuntimeError(err: unknown): boolean {
+  if (
+    !(
+      err instanceof TypeError ||
+      err instanceof ReferenceError ||
+      err instanceof SyntaxError ||
+      err instanceof RangeError
+    )
+  ) {
+    return false;
+  }
+  const hasHttpStatus =
+    typeof (err as { status?: unknown }).status === "number" &&
+    Number.isFinite((err as { status?: number }).status);
+  if (hasHttpStatus) return false;
+  const msg = (err.message || "").toLowerCase();
+  const isNetworkTypeError =
+    msg.includes("fetch failed") ||
+    msg.includes("failed to fetch") ||
+    msg.includes("networkerror") ||
+    msg.includes("network error") ||
+    msg.includes("connection error");
+  return !isNetworkTypeError;
+}
+
 export async function handleFailedChatTurn({
     request,
     persistPartialOnInterrupt,
@@ -56,15 +81,24 @@ export async function handleFailedChatTurn({
   } else {
     const info = isRateLimitOrRetryableError(err);
     const safeDetail = redactSecrets(info.message, knownSecrets);
+    const internalRuntime = !info.rateLimited && isInternalRuntimeError(err);
+    if (internalRuntime && err instanceof Error) {
+      const safeStack = redactSecrets(err.stack || err.message, knownSecrets);
+      console.error(`[chat] Internal runtime error: ${safeStack}`);
+    }
     const shortMsg = info.rateLimited
       ? /switch model/i.test(safeDetail)
         ? safeDetail
         : "Rate limited by active gateway. Switch model or wait a moment."
-      : `Gateway error: ${safeDetail}`;
+      : internalRuntime
+        ? `Internal runtime error: ${safeDetail}`
+        : `Gateway error: ${safeDetail}`;
 
     const interruptReason = info.rateLimited
       ? "Interrupted by rate limit."
-      : "Interrupted by gateway error.";
+      : internalRuntime
+        ? "Interrupted by internal runtime error."
+        : "Interrupted by gateway error.";
     const failOutcome = evaluateTurnOutcome({
       errored: true,
       errorDetail: shortMsg,
