@@ -1,7 +1,35 @@
 import { expect, test } from "@playwright/test";
-import { appOrigin, conversationId, fixtureOrigin } from "./fixtures/settings.mjs";
+import { appOrigin, conversationId, fixtureOrigin, userId, workspaceId } from "./fixtures/settings.mjs";
 
-test("renders sidebar goal badge, live GoalStatusBanner, limit picker, cancel, and dismiss", async ({ page }) => {
+const TIMESTAMP = "2026-12-26T00:00:00.000Z";
+
+test("renders sidebar goal badge, live GoalStatusBanner, limit picker, cancel, and dismiss", async ({ page, request }) => {
+  const reset = await request.post(`${fixtureOrigin}/test/reset`);
+  expect(reset.ok()).toBe(true);
+  const seed = await request.post(`${fixtureOrigin}/test/seed`, {
+    data: {
+      conversations: [{
+        id: conversationId,
+        user_id: userId,
+        workspace_id: workspaceId,
+        title: "Goal Banner E2E",
+        model_preset: "balanced",
+        created_at: TIMESTAMP,
+        updated_at: TIMESTAMP,
+      }],
+      messages: [{
+        id: "u-goal-1",
+        conversation_id: conversationId,
+        role: "user",
+        content: "/goal Ship full autonomous goal verification",
+        tool_calls: null,
+        model_used: null,
+        created_at: TIMESTAMP,
+      }],
+    },
+  });
+  expect(seed.ok()).toBe(true);
+
   const session = Buffer.from(JSON.stringify({
     access_token: "bitter-playwright-access-token",
     refresh_token: "bitter-playwright-refresh-token",
@@ -12,6 +40,15 @@ test("renders sidebar goal badge, live GoalStatusBanner, limit picker, cancel, a
     value: `base64-${session}`,
     url: appOrigin,
   }]);
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_default_local_dir") return "C:\\playwright-workspace";
+        if (cmd === "window_is_maximized" || cmd === "plugin:window|is_maximized") return false;
+        return null;
+      },
+    };
+  });
 
   let currentGoal: Record<string, unknown> | null = {
     schemaVersion: 1,
@@ -27,8 +64,8 @@ test("renders sidebar goal badge, live GoalStatusBanner, limit picker, cancel, a
     totalSteps: 10,
     totalToolCalls: 8,
     totalRoundsCompleted: 1,
-    startedAt: "2026-12-26T00:00:00.000Z",
-    updatedAt: "2026-12-26T00:01:00.000Z",
+    startedAt: TIMESTAMP,
+    updatedAt: TIMESTAMP,
     finishedAt: null,
     lastProgressSummary: "Round 1 completed.",
     lastVerificationStatus: "pending",
@@ -43,41 +80,35 @@ test("renders sidebar goal badge, live GoalStatusBanner, limit picker, cancel, a
   };
   const postedActions: Array<Record<string, unknown>> = [];
 
-  await page.route("**/api/**", async (route) => {
+  await page.route("**/api/goals*", async (route) => {
     const reqUrl = new URL(route.request().url());
-    if (reqUrl.pathname === "/api/goals") {
-      if (route.request().method() === "GET") {
-        if (reqUrl.searchParams.get("conversationId")) {
-          return route.fulfill({ json: { ok: true, goal: currentGoal } });
-        }
-        return route.fulfill({ json: { ok: true, goals: currentGoal ? [currentGoal] : [] } });
-      }
-      const body = route.request().postDataJSON() as Record<string, unknown>;
-      postedActions.push(body);
-      if (body.action === "update") {
-        currentGoal = { ...currentGoal, maxRounds: body.maxRounds as number | null };
+    if (route.request().method() === "GET") {
+      if (reqUrl.searchParams.get("conversationId")) {
         return route.fulfill({ json: { ok: true, goal: currentGoal } });
       }
-      if (body.action === "cancel") {
-        currentGoal = { ...currentGoal, status: "cancelled" };
-        return route.fulfill({ json: { ok: true, goal: currentGoal } });
-      }
-      if (body.action === "clear") {
-        currentGoal = null;
-        return route.fulfill({ json: { ok: true, goal: null } });
-      }
+      return route.fulfill({ json: { ok: true, goals: currentGoal ? [currentGoal] : [] } });
+    }
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    postedActions.push(body);
+    if (body.action === "update" && currentGoal) {
+      currentGoal = { ...currentGoal, maxRounds: body.maxRounds as number | null };
       return route.fulfill({ json: { ok: true, goal: currentGoal } });
     }
-    if (reqUrl.pathname === "/api/chat") {
-      return route.fulfill({ status: 307, headers: { location: `${fixtureOrigin}/chat` } });
+    if (body.action === "cancel" && currentGoal) {
+      currentGoal = { ...currentGoal, status: "cancelled" };
+      return route.fulfill({ json: { ok: true, goal: currentGoal } });
     }
-    return route.continue();
+    if (body.action === "clear") {
+      currentGoal = null;
+      return route.fulfill({ json: { ok: true, goal: null } });
+    }
+    return route.fulfill({ json: { ok: true, goal: currentGoal } });
   });
 
   await page.goto("/app?desktopReady=1");
   await expect(page.locator('[data-sidebar-goal-status="paused"]')).toBeVisible({ timeout: 20_000 });
 
-  await page.locator('[data-sidebar-goal-status="paused"]').locator("..").locator("..").locator("button").first().click();
+  await page.getByText("Goal Banner E2E").first().click();
 
   const banner = page.locator('[data-goal-status-banner="paused"]');
   await expect(banner).toBeVisible({ timeout: 20_000 });
