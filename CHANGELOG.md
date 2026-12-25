@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.16.0-beta.10 — Cross-Session Search Stability, Error Labels & Explicit Failover
+
+- Fixed `TypeError: syns is not iterable` in `searchCrossSessionEvidence` caused by `Object.prototype` property lookups (such as `constructor`) on plain-object concept and source-policy maps (#148).
+- Separated internal non-network JS runtime errors (`TypeError`, `ReferenceError`, `SyntaxError`, `RangeError`) from `Gateway error:` messages and added redacted server-side stack logging (#148).
+- Restricted explicit parent model selection to the requested provider by default, only appending cross-provider backups or running Wave 2 recovery when `allowCrossProviderFallback` is enabled (#148).
+- Extended cooldown for `404` / `model_not_found` / stale upstream models from 90 seconds to 30 minutes (#148).
+
+
 ## v0.16.0-beta.9 — Sub-Agent Routing Controls, Provider Slots & MCP Safety
 
 - Enforced session-inherited sub-agent routing (`inherit_parent`) with cross-provider fallback off by default, strict pinned-model isolation, allowlisted failover, and 90s CLI reasoning step timeout (#146).
