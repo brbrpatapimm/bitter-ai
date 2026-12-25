@@ -2,6 +2,8 @@ import "server-only";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { writeFileAtomicSync } from "@/lib/local-fs/atomic-write";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 
 export type McpTransport = "stdio" | "http";
 
@@ -253,9 +255,7 @@ export function readMcpServers(): McpServerConfig[] {
   const filePath = getMcpStorePath();
   if (!fs.existsSync(filePath)) return [];
   try {
-    const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as {
-      servers?: McpServerConfig[];
-    };
+    const raw = readJsonFileSync<{ servers?: McpServerConfig[] }>(filePath);
     return Array.isArray(raw.servers) ? raw.servers : [];
   } catch {
     return [];
@@ -263,12 +263,7 @@ export function readMcpServers(): McpServerConfig[] {
 }
 
 export function writeMcpServers(servers: McpServerConfig[]): void {
-  const filePath = getMcpStorePath();
-  fs.writeFileSync(
-    filePath,
-    JSON.stringify({ version: 1, servers }, null, 2),
-    "utf8"
-  );
+  writeFileAtomicSync(getMcpStorePath(), JSON.stringify({ version: 1, servers }, null, 2));
 }
 
 export function upsertMcpServer(server: McpServerConfig): McpServerConfig[] {

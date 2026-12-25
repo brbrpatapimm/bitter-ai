@@ -5,6 +5,7 @@ import path from "path";
 import crypto from "crypto";
 import { getTrustedOrigin } from "@/lib/request-security";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 
 export interface McpToolCallOutcome {
   payload: unknown;
@@ -31,7 +32,7 @@ function resolveLocalBitterCliToken(explicitToken?: string, authHeader?: string 
   ]) {
     try {
       if (!fs.existsSync(filePath)) continue;
-      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { token?: unknown };
+      const parsed = readJsonFileSync<{ token?: unknown }>(filePath);
       if (typeof parsed.token === "string" && parsed.token.trim().startsWith("btr_")) return parsed.token.trim();
     } catch {
       // Ignore malformed token file

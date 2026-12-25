@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { rejectSensitiveWorkspaceRoot } from "@/lib/workforce/workspace-guard";
 import {
   bumpThreadPlanRevision,
   createTeamThread,
@@ -28,6 +29,8 @@ export async function GET(request: Request) {
   if (!workspaceRoot || !threadId) {
     return NextResponse.json({ error: "workspaceRoot and threadId are required" }, { status: 400 });
   }
+  const blockedGet = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blockedGet) return blockedGet;
   const afterSeq = Number(url.searchParams.get("afterSeq") ?? "0") || 0;
   const requesterAgentId = url.searchParams.get("agentId")?.trim() || undefined;
   const res = readThreadMessages({
@@ -55,6 +58,8 @@ export async function POST(request: Request) {
   if (!workspaceRoot) {
     return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
   }
+  const blockedPost = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blockedPost) return blockedPost;
 
   if (body.action === "create_thread") {
     const members = Array.isArray(body.members)

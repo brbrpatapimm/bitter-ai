@@ -11,6 +11,7 @@ import {
   rollbackSessionToUndoPoint,
 } from "@/lib/chat/session-recovery";
 import { getDefaultLocalCwd, isLocalDesktopRuntime, resolveLocalPath } from "@/lib/local-fs";
+import { isSensitiveHostConfigDir } from "@/lib/request-security";
 
 function resolveSafeWorkspaceCwd(rawCwd: string | null | undefined): string {
   const fallback = getDefaultLocalCwd();
@@ -29,6 +30,12 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const cwd = resolveSafeWorkspaceCwd(url.searchParams.get("cwd"));
+  if (isSensitiveHostConfigDir(cwd)) {
+    return NextResponse.json(
+      { error: "Accessing sensitive host config directories is blocked" },
+      { status: 403 }
+    );
+  }
   const [checkpoints, retention] = await Promise.all([
     listWorkspaceCheckpoints(cwd),
     getWorkspaceCheckpointRetention(cwd),
@@ -60,6 +67,12 @@ export async function POST(request: Request) {
     };
 
     const cwd = resolveSafeWorkspaceCwd(body.cwd);
+    if (isSensitiveHostConfigDir(cwd)) {
+      return NextResponse.json(
+        { error: "Accessing sensitive host config directories is blocked" },
+        { status: 403 }
+      );
+    }
     if (body.action === "recover") {
       const report = await recoverIncompleteCheckpoints({ cwd });
       return NextResponse.json({ ok: true, cwd, ...report });

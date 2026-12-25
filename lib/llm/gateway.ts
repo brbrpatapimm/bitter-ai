@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import OpenAI from "openai";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 import {
   getKnownProviderSecrets,
   listCloudProviderConfigs,
@@ -72,7 +73,7 @@ function getCustomOverridePath(): string {
 function readJsonSafe<T>(filePath: string): T | null {
   if (!fs.existsSync(filePath)) return null;
   try {
-    return JSON.parse(fs.readFileSync(filePath, "utf8")) as T;
+    return readJsonFileSync<T>(filePath);
   } catch {
     return null;
   }
