@@ -248,13 +248,13 @@ test.describe("Stage 01 — Real Browser Undo & Checkpoint Flows (01.06, 01.07, 
     expect(previewBody.summary).toMatchObject({ restore: 1, delete: 1, conflict: 0 });
 
     await expect(page.getByRole("heading", { name: "Undo to this point?" })).toBeVisible();
-    await expect(page.getByText("Akan dipulihkan (1)")).toBeVisible();
-    await expect(page.getByText("Akan dihapus (1)")).toBeVisible();
-    await page.getByRole("button", { name: /existing\.txt.*Akan dipulihkan/ }).click();
+    await expect(page.getByText("To restore (1)")).toBeVisible();
+    await expect(page.getByText("To delete (1)")).toBeVisible();
+    await page.getByRole("button", { name: /existing\.txt.*Will restore/ }).click();
     await expect(page.getByText(/-line-two-edited/)).toBeVisible();
 
     // Cancel must not mutate disk or DB messages
-    await page.getByRole("button", { name: "Batal" }).click();
+    await page.getByRole("button", { name: "Cancel" }).click();
     await expect(page.getByRole("heading", { name: "Undo to this point?" })).toHaveCount(0);
     expect(fs.readFileSync(existingFile)).toEqual(existingAfter);
     expect(fs.readFileSync(createdFile)).toEqual(createdV2);
@@ -327,9 +327,9 @@ test.describe("Stage 01 — Real Browser Undo & Checkpoint Flows (01.06, 01.07, 
     await expect(page.getByText("Edit files safely")).toBeVisible({ timeout: 20_000 });
 
     await page.getByRole("button", { name: "Undo to this point" }).first().click();
-    await expect(page.getByText("Akan dipulihkan (1)")).toBeVisible();
-    await expect(page.getByText("Konflik & perlu ditinjau (1)")).toBeVisible();
-    await expect(page.getByText("Pertahankan versi sekarang (bawaan aman)")).toBeVisible();
+    await expect(page.getByText("To restore (1)")).toBeVisible();
+    await expect(page.getByText("Conflicts & review (1)")).toBeVisible();
+    await expect(page.getByText("Keep current version (safe default)")).toBeVisible();
 
     // Mutate checkpoint scope on disk while dialog is open (add late.txt)
     writeV2Checkpoint({
@@ -352,9 +352,9 @@ test.describe("Stage 01 — Real Browser Undo & Checkpoint Flows (01.06, 01.07, 
     const staleRes = await staleApplyPromise;
     expect(staleRes.status()).toBe(409);
 
-    await expect(page.getByText(/Cakupan file atau pesan berubah sejak pratinjau/)).toBeVisible();
-    await expect(page.getByRole("button", { name: "Muat ulang pratinjau" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Undo chat saja" })).toBeVisible();
+    await expect(page.getByText(/File or message scope changed since preview/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reload preview" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Undo chat only" })).toBeVisible();
     expect(fs.readFileSync(fileA, "utf8")).toBe("a-after\n");
     expect(fs.readFileSync(fileLate, "utf8")).toBe("late-after\n");
     const stateAfter409 = await (await request.get(`${fixtureOrigin}/test/state`)).json();
@@ -362,13 +362,13 @@ test.describe("Stage 01 — Real Browser Undo & Checkpoint Flows (01.06, 01.07, 
     expect(stateAfter409.messages).toHaveLength(2);
 
     // Reload preview -> now sees both a.txt and late.txt + conflict.txt
-    await page.getByRole("button", { name: "Muat ulang pratinjau" }).click();
-    await expect(page.getByText("Akan dipulihkan (2)")).toBeVisible();
+    await page.getByRole("button", { name: "Reload preview" }).click();
+    await expect(page.getByText("To restore (2)")).toBeVisible();
     await expect(page.getByText("late.txt")).toBeVisible();
 
     // Opt in explicitly to force-restore conflict.txt (must save manual backup first)
-    await page.getByText("Pertahankan versi sekarang (bawaan aman)").click();
-    await expect(page.getByText("Paksa pulihkan (versi sekarang disimpan ke cadangan)")).toBeVisible();
+    await page.getByText("Keep current version (safe default)").click();
+    await expect(page.getByText("Force restore (current version saved to backup)")).toBeVisible();
 
     const forceApplyPromise = page.waitForResponse(
       (res) => res.url().includes(`/api/conversations/${conversationId}/actions`) && res.request().method() === "POST"
@@ -472,14 +472,14 @@ test.describe("Stage 01 — Real Browser Undo & Checkpoint Flows (01.06, 01.07, 
     await expect(page.getByText("Prompt during preview error")).toBeVisible();
     await page.getByRole("button", { name: "Undo to this point" }).first().click();
 
-    await expect(page.getByText(/Pratinjau tidak tersedia: Simulated preview outage/)).toBeVisible();
-    await expect(page.getByRole("button", { name: "Muat ulang pratinjau" })).toBeVisible();
+    await expect(page.getByText(/Preview unavailable: Simulated preview outage/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Reload preview" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Undo to this point" }).last()).toBeDisabled();
 
     const chatOnlyPromise = page.waitForResponse(
       (res) => res.url().includes(`/api/conversations/${conversationId}/actions`) && res.request().method() === "POST"
     );
-    await page.getByRole("button", { name: "Undo chat saja" }).click();
+    await page.getByRole("button", { name: "Undo chat only" }).click();
     const chatOnlyRes = await chatOnlyPromise;
     expect(chatOnlyRes.status()).toBe(200);
     const chatOnlyData = await chatOnlyRes.json();

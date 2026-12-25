@@ -203,12 +203,12 @@ describe("ChatPane behavior", () => {
     renderChatPane({ messages, isDesktop: true, localCwd: "C:/ws", onUndoToPoint });
     fireEvent.click(screen.getByRole("button", { name: "Undo to this point" }));
 
-    await waitFor(() => expect(screen.getByText(/Pratinjau tidak tersedia/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Preview unavailable/)).toBeTruthy());
     const confirm = screen.getAllByRole("button", { name: "Undo to this point" }).at(-1)! as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
-    expect(screen.getByRole("button", { name: "Muat ulang pratinjau" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reload preview" })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Undo chat saja" }));
+    fireEvent.click(screen.getByRole("button", { name: "Undo chat only" }));
     await waitFor(() => expect(onUndoToPoint).toHaveBeenCalledExactlyOnceWith("user-message", false));
     fetchSpy.mockRestore();
   });
