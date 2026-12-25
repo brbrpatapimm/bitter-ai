@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.16.0-beta.12 — ACP XML Bridge Hardening, Language-Agnostic Learning, English UI & `/goal` Mode
+
+- Fixed parallel ACP XML `write_file`/`read_file`/`edit_file` parameter drops and empty-content writes (`0`-byte guard), plus stripped lone unmatched trailing `</content>` wrapper leaks while keeping valid XML/HTML intact (#155).
+- Tightened external skill matching (language-agnostic precision gate requiring `>= 2` distinct matches unless curated/explicitly invoked) to eliminate `prototype` and `migrate-to-shoehorn` false triggers (#155).
+- Switched auto-distilled `.candidates/` skill slugs from natural-language stopwords to language-agnostic tool-target & code-token derivation with deduplicated `pitfalls` (#155).
+- Added explicit `requiredNextTool: "edit_file"` pivot directives on overwrite-guard rejections and trimmed core system prompt guidance (`<=3 files/step & check applied:true`, `2,715 chars`) (#155).
+- Converted remaining Indonesian UI/UX strings to English across Automations starter routines, Plan Approval Card, UI Reference Preview (`Revise`, `Select`, `Use This`), Visual Flow Canvas, and file-write errors (#155).
+- Added the autonomous **`/goal`** slash command (`lib/chat/goal-mode.ts`, 24-step / 20-minute safe cap, `<goal_execution_contract>`, completion sentinel, Stop compliance, composer autocomplete with `Target` icon & `Auto` badge) (#155).
+
+
 ## v0.16.0-beta.11 — Master Harness Improvement Roadmap (Sprints 1–4)
 
 - **Foundation (`#150`):** Isolated repo rule scopes to canonical `.git`/manifest roots, refactored system prompt into a 3-zone KV-cache-safe layout with prefix-cache metrics, added mode-aware `ToolLoopBreaker` (`audit_readonly` / `research`), wired offline deterministic eval gates (`--report-json`, `eval-compare.ts`, baseline) into CI, and fixed silent `beforeExit` in `lib/warm-shell.ts`.
