@@ -29,12 +29,12 @@ function buildUndoParts(data: UndoRollbackResult): { parts: string[]; changed: n
   const unchanged = countArray(data.unchangedFiles);
   const backups = countArray(data.backupPaths);
   const entries: Array<[number, string]> = [
-    [restored, "dipulihkan"],
-    [deleted, "dihapus"],
-    [skipped, "dilewati/konflik"],
-    [failed, "gagal"],
-    [unchanged, "tidak berubah"],
-    [backups, "cadangan disimpan"],
+    [restored, "restored"],
+    [deleted, "deleted"],
+    [skipped, "skipped/conflict"],
+    [failed, "failed"],
+    [unchanged, "unchanged"],
+    [backups, "backup(s) saved"],
   ];
   const parts = entries.filter(([n]) => n > 0).map(([n, label]) => `${n} ${label}`);
   return { parts, changed: restored + deleted, failed };
@@ -42,25 +42,25 @@ function buildUndoParts(data: UndoRollbackResult): { parts: string[]; changed: n
 
 function reportUndoResult(data: UndoRollbackResult, toastId: ReturnType<typeof toast.loading>) {
   const { parts, changed, failed } = buildUndoParts(data);
-  const summary = ["Percakapan dikembalikan", ...parts].join(" · ");
+  const summary = ["Conversation rewound", ...parts].join(" · ");
   const status = data.fileRollbackStatus;
   if (status === "partial" || status === "conflict") {
     toast.warning(summary, { id: toastId });
     return;
   }
   if (status === "unavailable") {
-    toast.warning("Percakapan dikembalikan. Checkpoint file tidak tersedia atau tidak dapat diverifikasi.", { id: toastId });
+    toast.warning("Conversation rewound. File checkpoint is unavailable or could not be verified.", { id: toastId });
     return;
   }
   if (status === "failed") {
-    toast.warning(failed > 0 ? summary : "Percakapan dikembalikan. Pemulihan file gagal.", { id: toastId });
+    toast.warning(failed > 0 ? summary : "Conversation rewound. File restore failed.", { id: toastId });
     return;
   }
   if (status === "unchanged") {
-    toast.success("Percakapan dikembalikan · file sudah sesuai kondisi awal", { id: toastId });
+    toast.success("Conversation rewound · files already match initial state", { id: toastId });
     return;
   }
-  toast.success(changed > 0 ? `Undo selesai · konteks AI di-reset · ${parts.join(" · ")}` : "Undo selesai · konteks AI di-reset bersih", { id: toastId });
+  toast.success(changed > 0 ? `Undo complete · AI context reset · ${parts.join(" · ")}` : "Undo complete · AI context reset cleanly", { id: toastId });
 }
 
 interface ConversationUndoOptions {
@@ -118,7 +118,7 @@ export function useConversationUndo({ conversation, stream, desktop, workspace, 
       return { ok: false };
     }
     if (abortByConvRef.current.has(activeConversationId)) handleStopStreaming();
-    const toastId = toast.loading("Mengembalikan percakapan & reset konteks AI...");
+    const toastId = toast.loading("Rewinding conversation & resetting AI context...");
     const messageIndex = options?.messageIndex !== undefined ? options.messageIndex : messages.findIndex((m) => m.id === messageId);
     const messageContent = messageIndex >= 0 ? messages[messageIndex]?.content?.slice(0, 4000) : undefined;
     try {
@@ -131,7 +131,7 @@ export function useConversationUndo({ conversation, stream, desktop, workspace, 
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        toast.error(data.error || "Gagal undo percakapan", { id: toastId });
+        toast.error(data.error || "Failed to undo conversation", { id: toastId });
         return { ok: false, requiresFreshPreview: Boolean(data?.requiresFreshPreview) };
       }
       setMessages(Array.isArray(data.messages) ? data.messages : []);
@@ -144,7 +144,7 @@ export function useConversationUndo({ conversation, stream, desktop, workspace, 
       reportUndoResult(data, toastId);
       return { ok: true, restoredPrompt: typeof data.restoredPrompt === "string" ? data.restoredPrompt : "" };
     } catch {
-      toast.error("Gagal undo percakapan", { id: toastId });
+      toast.error("Failed to undo conversation", { id: toastId });
       return { ok: false };
     }
   };

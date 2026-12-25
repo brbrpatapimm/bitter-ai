@@ -238,7 +238,7 @@ export function ShellMainPane({
                   /_Partial progress saved\b/i.test(lastMsg.content || "");
                 if (hasPartialCheckpoint) {
                   void handleSendMessage(
-                    "Lanjutkan dari progres terakhir tanpa mengulang langkah yang sudah selesai.",
+                    "Continue from the last saved progress without repeating completed steps.",
                     [],
                     { modelPresetOverride: "smartest" }
                   );

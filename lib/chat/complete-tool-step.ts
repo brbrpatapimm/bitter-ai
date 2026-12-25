@@ -18,7 +18,6 @@ export function completeToolStep({
   toolStep,
   turnProgress,
   toolTurn,
-  message,
   send,
   turnDirectVisionImages,
   chatMessages,
@@ -48,13 +47,7 @@ export function completeToolStep({
   if (toolStep.emittedInteractiveAskUser) {
     turnProgress.emittedInteractiveAskUser = true;
     if (!toolTurn.assistantText.trim()) {
-      const isIndonesianPrompt =
-        /\b(saya|aku|tolong|buatkan|pilih|buka|coba|pakai|dengan|untuk|yang|tidak|bisa|sudah|belum|lanjut)\b/i.test(
-          message
-        );
-      const askCaption = isIndonesianPrompt
-        ? "Silakan pilih opsi di atas untuk melanjutkan."
-        : "Please select your preferred options above to continue.";
+      const askCaption = "Please select your preferred options above to continue.";
       toolTurn.assistantText = askCaption;
       send("delta", { text: askCaption });
     }

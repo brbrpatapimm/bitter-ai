@@ -4,6 +4,7 @@ import * as React from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   CheckCircle2,
+  ChevronDown,
   Pause,
   Play,
   ShieldAlert,
@@ -14,6 +15,12 @@ import {
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { springs } from "@/lib/motion";
 import {
   formatGoalRoundLabel,
@@ -69,7 +76,15 @@ export interface GoalStatusBannerProps {
   onResume: () => void;
   onCancel: () => void;
   onDismiss: () => void;
+  onUpdateMaxRounds?: (maxRounds: number | null) => void;
 }
+
+const ROUND_LIMIT_OPTIONS: Array<{ label: string; value: number | null }> = [
+  { label: "6 rounds", value: 6 },
+  { label: "12 rounds", value: 12 },
+  { label: "24 rounds", value: 24 },
+  { label: "Unlimited (∞)", value: null },
+];
 
 export const GoalStatusBanner = React.memo(function GoalStatusBanner({
   goal,
@@ -78,6 +93,7 @@ export const GoalStatusBanner = React.memo(function GoalStatusBanner({
   onResume,
   onCancel,
   onDismiss,
+  onUpdateMaxRounds,
 }: GoalStatusBannerProps) {
   const show = Boolean(goal);
   const meta = goal ? STATUS_META[goal.status] : STATUS_META.active;
@@ -128,8 +144,40 @@ export const GoalStatusBanner = React.memo(function GoalStatusBanner({
                   >
                     {meta.label}
                   </Badge>
+                  {!isTerminal && onUpdateMaxRounds ? (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          title="Change max autonomous rounds"
+                          className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                        >
+                          <span>{formatGoalRoundLabel(goal)}</span>
+                          <ChevronDown className="size-2.5 opacity-70" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" side="top" className="w-36">
+                        {ROUND_LIMIT_OPTIONS.map((opt) => (
+                          <DropdownMenuItem
+                            key={String(opt.value)}
+                            onSelect={() => onUpdateMaxRounds(opt.value)}
+                            className={cn(
+                              "text-xs",
+                              goal.maxRounds === opt.value && "font-medium text-foreground"
+                            )}
+                          >
+                            {opt.label}
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  ) : (
+                    <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                      {formatGoalRoundLabel(goal)}
+                    </span>
+                  )}
                   <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
-                    {formatGoalRoundLabel(goal)} · {goal.totalSteps} step{goal.totalSteps === 1 ? "" : "s"} · {goal.totalToolCalls} tool{goal.totalToolCalls === 1 ? "" : "s"}
+                    · {goal.totalSteps} step{goal.totalSteps === 1 ? "" : "s"} · {goal.totalToolCalls} tool{goal.totalToolCalls === 1 ? "" : "s"}
                   </span>
                   {goal.lastVerificationStatus !== "pending" && (
                     <span

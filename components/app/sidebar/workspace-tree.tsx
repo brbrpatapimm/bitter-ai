@@ -29,6 +29,7 @@ import {
 import { openInExplorer } from "@/lib/tauri";
 import { presets, springs, staggerDelay } from "@/lib/motion";
 import type { ConversationData, WorkspaceData } from "@/lib/types";
+import type { GoalStatus } from "@/lib/chat/goal-mode";
 
 interface SidebarWorkspaceTreeProps {
   workspaces: WorkspaceData[];
@@ -38,6 +39,7 @@ interface SidebarWorkspaceTreeProps {
   viewMode: "inbox" | "chat" | "explore" | "agents" | "automations";
   streamingConvId: string | null;
   streamingConvIds?: string[];
+  goalStatusByConv?: Record<string, GoalStatus>;
   defaultLocalDir: string;
   onSelectWorkspace: (workspaceId: string) => void;
   onSelectConversation: (conversationId: string) => void;
@@ -58,6 +60,7 @@ export function SidebarWorkspaceTree({
   viewMode,
   streamingConvId,
   streamingConvIds,
+  goalStatusByConv,
   defaultLocalDir,
   onSelectWorkspace,
   onSelectConversation,
@@ -202,6 +205,7 @@ export function SidebarWorkspaceTree({
                           const isRunning = streamingConvIds
                             ? streamingConvIds.includes(conv.id)
                             : streamingConvId === conv.id;
+                          const goalStatus = goalStatusByConv?.[conv.id];
                           const isRenaming = renamingId === conv.id;
 
                           return (
@@ -257,6 +261,20 @@ export function SidebarWorkspaceTree({
                                   </button>
 
                                   <div className="relative z-10 ml-1 flex items-center gap-1">
+                                    {!isRunning && goalStatus && (
+                                      <span
+                                        data-sidebar-goal-status={goalStatus}
+                                        title={`Goal ${goalStatus.replace(/_/g, " ")}`}
+                                        className={cn(
+                                          "size-2 shrink-0 rounded-full group-hover:hidden",
+                                          goalStatus === "active"
+                                            ? "animate-pulse bg-emerald-500"
+                                            : goalStatus === "blocked"
+                                              ? "bg-rose-500"
+                                              : "bg-amber-500"
+                                        )}
+                                      />
+                                    )}
                                     {isRunning && (
                                       <Loader2 className="size-3 animate-spin text-muted-foreground group-hover:hidden" />
                                     )}

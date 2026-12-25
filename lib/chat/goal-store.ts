@@ -135,7 +135,7 @@ export function readGoalState(conversationId: string, baseDataDir?: string): Per
   const filePath = getGoalStatePath(conversationId, baseDataDir);
   if (!fs.existsSync(filePath)) return null;
   try {
-    const raw = fs.readFileSync(filePath, "utf8");
+    const raw = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
     const parsed = JSON.parse(raw) as Partial<PersistedGoalState>;
     return normalizeLoadedGoal(parsed, conversationId);
   } catch {
@@ -355,7 +355,7 @@ export function listGoalStates(baseDataDir?: string): PersistedGoalState[] {
   const results: PersistedGoalState[] = [];
   for (const name of entries) {
     try {
-      const raw = fs.readFileSync(path.join(dir, name), "utf8");
+      const raw = fs.readFileSync(path.join(dir, name), "utf8").replace(/^\uFEFF/, "");
       const parsed = JSON.parse(raw) as Partial<PersistedGoalState>;
       const convFallback = name.replace(/\.goal\.json$/, "");
       const norm = normalizeLoadedGoal(parsed, convFallback);
