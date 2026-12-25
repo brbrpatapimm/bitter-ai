@@ -1,6 +1,6 @@
 [package]
 name = "bitter-ai"
-version = "0.16.0-beta.15"
+version = "0.16.0-beta.16"
 license = "MIT"
 edition = "2021"
 

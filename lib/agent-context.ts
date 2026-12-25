@@ -3,6 +3,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 import {
   migrateLegacyWorkspaceMemory,
   normalizeWorkspaceIdentity,
@@ -123,7 +124,7 @@ export function readAgentPreferences(): AgentPreferences {
     };
   }
   try {
-    const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<AgentPreferences>;
+    const raw = readJsonFileSync<Partial<AgentPreferences>>(filePath);
     const effort: EffortLevel =
       raw.defaultEffort === "low" ||
       raw.defaultEffort === "medium" ||

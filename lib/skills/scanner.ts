@@ -3,6 +3,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { resolveGitHubAvatarUrl } from "@/lib/marketplace";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 import { BUILTIN_BITTER_SKILLS } from "./builtins";
 import { parseSkillMarkdown } from "./parser";
 import {
@@ -27,10 +28,7 @@ function readSkillSidecar(skillDir: string): { sourceUrl?: string; installedAt?:
   const metaPath = path.join(skillDir, ".bitter-skill.json");
   if (!fs.existsSync(metaPath)) return {};
   try {
-    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
-      sourceUrl?: string;
-      installedAt?: string;
-    };
+    const meta = readJsonFileSync<{ sourceUrl?: string; installedAt?: string }>(metaPath);
     return { sourceUrl: meta.sourceUrl, installedAt: meta.installedAt };
   } catch {
     return {};

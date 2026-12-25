@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { resolveAuth } from "@/lib/auth";
 import { getDefaultLocalCwd, isLocalDesktopRuntime, resolveLocalPath } from "@/lib/local-fs";
+import { isSensitiveHostConfigDir } from "@/lib/request-security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -81,12 +82,22 @@ export async function GET(request: Request) {
   }
 
   const { searchParams } = new URL(request.url);
-  const rawCwd = searchParams.get("cwd") || getDefaultLocalCwd();
+  const explicitCwd = searchParams.get("cwd")?.trim() || "";
   const query = (searchParams.get("q") || "").trim().toLowerCase().replace(/\\/g, "/");
+  if (explicitCwd && !fs.existsSync(explicitCwd)) {
+    return NextResponse.json({ error: "Directory not found", items: [] }, { status: 404 });
+  }
+  const rawCwd = explicitCwd || getDefaultLocalCwd();
   const rootDir = resolveLocalPath(".", rawCwd);
 
   if (!fs.existsSync(rootDir)) {
     return NextResponse.json({ items: [] });
+  }
+  if (isSensitiveHostConfigDir(rootDir)) {
+    return NextResponse.json(
+      { error: "Searching sensitive host config directories is blocked", items: [] },
+      { status: 403 }
+    );
   }
 
   const all = collectWorkspacePaths(rootDir);

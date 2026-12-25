@@ -33,7 +33,16 @@ export async function GET(request: Request) {
   const rawCwd = searchParams.get("cwd")?.trim() || "";
   const workspaceId = searchParams.get("workspaceId")?.trim() || "local";
   const singleFile = searchParams.get("file")?.trim() || "";
-  const effectiveCwd = rawCwd && fs.existsSync(rawCwd) ? rawCwd : getDefaultLocalCwd();
+  if (rawCwd && !fs.existsSync(rawCwd)) {
+    return NextResponse.json({ error: "Directory not found" }, { status: 404 });
+  }
+  const effectiveCwd = rawCwd || getDefaultLocalCwd();
+  if (isSensitiveHostConfigDir(effectiveCwd)) {
+    return NextResponse.json(
+      { error: "Reading sensitive host config directories is blocked" },
+      { status: 403 }
+    );
+  }
 
   if (singleFile) {
     const confined = resolvePathConfinedToRoot(singleFile, effectiveCwd);
