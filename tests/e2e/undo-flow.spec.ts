@@ -264,7 +264,7 @@ test.describe("Stage 01 — Real Browser Undo & Checkpoint Flows (01.06, 01.07, 
 
     // Reopen and confirm Undo
     await page.getByRole("button", { name: "Undo to this point" }).first().click();
-    await expect(page.getByText("Akan dihapus (1)")).toBeVisible();
+    await expect(page.getByText("To delete (1)")).toBeVisible();
     const applyResponsePromise = page.waitForResponse(
       (res) => res.url().includes(`/api/conversations/${conversationId}/actions`) && res.request().method() === "POST"
     );
@@ -385,7 +385,7 @@ test.describe("Stage 01 — Real Browser Undo & Checkpoint Flows (01.06, 01.07, 
     expect(externalRequests).toEqual([]);
   });
 
-  test("01.09: duplicate identical prompts resolve exact ID/messageIndex, report conflict counts, and failed preview offers retry + Undo chat saja", async ({ page, request }) => {
+  test("01.09: duplicate identical prompts resolve exact ID/messageIndex, report conflict counts, and failed preview offers retry + Undo chat only", async ({ page, request }) => {
     const cleanFile = path.join(wsDir, "clean.txt");
     const conflictFile = path.join(wsDir, "manual.txt");
     fs.writeFileSync(cleanFile, "clean-after\n");
@@ -450,7 +450,7 @@ test.describe("Stage 01 — Real Browser Undo & Checkpoint Flows (01.06, 01.07, 
     expect(fs.readFileSync(cleanFile, "utf8")).toBe("clean-before\n");
     expect(fs.readFileSync(conflictFile, "utf8")).toBe("manual-keep-me\n");
 
-    // Now test preview failure -> confirm disabled -> "Undo chat saja" keeps disk untouched across reload
+    // Now test preview failure -> confirm disabled -> "Undo chat only" keeps disk untouched across reload
     fs.writeFileSync(cleanFile, "keep-disk-untouched\n");
     await seedFixture(request, "Preview Error Flow", [
       { id: "pe-u1", conversation_id: conversationId, role: "user", content: "Prompt during preview error", tool_calls: null, model_used: null, created_at: "2026-01-01T00:00:01.000Z" },
