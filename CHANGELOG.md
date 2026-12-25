@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.16.0-beta.15 — Empty `write_file` Guard, Skill Precision Gate, BOM Safety & English Runtime Sweep
+
+- **Empty `write_file` Fix (`#163`):** Stopped `lib/stream-guard/tool-normalizer.ts` from fabricating `content: ""` when content is missing/dropped (also accepts `contents`, `fileContent`, `body` aliases), and rejected 0-byte writes on non-marker files inside `lib/chat/tools/write-file-tool.ts`.
+- **Single-Word Skill Trigger Gate (`#163`):** Tightened uncurated single-word non-builtin slugs (e.g. `type` / `taste-style-type`) in `lib/skills/matcher.ts` so common coding terms do not hijack unrelated prompts.
+- **English Runtime & API Sweep (`#163`):** Translated remaining Indonesian runtime/API strings across `lib/automation/fast-path.ts`, `lib/stream-guard/turn-detectors.ts`, `lib/prompt-queue-store.ts`, `lib/skills/builtins.ts`, and `app/api/conversations/[id]/actions/route.ts`.
+- **BOM Safety & Diagnostics (`#163`):** Stripped leading UTF-8 BOM in `session-recovery.ts`, `background-jobs/store-and-git.ts`, and `cloud-providers/store.ts`; returned `HTTP 400` on invalid UUIDs in `/api/goals`; replaced `(cloud workspace)` with `(no workspace selected)` in local `/api/doctor`.
+
+
 ## v0.16.0-beta.14 — Full English UI Sweep, Spec-Aware Critic, Candidate Skill Manager & `/goal` Hardening
 
 - **English UI & Server Sweep (`#159`):** Translated remaining hardcoded Indonesian UI/error/toast strings across Undo Dialog, Undo Preview Panel, Conversation Undo, Manual Compaction, Chat Composer, Main Pane, and Desktop Control confirmation prompts (keeping safety input-intent regexes intact).
