@@ -109,7 +109,7 @@ function writeAtomicJsonFile(filePath: string, data: unknown): void {
 function readJournal(journalPath: string): StartupMigrationJournal | null {
   if (!fs.existsSync(journalPath)) return null;
   try {
-    return JSON.parse(fs.readFileSync(journalPath, "utf8")) as StartupMigrationJournal;
+    return JSON.parse(fs.readFileSync(journalPath, "utf8").replace(/^\uFEFF/, "")) as StartupMigrationJournal;
   } catch {
     return null;
   }

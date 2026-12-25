@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { rejectSensitiveWorkspaceRoot } from "@/lib/workforce/workspace-guard";
 import type { PermissionCapability, WorkspaceTrustLevel } from "@/lib/permissions/policy";
 import {
   approveActionProposal,
@@ -34,6 +35,8 @@ export async function GET(request: Request) {
   if (!workspaceRoot) {
     return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
   }
+  const blocked = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blocked) return blocked;
   return NextResponse.json({
     proposals: listActionProposals({ ownerId: auth.userId, workspaceRoot }),
     receipts: listActionReceipts({ ownerId: auth.userId, workspaceRoot }),
@@ -55,6 +58,8 @@ export async function POST(request: Request) {
   if (!workspaceRoot) {
     return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
   }
+  const blocked = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blocked) return blocked;
 
   if (body.action === "propose") {
     const proposal = await proposeAndReviewAction({

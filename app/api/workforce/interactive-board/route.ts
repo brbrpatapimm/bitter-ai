@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { rejectSensitiveWorkspaceRoot } from "@/lib/workforce/workspace-guard";
 import {
   handoffBoardNode,
   projectInteractiveBoard,
@@ -23,6 +24,8 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const workspaceRoot = url.searchParams.get("workspaceRoot")?.trim() || "";
   if (!workspaceRoot) return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
+  const blocked = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blocked) return blocked;
   return NextResponse.json({
     projection: projectInteractiveBoard({ ownerId: auth.userId, workspaceRoot }),
   });
@@ -40,6 +43,8 @@ export async function POST(request: Request) {
   }
   const workspaceRoot = typeof body.workspaceRoot === "string" ? body.workspaceRoot.trim() : "";
   if (!workspaceRoot) return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
+  const blocked = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blocked) return blocked;
 
   if (body.action === "upsert_node") {
     const res = upsertBoardNode({

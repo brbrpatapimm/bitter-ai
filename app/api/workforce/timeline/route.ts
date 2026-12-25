@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { rejectSensitiveWorkspaceRoot } from "@/lib/workforce/workspace-guard";
 import {
   exportSanitizedTimeline,
   type TimelineEventKind,
@@ -26,6 +27,8 @@ export async function GET(request: Request) {
   if (!workspaceRoot) {
     return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
   }
+  const blockedGet = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blockedGet) return blockedGet;
   const runId = url.searchParams.get("runId")?.trim() || "";
   if (!runId) {
     return NextResponse.json({
@@ -68,6 +71,8 @@ export async function POST(request: Request) {
   if (!workspaceRoot || !runId) {
     return NextResponse.json({ error: "workspaceRoot and runId are required" }, { status: 400 });
   }
+  const blockedPost = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blockedPost) return blockedPost;
 
   if (body.action === "append") {
     const res = appendDecisionTimelineEvent({

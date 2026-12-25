@@ -119,7 +119,7 @@ export function acquireNativeInstanceLock(params: {
   let previousCrashed = false;
   if (fs.existsSync(lockPath)) {
     try {
-      const existing = JSON.parse(fs.readFileSync(lockPath, "utf8")) as InstanceLockRecord;
+      const existing = JSON.parse(fs.readFileSync(lockPath, "utf8").replace(/^\uFEFF/, "")) as InstanceLockRecord;
       if (existing.instanceId === record.instanceId) {
         return {
           acquired: true,
@@ -155,7 +155,7 @@ export function acquireNativeInstanceLock(params: {
     }
   } catch {
     const existing = fs.existsSync(lockPath)
-      ? (JSON.parse(fs.readFileSync(lockPath, "utf8")) as InstanceLockRecord)
+      ? (JSON.parse(fs.readFileSync(lockPath, "utf8").replace(/^\uFEFF/, "")) as InstanceLockRecord)
       : undefined;
     return {
       acquired: false,
@@ -181,7 +181,7 @@ export function releaseNativeInstanceLock(params: {
   const lockPath = getLockFilePath(params.baseDataDir);
   if (!fs.existsSync(lockPath)) return false;
   try {
-    const existing = JSON.parse(fs.readFileSync(lockPath, "utf8")) as InstanceLockRecord;
+    const existing = JSON.parse(fs.readFileSync(lockPath, "utf8").replace(/^\uFEFF/, "")) as InstanceLockRecord;
     if (existing.instanceId !== params.instanceId.trim()) return false;
   } catch {
     // Allow cleanup of corrupt lock

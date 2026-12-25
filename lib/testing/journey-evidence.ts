@@ -333,7 +333,7 @@ export function loadOrInitJourneyReport(reportPath: string, currentSha: string):
     };
   }
 
-  const existing = JSON.parse(fs.readFileSync(reportPath, "utf8")) as ResumableJourneyReport;
+  const existing = JSON.parse(fs.readFileSync(reportPath, "utf8").replace(/^\uFEFF/, "")) as ResumableJourneyReport;
   if (existing.sha === currentSha) {
     return {
       report: existing,

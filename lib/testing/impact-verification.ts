@@ -24,7 +24,7 @@ function readPackageJson(cwd: string): Record<string, unknown> | null {
   const pkgPath = path.join(path.resolve(cwd), "package.json");
   if (!fs.existsSync(pkgPath)) return null;
   try {
-    return JSON.parse(fs.readFileSync(pkgPath, "utf8")) as Record<string, unknown>;
+    return JSON.parse(fs.readFileSync(pkgPath, "utf8").replace(/^\uFEFF/, "")) as Record<string, unknown>;
   } catch {
     return null;
   }
