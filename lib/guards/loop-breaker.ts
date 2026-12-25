@@ -13,10 +13,11 @@ import {
   extractShellCommandFromArgs,
   extractTargetPathFromArgs,
   type GuardToolCallCheck,
+  type LoopGuardMode,
   type ToolLoopLimits,
 } from "@/lib/guards/loop-breaker-rules";
 
-export type { GuardToolCallCheck };
+export type { GuardToolCallCheck, LoopGuardMode };
 
 /**
  * Prevents repetitive identical tool invocations, excessive churn editing the same file,
@@ -26,6 +27,8 @@ export class ToolLoopBreaker {
   private exactCounts = new Map<string, number>();
   private writeCounts = new Map<string, number>();
   private readsPerFile = new Map<string, number>();
+  private visitedListTargets = new Set<string>();
+  private visitedReadTargets = new Set<string>();
   private consecutiveShellDiscovery = 0;
   private consecutiveShellFileReads = 0;
   private consecutivePureReads = 0;
@@ -33,6 +36,8 @@ export class ToolLoopBreaker {
   private mediaHuntCalls = 0;
   private consecutiveWebSearches = 0;
   private totalWebCalls = 0;
+  private falseLoopBreaks = 0;
+  private mode: LoopGuardMode = "edit";
   private readonly maxExactRepeats: number;
   private readonly maxFileChurn: number;
   private readonly maxConsecutiveDiscovery: number;
@@ -55,6 +60,46 @@ export class ToolLoopBreaker {
 
   getWebCallCount(): number {
     return this.totalWebCalls;
+  }
+
+  setMode(mode: LoopGuardMode): void {
+    this.mode = mode;
+  }
+
+  getMode(): LoopGuardMode {
+    return this.mode;
+  }
+
+  getFalseLoopBreakCount(): number {
+    return this.falseLoopBreaks;
+  }
+
+  private getEffectiveBudgets() {
+    if (this.mode === "audit_readonly" || this.mode === "research") {
+      return {
+        maxConsecutiveListFiles: 10,
+        maxConsecutivePureReads: Math.max(this.maxConsecutivePureReads, 35),
+        maxConsecutiveDiscovery: Math.max(this.maxConsecutiveDiscovery, 10),
+        maxConsecutiveShellFileReads: 8,
+        isReadOnly: true,
+      };
+    }
+    if (this.mode === "debug") {
+      return {
+        maxConsecutiveListFiles: 6,
+        maxConsecutivePureReads: Math.max(this.maxConsecutivePureReads, 22),
+        maxConsecutiveDiscovery: Math.max(this.maxConsecutiveDiscovery, 6),
+        maxConsecutiveShellFileReads: 5,
+        isReadOnly: false,
+      };
+    }
+    return {
+      maxConsecutiveListFiles: 3,
+      maxConsecutivePureReads: this.maxConsecutivePureReads,
+      maxConsecutiveDiscovery: this.maxConsecutiveDiscovery,
+      maxConsecutiveShellFileReads: 2,
+      isReadOnly: false,
+    };
   }
 
   private resetVerificationRepeatCounts(): void {
@@ -114,7 +159,12 @@ export class ToolLoopBreaker {
     return { allowed: true };
   }
 
-  private checkExplorationBudget(toolName: string, isStaticReadOnly: boolean): GuardToolCallCheck | null {
+  private checkExplorationBudget(
+    toolName: string,
+    isStaticReadOnly: boolean,
+    rawArgs: string,
+    resolvedTargetPath?: string
+  ): GuardToolCallCheck | null {
     if (ACTION_OR_MUTATION_TOOL_RE.test(toolName)) {
       this.consecutivePureReads = 0;
       this.consecutiveListFiles = 0;
@@ -123,25 +173,38 @@ export class ToolLoopBreaker {
       }
       return null;
     }
+    const budgets = this.getEffectiveBudgets();
     if (toolName === "list_files") {
+      const targetKey = (resolvedTargetPath || extractTargetPathFromArgs(rawArgs) || "__root__").toLowerCase();
+      const isUniqueList = !this.visitedListTargets.has(targetKey);
+      this.visitedListTargets.add(targetKey);
       this.consecutiveListFiles += 1;
       this.consecutivePureReads += 1;
-      if (this.consecutiveListFiles > 3) {
+      if (this.consecutiveListFiles > budgets.maxConsecutiveListFiles) {
+        if (budgets.isReadOnly && isUniqueList) this.falseLoopBreaks += 1;
         return {
           allowed: false,
           reason: "exploration_budget",
-          message: `EXPLORATION GUARD: You have called 'list_files' ${this.consecutiveListFiles} times in a row without taking action. You already know the workspace layout — immediately read the exact file, apply edit_file, or run verification.`,
+          message: budgets.isReadOnly
+            ? `EXPLORATION GUARD: You have called 'list_files' ${this.consecutiveListFiles} times in a row in ${this.mode} mode. Synthesize your findings from the directories already inspected and present your concise report.`
+            : `EXPLORATION GUARD: You have called 'list_files' ${this.consecutiveListFiles} times in a row without taking action. You already know the workspace layout — immediately read the exact file, apply edit_file, or run verification.`,
         };
       }
       return null;
     }
     if (isStaticReadOnly) {
+      const targetKey = (resolvedTargetPath || extractTargetPathFromArgs(rawArgs) || "").toLowerCase();
+      const isUniqueRead = Boolean(targetKey && !this.visitedReadTargets.has(targetKey));
+      if (targetKey) this.visitedReadTargets.add(targetKey);
       this.consecutivePureReads += 1;
-      if (this.consecutivePureReads > this.maxConsecutivePureReads) {
+      if (this.consecutivePureReads > budgets.maxConsecutivePureReads) {
+        if (budgets.isReadOnly && isUniqueRead) this.falseLoopBreaks += 1;
         return {
           allowed: false,
           reason: "exploration_budget",
-          message: `EXPLORATION BUDGET REACHED (${this.consecutivePureReads} consecutive read-only calls without any edit/eval/command). Stop reading more files/scripts right now — synthesize what you already found and immediately apply your edit, run eval/test, or report your findings.`,
+          message: budgets.isReadOnly
+            ? `EXPLORATION BUDGET REACHED (${this.consecutivePureReads} consecutive read-only calls in ${this.mode} mode). Synthesize your evidence and deliver your concise findings now.`
+            : `EXPLORATION BUDGET REACHED (${this.consecutivePureReads} consecutive read-only calls without any edit/eval/command). Stop reading more files/scripts right now — synthesize what you already found and immediately apply your edit, run eval/test, or report your findings.`,
         };
       }
     }
@@ -160,13 +223,16 @@ export class ToolLoopBreaker {
     const isReadOnlyInspectCmd =
       Boolean(cmdStr) && (SHELL_READONLY_INSPECT_RE.test(cmdStr) || isNodeModulesInspect) && !isMutatingCommand;
 
+    const budgets = this.getEffectiveBudgets();
     if (isReadOnlyInspectCmd) {
       this.consecutivePureReads += 1;
-      if (this.consecutivePureReads > this.maxConsecutivePureReads) {
+      if (this.consecutivePureReads > budgets.maxConsecutivePureReads) {
         return {
           allowed: false,
           reason: "exploration_budget",
-          message: `EXPLORATION BUDGET REACHED (${this.consecutivePureReads} consecutive read/inspection calls without editing or testing). Stop running more read-only inspections — synthesize your root cause and immediately apply your edit/fix or report your verified findings.`,
+          message: budgets.isReadOnly
+            ? `EXPLORATION BUDGET REACHED (${this.consecutivePureReads} consecutive read-only calls in ${this.mode} mode). Synthesize what you found and deliver your concise final report.`
+            : `EXPLORATION BUDGET REACHED (${this.consecutivePureReads} consecutive read/inspection calls without editing or testing). Stop running more read-only inspections — synthesize your root cause and immediately apply your edit/fix or report your verified findings.`,
         };
       }
     } else {
@@ -183,14 +249,16 @@ export class ToolLoopBreaker {
   }
 
   private recordShellDiscovery(cmdStr: string, isNodeModulesInspect: boolean): GuardToolCallCheck | null {
+    const budgets = this.getEffectiveBudgets();
     this.consecutiveShellDiscovery += 1;
     const isReReadingFile =
       /\b(?:Get-Content|gc|cat|readFileSync|readFile|ReadAllText|ReadAllLines|read_text)\b|python(?:3)?\s+-c\b[\s\S]*?\bopen\s*\(/i.test(
         cmdStr
       );
     if (isReReadingFile && !isNodeModulesInspect) this.consecutiveShellFileReads += 1;
-    const hitFileReadLimit = isReReadingFile && !isNodeModulesInspect && this.consecutiveShellFileReads > 2;
-    const limit = isNodeModulesInspect ? 3 : this.maxConsecutiveDiscovery;
+    const hitFileReadLimit =
+      isReReadingFile && !isNodeModulesInspect && this.consecutiveShellFileReads > budgets.maxConsecutiveShellFileReads;
+    const limit = isNodeModulesInspect ? 3 : budgets.maxConsecutiveDiscovery;
     if (!hitFileReadLimit && this.consecutiveShellDiscovery <= limit) return null;
 
     const countShown = hitFileReadLimit ? this.consecutiveShellFileReads : this.consecutiveShellDiscovery;
@@ -200,8 +268,12 @@ export class ToolLoopBreaker {
       message: isNodeModulesInspect
         ? `LOOP BREAKER: You have inspected internal \`node_modules\` files ${this.consecutiveShellDiscovery} times in a row. Stop dissecting third-party internals — immediately fix this at the app/dependency-version layer (e.g. pin a proven stable LTS package version like \`next@15.5.12\` + \`typescript@5.8.3\`, or adjust project config) and re-run the build.`
         : isReReadingFile
-          ? `LOOP BREAKER: You have run ${countShown} consecutive shell file-read commands (\`Get-Content\`/\`node -e readFileSync\`/\`python -c open\`/\`ReadAllText\`). Stop dumping files through the shell — use \`read_file(path, start_line, end_line)\` only if needed, and immediately apply your changes with batch \`edit_file(path, edits=[...])\` now.`
-          : `LOOP BREAKER: You have executed ${this.consecutiveShellDiscovery} consecutive read-only shell listing/inspection commands without making progress. You already know the workspace files — stop re-listing directories and immediately write/edit the missing files or run tests/build.`,
+          ? budgets.isReadOnly
+            ? `LOOP BREAKER: You have run ${countShown} consecutive shell file-read commands in ${this.mode} mode. Prefer \`read_file(path, start_line, end_line)\` for any remaining file or synthesize your findings now.`
+            : `LOOP BREAKER: You have run ${countShown} consecutive shell file-read commands (\`Get-Content\`/\`node -e readFileSync\`/\`python -c open\`/\`ReadAllText\`). Stop dumping files through the shell — use \`read_file(path, start_line, end_line)\` only if needed, and immediately apply your changes with batch \`edit_file(path, edits=[...])\` now.`
+          : budgets.isReadOnly
+            ? `LOOP BREAKER: You have executed ${this.consecutiveShellDiscovery} consecutive read-only shell listing commands in ${this.mode} mode. Synthesize your verified findings from the directories already inspected.`
+            : `LOOP BREAKER: You have executed ${this.consecutiveShellDiscovery} consecutive read-only shell listing/inspection commands without making progress. You already know the workspace files — stop re-listing directories and immediately write/edit the missing files or run tests/build.`,
     };
   }
 
@@ -275,7 +347,7 @@ export class ToolLoopBreaker {
       return this.checkWebResearch(toolName);
     }
 
-    const exploreErr = this.checkExplorationBudget(toolName, isStaticReadOnly);
+    const exploreErr = this.checkExplorationBudget(toolName, isStaticReadOnly, rawArgs, resolvedTargetPath);
     if (exploreErr) return exploreErr;
     if (WEB_SEARCH_RESET_TOOLS.has(toolName)) this.consecutiveWebSearches = 0;
 

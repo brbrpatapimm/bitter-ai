@@ -393,11 +393,16 @@ class WarmPowerShellManager {
       this.spawnWorker(params.deps);
     }
 
+    // Keep the worker and pipes ref'd while a caller is actively awaiting readiness
+    // so short-lived CLI/eval processes never exit via `beforeExit` mid-await.
+    this.setProcRef(true);
     const isReady = await this.waitForReady(Math.min(8_000, params.timeoutMs), params.signal);
     if (params.signal?.aborted) {
       if (spawnedForCall && !this.activeJob) {
         const killed = this.destroyInternal();
         await waitForProcessClose(killed);
+      } else if (!this.activeJob) {
+        this.scheduleIdleReap();
       }
       return {
         output: "Command aborted by user.",
@@ -408,6 +413,7 @@ class WarmPowerShellManager {
       };
     }
     if (!isReady || !this.proc || !this.proc.stdin || this.proc.stdin.destroyed || this.activeJob) {
+      if (!this.activeJob) this.scheduleIdleReap();
       return null;
     }
 

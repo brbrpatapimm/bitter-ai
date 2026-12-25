@@ -13,6 +13,7 @@ import Module from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { getJsonReportPath, writeStandardEvalReport } from "./eval/eval-metrics";
 
 const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), "bitter-eval-stub-"));
 const serverOnlyStubPath = path.join(stubDir, "server-only.cjs");
@@ -267,6 +268,7 @@ async function main() {
     },
   ];
 
+  const startedAt = Date.now();
   let passed = 0;
   const byPillar = new Map<string, { pass: number; total: number }>();
 
@@ -298,6 +300,25 @@ async function main() {
   console.log(
     `\nOVERALL INITIATIVE & IQ SCORE: ${passed}/${cases.length} (${totalPct}%) · Core prompt size: ${corePrompt.length} chars\n`
   );
+
+  const jsonOut = getJsonReportPath(process.argv.slice(2));
+  if (jsonOut) {
+    writeStandardEvalReport(jsonOut, {
+      suite: "initiative",
+      generatedAt: new Date().toISOString(),
+      passed,
+      total: cases.length,
+      metrics: {
+        pass_rate: Number((passed / cases.length).toFixed(4)),
+        avg_tokens_in: Math.round(corePrompt.length / 4),
+        avg_tokens_out: 0,
+        cache_hit_ratio: 1,
+        avg_tool_calls: 0,
+        avg_latency_ms: Date.now() - startedAt,
+        false_loop_breaks: 0,
+      },
+    });
+  }
 
   if (passed !== cases.length) {
     process.exitCode = 1;

@@ -16,8 +16,14 @@ import { closeMemoryIndexDb } from "@/lib/memory-index";
 import { buildArenaCases } from "./eval/arena-cases";
 import { reportArena } from "./eval/arena-reporter";
 import { runArenaCases } from "./eval/arena-runner";
+import { getJsonReportPath } from "./eval/eval-metrics";
 
 const isLiveMode = process.argv.includes("--live");
+const initialCwd = process.cwd();
+const jsonReportArg = getJsonReportPath(process.argv.slice(2));
+const resolvedJsonReportPath = jsonReportArg
+  ? path.resolve(initialCwd, jsonReportArg)
+  : undefined;
 
 async function main() {
   const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "bitter-arena-"));
@@ -27,7 +33,7 @@ async function main() {
   try {
     const cases = buildArenaCases({ tmpDataDir, tmpSkillsDir }, isLiveMode);
     console.log(`\n=== Bitter AI — Automated Training & Benchmark Arena (${isLiveMode ? "LIVE + DETERMINISTIC" : "DETERMINISTIC"}) ===\n`);
-    if (!reportArena(await runArenaCases(cases), isLiveMode)) process.exitCode = 1;
+    if (!reportArena(await runArenaCases(cases), isLiveMode, resolvedJsonReportPath)) process.exitCode = 1;
   } finally {
     closeMemoryIndexDb(tmpDataDir);
     try {

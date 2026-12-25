@@ -21,6 +21,10 @@ export function buildRepoLearningCases({ tmpDataDir, tmpSkillsDir }: ArenaWorksp
       run: () => {
         const repoA = path.join(tmpDataDir, "Repo-Alpha");
         const repoB = path.join(tmpDataDir, "Repo-Beta");
+        fs.mkdirSync(path.join(repoA, ".git"), { recursive: true });
+        fs.mkdirSync(path.join(repoA, "tests"), { recursive: true });
+        fs.writeFileSync(path.join(repoA, "tests", "cache.test.mjs"), "export {};\n", "utf8");
+        fs.mkdirSync(path.join(repoB, ".git"), { recursive: true });
 
         const rec1 = new TurnTraceRecorder({
           turnId: "turn-s4-1",
@@ -107,6 +111,7 @@ export function buildRepoLearningCases({ tmpDataDir, tmpSkillsDir }: ArenaWorksp
       name: "buildRepoOperationalBrief stays strictly <= 750 chars (<200 tokens) even with 25 persisted repo rules",
       run: () => {
         const crowdedRepo = path.join(tmpDataDir, "crowded-monorepo");
+        fs.mkdirSync(path.join(crowdedRepo, ".git"), { recursive: true });
         const repoScope = normalizeRepoRuleScope(crowdedRepo, crowdedRepo)!;
         upsertEpisodicMemory({
           scope: repoScope,

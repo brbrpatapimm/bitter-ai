@@ -1,11 +1,19 @@
 import "server-only";
+import fs from "node:fs";
+import path from "node:path";
 import { scanMemorySafety } from "@/lib/bitter-memory";
 import {
+  deleteMemoriesByWorkspaceScope,
   listScopedMemoriesByTopicPrefix,
   normalizeMemoryTopicKey,
   upsertEpisodicMemory,
   type EpisodicMemoryRecord,
 } from "@/lib/memory-index";
+import { openMemoryIndexDb } from "@/lib/memory/db";
+import {
+  isGenericNonProjectDir,
+  resolveCanonicalProjectRoot,
+} from "@/lib/memory/workspace-identity";
 import type { TurnToolTraceEntry, TurnTraceRecord } from "@/lib/chat/turn-state";
 
 export const REPO_RULE_TOPIC_PREFIX = "repo-rule-";
@@ -36,27 +44,92 @@ const UNSAFE_OR_EPHEMERAL_CMD_RE =
 const NON_ACTIONABLE_ERR_RE =
   /(?:rate\s*limit|429|econnreset|etimedout|timeout|aborted|socket hang up|network error)/i;
 
+function looksLikeFilesystemPath(value: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith("/");
+}
+
 /**
- * Normalizes a workspace/repo scope into an isolated namespace (`repo:<normalized>`)
- * so repo-specific operational rules never collide with global episodic recall
- * and remain case-/slash-insensitive on Windows paths.
+ * Normalizes a workspace/repo scope into an isolated namespace (`repo:<canonical-root>`).
+ * Prefers the nearest `.git` root, then project manifest root (`package.json`, `Cargo.toml`, etc.).
+ * Rejects generic non-project directories (`Downloads`, `Desktop`, `Documents`, home, `Temp`)
+ * so rules from one repository never bleed into parent folders or sibling projects.
  */
 export function normalizeRepoRuleScope(workspaceScope?: string, cwd?: string): string | null {
-  // Prefer the canonical local directory (`cwd`) when present so operational rules stay
-  // attached to the actual git repo across conversations even if workspaceId varies.
-  const raw = (cwd || "").trim() || (workspaceScope || "").trim();
-  if (!raw || raw.toLowerCase() === "global" || raw.toLowerCase() === "default") {
+  const cleanCwd = (cwd || "").trim();
+  if (cleanCwd && looksLikeFilesystemPath(cleanCwd)) {
+    const cleanPath = cleanCwd.replace(/^repo:/i, "").trim();
+    if (isGenericNonProjectDir(cleanPath)) return null;
+    const projectRoot = resolveCanonicalProjectRoot(cleanPath);
+    if (!projectRoot) return null;
+    return `repo:${projectRoot}`;
+  }
+
+  const rawWs = (workspaceScope || "").trim();
+  if (!rawWs || rawWs.toLowerCase() === "global" || rawWs.toLowerCase() === "default") {
     return null;
   }
-  const withoutPrefix = raw.replace(/^repo:/i, "").trim();
+  const withoutPrefix = rawWs.replace(/^repo:/i, "").trim();
   if (!withoutPrefix) return null;
 
-  const looksLikePath = /^[a-zA-Z]:[\\/]/.test(withoutPrefix) || withoutPrefix.startsWith("/");
-  const normalized = looksLikePath
-    ? withoutPrefix.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
-    : withoutPrefix;
+  if (looksLikeFilesystemPath(withoutPrefix)) {
+    if (isGenericNonProjectDir(withoutPrefix)) return null;
+    const projectRoot = resolveCanonicalProjectRoot(withoutPrefix);
+    return projectRoot ? `repo:${projectRoot}` : null;
+  }
 
-  return `repo:${normalized}`;
+  return `repo:${withoutPrefix}`;
+}
+
+const FILE_EXT_PATH_RE =
+  /^[a-zA-Z0-9._-]+(?:[\\/][a-zA-Z0-9._-]+)*\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|json|toml|ya?ml|md|css|scss|html|sql|sh|ps1)$/i;
+
+/**
+ * Returns false if a rule explicitly references a relative file path (in backticks)
+ * that no longer exists under the active project root.
+ */
+export function ruleReferencesExistingFiles(content: string, projectRoot: string): boolean {
+  if (!content || !projectRoot || !fs.existsSync(projectRoot)) return true;
+  const matches = content.matchAll(/`([^`\r\n]+)`/g);
+  for (const match of matches) {
+    const token = match[1].trim();
+    if (!token || /\s/.test(token) || /^https?:\/\//i.test(token) || token.startsWith("-")) {
+      continue;
+    }
+    const cleanToken = token.replace(/#L?\d+.*$/, "").replace(/:\d+(?::\d+)?$/, "");
+    if (!FILE_EXT_PATH_RE.test(cleanToken)) continue;
+    const resolved = path.resolve(projectRoot, cleanToken);
+    if (!fs.existsSync(resolved)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Removes legacy `repo:` rule buckets that were erroneously scoped to generic
+ * non-project directories (e.g. `Downloads`, `Desktop`, `Documents`, home, `Temp`).
+ */
+export function cleanupPollutedRepoRuleBuckets(options?: {
+  baseDataDir?: string;
+}): { removedScopes: string[]; removedRows: number } {
+  const db = openMemoryIndexDb(options?.baseDataDir);
+  if (!db) return { removedScopes: [], removedRows: 0 };
+  const rows = db
+    .prepare(`SELECT DISTINCT scope FROM episodic_memories WHERE scope LIKE 'repo:%'`)
+    .all() as Array<{ scope: string }>;
+  const removedScopes: string[] = [];
+  let removedRows = 0;
+  for (const row of rows) {
+    const stripped = row.scope.replace(/^repo:/i, "").trim();
+    if (looksLikeFilesystemPath(stripped) && isGenericNonProjectDir(stripped)) {
+      const res = deleteMemoriesByWorkspaceScope(row.scope, options?.baseDataDir);
+      if (res.ok && res.deletedCount > 0) {
+        removedScopes.push(row.scope);
+        removedRows += res.deletedCount;
+      }
+    }
+  }
+  return { removedScopes, removedRows };
 }
 
 function sanitizeReusableCommand(raw: string): string | null {
@@ -354,6 +427,9 @@ export function buildRepoOperationalBrief(
 ): { block: string; count: number; chars: number } {
   const repoScope = normalizeRepoRuleScope(workspaceScope, options?.cwd);
   if (!repoScope) return { block: "", count: 0, chars: 0 };
+  const scopeRoot = repoScope.replace(/^repo:/i, "").trim();
+  const projectRootForCheck =
+    looksLikeFilesystemPath(scopeRoot) && fs.existsSync(scopeRoot) ? scopeRoot : null;
 
   const maxChars = Math.max(220, Math.min(options?.maxChars ?? DEFAULT_REPO_BRIEF_MAX_CHARS, 1200));
   const records = listScopedMemoriesByTopicPrefix(repoScope, REPO_RULE_TOPIC_PREFIX, {
@@ -363,7 +439,12 @@ export function buildRepoOperationalBrief(
   });
   if (records.length === 0) return { block: "", count: 0, chars: 0 };
 
-  const sorted = [...records].sort((a, b) => {
+  const liveRecords = projectRootForCheck
+    ? records.filter((rec) => ruleReferencesExistingFiles(rec.content, projectRootForCheck))
+    : records;
+  if (liveRecords.length === 0) return { block: "", count: 0, chars: 0 };
+
+  const sorted = [...liveRecords].sort((a, b) => {
     const diff = rankRepoRulePriority(b) - rankRepoRulePriority(a);
     if (diff !== 0) return diff;
     return b.lastUsedAt - a.lastUsedAt;

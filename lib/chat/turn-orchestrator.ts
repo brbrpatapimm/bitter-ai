@@ -23,6 +23,7 @@ import { FileTimeTracker } from "@/lib/code-intel";
 import { ComputerUseActionGuard } from "@/lib/mouse-control";
 import { resolveSessionSubagentModelChain, resolveSubagentModelChain } from "@/lib/subagents";
 import { ToolLoopBreaker } from "@/lib/bitter-guards";
+import { classifyLoopGuardMode } from "@/lib/guards/loop-breaker-rules";
 import { buildFastSemanticSummarizer } from "@/lib/context-compactor";
 import { SemanticStuckDetector, VerifyRetryBudgetTracker } from "@/lib/swe-diagnostics";
 import { FileReadDedupCache, SerialToolBatchTracker } from "@/lib/efficiency-engine";
@@ -110,6 +111,7 @@ export async function runChatTurn(
 
     const maxTotalWebCallsForTurn = autoDeepResearch ? 28 : 12;
     const loopBreaker = new ToolLoopBreaker(3, 5, 4, 6, 8, 14, maxTotalWebCallsForTurn, 6);
+    loopBreaker.setMode(classifyLoopGuardMode(prepared.message, isPlanMode));
     const stuckDetector = new SemanticStuckDetector();
     const computerUseGuard = new ComputerUseActionGuard();
     const fileTimeTracker = new FileTimeTracker();
