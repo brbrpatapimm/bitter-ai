@@ -1,5 +1,13 @@
 import { randomUUID } from "crypto";
-import { countTrackedRepoFiles, createTeamBudgetLedger, planAutoSubagents, runParallelSubagents } from "@/lib/subagents";
+import {
+  countTrackedRepoFiles,
+  createTeamBudgetLedger,
+  isCliModelId,
+  planAutoSubagents,
+  resolveSessionSubagentModelChain,
+  resolveSubagentPreset,
+  runParallelSubagents,
+} from "@/lib/subagents";
 import { assessTaskDepth } from "@/lib/workflow/task-plan";
 import { listLocalEntries } from "@/lib/local-fs";
 import type { SubagentGroupItem } from "@/lib/types";
@@ -93,13 +101,37 @@ export async function launchAutomaticSubagents({
       hasPriorConversationTurns: priorHistoryRows.length > 0,
     });
 
-    const hasFastNonCliSubagentModel = subagentModelChain.some(
-      (id) => !/^(antigravity|gemini-cli|claude-cli|codex-cli)::/i.test(id)
-    );
+    const subRouting = agentPrefs.subagentRouting;
+    const routingMode = subRouting?.mode ?? "inherit_parent";
+    const parentSelectedModel = modelChain[0] ?? null;
+    const parentActiveModel = toolTurn.modelUsed || modelChain[0] || null;
+    const allowCrossProviderFallback = subRouting?.allowCrossProviderFallback ?? false;
+    const allowedFallbackModels = subRouting?.allowedFallbackModels;
+    const roleModels = subRouting?.roleModels;
+    const resolvedTaskChains =
+      autoSubPlan?.tasks.map((task) =>
+        resolveSessionSubagentModelChain({
+          mode: routingMode,
+          preset: resolveSubagentPreset(task.role, task.preset),
+          allowWrite: false,
+          parentSelectedModel,
+          parentActiveModel,
+          roleModels,
+          allowCrossProviderFallback,
+          allowedFallbackModels,
+          liveModels: liveCatalog.models,
+          fallbackChain: routingMode === "auto" ? subagentModelChain : modelChain,
+        }).modelChain
+      ) ?? [];
+    const hasAnyResolvedModel =
+      resolvedTaskChains.some((chain) => chain.length > 0) || subagentModelChain.length > 0;
+    const hasFastNonCliSubagentModel =
+      resolvedTaskChains.some((chain) => chain.some((id) => !isCliModelId(id))) ||
+      (routingMode === "auto" && subagentModelChain.some((id) => !isCliModelId(id)));
     const allowThisAutoSubPlan =
       autoSubPlan &&
       autoSubPlan.tasks.length > 0 &&
-      subagentModelChain.length > 0 &&
+      hasAnyResolvedModel &&
       hasFastNonCliSubagentModel;
 
     if (allowThisAutoSubPlan && autoSubPlan) {
@@ -145,9 +177,15 @@ export async function launchAutomaticSubagents({
       try {
         autoResults = await runParallelSubagents({
           tasks: autoSubPlan.tasks,
-          modelChain: subagentModelChain,
+          modelChain: subagentModelChain.length > 0 ? subagentModelChain : modelChain,
           liveModels: liveCatalog.models,
           smartModelChain: modelChain,
+          routingMode,
+          parentSelectedModel,
+          parentActiveModel,
+          roleModels,
+          allowCrossProviderFallback,
+          allowedFallbackModels,
           canUseLocalFs,
           localCwd: toolTurn.currentLocalCwd,
           allowMutations: false,

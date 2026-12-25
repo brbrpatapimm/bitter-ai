@@ -90,6 +90,7 @@ export async function resumeSubagentSession(params: {
   checkpointOwner?: CheckpointOwner;
   maxSteps?: number;
   perStepTimeoutMs?: number;
+  liveModels?: AvailableModel[];
   onProgress?: (update: SubagentRunResult) => void;
   runnerOverride?: (session: PersistedSubagentSession, message: string) => Promise<string>;
 }): Promise<SubagentRunResult> {
@@ -187,6 +188,7 @@ export async function resumeSubagentSession(params: {
         : {}),
     },
     modelChain: sess.modelChain,
+    liveModels: params.liveModels,
     pinnedModel: sess.pinnedModel ?? null,
     routingMode: sess.routingMode,
     allowCrossProviderFallback: sess.allowCrossProviderFallback,

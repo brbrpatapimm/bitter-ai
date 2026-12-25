@@ -229,6 +229,7 @@ export async function handleMessageSubagent(context: ToolExecutionContext): Prom
     send,
     fileMap,
     isPlanMode,
+    liveCatalog,
     request,
     turnCheckpointId,
     checkpointOwner,
@@ -263,6 +264,7 @@ export async function handleMessageSubagent(context: ToolExecutionContext): Prom
       forbiddenTargets,
       checkpointId: turnCheckpointId,
       checkpointOwner,
+      liveModels: liveCatalog.models,
     });
     chatMessages.push({
       role: "tool",
