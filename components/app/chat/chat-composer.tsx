@@ -1,12 +1,15 @@
 "use client";
 
+import * as React from "react";
 import { motion } from "motion/react";
 import { BookOpen, Code2, Search, Wrench } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { GoalStatusBanner } from "@/components/app/goal-status-banner";
 import { PromptQueueCrown } from "@/components/app/prompt-queue-crown";
 import { QuestionDock } from "@/components/app/question-dock";
 import { ComposerAutocomplete } from "@/components/app/composer-autocomplete";
 import { springs } from "@/lib/motion";
+import type { PersistedGoalState } from "@/lib/chat/goal-mode";
 import type { ChatPaneProps } from "./chat-types";
 import type { ChatComposerState } from "./use-chat-composer";
 import { ComposerAttachments } from "./composer-attachments";
@@ -48,9 +51,50 @@ export function ChatComposer({ props, draft, isEmptyStartState, isStreamingThisC
   isStreamingThisConv: boolean;
 }) {
   const {
-    activeQuestion, isStreaming, onAnswerQuestion, onDismissQuestion, promptQueue,
+    activeConversation, isDesktop, activeGoalState, onChangeGoalState,
+    activeQuestion, isStreaming, onStopStreaming, onSendMessage, onAnswerQuestion, onDismissQuestion, promptQueue,
     onAddQueuedPrompt, onEditQueued, onRemoveQueued, onReorderQueued, onSendQueuedNow, onResumeQueue, onClearQueue,
   } = props;
+  const activeConvId = activeConversation?.id ?? null;
+
+  React.useEffect(() => {
+    if (!isDesktop || !activeConvId || !onChangeGoalState) return;
+    let cancelled = false;
+    fetch(`/api/goals?conversationId=${encodeURIComponent(activeConvId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { ok?: boolean; goal?: PersistedGoalState | null } | null) => {
+        if (cancelled || !data?.ok) return;
+        onChangeGoalState(activeConvId, data.goal ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeConvId, isDesktop, onChangeGoalState]);
+
+  const mutateGoal = React.useCallback(
+    async (action: "pause" | "cancel" | "clear") => {
+      if (!activeConvId) return;
+      if ((action === "pause" || action === "cancel") && isStreamingThisConv) {
+        onStopStreaming();
+      }
+      try {
+        const res = await fetch("/api/goals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action, conversationId: activeConvId }),
+        });
+        const data = (await res.json().catch(() => null)) as { ok?: boolean; goal?: PersistedGoalState | null } | null;
+        if (data?.ok && onChangeGoalState) {
+          onChangeGoalState(activeConvId, data.goal ?? null);
+        }
+      } catch {
+        // Non-fatal UI goal sync error
+      }
+    },
+    [activeConvId, isStreamingThisConv, onChangeGoalState, onStopStreaming]
+  );
+
   const { input, handleSubmit, queueAddSignal, handleSelectGhostAction } = draft;
   const { isDraggingOver, setIsDraggingOver, fileInputRef, handleAddFiles } = draft.files;
   const { activeAcTrigger, filteredSlashItems, mentionItems, acIndex, setAcIndex, handleSelectSlashItem, handleSelectMentionItem } = draft.autocomplete;
@@ -87,6 +131,16 @@ export function ChatComposer({ props, draft, isEmptyStartState, isStreamingThisC
               onSelectMention={handleSelectMentionItem}
             />
           </div>
+
+          {/* Persistent Autonomous /goal Status Banner */}
+          <GoalStatusBanner
+            goal={activeGoalState ?? null}
+            isStreaming={isStreamingThisConv}
+            onPause={() => void mutateGoal("pause")}
+            onResume={() => void onSendMessage("/goal resume")}
+            onCancel={() => void mutateGoal("cancel")}
+            onDismiss={() => void mutateGoal("clear")}
+          />
 
           {/* Antigravity-Style Interactive Question Dock right above the chat composer */}
           <QuestionDock

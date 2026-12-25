@@ -15,7 +15,7 @@ import type { ChatSendOptions } from "./shell-types";
 export interface ChatStreamEffects {
   conversation: Pick<ReturnType<typeof useConversationsState>, "activeConversationIdRef" | "setActiveConversationId" | "setConversations" | "setMessages">;
   presentation: Pick<ReturnType<typeof useShellPanels>, "setActiveQuestion" | "setActiveProposalId" | "setShowEditor" | "setRightTab">;
-  stream: Pick<ReturnType<typeof useChatStreamState>, "cancelAutoRetryCountdown" | "rateLimitAutoRetriedRef" | "activeDraftKeyRef" | "abortByConvRef" | "nextRunIdRef" | "setActiveDraftKey" | "lastPromptByConvRef" | "setChatError" | "setFallbackFrom" | "setStreamsByConv" | "updateConvStream" | "setActiveModelUsed" | "setLiveContextStats" | "setLiveIntelligenceEvents" | "setLatestStreamedMsgId">;
+  stream: Pick<ReturnType<typeof useChatStreamState>, "cancelAutoRetryCountdown" | "rateLimitAutoRetriedRef" | "activeDraftKeyRef" | "abortByConvRef" | "nextRunIdRef" | "setActiveDraftKey" | "lastPromptByConvRef" | "setChatError" | "setFallbackFrom" | "setStreamsByConv" | "updateConvStream" | "setActiveModelUsed" | "setLiveContextStats" | "setLiveIntelligenceEvents" | "setLatestStreamedMsgId" | "setGoalStateForConv">;
   queue: Pick<ReturnType<typeof usePromptQueueRunner>, "queueByConvRef" | "setConvQueueState" | "syncQueueToServer" | "userStoppedByConvRef" | "immediateNextByConvRef" | "setQueueByConv" | "enqueueForConversation" | "onTurnFinished">;
   workspace: Pick<ReturnType<typeof useWorkspacesState>, "activeWorkspaceId" | "sortedWorkspaces" | "wsMetaMap" | "loadWorkspaceFiles">;
   background: Pick<ReturnType<typeof useBackgroundActivity>, "setBgSessions" | "bgControllersRef">;

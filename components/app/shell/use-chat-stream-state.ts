@@ -1,6 +1,7 @@
 import * as React from "react";
 import { type LiveContextStats, type LiveIntelligenceEvent } from "@/components/app/overview-panel";
 import type { AgentToolItem, ChatAttachment, PlanStep, StreamingToolTrace, SubagentGroupItem } from "@/lib/types";
+import type { PersistedGoalState } from "@/lib/chat/goal-mode";
 
 import type { ConvStreamState } from "./shell-types";
 
@@ -22,6 +23,12 @@ export function useChatStreamState({
 
   const [liveContextStats, setLiveContextStats] = React.useState<LiveContextStats | null>(null);
   const [liveIntelligenceEvents, setLiveIntelligenceEvents] = React.useState<LiveIntelligenceEvent[]>([]);
+  const [goalStateByConv, setGoalStateByConv] = React.useState<Record<string, PersistedGoalState | null>>({});
+
+  const setGoalStateForConv = React.useCallback((convId: string, next: PersistedGoalState | null) => {
+    if (!convId) return;
+    setGoalStateByConv((prev) => ({ ...prev, [convId]: next }));
+  }, []);
 
   React.useEffect(() => {
     activeDraftKeyRef.current = activeDraftKey;
@@ -85,6 +92,7 @@ export function useChatStreamState({
   const streamingSteps = activeStream?.steps ?? EMPTY_STREAM_STEPS;
   const streamingPlan = activeStream?.plan ?? EMPTY_STREAM_PLAN;
   const streamingSubagents = activeStream?.subagents ?? EMPTY_STREAM_SUBAGENTS;
+  const activeGoalState = currentStreamKey ? (goalStateByConv[currentStreamKey] ?? null) : null;
 
   const streamsByConvRef = React.useRef(streamsByConv);
   streamsByConvRef.current = streamsByConv;
@@ -115,6 +123,9 @@ export function useChatStreamState({
     setLiveContextStats,
     liveIntelligenceEvents,
     setLiveIntelligenceEvents,
+    goalStateByConv,
+    setGoalStateForConv,
+    activeGoalState,
     updateConvStream,
     latestStreamedMsgId,
     setLatestStreamedMsgId,

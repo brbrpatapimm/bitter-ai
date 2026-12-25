@@ -67,7 +67,7 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandItem[] = [
     id: "cmd-goal",
     command: "goal",
     title: "/goal",
-    description: "Run autonomously end-to-end with checkpoints & verification (24-step cap, stoppable anytime)",
+    description: "Run an autonomous multi-round loop with persistence, verification gates & Stop control (auto-continues until GOAL_COMPLETE)",
     category: "built-in",
     badge: "Auto",
     immediate: false,

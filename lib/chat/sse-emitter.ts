@@ -8,6 +8,7 @@ export type ChatStreamEvent =
   | "done"
   | "error"
   | "follow_up_chips"
+  | "goal_state"
   | "image_preview"
   | "intelligence_event"
   | "live_update"

@@ -33,6 +33,7 @@ interface PersistFinalReplyInput {
   fromQueue: PreparedChatTurn["fromQueue"];
   queueItemId: PreparedChatTurn["queueItemId"];
   getPersistedUserMessageId: PreparedChatTurn["getPersistedUserMessageId"];
+  goalState?: import("@/lib/chat/goal-mode").PersistedGoalState | null;
 }
 
 async function saveAssistantRow(params: {
@@ -144,7 +145,7 @@ export async function persistFinalReply(
     request, message, isPlanMode, turnMode, traceRecorder, persistPartialOnInterrupt,
     toolTurn, agentPrefs, send, collectedToolItems, turnProgress, auth,
     activeConversationId, canUseLocalFs, turnCheckpointId, fromQueue, queueItemId,
-    getPersistedUserMessageId,
+    getPersistedUserMessageId, goalState,
   } = input;
 
   if (request?.signal.aborted) {
@@ -191,7 +192,7 @@ export async function persistFinalReply(
     outcomeItem
   );
 
-  const finalContentText = toolTurn.assistantText.trim() || "Langkah selesai dijalankan.";
+  const finalContentText = toolTurn.assistantText.trim() || "Completed.";
   await saveAssistantRow({
     auth,
     activeConversationId,
@@ -270,6 +271,7 @@ export async function persistFinalReply(
     fallbackFrom: turnProgress.fallbackFrom,
     message: emittedFinalMessage,
     turnOutcome,
+    ...(goalState ? { goalState } : {}),
   });
 
   return { finalContentText, turnOutcome };

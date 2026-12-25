@@ -99,6 +99,7 @@ export async function runAgentSteps(context: RunAgentStepsInput) {
   for (let step = 0; !request.signal.aborted && step < effectiveMaxSteps; step++) {
     if (request.signal.aborted) break;
     if (isManualCompactTurn && !manualCompactRestPrompt) break;
+    turnProgress.stepsExecutedInRound += 1;
 
     await prepareStepContext({ ...context, step });
 
@@ -125,6 +126,9 @@ export async function runAgentSteps(context: RunAgentStepsInput) {
 
     if (!stepProgress.completionOk && stepProgress.lastErr) throw stepProgress.lastErr;
     if (request.signal.aborted) break;
+    if (stepProgress.stepText.trim()) {
+      turnProgress.lastStepText = stepProgress.stepText;
+    }
 
     const calls = normalizeToolCalls(Array.from(toolCallMap.values()));
     if (isFinalWrapUpStep) {

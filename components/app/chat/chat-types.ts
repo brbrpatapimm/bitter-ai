@@ -16,6 +16,7 @@ import type {
   WorkspaceData,
 } from "@/lib/types";
 import { type PromptQueueState } from "@/lib/prompt-queue";
+import type { PersistedGoalState } from "@/lib/chat/goal-mode";
 
 export interface ChatPaneProps {
   viewMode: "inbox" | "chat";
@@ -100,6 +101,8 @@ export interface ChatPaneProps {
   onAnswerQuestion?: (answerText: string) => void;
   onDismissQuestion?: () => void;
   activeUiReferenceId?: string | null;
+  activeGoalState?: PersistedGoalState | null;
+  onChangeGoalState?: (conversationId: string, goal: PersistedGoalState | null) => void;
   onOpenUiReference?: (item: UiReferenceShowcaseItem) => void;
   onOpenFileLink?: (href: string) => void;
 }

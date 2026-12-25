@@ -1,5 +1,6 @@
 import { type LiveIntelligenceEvent } from "@/components/app/overview-panel";
 import type { PlanStep, SubagentGroupItem } from "@/lib/types";
+import type { PersistedGoalState } from "@/lib/chat/goal-mode";
 
 import type { ChatStreamEffects, StreamRun, StreamEventHandler } from "./chat-stream-context";
 import { summarizePreview } from "./chat-stream-preview";
@@ -43,7 +44,7 @@ const toolLabels = new Map([
 
 export function createProgressEvents(effects: ChatStreamEffects, run: StreamRun): Record<string, StreamEventHandler> {
   const { fgSessionKey, isViewingThisStream } = run;
-  const { updateConvStream, setLiveContextStats, setLiveIntelligenceEvents } = effects.stream;
+  const { updateConvStream, setLiveContextStats, setLiveIntelligenceEvents, setGoalStateForConv } = effects.stream;
   const { setBgSessions } = effects.background;
   return {
     tool_call(payload) {
@@ -226,6 +227,17 @@ export function createProgressEvents(effects: ChatStreamEffects, run: StreamRun)
       if (Array.isArray(payload.steps)) {
         const nextSteps = payload.steps as PlanStep[];
         updateConvStream(run.streamKey, (cur) => ({ ...cur, plan: nextSteps }));
+      }
+    },
+    goal_state(payload) {
+      const targetConvId =
+        run.resolvedConvId ||
+        (run.streamKey && !run.streamKey.startsWith("__draft__:") ? run.streamKey : null);
+      if (!targetConvId) return;
+      if (payload.goal && typeof payload.goal === "object") {
+        setGoalStateForConv(targetConvId, payload.goal as PersistedGoalState);
+      } else if (payload.goal === null) {
+        setGoalStateForConv(targetConvId, null);
       }
     },
   };

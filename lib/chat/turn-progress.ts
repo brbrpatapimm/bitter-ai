@@ -15,6 +15,10 @@ export interface TurnRunProgress {
   forceFinalWrapUp: boolean;
   exitedByLimit: boolean;
   exitedByLoopBreaker: boolean;
+  stepsExecutedInRound: number;
+  lastStepText: string;
+  emittedInteractiveAskUser: boolean;
+  emittedInteractivePlan: boolean;
   passiveDeferralNudged: boolean;
   unfulfilledAnnouncementNudged: boolean;
   acpNativeToolRecoveries: number;
@@ -59,6 +63,10 @@ export function createTurnRunProgress(pendingUserInsert: Promise<void> | null): 
     forceFinalWrapUp: false,
     exitedByLimit: false,
     exitedByLoopBreaker: false,
+    stepsExecutedInRound: 0,
+    lastStepText: "",
+    emittedInteractiveAskUser: false,
+    emittedInteractivePlan: false,
     passiveDeferralNudged: false,
     unfulfilledAnnouncementNudged: false,
     acpNativeToolRecoveries: 0,
