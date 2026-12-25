@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.16.0-beta.14 — Full English UI Sweep, Spec-Aware Critic, Candidate Skill Manager & `/goal` Hardening
+
+- **English UI & Server Sweep (`#159`):** Translated remaining hardcoded Indonesian UI/error/toast strings across Undo Dialog, Undo Preview Panel, Conversation Undo, Manual Compaction, Chat Composer, Main Pane, and Desktop Control confirmation prompts (keeping safety input-intent regexes intact).
+- **`/goal` Hardening & Visibility (`#159`):** Fixed `totalToolCalls` under-counting via `turnProgress.toolCallsExecutedInRound`, stripped leading UTF-8 BOM in `goal-store.ts`, added a live round-limit dropdown (`6`, `12`, `24`, `Unlimited (∞)`) in `GoalStatusBanner`, and added sidebar `/goal` status dots hydrated via `GET /api/goals`.
+- **Spec-Aware Adversarial Critic (`#160`):** Expanded `userRequest` context to 1,200 chars, required verbatim `evidence` snippets, and filtered out speculative nitpicks, ungrounded `unknown` files, and false-positive absolute-path demands when filenames were requested.
+- **Candidate Skill Review UI (`#160`):** Added path-traversal-safe `.candidates/` helpers (`lib/skills/candidates.ts`), `GET ?candidates=1` + `POST delete_candidate` + directory promotion in `/api/customizations/skills`, and the English `CandidateSkillsSection` in Extensions → Skills with Preview, Promote, and Delete.
+- **Modularity & Playwright E2E (`#161`):** Split `lib/chat/goal-mode.ts` (624 LOC) into warning-free `goal-types.ts`, `goal-parser.ts`, and `goal-evaluator.ts` behind a clean barrel, and added `tests/e2e/goal-banner.spec.ts` covering sidebar goal dot, banner rendering, limit updates, Cancel, and Dismiss.
+
+
 ## v0.16.0-beta.13 — Persistent Multi-Round Autonomous `/goal` Engine
 
 - Upgraded **`/goal`** into a persistent, multi-round autonomous execution loop with configurable flags (`--max-rounds=N`, `--unlimited`, `--steps=N`, `--timeout=Nm`, `--no-auto-continue`) and lifecycle commands (`status`, `pause`, `resume`, `cancel`) (#157).
