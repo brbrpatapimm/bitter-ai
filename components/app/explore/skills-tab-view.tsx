@@ -10,6 +10,7 @@ import type { InstalledSkillClient, SkillGroup, SkillSourceFilter } from "./type
 import { SKILL_SECONDARY_BUTTON_CLASS } from "./utils";
 import { SkillCard } from "./skill-card";
 import { BuiltInSkillsBundle } from "./builtin-skills-bundle";
+import { CandidateSkillsSection } from "./candidate-skills-section";
 import { ExternalSkillGroups } from "./external-skill-groups";
 
 interface SkillsFilterCounts {
@@ -43,6 +44,7 @@ interface SkillsTabViewProps {
   onToggleSkill: (skill: InstalledSkillClient, next: boolean) => void;
   onOpenMarketplaceSkills: () => void;
   onOpenGithubDialog: () => void;
+  onRefreshSkills?: () => void;
 }
 
 export function SkillsTabView({
@@ -68,6 +70,7 @@ export function SkillsTabView({
   onToggleSkill,
   onOpenMarketplaceSkills,
   onOpenGithubDialog,
+  onRefreshSkills,
 }: SkillsTabViewProps) {
   const filterPills = [
     { id: "all", label: `All (${counts.all})` },
@@ -113,6 +116,8 @@ export function SkillsTabView({
           </span>
         )}
       </div>
+
+      <CandidateSkillsSection onPromoted={onRefreshSkills} />
 
       {loadingSkills ? (
         <div className="flex items-center justify-center rounded-xl border border-border bg-card py-14 text-xs text-foreground/80">
