@@ -11,12 +11,15 @@ import { EpisodicMemorySection } from "./episodic-memory-section";
 import { HabitsSection } from "./habits-section";
 import { SearchApiKeysCard } from "./search-api-keys-card";
 import { SettingsSwitch } from "./settings-switch";
+import { SubagentRoutingSection } from "./subagent-routing-section";
+import type { AvailableModel } from "@/lib/models";
 import type {
   ActiveWorkspaceRef,
   EpisodicMemoryItem,
   HabitItem,
   SearchKeyProvider,
   SearchKeyStatus,
+  SubagentRoutingState,
 } from "./settings-types";
 
 interface EpisodicControlsProps {
@@ -54,6 +57,11 @@ interface EpisodicControlsProps {
 interface AgentTabProps {
   activeTraitCount: number;
   autoSubagentsEnabled: boolean;
+  models?: AvailableModel[];
+  subagentRouting?: SubagentRoutingState;
+  savingSubagentRouting?: boolean;
+  onUpdateSubagentRouting?: (patch: Partial<SubagentRoutingState>) => void;
+  onResetSubagentRouting?: () => void;
   autoMemoryEnabled: boolean;
   globalMemoryDraft: string;
   savingMemory: boolean;
@@ -80,6 +88,11 @@ interface AgentTabProps {
 export function AgentTab({
   activeTraitCount,
   autoSubagentsEnabled,
+  models = [],
+  subagentRouting,
+  savingSubagentRouting,
+  onUpdateSubagentRouting,
+  onResetSubagentRouting,
   autoMemoryEnabled,
   globalMemoryDraft,
   savingMemory,
@@ -131,7 +144,7 @@ export function AgentTab({
           </Button>
         </CardRow>
 
-        <div className="p-4">
+        <div className="space-y-3 p-4">
           <div className="flex items-center justify-between gap-4">
             <div className="space-y-0.5">
               <CardTitle>Auto-spawn sub-agents</CardTitle>
@@ -145,6 +158,15 @@ export function AgentTab({
               onToggle={onToggleAutoSubagents}
             />
           </div>
+          {subagentRouting && onUpdateSubagentRouting && onResetSubagentRouting && (
+            <SubagentRoutingSection
+              models={models}
+              routing={subagentRouting}
+              disabled={savingSubagentRouting}
+              onUpdate={onUpdateSubagentRouting}
+              onReset={onResetSubagentRouting}
+            />
+          )}
         </div>
 
         <div className="space-y-3 p-4">

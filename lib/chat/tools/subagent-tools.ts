@@ -161,6 +161,14 @@ export async function handleSpawnSubagents(context: ToolExecutionContext): Promi
         modelChain: subagentModelChain.length > 0 ? subagentModelChain : modelChain,
         liveModels: liveCatalog.models,
         smartModelChain: modelChain,
+        routingMode: context.agentPrefs.subagentRouting?.mode ?? "inherit_parent",
+        parentSelectedModel: modelChain[0] ?? null,
+        parentActiveModel: toolTurn.modelUsed || modelChain[0] || null,
+        roleModels: context.agentPrefs.subagentRouting?.roleModels,
+        parentGroupId: groupId,
+        allowCrossProviderFallback:
+          context.agentPrefs.subagentRouting?.allowCrossProviderFallback ?? false,
+        allowedFallbackModels: context.agentPrefs.subagentRouting?.allowedFallbackModels,
         canUseLocalFs,
         localCwd: toolTurn.currentLocalCwd,
         allowMutations: !isPlanMode,
@@ -221,6 +229,7 @@ export async function handleMessageSubagent(context: ToolExecutionContext): Prom
     send,
     fileMap,
     isPlanMode,
+    liveCatalog,
     request,
     turnCheckpointId,
     checkpointOwner,
@@ -255,6 +264,7 @@ export async function handleMessageSubagent(context: ToolExecutionContext): Prom
       forbiddenTargets,
       checkpointId: turnCheckpointId,
       checkpointOwner,
+      liveModels: liveCatalog.models,
     });
     chatMessages.push({
       role: "tool",

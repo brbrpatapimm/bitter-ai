@@ -21,7 +21,7 @@ import { getClientForModel } from "@/lib/llm";
 import { AdaptiveStrategyTracker } from "@/lib/agent-brain";
 import { FileTimeTracker } from "@/lib/code-intel";
 import { ComputerUseActionGuard } from "@/lib/mouse-control";
-import { resolveSubagentModelChain } from "@/lib/subagents";
+import { resolveSessionSubagentModelChain, resolveSubagentModelChain } from "@/lib/subagents";
 import { ToolLoopBreaker } from "@/lib/bitter-guards";
 import { buildFastSemanticSummarizer } from "@/lib/context-compactor";
 import { SemanticStuckDetector, VerifyRetryBudgetTracker } from "@/lib/swe-diagnostics";
@@ -141,8 +141,24 @@ export async function runChatTurn(
             collectedToolItems,
           });
 
-    // Fast non-CLI API model chain for parallel sub-agents (avoids blocking single-session CLI daemons)
-    const subagentModelChain = resolveSubagentModelChain(liveCatalog.models, modelChain);
+    // Session-aware sub-agent model chain (R01/R05): honor inherit_parent / custom routing policy.
+    // Default inherit_parent keeps the user's selected/active session model strictly first without
+    // forcing silent failover onto unrelated API providers.
+    const subRouting = prepared.agentPrefs.subagentRouting;
+    const subagentModelChain =
+      subRouting?.mode === "auto"
+        ? resolveSubagentModelChain(liveCatalog.models, modelChain)
+        : resolveSessionSubagentModelChain({
+            mode: subRouting?.mode ?? "inherit_parent",
+            preset: "reviewer",
+            parentSelectedModel: modelChain[0] ?? null,
+            parentActiveModel: modelChain[0] ?? null,
+            roleModels: subRouting?.roleModels,
+            allowCrossProviderFallback: subRouting?.allowCrossProviderFallback ?? false,
+            allowedFallbackModels: subRouting?.allowedFallbackModels,
+            liveModels: liveCatalog.models,
+            fallbackChain: modelChain,
+          }).modelChain;
 
     // Pre-flight Auto-Spawn Sub-Agents (parallel read-only scouts for deep audits, perf debugging & multi-module tasks)
     await launchAutomaticSubagents({

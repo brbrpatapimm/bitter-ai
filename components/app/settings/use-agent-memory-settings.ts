@@ -18,8 +18,47 @@ import type {
   HabitItem,
   SearchKeyProvider,
   SearchKeyStatus,
+  SubagentRoleKey,
+  SubagentRoutingMode,
+  SubagentRoutingState,
 } from "./settings-types";
 import { useEpisodicMemoryControls } from "./use-episodic-memory-controls";
+
+const DEFAULT_SUBAGENT_ROUTING: SubagentRoutingState = {
+  mode: "inherit_parent",
+  allowCrossProviderFallback: false,
+  roleModels: {},
+};
+
+function normalizeClientSubagentRouting(raw: unknown): SubagentRoutingState {
+  const rec = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const mode: SubagentRoutingMode =
+    rec.mode === "auto" || rec.mode === "custom" || rec.mode === "inherit_parent"
+      ? rec.mode
+      : "inherit_parent";
+  const allowCrossProviderFallback =
+    typeof rec.allowCrossProviderFallback === "boolean"
+      ? rec.allowCrossProviderFallback
+      : mode === "auto";
+  const roleModels: Partial<Record<SubagentRoleKey, string>> = {};
+  if (rec.roleModels && typeof rec.roleModels === "object") {
+    const rm = rec.roleModels as Record<string, unknown>;
+    for (const key of ["planner", "explorer", "coder", "reviewer", "verifier"] as const) {
+      if (typeof rm[key] === "string" && rm[key].trim()) {
+        roleModels[key] = rm[key].trim();
+      }
+    }
+  }
+  const allowedFallbackModels = Array.isArray(rec.allowedFallbackModels)
+    ? rec.allowedFallbackModels.map((v) => String(v ?? "").trim()).filter(Boolean)
+    : undefined;
+  return {
+    mode,
+    allowCrossProviderFallback,
+    roleModels,
+    ...(allowedFallbackModels ? { allowedFallbackModels } : {}),
+  };
+}
 
 export interface AgentPrefsPatch {
   autoMemoryEnabled?: boolean;
@@ -28,6 +67,7 @@ export interface AgentPrefsPatch {
   outputStyle?: OutputStyle;
   customStylePrompt?: string;
   personalization?: PersonalizationConfig;
+  subagentRouting?: Partial<SubagentRoutingState>;
 }
 
 export function useAgentMemorySettings(open: boolean, activeWorkspace?: ActiveWorkspaceRef | null) {
@@ -39,6 +79,10 @@ export function useAgentMemorySettings(open: boolean, activeWorkspace?: ActiveWo
   const [savingPersonalization, setSavingPersonalization] = React.useState(false);
   const [autoMemoryEnabled, setAutoMemoryEnabled] = React.useState(true);
   const [autoSubagentsEnabled, setAutoSubagentsEnabled] = React.useState(true);
+  const [subagentRouting, setSubagentRouting] = React.useState<SubagentRoutingState>(
+    DEFAULT_SUBAGENT_ROUTING
+  );
+  const [savingSubagentRouting, setSavingSubagentRouting] = React.useState(false);
   const [globalMemoryDraft, setGlobalMemoryDraft] = React.useState("");
   const [habitsDraft, setHabitsDraft] = React.useState("");
   const [habitsList, setHabitsList] = React.useState<HabitItem[]>([]);
@@ -76,6 +120,11 @@ export function useAgentMemorySettings(open: boolean, activeWorkspace?: ActiveWo
               ? d.preferences.autoSubagentsEnabled
               : true
           );
+          if (d.preferences.subagentRouting) {
+            setSubagentRouting(normalizeClientSubagentRouting(d.preferences.subagentRouting));
+          } else {
+            setSubagentRouting(DEFAULT_SUBAGENT_ROUTING);
+          }
         }
         if (typeof d.globalMemory === "string") setGlobalMemoryDraft(d.globalMemory);
         if (typeof d.habitsMarkdown === "string") setHabitsDraft(d.habitsMarkdown);
@@ -107,9 +156,116 @@ export function useAgentMemorySettings(open: boolean, activeWorkspace?: ActiveWo
       if (res.ok && !opts?.silent) {
         toast.success("Saved");
       }
+      return res;
     },
     []
   );
+
+  const handleUpdateSubagentRouting = React.useCallback(
+    async (patch: Partial<SubagentRoutingState>) => {
+      const prev = subagentRouting;
+      const mergedRoles: Partial<Record<SubagentRoleKey, string>> = {
+        ...prev.roleModels,
+      };
+      if (patch.roleModels) {
+        for (const [k, v] of Object.entries(patch.roleModels) as Array<[SubagentRoleKey, string | undefined]>) {
+          const trimmed = (v ?? "").trim();
+          if (trimmed) mergedRoles[k] = trimmed;
+          else delete mergedRoles[k];
+        }
+      }
+      const next: SubagentRoutingState = {
+        mode: patch.mode ?? prev.mode,
+        allowCrossProviderFallback:
+          typeof patch.allowCrossProviderFallback === "boolean"
+            ? patch.allowCrossProviderFallback
+            : patch.mode === "auto"
+              ? true
+              : patch.mode === "inherit_parent"
+                ? false
+                : prev.allowCrossProviderFallback,
+        roleModels: mergedRoles,
+        ...(patch.allowedFallbackModels !== undefined
+          ? { allowedFallbackModels: patch.allowedFallbackModels }
+          : prev.allowedFallbackModels
+            ? { allowedFallbackModels: prev.allowedFallbackModels }
+            : {}),
+      };
+      setSubagentRouting(next);
+      setSavingSubagentRouting(true);
+      try {
+        const res = await updateAgentPrefs(
+          {
+            subagentRouting: {
+              mode: next.mode,
+              allowCrossProviderFallback: next.allowCrossProviderFallback,
+              ...(patch.roleModels ? { roleModels: patch.roleModels } : {}),
+              ...(patch.allowedFallbackModels !== undefined
+                ? { allowedFallbackModels: patch.allowedFallbackModels }
+                : {}),
+            },
+          },
+          { silent: true }
+        );
+        if (!res.ok) {
+          setSubagentRouting(prev);
+          toast.error("Failed to save sub-agent routing");
+          return;
+        }
+        const data = await res.json().catch(() => null);
+        if (data?.preferences?.subagentRouting) {
+          setSubagentRouting(normalizeClientSubagentRouting(data.preferences.subagentRouting));
+        }
+        toast.success("Saved");
+      } catch {
+        setSubagentRouting(prev);
+        toast.error("Failed to save sub-agent routing");
+      } finally {
+        setSavingSubagentRouting(false);
+      }
+    },
+    [subagentRouting, updateAgentPrefs]
+  );
+
+  const handleResetSubagentRouting = React.useCallback(async () => {
+    const prev = subagentRouting;
+    setSubagentRouting(DEFAULT_SUBAGENT_ROUTING);
+    setSavingSubagentRouting(true);
+    try {
+      const res = await updateAgentPrefs(
+        {
+          subagentRouting: {
+            mode: "inherit_parent",
+            allowCrossProviderFallback: false,
+            roleModels: {
+              planner: "",
+              explorer: "",
+              coder: "",
+              reviewer: "",
+              verifier: "",
+            },
+            allowedFallbackModels: [],
+          },
+        },
+        { silent: true }
+      );
+      if (!res.ok) {
+        setSubagentRouting(prev);
+        toast.error("Failed to reset sub-agent routing");
+        return;
+      }
+      const data = await res.json().catch(() => null);
+      if (data?.preferences?.subagentRouting) {
+        setSubagentRouting(normalizeClientSubagentRouting(data.preferences.subagentRouting));
+      }
+      toast.success("Sub-agent routing reset");
+    } catch {
+      setSubagentRouting(prev);
+      toast.error("Failed to reset sub-agent routing");
+    } finally {
+      setSavingSubagentRouting(false);
+    }
+  }, [subagentRouting, updateAgentPrefs]);
 
   const commitPersonalization = React.useCallback(
     (next: PersonalizationConfig, opts?: { silent?: boolean }) => {
@@ -245,6 +401,10 @@ export function useAgentMemorySettings(open: boolean, activeWorkspace?: ActiveWo
     setAutoMemoryEnabled,
     autoSubagentsEnabled,
     setAutoSubagentsEnabled,
+    subagentRouting,
+    savingSubagentRouting,
+    handleUpdateSubagentRouting,
+    handleResetSubagentRouting,
     globalMemoryDraft,
     setGlobalMemoryDraft,
     habitsDraft,

@@ -9,10 +9,41 @@ import type {
   AutoSubagentPlan,
   AutoSubagentPlanInput,
   SubagentPreset,
+  SubagentRoleKey,
+  SubagentRoutingMode,
   SubagentRoutingTier,
 } from "./types";
 
 const CLI_MODEL_PREFIX_RE = /^(antigravity|gemini-cli|claude-cli|codex-cli)::/i;
+
+export function isCliModelId(modelId: string | null | undefined): boolean {
+  return Boolean(modelId && CLI_MODEL_PREFIX_RE.test(modelId.trim()));
+}
+
+export function getProviderIdFromModel(modelId: string | null | undefined): string {
+  const trimmed = (modelId ?? "").trim().toLowerCase();
+  if (!trimmed) return "unknown";
+  const idx = trimmed.indexOf("::");
+  return idx > 0 ? trimmed.slice(0, idx) : "gateway";
+}
+
+/**
+ * Returns the proven safe concurrency cap for a model/provider:
+ * single-session CLI daemons are serialized (1), API providers allow up to 2.
+ */
+export function getProviderConcurrencyLimit(modelId: string | null | undefined): number {
+  return isCliModelId(modelId) ? 1 : 2;
+}
+
+export function mapUiRoleToPreset(role: SubagentRoleKey): SubagentPreset {
+  if (role === "explorer") return "researcher";
+  return role;
+}
+
+export function presetToUiRole(preset: SubagentPreset): SubagentRoleKey {
+  if (preset === "researcher" || preset === "custom") return "explorer";
+  return preset;
+}
 
 function dedupeIds(lists: string[][]): string[] {
   const ordered: string[] = [];
@@ -35,14 +66,23 @@ export function resolveSubagentModelChain(
   liveModels: AvailableModel[],
   fallbackChain: string[]
 ): string[] {
+  const byId = new Map(liveModels.map(model => [model.id, model]));
+  const eligible = (id: string) => {
+    const model = byId.get(id);
+    return model?.available !== false && model?.supportsTools !== false &&
+      model?.executionStatus !== "exhausted";
+  };
   const nonCliLive = liveModels.filter(
-    (m) => !CLI_MODEL_PREFIX_RE.test(m.id) && m.supportsTools !== false
+    m => !CLI_MODEL_PREFIX_RE.test(m.id) && eligible(m.id) && !m.excludeFromAutoPool
   );
-  const nonCliFallback = fallbackChain.filter((id) => !CLI_MODEL_PREFIX_RE.test(id));
-  const fastNonCli = resolveDesktopFastModelChain(nonCliLive, nonCliFallback).filter(
-    (id) => !CLI_MODEL_PREFIX_RE.test(id)
-  );
-  return dedupeIds([fastNonCli, nonCliFallback, fallbackChain]);
+  const fallback = fallbackChain.filter(eligible);
+  const nonCliFallback = fallback.filter(id => !CLI_MODEL_PREFIX_RE.test(id));
+  // An empty desktop catalog generates synthetic aliases. For reviewers those
+  // can fill every attempt slot before we reach the user's configured model.
+  const fastNonCli = nonCliLive.length
+    ? resolveDesktopFastModelChain(nonCliLive, nonCliFallback)
+    : [];
+  return dedupeIds([fastNonCli, nonCliFallback, fallback]);
 }
 
 export function resolveTieredSubagentModelChain(params: {
@@ -60,6 +100,150 @@ export function resolveTieredSubagentModelChain(params: {
   }
   const smartest = resolveModelChain("smartest", params.liveModels);
   return { tier: "smart", modelChain: dedupeIds([params.fallbackChain, smartest]) };
+}
+
+/**
+ * Session-aware sub-agent model resolver enforcing R01 (inherit_parent), R02 (pinning),
+ * R03 (health/tool eligibility), R05 (cross-provider fallback policy & allowlist),
+ * and R06 (custom per-role mapping including explorer <-> researcher).
+ */
+export function resolveSessionSubagentModelChain(params: {
+  mode?: SubagentRoutingMode;
+  preset: SubagentPreset;
+  allowWrite?: boolean;
+  requireTools?: boolean;
+  parentSelectedModel?: string | null;
+  parentActiveModel?: string | null;
+  roleModels?: Partial<Record<SubagentRoleKey, string>>;
+  pinnedModel?: string | null;
+  allowCrossProviderFallback?: boolean;
+  allowedFallbackModels?: string[];
+  liveModels: AvailableModel[];
+  fallbackChain: string[];
+}): {
+  mode: SubagentRoutingMode;
+  tier: SubagentRoutingTier;
+  requestedModel: string | null;
+  modelChain: string[];
+  reason: string;
+} {
+  const mode: SubagentRoutingMode = params.mode ?? "inherit_parent";
+  const requireTools = params.requireTools !== false;
+  const byId = new Map(params.liveModels.map((m) => [m.id, m]));
+  const hasCatalog = params.liveModels.length > 0;
+  const isEligible = (id: string): boolean => {
+    const m = byId.get(id);
+    if (!m) return !hasCatalog;
+    if (m.available === false) return false;
+    if (requireTools && m.supportsTools === false) return false;
+    if (m.executionStatus === "exhausted") return false;
+    return true;
+  };
+
+  // Explicit pin always wins and never mixes fallback candidates (R02)
+  const pin = params.pinnedModel?.trim();
+  if (pin) {
+    return {
+      mode,
+      tier: params.preset === "coder" || params.allowWrite ? "smart" : "fast",
+      requestedModel: pin,
+      modelChain: [pin],
+      reason: "explicit_pin",
+    };
+  }
+
+  const allowCross =
+    typeof params.allowCrossProviderFallback === "boolean"
+      ? params.allowCrossProviderFallback
+      : mode === "auto";
+  const allowSet =
+    Array.isArray(params.allowedFallbackModels) && params.allowedFallbackModels.length > 0
+      ? new Set(params.allowedFallbackModels.map((s) => s.trim()).filter(Boolean))
+      : null;
+
+  const filterFallbacks = (primary: string | null, candidates: string[]): string[] => {
+    const primaryProvider = primary ? getProviderIdFromModel(primary) : null;
+    const out: string[] = [];
+    const seen = new Set<string>();
+    if (primary) {
+      out.push(primary);
+      seen.add(primary);
+    }
+    for (const id of candidates) {
+      if (!id || seen.has(id)) continue;
+      if (!isEligible(id)) continue;
+      if (allowSet && !allowSet.has(id)) continue;
+      if (!allowCross && primaryProvider && getProviderIdFromModel(id) !== primaryProvider) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  };
+
+  if (mode === "custom") {
+    const uiRole = presetToUiRole(params.preset);
+    const configured = params.roleModels?.[uiRole]?.trim() || "";
+    const primary = configured || params.parentSelectedModel?.trim() || params.parentActiveModel?.trim() || null;
+    if (!primary) {
+      return {
+        mode,
+        tier: "fast",
+        requestedModel: null,
+        modelChain: [],
+        reason: `No model configured for role "${uiRole}" and no parent model available.`,
+      };
+    }
+    const baseFallbacks = resolveSubagentModelChain(params.liveModels, params.fallbackChain);
+    return {
+      mode,
+      tier: params.preset === "coder" || params.allowWrite ? "smart" : "fast",
+      requestedModel: primary,
+      modelChain: filterFallbacks(primary, baseFallbacks),
+      reason: configured ? `custom_role:${uiRole}` : "custom_fallback_parent",
+    };
+  }
+
+  if (mode === "inherit_parent") {
+    const primary =
+      params.parentSelectedModel?.trim() ||
+      params.parentActiveModel?.trim() ||
+      params.fallbackChain.find(isEligible) ||
+      null;
+    if (!primary) {
+      return {
+        mode,
+        tier: "fast",
+        requestedModel: null,
+        modelChain: [],
+        reason: "No parent selected or active model is available to inherit.",
+      };
+    }
+    const baseFallbacks = dedupeIds([params.fallbackChain, resolveSubagentModelChain(params.liveModels, params.fallbackChain)]);
+    return {
+      mode,
+      tier: params.preset === "coder" || params.allowWrite ? "smart" : "fast",
+      requestedModel: primary,
+      modelChain: filterFallbacks(primary, baseFallbacks),
+      reason: params.parentSelectedModel?.trim() ? "inherit_explicit_parent" : "inherit_active_parent",
+    };
+  }
+
+  // Auto mode preserves existing tiered routing
+  const tiered = resolveTieredSubagentModelChain({
+    preset: params.preset,
+    allowWrite: Boolean(params.allowWrite),
+    liveModels: params.liveModels,
+    fallbackChain: params.fallbackChain,
+  });
+  const filtered = tiered.modelChain.filter((id) => isEligible(id));
+  const primary = filtered[0] ?? null;
+  return {
+    mode: "auto",
+    tier: tiered.tier,
+    requestedModel: primary,
+    modelChain: primary ? filterFallbacks(primary, filtered.slice(1)) : [],
+    reason: `auto_${tiered.tier}`,
+  };
 }
 
 const EXPLICIT_SUBAGENT_PRESETS = new Set<SubagentPreset>([
@@ -165,8 +349,12 @@ export function planAutoSubagents(input: AutoSubagentPlanInput): AutoSubagentPla
   if (shouldSkipAutoSubagents(input, trimmed)) return null;
 
   const clippedRequest = trimmed.slice(0, 700);
+  // Local fixes and acceptance checks alone do not justify two repo-wide scouts.
+  const scopedAudit = /\baudit\b/i.test(trimmed) &&
+    /\b(repo(?:sitory)?|repositori|proyek|project|codebase|sistem|system|aplikasi|app|modul|modules?|security|keamanan|arsitektur|architecture|performance|performa|menyeluruh|mendalam|lintas|seluruh|semua|pr)\b/i.test(trimmed);
   const hasExplicitActionAuditIntent =
-    /\b(audit|analisa\s+mendalam|analisis\s+mendalam|deep\s+(?:dive|analysis|audit)|investigate|investigasi|diagnos[ae]|root\s+cause|kenapa\s+(?:error|gagal|berat|lambat|lemot|crash|lag)|why\s+is\s+(?:it|this)\s+(?:slow|failing|crashing|heavy)|optimi[sz]e|optimasi|bottleneck|memory\s+leak|security\s+(?:audit|review)|review\s+(?:codebase|project|pr|diff)|cek\s+semua|perbaiki|fix\s+(?:bug|error|issue|perf|performance|leak))\b/i.test(trimmed);
+    scopedAudit ||
+    /\b(analisa\s+mendalam|analisis\s+mendalam|deep\s+(?:dive|analysis|audit)|investigate|investigasi|diagnos[ae]|root\s+cause|kenapa\s+(?:error|gagal|berat|lambat|lemot|crash|lag)|why\s+is\s+(?:it|this)\s+(?:slow|failing|crashing|heavy)|optimi[sz]e|optimasi|bottleneck|memory\s+leak|security\s+(?:audit|review)|review\s+(?:codebase|project|pr|diff)|cek\s+semua|fix\s+(?:perf|performance|leak))\b/i.test(trimmed);
   const isCasualStatusOrRatingQuestion =
     /\b(apakah\s+sudah|sudah\s+berjalan|gimana\s+(?:performa|hasil|status|menurutmu)|bagaimana\s+(?:performa|hasil|status)|rating|skor|kesimpulan|menurutmu|apakah\s+normal|sudah\s+normal|how\s+is\s+(?:the\s+)?performance|is\s+it\s+working)\b/i.test(trimmed);
 

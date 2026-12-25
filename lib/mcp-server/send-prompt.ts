@@ -40,7 +40,95 @@ function resolveLocalBitterCliToken(explicitToken?: string, authHeader?: string 
   return "";
 }
 
+interface ChildEvidence {
+  groupId: string;
+  id: string;
+  role?: string;
+  status: "running" | "done" | "failed";
+  autoSpawned: boolean;
+  routingMode?: string;
+  requestedModel?: string;
+  modelUsed?: string;
+  lastAttemptedModel?: string;
+  stepsCount?: number;
+  durationMs?: number;
+  queueWaitMs?: number;
+  attemptCount?: number;
+  attemptedModels?: string[];
+  usageSource?: string;
+  tokensTotal?: number;
+  failureKind?: string;
+  dismissed?: boolean;
+}
+
+function classifyFailure(error: unknown): string {
+  const message = typeof error === "string" ? error : "";
+  if (/abort|cancel/i.test(message)) return "aborted";
+  if (/\b401\b|\b403\b|invalid api key|unauthorized|forbidden|authentication/i.test(message)) return "auth";
+  if (/\b429\b|rate[\s-]*limit|quota/i.test(message)) return "rate_limit";
+  if (/timed?\s*out/i.test(message)) return "timeout";
+  if (/cooldown/i.test(message)) return "cooldown";
+  if (/budget|allowance/i.test(message)) return "budget";
+  if (/empty report/i.test(message)) return "empty_report";
+  if (/connection|econn|fetch failed/i.test(message)) return "connection";
+  return "unknown";
+}
+
+function copyChildMetrics(agent: Record<string, unknown>, item: ChildEvidence) {
+  for (const field of ["role", "routingMode", "requestedModel", "modelUsed", "lastAttemptedModel", "usageSource"] as const) {
+    const value = agent[field];
+    if (typeof value === "string") item[field] = value.slice(0, 160);
+  }
+  for (const field of ["stepsCount", "durationMs", "queueWaitMs", "tokensTotal"] as const) {
+    const value = agent[field];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) item[field] = value;
+  }
+  if (Array.isArray(agent.attempts)) {
+    item.attemptCount = agent.attempts.length;
+    item.attemptedModels = agent.attempts
+      .map((a) => (a && typeof a === "object" && typeof (a as Record<string, unknown>).model === "string"
+        ? String((a as Record<string, unknown>).model).slice(0, 160)
+        : null))
+      .filter((v): v is string => Boolean(v))
+      .slice(0, 12);
+  }
+}
+
+// Snapshots repeat during each wave. Do not copy prompts, summaries or raw errors.
+function collectChildEvidence(data: Record<string, unknown>, children: Map<string, ChildEvidence>) {
+  if (typeof data.id !== "string" || !Array.isArray(data.agents)) return;
+  if (data.dismissed === true) {
+    for (const item of children.values()) {
+      if (item.groupId === data.id) item.dismissed = true;
+    }
+  }
+  for (const raw of data.agents) {
+    if (!raw || typeof raw !== "object") continue;
+    const agent = raw as Record<string, unknown>;
+    if (typeof agent.id !== "string" || /^pending_\d+$/.test(agent.id)) continue;
+    const status = agent.status;
+    if (status !== "running" && status !== "done" && status !== "failed") continue;
+    const key = JSON.stringify([data.id, agent.id]);
+    const previous = children.get(key);
+    const item: ChildEvidence = {
+      ...previous, id: agent.id, groupId: data.id, status,
+      autoSpawned: data.autoSpawned === true || previous?.autoSpawned === true,
+    };
+    copyChildMetrics(agent, item);
+    if (status === "failed") {
+      item.failureKind =
+        typeof agent.failureKind === "string" && agent.failureKind.trim()
+          ? agent.failureKind.trim().slice(0, 40)
+          : classifyFailure(agent.error);
+    } else delete item.failureKind;
+    children.set(key, item);
+  }
+}
+
 interface PromptSseAccum {
+  sawDone: boolean;
+  children: Map<string, ChildEvidence>;
+  toolCallCount: number;
   responseText: string;
   conversationIdOut: string | null;
   modelUsedOut: string | null;
@@ -61,8 +149,13 @@ function applySseEventPayload(
     case "replace_text":
       if (typeof data.text === "string") acc.responseText = data.text;
       return;
+    case "subagent_update":
+      collectChildEvidence(data, acc.children);
+      return;
     case "tool_call":
       if (typeof data.name === "string") {
+        acc.toolCallCount++;
+        if (acc.toolsCalled.length >= 40) return;
         acc.toolsCalled.push({ name: data.name, path: typeof data.path === "string" ? data.path : undefined });
       }
       return;
@@ -75,11 +168,12 @@ function applySseEventPayload(
       return;
     case "done":
     case "partial_saved":
+      if (eventName === "done") acc.sawDone = true;
       if (typeof data.conversationId === "string") acc.conversationIdOut = data.conversationId;
       if (typeof data.modelUsed === "string") acc.modelUsedOut = data.modelUsed;
       return;
     case "error":
-      if (typeof data.message === "string") acc.streamError = data.message;
+      acc.streamError = typeof data.message === "string" && data.message.trim() ? data.message : "Chat stream failed.";
       return;
     default:
       return;
@@ -123,6 +217,7 @@ function buildSendPromptPayload(
 
 async function consumeChatSseStream(res: Response): Promise<PromptSseAccum> {
   const acc: PromptSseAccum = {
+    sawDone: false, children: new Map(), toolCallCount: 0,
     responseText: "", conversationIdOut: null, modelUsedOut: null, planSteps: [], toolsCalled: [], streamError: null,
   };
   const reader = res.body?.getReader();
@@ -197,6 +292,8 @@ export async function handleBitterSendPrompt(
     }
 
     const acc = await consumeChatSseStream(chatRes);
+    controller.signal.throwIfAborted();
+    if (!acc.sawDone && !acc.streamError) acc.streamError = "Chat stream ended before done.";
     return {
       payload: {
         ok: !acc.streamError,
@@ -205,10 +302,13 @@ export async function handleBitterSendPrompt(
         durationMs: Date.now() - startedAt,
         response: acc.responseText.trim(),
         planSteps: acc.planSteps,
-        toolsCalled: acc.toolsCalled.slice(0, 40),
+        toolsCalled: acc.toolsCalled,
+        toolCallCount: acc.toolCallCount,
+        toolsTruncated: acc.toolCallCount > acc.toolsCalled.length,
+        subagents: [...acc.children.values()],
         ...(acc.streamError ? { error: acc.streamError } : {}),
       },
-      isError: Boolean(acc.streamError && !acc.responseText.trim()),
+      isError: Boolean(acc.streamError),
     };
   } catch (err) {
     if (request.signal.aborted) {

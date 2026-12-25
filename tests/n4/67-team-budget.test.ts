@@ -63,6 +63,7 @@ vi.mock("@/lib/llm", () => ({
     },
   }),
   isRateLimitOrRetryableError: () => ({ retryable: true, status: 429 }),
+  isModelOnCooldown: () => false,
   markModelTemporarilyUnavailable: () => undefined,
 }));
 
@@ -88,7 +89,7 @@ afterEach(() => {
   }
 });
 
-describe("Card 67 · Parent team budget reservation across child dispatch (N67A–N67C / Q01, Q07)", () => {
+describe("Card 67 Â· Parent team budget reservation across child dispatch (N67Aâ€“N67C / Q01, Q07)", () => {
   it("N67A: reserves 2,000 synthesis + 1,000 verification from 12,000 total before dispatching 3 equal children (<= 9,000 child pool), blocks zero-allowance dispatch, and keeps parent phases funded without double-counting", async () => {
     const wsDir = makeTempDir("bitter-n67a-");
     const persistPath = path.join(wsDir, "team-budget.json");
@@ -362,8 +363,28 @@ describe("Card 67 · Parent team budget reservation across child dispatch (N67A�
       signal: ac.signal,
     });
     expect(pinnedRes[0].status).toBe("failed");
+    expect(pinnedRes[0].lastAttemptedModel).toBe("fixture::pinned-model");
+    expect(pinnedRes[0].modelUsed).toBeUndefined();
     expect(pinnedRes[0].error).toMatch(/silent provider fallback is blocked/i);
     expect(providerCalls.map((c) => c.model)).toEqual(["fixture::pinned-model"]);
+  });
+
+  it("does not manufacture a completed review when both the response and synthesis are blank", async () => {
+    providerHandler = async () => ({
+      choices: [{ message: { role: "assistant", content: "   ", refusal: null } }],
+    });
+    const [review] = await runParallelSubagents({
+      tasks: [{ role: "Reviewer", prompt: "Inspect the patch" }],
+      modelChain: ["fixture::empty"],
+      canUseLocalFs: true,
+      localCwd: makeTempDir("bitter-empty-review-"),
+      allowMutations: false,
+      fileMap: new Map(),
+      signal: new AbortController().signal,
+    });
+    expect(review.status).toBe("failed");
+    expect(review.error).toMatch(/empty report/i);
+    expect(providerCalls).toHaveLength(2);
   });
 
   it("N67C: Stop during two active children + late usage after reopen closes reservations once without refunding spent tokens on retry", async () => {

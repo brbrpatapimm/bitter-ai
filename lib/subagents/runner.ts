@@ -12,10 +12,10 @@ import { runProjectVerification } from "@/lib/project-intel";
 import type { SubagentRunResult } from "@/lib/types";
 import type { RunSubagentOptions } from "./types";
 import { compressSubagentOutput, saveSubagentSession, trimSubagentMessagesAtomically } from "./sessions";
-import { getSubagentCapabilities, resolveSubagentPreset } from "./routing";
+import { getSubagentCapabilities, isCliModelId, resolveSubagentPreset } from "./routing";
 import { buildSubagentTools } from "./tool-defs";
 import { executeSubagentToolCall, type SubagentToolContext } from "./tool-executor";
-import { buildInitialSubagentMessages, callSubagentModel, getAbortError, stripRawToolMarkup } from "./model-caller";
+import { buildInitialSubagentMessages, callSubagentModel, classifySubagentFailureKind, getAbortError, stripRawToolMarkup } from "./model-caller";
 import { resolveAgentSpawnContext } from "@/lib/workforce/agent-profiles";
 
 function resolveStepToolCalls(
@@ -227,13 +227,25 @@ function buildSubagentRunSetup(opts: RunSubagentOptions) {
   const canVerify = disableTools || planLocked ? false : caps.canVerify;
   const tools = disableTools ? [] : buildSubagentTools(opts.canUseLocalFs, canWrite, canVerify, opts.localCwd);
   const state: SubagentRunResult = {
-    id, role: opts.spec.role.trim() || "Sub-Agent", prompt: opts.spec.prompt.trim(), status: "running", stepsCount: 0, summary: "",
+    id,
+    ...(opts.parentGroupId ? { groupId: opts.parentGroupId } : {}),
+    role: opts.spec.role.trim() || "Sub-Agent",
+    prompt: opts.spec.prompt.trim(),
+    status: "running",
+    ...(opts.routingMode ? { routingMode: opts.routingMode } : {}),
+    requestedModel: opts.pinnedModel ?? opts.modelChain[0] ?? undefined,
+    ...(typeof opts.queueWaitMs === "number" ? { queueWaitMs: opts.queueWaitMs } : {}),
+    attempts: [],
+    stepsCount: 0,
+    summary: "",
   };
   return {
     disableTools,
     planLocked,
     effectiveMaxTokens: opts.maxTokens ?? (disableTools ? 8192 : 4096),
-    perStepTimeoutMs: opts.perStepTimeoutMs ?? 35_000,
+    perStepTimeoutMs:
+      opts.perStepTimeoutMs ??
+      (isCliModelId(opts.pinnedModel ?? opts.modelChain[0]) ? 90_000 : 35_000),
     boundedMaxSteps: disableTools ? 1 : Math.max(4, Math.min(18, maxSteps)),
     preset,
     caps,
@@ -327,12 +339,22 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
     callSubagentModel({
       modelChain: opts.modelChain, messages, tools, withTools,
       maxTokens: effectiveMaxTokens,
+      liveModels: opts.liveModels,
       contextWindowByModel: opts.contextWindowByModel,
       pinnedModel: opts.pinnedModel ?? opts.teamBudget?.pinnedModel ?? null,
+      allowCrossProviderFallback: opts.allowCrossProviderFallback,
+      allowedFallbackModels: opts.allowedFallbackModels,
       teamBudget: opts.teamBudget,
       reservationId: activeReservationId,
       childId: state.id,
       perStepTimeoutMs: setup.perStepTimeoutMs, signal: opts.signal,
+      onAttempt: (a) => {
+        if (!state.attempts) state.attempts = [];
+        if (state.attempts.length < 24) state.attempts.push(a);
+        if (a.outcome === "failed" && a.failureKind) state.failureKind = a.failureKind;
+      },
+      onModelAttempt: (m) => { state.lastAttemptedModel = m; },
+      onProviderWait: (ms) => { state.queueWaitMs = (state.queueWaitMs ?? 0) + ms; },
       onModelUsed: (m) => { state.modelUsed = m; },
     });
 
@@ -391,13 +413,23 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
     }
 
     if (opts.signal.aborted) throw getAbortError(opts.signal);
+    if (!finalSummary.trim()) {
+      state.failureKind = "empty_report";
+      throw new Error("Sub-agent returned an empty report after synthesis.");
+    }
+    delete state.failureKind;
     state.status = "done";
-    state.summary = compressSubagentOutput(finalSummary || "Sub-agent completed its inspection.");
+    state.summary = compressSubagentOutput(finalSummary);
     state.durationMs = Date.now() - t0;
     saveSubagentSession({
       id: state.id, role: state.role, preset, allowWrite: canWrite, canUseLocalFs: opts.canUseLocalFs,
       localCwd: opts.persistLocalCwd || opts.localCwd, allowMutations: opts.allowMutations,
-      modelChain: opts.modelChain, messages: trimSubagentMessagesAtomically(messages, 28), lastUsedAt: Date.now(),
+      modelChain: opts.modelChain,
+      pinnedModel: opts.pinnedModel ?? null,
+      routingMode: opts.routingMode,
+      allowCrossProviderFallback: opts.allowCrossProviderFallback,
+      allowedFallbackModels: opts.allowedFallbackModels,
+      messages: trimSubagentMessagesAtomically(messages, 28), lastUsedAt: Date.now(),
       ...(opts.spec.agentProfileId ? { agentProfileId: opts.spec.agentProfileId } : {}),
       ...(opts.spec.ownerId ? { ownerId: opts.spec.ownerId } : {}),
       ...(opts.spec.workforceDataDir ? { workforceDataDir: opts.spec.workforceDataDir } : {}),
@@ -407,6 +439,9 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
   } catch (err) {
     state.status = "failed";
     state.durationMs = Date.now() - t0;
+    if (!state.failureKind) {
+      state.failureKind = classifySubagentFailureKind(err, { aborted: opts.signal.aborted });
+    }
     state.error = err instanceof Error ? err.message : "Sub-agent failed";
     state.summary = `Failed: ${state.error}`;
     opts.onProgress?.({ ...state });

@@ -15,7 +15,7 @@ import {
   type SubagentTaskSpec,
 } from "./types";
 import { compressSubagentOutput, getSubagentSession, saveSubagentSession } from "./sessions";
-import { resolveSubagentPreset, resolveTieredSubagentModelChain } from "./routing";
+import { getProviderConcurrencyLimit, getProviderIdFromModel, resolveSubagentPreset, resolveSessionSubagentModelChain } from "./routing";
 import { runSingleSubagent } from "./runner";
 import {
   DelegationBudgetPool,
@@ -90,6 +90,7 @@ export async function resumeSubagentSession(params: {
   checkpointOwner?: CheckpointOwner;
   maxSteps?: number;
   perStepTimeoutMs?: number;
+  liveModels?: AvailableModel[];
   onProgress?: (update: SubagentRunResult) => void;
   runnerOverride?: (session: PersistedSubagentSession, message: string) => Promise<string>;
 }): Promise<SubagentRunResult> {
@@ -187,6 +188,11 @@ export async function resumeSubagentSession(params: {
         : {}),
     },
     modelChain: sess.modelChain,
+    liveModels: params.liveModels,
+    pinnedModel: sess.pinnedModel ?? null,
+    routingMode: sess.routingMode,
+    allowCrossProviderFallback: sess.allowCrossProviderFallback,
+    allowedFallbackModels: sess.allowedFallbackModels,
     canUseLocalFs: sess.canUseLocalFs,
     localCwd: sess.localCwd,
     allowMutations: effectivePerms.canWrite,
@@ -463,7 +469,14 @@ export async function runParallelSubagents(params: {
   localCwd: string;
   allowMutations: boolean;
   isPlanMode?: boolean;
+  routingMode?: import("./types").SubagentRoutingMode;
+  parentSelectedModel?: string | null;
+  parentActiveModel?: string | null;
+  roleModels?: Partial<Record<import("./types").SubagentRoleKey, string>>;
+  parentGroupId?: string;
   pinnedModel?: string | null;
+  allowCrossProviderFallback?: boolean;
+  allowedFallbackModels?: string[];
   fileMap: Map<string, string>;
   signal: AbortSignal;
   checkpointId?: string;
@@ -551,13 +564,53 @@ export async function runParallelSubagents(params: {
   }
 
   const targetCount = Math.min(bounded.length, allowedDispatchCount);
-  const concurrency = Math.max(
+  const globalConcurrency = Math.max(
     1,
     Math.min(
       targetCount || 1,
       dispatchPlan ? dispatchPlan.recommendedConcurrency : (params.maxConcurrency ?? SUBAGENT_CONCURRENCY_LIMIT)
     )
   );
+  // Per-provider concurrency gates (R07): single-session CLI daemons stay serialized (1), API providers cap at 2.
+  const providerActive = new Map<string, number>();
+  const providerWaiters = new Map<string, Array<() => void>>();
+  const acquireProviderSlot = async (modelId: string | undefined, signal: AbortSignal): Promise<void> => {
+    const provider = getProviderIdFromModel(modelId);
+    const cap = Math.min(globalConcurrency, getProviderConcurrencyLimit(modelId));
+    while ((providerActive.get(provider) ?? 0) >= cap) {
+      if (signal.aborted) throw new Error("Aborted while waiting for provider slot");
+      await new Promise<void>((resolve) => {
+        const list = providerWaiters.get(provider) ?? [];
+        const onAbort = () => {
+          const cur = providerWaiters.get(provider);
+          if (cur) {
+            const idx = cur.indexOf(wake);
+            if (idx >= 0) cur.splice(idx, 1);
+          }
+          resolve();
+        };
+        const wake = () => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        };
+        list.push(wake);
+        providerWaiters.set(provider, list);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    if (signal.aborted) throw new Error("Aborted while waiting for provider slot");
+    providerActive.set(provider, (providerActive.get(provider) ?? 0) + 1);
+  };
+  const releaseProviderSlot = (modelId: string | undefined): void => {
+    const provider = getProviderIdFromModel(modelId);
+    const next = Math.max(0, (providerActive.get(provider) ?? 1) - 1);
+    providerActive.set(provider, next);
+    const waiters = providerWaiters.get(provider);
+    if (waiters && waiters.length > 0) {
+      const wake = waiters.shift()!;
+      wake();
+    }
+  };
   let nextIdx = 0;
 
   const runWorker = async () => {
@@ -567,9 +620,11 @@ export async function runParallelSubagents(params: {
       if (params.signal.aborted) {
         const cancelledRes: SubagentRunResult = {
           id: `cancelled_${idx}`,
+          ...(params.parentGroupId ? { groupId: params.parentGroupId } : {}),
           role: spec.role.trim() || `Sub-Agent ${idx + 1}`,
           prompt: spec.prompt.trim(),
           status: "failed",
+          failureKind: "aborted",
           stepsCount: 0,
           summary: "Cancelled before dispatch.",
           error: "Aborted before dispatch",
@@ -588,6 +643,7 @@ export async function runParallelSubagents(params: {
             role: spec.role.trim() || `Sub-Agent ${idx + 1}`,
             prompt: spec.prompt.trim(),
             status: "failed",
+            failureKind: "budget",
             stepsCount: 0,
             summary: reserveRes.reason || "Parent delegation budget exhausted.",
             error: reserveRes.reason || "Budget exhausted",
@@ -600,19 +656,31 @@ export async function runParallelSubagents(params: {
 
       const preset = resolveSubagentPreset(spec.role, spec.preset);
       const wantsWrite = !planLocked && Boolean(spec.allowWrite && effectiveAllowMutations);
-      const effectiveChain =
-        effectivePinnedModel
-          ? [effectivePinnedModel]
+      const taskPinnedModel = spec.pinnedModel ?? effectivePinnedModel;
+      const taskRoutingMode = spec.routingMode ?? params.routingMode ?? "inherit_parent";
+      const taskAllowCross = spec.allowCrossProviderFallback ?? params.allowCrossProviderFallback;
+      const taskAllowedFallbacks = spec.allowedFallbackModels ?? params.allowedFallbackModels;
+      const resolvedChain =
+        taskPinnedModel
+          ? { mode: taskRoutingMode, modelChain: [taskPinnedModel] }
           : spec.modelChainOverride && spec.modelChainOverride.length > 0
-            ? spec.modelChainOverride
-            : params.liveModels && params.liveModels.length > 0
-              ? resolveTieredSubagentModelChain({
-                  preset,
-                  allowWrite: wantsWrite,
-                  liveModels: params.liveModels,
-                  fallbackChain: preset === "coder" || wantsWrite ? (params.smartModelChain ?? params.modelChain) : params.modelChain,
-                }).modelChain
-              : params.modelChain;
+            ? { mode: taskRoutingMode, modelChain: spec.modelChainOverride }
+            : resolveSessionSubagentModelChain({
+                mode: taskRoutingMode,
+                preset,
+                allowWrite: wantsWrite,
+                parentSelectedModel: params.parentSelectedModel,
+                parentActiveModel: params.parentActiveModel,
+                roleModels: params.roleModels,
+                allowCrossProviderFallback: taskAllowCross,
+                allowedFallbackModels: taskAllowedFallbacks,
+                liveModels: params.liveModels ?? [],
+                fallbackChain:
+                  preset === "coder" || wantsWrite
+                    ? (params.smartModelChain ?? params.modelChain)
+                    : params.modelChain,
+              });
+      const effectiveChain = resolvedChain.modelChain;
 
       let childReservationId: string | undefined;
       let childMaxTokens = params.maxTokens;
@@ -630,6 +698,7 @@ export async function runParallelSubagents(params: {
             role: spec.role.trim() || `Sub-Agent ${idx + 1}`,
             prompt: spec.prompt.trim(),
             status: "failed",
+            failureKind: "budget",
             stepsCount: 0,
             summary: reserved.reason,
             error: reserved.reason,
@@ -645,37 +714,61 @@ export async function runParallelSubagents(params: {
             : reserved.reservation.reservedTokens;
       }
 
-      const commonOpts: RunSubagentOptions = {
-        spec: planLocked ? { ...spec, allowWrite: false } : spec,
-        modelChain: effectiveChain,
-        canUseLocalFs: params.canUseLocalFs,
-        localCwd: params.localCwd,
-        allowMutations: effectiveAllowMutations,
-        isPlanMode: planLocked,
-        pinnedModel: effectivePinnedModel,
-        contextWindowByModel: contextWindowByModel.size > 0 ? contextWindowByModel : undefined,
-        teamBudget: ledger ?? undefined,
-        reservationId: childReservationId,
-        fileMap: params.fileMap,
-        signal: params.signal,
-        checkpointId: params.checkpointId,
-        checkpointOwner: params.checkpointOwner,
-        maxSteps: params.maxSteps,
-        perStepTimeoutMs: params.perStepTimeoutMs,
-        maxTokens: childMaxTokens,
-        onProgress: (update) => {
-          snapshots[idx] = update;
-          params.onGroupUpdate?.(snapshots.map((s) => ({ ...s })));
-        },
-      };
-
+      const waitStart = Date.now();
+      let acquiredSlot = false;
       let res: SubagentRunResult;
       try {
+        await acquireProviderSlot(effectiveChain[0], params.signal);
+        acquiredSlot = true;
+        const queueWaitMs = Date.now() - waitStart;
+        const commonOpts: RunSubagentOptions = {
+          spec: planLocked ? { ...spec, allowWrite: false } : spec,
+          modelChain: effectiveChain,
+          liveModels: params.liveModels,
+          routingMode: resolvedChain.mode,
+          parentGroupId: params.parentGroupId,
+          queueWaitMs,
+          canUseLocalFs: params.canUseLocalFs,
+          localCwd: params.localCwd,
+          allowMutations: effectiveAllowMutations,
+          isPlanMode: planLocked,
+          pinnedModel: taskPinnedModel,
+          allowCrossProviderFallback: taskAllowCross,
+          allowedFallbackModels: taskAllowedFallbacks,
+          contextWindowByModel: contextWindowByModel.size > 0 ? contextWindowByModel : undefined,
+          teamBudget: ledger ?? undefined,
+          reservationId: childReservationId,
+          fileMap: params.fileMap,
+          signal: params.signal,
+          checkpointId: params.checkpointId,
+          checkpointOwner: params.checkpointOwner,
+          maxSteps: params.maxSteps,
+          perStepTimeoutMs: params.perStepTimeoutMs,
+          maxTokens: childMaxTokens,
+          onProgress: (update) => {
+            snapshots[idx] = update;
+            params.onGroupUpdate?.(snapshots.map((s) => ({ ...s })));
+          },
+        };
         res =
           spec.workspace === "worktree" && wantsWrite && params.canUseLocalFs
             ? await runWorktreeIsolatedSubagent(commonOpts)
             : await runSingleSubagent(commonOpts);
+      } catch (err) {
+        res = {
+          id: `cancelled_${idx}`,
+          ...(params.parentGroupId ? { groupId: params.parentGroupId } : {}),
+          role: spec.role.trim() || `Sub-Agent ${idx + 1}`,
+          prompt: spec.prompt.trim(),
+          status: "failed",
+          failureKind: params.signal.aborted ? "aborted" : "unknown",
+          queueWaitMs: Date.now() - waitStart,
+          stepsCount: 0,
+          summary: params.signal.aborted ? "Cancelled before dispatch." : (err instanceof Error ? err.message : String(err)),
+          error: params.signal.aborted ? "Aborted before dispatch" : (err instanceof Error ? err.message : String(err)),
+        };
       } finally {
+        if (acquiredSlot) releaseProviderSlot(effectiveChain[0]);
         if (params.budgetPool) {
           params.budgetPool.release(leaseId, Math.max(0, snapshots[idx]?.stepsCount ?? 1));
         }
@@ -688,6 +781,6 @@ export async function runParallelSubagents(params: {
     }
   };
 
-  await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+  await Promise.all(Array.from({ length: globalConcurrency }, () => runWorker()));
   return results;
 }

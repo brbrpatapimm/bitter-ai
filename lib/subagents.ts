@@ -4,6 +4,9 @@ export {
   MAX_PARALLEL_SUBAGENTS,
   SUBAGENT_CONCURRENCY_LIMIT,
   type SubagentPreset,
+  type SubagentRoleKey,
+  type SubagentRoutingMode,
+  type SubagentRoutingPreferences,
   type SubagentTaskSpec,
   type AutoSubagentPlanInput,
   type AutoSubagentPlan,
@@ -20,8 +23,14 @@ export {
 } from "./subagents/sessions";
 
 export {
+  isCliModelId,
+  getProviderIdFromModel,
+  getProviderConcurrencyLimit,
+  mapUiRoleToPreset,
+  presetToUiRole,
   resolveSubagentModelChain,
   resolveTieredSubagentModelChain,
+  resolveSessionSubagentModelChain,
   planAutoSubagents,
   resolveSubagentPreset,
   getSubagentCapabilities,
