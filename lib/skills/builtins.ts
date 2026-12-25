@@ -127,12 +127,12 @@ description: Ultra-fast CDP browser DOM & persistent Windows desktop automation 
    - Do NOT pollute the user's Downloads or workspace folder with \`npm init\`, \`playwright\`, or temp scripts!
 2. **1-Call Built-in Web Macros (ALWAYS prefer these first for maximum speed!)**:
    - **WhatsApp Web**: call \`control_app(app="brave", action="whatsapp_send", contact="<name>", text="<message>")\` — searches the contact, opens the chat, verifies the header, sends the message, and verifies delivery in **1 call (~1.5s)**!
-   - **Google Forms**: call \`control_app(app="brave", action="google_forms_build", form_title="...", form_description="...", questions=[{question: "...", options: ["Ya", "Tidak"]}])\` — creates the title, description, and up to 15 questions with options in **1 call (~4s)**!
+   - **Google Forms**: call \`control_app(app="brave", action="google_forms_build", form_title="...", form_description="...", questions=[{question: "...", options: ["Yes", "No"]}])\` — creates the title, description, and up to 15 questions with options in **1 call (~4s)**!
    - **YouTube (videos & playlists)**: call \`control_app(app="brave", action="search_youtube", query="<query or playlist>", autoplay=true|false)\` — automatically supports playlists/mixes and verified playback!
 3. **General Multi-step Web Tasks (Notion, Dashboards, Custom Forms)**:
    - First check if CDP is active via \`control_app(action="list_tabs")\`.
-   - If CDP is OFF for a complex web task (like creating/filling a Google Form), call \`ask_user\` immediately with clickable choices (e.g. \`"Aktifkan Brave CDP sekarang & isi otomatis (Recommended)"\` vs \`"Berikan panduan / Apps Script saja"\`) so the user can click once.
-   - If the user says *"aktifkan CDP"* / *"buatkan form sampai selesai"*, enable CDP with \`control_app(action="enable_browser_cdp", app="brave")\` AND **continue immediately in the same turn** to finish building/filling the form — do NOT stop halfway just to announce "CDP aktif"!
+   - If CDP is OFF for a complex web task (like creating/filling a Google Form), call \`ask_user\` immediately with clickable choices (e.g. \`"Enable Brave CDP now & auto-fill (Recommended)"\` vs \`"Provide guide / Apps Script only"\`) so the user can click once.
+   - If the user asks to enable CDP or finish building a form, enable CDP with \`control_app(action="enable_browser_cdp", app="brave")\` AND **continue immediately in the same turn** to finish building/filling the form — do NOT stop halfway just to announce CDP is active!
    - Once CDP is active, inspect the live DOM in <50ms with \`inspect_app_ui(app="brave", tab_match="<url/title keyword>")\`, then execute multi-step form creation/filling in **1-3 fast tool calls** using \`control_app(app="brave", action="batch", tab_match="...", steps=[...])\` or \`control_app(app="brave", action="eval_js", tab_match="...", script="...")\`.
 4. **Navigating URLs in Brave or Chrome**:
    - NEVER split address-bar typing into \`press_key("ctrl+l")\` + \`type_text\`.
@@ -187,12 +187,12 @@ Be an **agent with initiative**, not a passive error reporter:
   3. Immediately continue and finish the user's original task in the same turn.
 
 ### Case C — Python 3.10+ is NOT installed on the user's PC
-- **DO NOT** just reply *"Python belum terinstall, silakan install manual."*
-- **Take initiative** via \`ask_user\` (in the user's exact language!) offering a 1-click choice:
-  1. \`"Install Python 3.12 + Bitter CLI runtime otomatis sekarang & langsung lanjutkan tugas (Recommended)"\`
-  2. \`"Kerjakan langsung pakai cara alternatif / kontrol GUI tanpa install Python"\`
-  3. \`"Batal"\`
-- If the user approves (or already said *"install aja semua otomatis"* / *"beresin sendiri"*):
+- **DO NOT** just reply *"Python is not installed, please install it manually."*
+- **Take initiative** via \`ask_user\` (matching the user's language) offering a 1-click choice:
+  1. \`"Install Python 3.12 + Bitter CLI runtime automatically now & continue task (Recommended)"\`
+  2. \`"Use an alternative approach / GUI control without installing Python"\`
+  3. \`"Cancel"\`
+- If the user approves (or already asked to install everything automatically):
   - Install Python cleanly: prefer \`uv python install 3.12\` if \`uv\` exists, otherwise:
     \`winget install --id Python.Python.3.12 -e --source winget --accept-package-agreements --accept-source-agreements\`
   - Refresh \`$env:Path\` from Windows Machine + User registry, verify \`python --version\`, install \`cli-anything-hub\`, install the target app harness, and **complete the user's task end-to-end**!

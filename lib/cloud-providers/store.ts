@@ -90,7 +90,7 @@ export function readStore(baseDataDir?: string): StoredCloudProvidersStore {
   const storePath = getCloudProvidersStorePath(baseDataDir);
   if (!fs.existsSync(storePath)) return { entries: [], autoOrder: [] };
   try {
-    const parsed = JSON.parse(fs.readFileSync(storePath, "utf8")) as unknown;
+    const parsed = JSON.parse(fs.readFileSync(storePath, "utf8").replace(/^\uFEFF/, "")) as unknown;
     const list = Array.isArray(parsed)
       ? parsed
       : parsed && typeof parsed === "object" && Array.isArray((parsed as { providers?: unknown[] }).providers)

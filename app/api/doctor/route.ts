@@ -10,6 +10,7 @@ import { detectSandboxCapabilities } from "@/lib/sandbox-exec";
 import { buildRepoOperationalBrief } from "@/lib/repo-learning";
 import { getSwallowedErrorSummary } from "@/lib/metrics/swallowed-errors";
 import { BITTER_APP_VERSION } from "@/lib/app-version";
+import { isLocalDesktopRuntime } from "@/lib/local-fs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -58,7 +59,7 @@ export async function GET(request: Request) {
     "",
     `- **LLM Router**: \`${getFreeLlmBaseUrl()}\` — ${liveCatalog.live ? "Connected" : "Fallback catalog"} (${readyCount} models ready)`,
     `- **Smartest Auto-Selected LLM**: \`${smartest?.name || smartest?.id || "auto"}\``,
-    `- **Active Directory**: \`${cwd || "(cloud workspace)"}\``,
+    `- **Active Directory**: \`${cwd || (isLocalDesktopRuntime() ? "(no workspace selected)" : "(cloud workspace)")}\``,
     `- **Core Intelligence Stack**: Persistent TS LSP · Hybrid Semantic+BM25+AST RRF Search · Two-Tier Compaction (\`/compact\`) · Fast-Scout · Cross-Synthesis Worktree Tournament · Adversarial Diff Critic`,
     `- **Repo Operational Self-Learning**: ${repoBrief.count} active repo rule(s) (${repoBrief.chars} chars)`,
     `- **Execution Sandbox**: \`${sandboxRuntime}\` ${sandboxRuntime === "local" ? "(install Docker Desktop or WSL2 for full `--network=none` container isolation)" : "(hardened isolation ready)"}`,

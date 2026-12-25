@@ -270,7 +270,7 @@ export async function POST(
             scopeChanged: true,
             requiresFreshPreview: true,
             reason: scopeCheck.reason,
-            error: "Cakupan perubahan file atau riwayat berubah sejak pratinjau. Muat ulang pratinjau terlebih dahulu.",
+            error: "File changes or conversation history changed since the preview. Refresh the preview first.",
           },
           { status: 409 }
         );

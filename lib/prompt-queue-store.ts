@@ -199,18 +199,18 @@ export function enqueuePromptInDb(
 ): { ok: true; item: PromptQueueItem } | { ok: false; error: string; status: number } {
   const cleanPrompt = input.prompt.trim();
   if (!cleanPrompt) {
-    return { ok: false, error: "Prompt tidak boleh kosong.", status: 400 };
+    return { ok: false, error: "Prompt cannot be empty.", status: 400 };
   }
   if (cleanPrompt.length > MAX_PROMPT_QUEUE_CHARS) {
     return {
       ok: false,
-      error: `Prompt terlalu panjang (maksimal ${MAX_PROMPT_QUEUE_CHARS} karakter).`,
+      error: `Prompt is too long (maximum ${MAX_PROMPT_QUEUE_CHARS} characters).`,
       status: 400,
     };
   }
   const db = openPromptQueueDb(baseDataDir);
   if (!db) {
-    return { ok: false, error: "SQLite tidak tersedia di runtime ini.", status: 503 };
+    return { ok: false, error: "SQLite is unavailable in this runtime.", status: 503 };
   }
 
   const id =
@@ -233,7 +233,7 @@ export function enqueuePromptInDb(
       db.exec("ROLLBACK");
       return {
         ok: false,
-        error: `Antrean penuh (maksimal ${MAX_PROMPT_QUEUE_ITEMS} item).`,
+        error: `Queue is full (maximum ${MAX_PROMPT_QUEUE_ITEMS} items).`,
         status: 409,
       };
     }
@@ -273,18 +273,18 @@ export function updateQueuedPromptTextInDb(
 ): { ok: true; item: PromptQueueItem } | { ok: false; error: string; status: number } {
   const cleanPrompt = prompt.trim();
   if (!cleanPrompt) {
-    return { ok: false, error: "Prompt tidak boleh kosong.", status: 400 };
+    return { ok: false, error: "Prompt cannot be empty.", status: 400 };
   }
   if (cleanPrompt.length > MAX_PROMPT_QUEUE_CHARS) {
     return {
       ok: false,
-      error: `Prompt terlalu panjang (maksimal ${MAX_PROMPT_QUEUE_CHARS} karakter).`,
+      error: `Prompt is too long (maximum ${MAX_PROMPT_QUEUE_CHARS} characters).`,
       status: 400,
     };
   }
   const db = openPromptQueueDb(baseDataDir);
   if (!db) {
-    return { ok: false, error: "SQLite tidak tersedia di runtime ini.", status: 503 };
+    return { ok: false, error: "SQLite is unavailable in this runtime.", status: 503 };
   }
   const res = db
     .prepare(
@@ -293,7 +293,7 @@ export function updateQueuedPromptTextInDb(
     )
     .run(cleanPrompt, id, conversationId);
   if (!res.changes) {
-    return { ok: false, error: "Item antrean tidak ditemukan.", status: 404 };
+    return { ok: false, error: "Queue item not found.", status: 404 };
   }
   const row = db
     .prepare(
@@ -302,7 +302,7 @@ export function updateQueuedPromptTextInDb(
     )
     .get(id, conversationId);
   if (!row) {
-    return { ok: false, error: "Item antrean tidak ditemukan.", status: 404 };
+    return { ok: false, error: "Queue item not found.", status: 404 };
   }
   return { ok: true, item: rowToQueueItem(row) };
 }

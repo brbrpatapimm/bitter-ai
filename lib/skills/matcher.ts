@@ -252,13 +252,32 @@ function scoreSkillMatch(skill: InstalledSkill, ctx: MatchContext): number | nul
     distinctMatches += overlap;
   }
 
-  // Language-agnostic external skill precision gate:
-  // Prevent single ambiguous technical terms (e.g. "prototype", "migrate", "index") from
+  // Language-agnostic skill precision gate:
+  // Prevent single ambiguous technical/common words (e.g. "type", "prototype", "index") from
   // hijacking unrelated coding prompts unless explicitly invoked or matched by >=2 terms.
   const isExternal = skill.sourceKind === "external";
+  const isSingleWordSlug = !/[-_\s]/.test(slugLower);
+  const isAmbiguousSingleWordSkill =
+    !isAutoLearned &&
+    isSingleWordSlug &&
+    ctx.explicitSlashSlug !== slugLower &&
+    builtinScore === 0 &&
+    !hintMatched;
   const isCuratedMatch = builtinScore > 0 || hintMatched;
-  const minThreshold = isAutoLearned ? 32 : isExternal && !isCuratedMatch ? 30 : 22;
-  const minDistinct = isAutoLearned ? 2 : isCuratedMatch ? 0 : isExternal ? 2 : 1;
+  const minThreshold = isAutoLearned
+    ? 32
+    : isExternal && !isCuratedMatch
+      ? 30
+      : isAmbiguousSingleWordSkill
+        ? 44
+        : 22;
+  const minDistinct = isAutoLearned
+    ? 2
+    : isCuratedMatch
+      ? 0
+      : isExternal || isAmbiguousSingleWordSkill
+        ? 2
+        : 1;
   return score >= minThreshold && distinctMatches >= minDistinct ? score : null;
 }
 

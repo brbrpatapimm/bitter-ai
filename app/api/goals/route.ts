@@ -90,7 +90,7 @@ export async function GET(request: Request) {
   }
 
   const parsed = CONVERSATION_ID_SCHEMA.safeParse(rawConvId);
-  if (!parsed.success) {
+  if (!parsed.success || !UUID_RE.test(parsed.data)) {
     return NextResponse.json({ error: "Invalid conversationId" }, { status: 400 });
   }
   if (!(await verifyConversationOwnership(auth, parsed.data))) {
@@ -123,6 +123,9 @@ export async function POST(request: Request) {
   }
 
   const data = parsed.data;
+  if (!UUID_RE.test(data.conversationId)) {
+    return NextResponse.json({ error: "Invalid conversationId" }, { status: 400 });
+  }
   if (!(await verifyConversationOwnership(auth, data.conversationId))) {
     return NextResponse.json({ error: "Conversation not found" }, { status: 404 });
   }

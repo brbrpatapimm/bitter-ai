@@ -207,7 +207,7 @@ export function readSessionRecoverySnapshot(
     return { snapshot: createEmptyRecoverySnapshot(conversationId), corrupted: false };
   }
   try {
-    const raw = fs.readFileSync(filePath, "utf8");
+    const raw = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
     const parsed = JSON.parse(raw) as Partial<SessionRecoverySnapshot>;
     if (
       !parsed ||

@@ -36,7 +36,7 @@ function matchMediaFastPath(raw: string, low: string): DirectFastPathMatch | nul
       label: `Play media on ${mediaApp}`,
       params: { app: mediaApp, action: "media", mediaAction: "play", tabMatch: "youtube" },
       formatReply: (r) =>
-        r.title ? `Selesai. **${r.title}** sedang diputar.` : "Selesai. Media sedang diputar.",
+        r.title ? `Done. Playing **${r.title}**.` : "Done. Media playback started.",
     };
   }
   if (
@@ -48,7 +48,7 @@ function matchMediaFastPath(raw: string, low: string): DirectFastPathMatch | nul
       label: `Pause media on ${mediaApp}`,
       params: { app: mediaApp, action: "media", mediaAction: "pause", tabMatch: "youtube" },
       formatReply: (r) =>
-        r.title ? `Selesai. **${r.title}** di-pause.` : "Selesai. Media di-pause.",
+        r.title ? `Done. Paused **${r.title}**.` : "Done. Media paused.",
     };
   }
   if (
@@ -59,7 +59,7 @@ function matchMediaFastPath(raw: string, low: string): DirectFastPathMatch | nul
     return {
       label: `Next track on ${mediaApp}`,
       params: { app: mediaApp, action: "media", mediaAction: "next", tabMatch: "youtube" },
-      formatReply: () => "Selesai. Pindah ke lagu/video berikutnya.",
+      formatReply: () => "Done. Skipped to the next track/video.",
     };
   }
   if (
@@ -68,28 +68,28 @@ function matchMediaFastPath(raw: string, low: string): DirectFastPathMatch | nul
     return {
       label: `Previous track on ${mediaApp}`,
       params: { app: mediaApp, action: "media", mediaAction: "previous", tabMatch: "youtube" },
-      formatReply: () => "Selesai. Kembali ke lagu/video sebelumnya.",
+      formatReply: () => "Done. Returned to the previous track/video.",
     };
   }
   if (/^(?:tolong\s+|coba\s+)?(?:mute|unmute|bisukan)(?:\s+(?:suara|audio|video|lagu))?[!.]?$/i.test(raw)) {
     return {
       label: `Toggle mute on ${mediaApp}`,
       params: { app: mediaApp, action: "media", mediaAction: "mute", tabMatch: "youtube" },
-      formatReply: () => "Selesai. Status mute diubah.",
+      formatReply: () => "Done. Mute state toggled.",
     };
   }
   if (/^(?:tolong\s+|coba\s+)?(?:volume up|besarkan volume|naikkan volume|kerasin suara)[!.]?$/i.test(raw)) {
     return {
       label: "Volume up",
       params: { action: "media", mediaAction: "volume_up" },
-      formatReply: () => "Selesai. Volume dinaikkan.",
+      formatReply: () => "Done. Volume increased.",
     };
   }
   if (/^(?:tolong\s+|coba\s+)?(?:volume down|kecilkan volume|turunkan volume|pelanin suara)[!.]?$/i.test(raw)) {
     return {
       label: "Volume down",
       params: { action: "media", mediaAction: "volume_down" },
-      formatReply: () => "Selesai. Volume diturunkan.",
+      formatReply: () => "Done. Volume decreased.",
     };
   }
   return null;
@@ -110,7 +110,7 @@ function matchLaunchFastPath(raw: string): DirectFastPathMatch | null {
   return {
     label: `Launch ${appTarget}`,
     params: { action: "launch", target: mappedTarget },
-    formatReply: () => `Selesai. **${appTarget}** sudah dibuka.`,
+    formatReply: () => `Done. Opened **${appTarget}**.`,
   };
 }
 
@@ -150,10 +150,10 @@ function matchYoutubeFastPath(raw: string, browserApp: string): DirectFastPathMa
         if (wantsPlay) {
           const paused = r.videoState?.paused === true;
           return paused
-            ? `YouTube membuka **${topTitle}**, namun video masih dalam kondisi pause.`
-            : `Selesai. Memutar **${topTitle}** di YouTube (${browserApp}).`;
+            ? `YouTube opened **${topTitle}**, but the video is still paused.`
+            : `Done. Playing **${topTitle}** on YouTube (${browserApp}).`;
         }
-        return `Selesai. Hasil pencarian YouTube untuk **"${cleanedQuery}"** sudah dibuka di ${browserApp}.`;
+        return `Done. Opened YouTube search results for **"${cleanedQuery}"** in ${browserApp}.`;
       },
     };
   }
@@ -214,10 +214,10 @@ function matchWhatsAppFastPath(
     },
     formatReply: (r) =>
       r.detail
-        ? `Selesai. ${r.detail}.`
+        ? `Done. ${r.detail}.`
         : expanded
-          ? `Selesai. **${expanded.length} pesan** (${expanded[0]} .. ${expanded[expanded.length - 1]}) terkirim ke **${contact}** di WhatsApp Web.`
-          : `Selesai. Pesan **"${rawMsgText}"** terkirim ke **${contact}** di WhatsApp Web.`,
+          ? `Done. Sent **${expanded.length} messages** (${expanded[0]} .. ${expanded[expanded.length - 1]}) to **${contact}** on WhatsApp Web.`
+          : `Done. Sent **"${rawMsgText}"** to **${contact}** on WhatsApp Web.`,
   };
 }
 
@@ -239,7 +239,7 @@ function matchOpenUrlFastPath(raw: string, browserApp: string): DirectFastPathMa
       openNewTab,
     },
     formatReply: (r) =>
-      `Selesai. Membuka **${r.title || url}** di ${targetBrowser}${openNewTab ? " (tab baru)" : ""}.`,
+      `Done. Opened **${r.title || url}** in ${targetBrowser}${openNewTab ? " (new tab)" : ""}.`,
   };
 }
 
@@ -286,7 +286,7 @@ export async function tryDirectDesktopFastPath(userMessage: string): Promise<{
     return {
       matched: true,
       label: spec.label,
-      reply: `Ditemukan **${res.ambiguousContacts.length} kontak** yang mendekati **"${spec.params.contact}"** di WhatsApp Web. Pilih kontak tujuan di bawah:`,
+      reply: `Found **${res.ambiguousContacts.length} contacts** matching **"${spec.params.contact}"** on WhatsApp Web. Choose the recipient below:`,
       result: res,
       ambiguousContacts: res.ambiguousContacts,
       pendingMessageText: spec.params.text,
