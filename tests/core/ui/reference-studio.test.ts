@@ -38,7 +38,7 @@ test("v0.6.0 Visual UI Reference Studio: present_ui_references tool, profile rou
   const previewSrc = fs.readFileSync(path.resolve(root, "components/app/ui-reference-preview.tsx"), "utf8");
   assert.ok(previewSrc.includes('sandbox="allow-scripts"'), "UI reference previews must render inside a sandboxed iframe");
   assert.ok(previewSrc.includes("TablerCategoryIcon"), "Chat card must use official Tabler category icon");
-  assert.ok(previewSrc.includes("Pilih Ini") && previewSrc.includes("Revisi"), "Preview panel must support 1-click Pick & Revise");
+  assert.ok(previewSrc.includes("Use This") && previewSrc.includes("Revise"), "Preview panel must support 1-click Pick & Revise");
 
   const rightPanelSrc =
     fs.readFileSync(path.resolve(root, "components/app/right-panel.tsx"), "utf8") +

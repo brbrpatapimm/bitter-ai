@@ -324,7 +324,7 @@ export function UiReferencePreviewPanel({
             className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-secondary/35 px-2.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             <CornerDownRight className="size-3" />
-            <span>Revisi</span>
+            <span>Revise</span>
           </button>
         )}
         {onPickOption && (

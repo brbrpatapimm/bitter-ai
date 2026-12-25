@@ -230,9 +230,11 @@ function scoreSkillMatch(skill: InstalledSkill, ctx: MatchContext): number | nul
 
   const builtinScore = scoreBuiltinTriggers(slugLower, ctx);
   let score = builtinScore;
+  let hintMatched = false;
   for (const hint of ctx.activeHints) {
     if (slugLower.includes(hint) || nameLower.includes(hint)) {
       score += 24;
+      hintMatched = true;
       break;
     }
   }
@@ -254,8 +256,9 @@ function scoreSkillMatch(skill: InstalledSkill, ctx: MatchContext): number | nul
   // Prevent single ambiguous technical terms (e.g. "prototype", "migrate", "index") from
   // hijacking unrelated coding prompts unless explicitly invoked or matched by >=2 terms.
   const isExternal = skill.sourceKind === "external";
-  const minThreshold = isAutoLearned ? 32 : isExternal && builtinScore === 0 ? 30 : 22;
-  const minDistinct = isAutoLearned ? 2 : builtinScore > 0 ? 0 : isExternal ? 2 : 1;
+  const isCuratedMatch = builtinScore > 0 || hintMatched;
+  const minThreshold = isAutoLearned ? 32 : isExternal && !isCuratedMatch ? 30 : 22;
+  const minDistinct = isAutoLearned ? 2 : isCuratedMatch ? 0 : isExternal ? 2 : 1;
   return score >= minThreshold && distinctMatches >= minDistinct ? score : null;
 }
 
