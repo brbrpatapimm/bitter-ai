@@ -3,6 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AvailableModel } from "@/lib/models";
+import type { AgentToolItem, SubagentGroupItem } from "@/lib/types";
+import type { ToolTurnState } from "@/lib/chat/tools/context";
+import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
 import { saveSubagentSession } from "@/lib/subagents/sessions";
 import { resumeSubagentSession } from "@/lib/subagents/parallel";
 import { launchAutomaticSubagents } from "@/lib/chat/automatic-subagents";
@@ -78,7 +81,7 @@ describe("Recheck-CX65: auto-subagent routing, resume catalog, and R06 prefs", (
       })
     );
 
-    const collectedToolItems: any[] = [];
+    const collectedToolItems: AgentToolItem[] = [];
     const send = vi.fn();
     await launchAutomaticSubagents({
       agentPrefs: {
@@ -105,7 +108,7 @@ describe("Recheck-CX65: auto-subagent routing, resume catalog, and R06 prefs", (
       canUseLocalFs: true,
       autoDeepResearch: false,
       request: new Request("http://127.0.0.1/api/chat", { method: "POST" }),
-      toolTurn: { currentLocalCwd: process.cwd(), modelUsed: "antigravity::gemini-helium-high" } as any,
+      toolTurn: { currentLocalCwd: process.cwd(), modelUsed: "antigravity::gemini-helium-high" } as ToolTurnState,
       message: "Audit codebase architecture and investigate performance bottlenecks across modules.",
       hasImageAttachments: false,
       isDesktopControlTurn: false,
@@ -113,7 +116,7 @@ describe("Recheck-CX65: auto-subagent routing, resume catalog, and R06 prefs", (
       priorHistoryRows: [],
       subagentModelChain: ["antigravity::gemini-helium-high"],
       send,
-      liveCatalog: { models: catalog } as any,
+      liveCatalog: { models: catalog } as PreparedChatTurn["liveCatalog"],
       modelChain: ["antigravity::gemini-helium-high"],
       fileMap: new Map(),
       turnCheckpointId: "chk_auto_inherit_cli",
@@ -135,7 +138,7 @@ describe("Recheck-CX65: auto-subagent routing, resume catalog, and R06 prefs", (
       })
     );
 
-    const collectedToolItems: any[] = [];
+    const collectedToolItems: AgentToolItem[] = [];
     const send = vi.fn();
     await launchAutomaticSubagents({
       agentPrefs: {
@@ -165,7 +168,7 @@ describe("Recheck-CX65: auto-subagent routing, resume catalog, and R06 prefs", (
       canUseLocalFs: true,
       autoDeepResearch: false,
       request: new Request("http://127.0.0.1/api/chat", { method: "POST" }),
-      toolTurn: { currentLocalCwd: process.cwd(), modelUsed: "antigravity::gemini-helium-high" } as any,
+      toolTurn: { currentLocalCwd: process.cwd(), modelUsed: "antigravity::gemini-helium-high" } as ToolTurnState,
       message: "Audit codebase architecture and investigate performance bottlenecks across modules.",
       hasImageAttachments: false,
       isDesktopControlTurn: false,
@@ -174,7 +177,7 @@ describe("Recheck-CX65: auto-subagent routing, resume catalog, and R06 prefs", (
       // Deliberately simulate reviewer-only CLI chain from turn-orchestrator
       subagentModelChain: ["antigravity::gemini-neon-high"],
       send,
-      liveCatalog: { models: catalog } as any,
+      liveCatalog: { models: catalog } as PreparedChatTurn["liveCatalog"],
       modelChain: ["antigravity::gemini-helium-high"],
       fileMap: new Map(),
       turnCheckpointId: "chk_auto_custom",
@@ -186,10 +189,12 @@ describe("Recheck-CX65: auto-subagent routing, resume catalog, and R06 prefs", (
     expect(calledModels).toContain("openrouter::explorer-fast");
     expect(calledModels).toContain("openrouter::reviewer-alt");
     expect(calledModels).not.toContain("antigravity::gemini-neon-high");
-    const group = collectedToolItems.find((item) => item.kind === "subagent_group");
-    expect(group?.agents?.length).toBe(2);
-    const explorer = group.agents.find((a: any) => /explorer/i.test(a.role));
-    const reviewer = group.agents.find((a: any) => /reviewer/i.test(a.role));
+    const group = collectedToolItems.find(
+      (item): item is SubagentGroupItem => item.kind === "subagent_group"
+    );
+    expect(group?.agents.length).toBe(2);
+    const explorer = group?.agents.find((a) => /explorer/i.test(a.role));
+    const reviewer = group?.agents.find((a) => /reviewer/i.test(a.role));
     expect(explorer?.modelUsed).toBe("openrouter::explorer-fast");
     expect(reviewer?.modelUsed).toBe("openrouter::reviewer-alt");
   });
