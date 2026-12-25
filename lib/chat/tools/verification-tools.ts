@@ -1,4 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
 import { isOneOf } from "@/lib/chat/tools/arguments";
+import { shouldAutoEscalateToTournament } from "@/lib/adversarial-critic";
 import { runProjectVerification, type ProjectVerificationResult } from "@/lib/project-intel";
 import { listWorkspaceCheckpoints, rollbackToCheckpoint } from "@/lib/checkpoints";
 import type { CommandRequest } from "@/lib/types";
@@ -15,7 +18,7 @@ export async function handleRunVerification(
   context: Pick<
     ToolExecutionContext,
     | "args" | "call" | "canUseLocalFs" | "chatMessages" | "collectedToolItems" | "send"
-    | "toolTurn" | "toolsUsed"
+    | "toolTurn" | "toolsUsed" | "isPlanMode" | "isDesktopControlTurn"
   >,
 ): Promise<ToolExecutionResult> {
   const {
@@ -27,6 +30,8 @@ export async function handleRunVerification(
     send,
     chatMessages,
     toolTurn,
+    isPlanMode,
+    isDesktopControlTurn,
    } = context;
   const rawKind = String(args.kind ?? "auto");
   const kind: "auto" | "typecheck" | "lint" | "test" | "build" =
@@ -66,6 +71,7 @@ export async function handleRunVerification(
   toolsUsed.push("run_verification");
   send("tool_call", { name: "run_verification", path: res.command || kind });
 
+  let tournamentEscalationHint: string | null = null;
   if (res.status === "passed" || res.status === "failed") {
     const verReq: CommandRequest = {
       id: call.id,
@@ -79,9 +85,29 @@ export async function handleRunVerification(
     collectedToolItems.push(verReq);
     send("command_request", { ...verReq, cwd: toolTurn.currentLocalCwd });
     if (res.status === "passed") {
+      toolTurn.consecutivePostEditTestFailures = 0;
       toolTurn.unrecoveredLoopBreaker = false;
       toolTurn.unrecoveredStuckDetector = false;
       toolTurn.unrecoveredTestStuckDetector = false;
+    } else if (toolTurn.hadFileEdits) {
+      toolTurn.consecutivePostEditTestFailures += 1;
+      const isGitRepo =
+        canUseLocalFs && fs.existsSync(path.join(toolTurn.currentLocalCwd, ".git"));
+      if (
+        shouldAutoEscalateToTournament({
+          consecutiveVerifyFailures: toolTurn.consecutivePostEditTestFailures,
+          alreadyEscalated: toolTurn.tournamentEscalationSuggested,
+          isGitRepo,
+          isLocalMode: canUseLocalFs,
+          isPlanMode,
+          isDesktopControlTurn,
+          hadFileEdits: toolTurn.hadFileEdits,
+        })
+      ) {
+        toolTurn.tournamentEscalationSuggested = true;
+        tournamentEscalationHint =
+          `[AUTO-ESCALATION] Verification failed ${toolTurn.consecutivePostEditTestFailures} consecutive times after edits. Call solve_with_tournament(problem="...", verify_command="${(res.command || "auto").slice(0, 120)}") to race 2 diverse model families in isolated Git worktrees.`;
+      }
     }
   } else {
     send("status", { message: res.output });
@@ -89,7 +115,10 @@ export async function handleRunVerification(
   chatMessages.push({
     role: "tool",
     tool_call_id: call.id,
-    content: JSON.stringify(res),
+    content: JSON.stringify({
+      ...res,
+      ...(tournamentEscalationHint ? { tournamentEscalationHint } : {}),
+    }),
   });
 }
 

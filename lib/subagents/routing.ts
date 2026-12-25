@@ -29,10 +29,26 @@ export function getProviderIdFromModel(modelId: string | null | undefined): stri
 
 /**
  * Returns the proven safe concurrency cap for a model/provider:
- * single-session CLI daemons are serialized (1), API providers allow up to 2.
+ * - Single-session CLI daemons stay serialized (1)
+ * - API providers allow up to 4 concurrent read-only scouts or 2 concurrent writers
  */
-export function getProviderConcurrencyLimit(modelId: string | null | undefined): number {
-  return isCliModelId(modelId) ? 1 : 2;
+export function getProviderConcurrencyLimit(
+  modelId: string | null | undefined,
+  opts?: { readOnly?: boolean }
+): number {
+  if (isCliModelId(modelId)) return 1;
+  return opts?.readOnly ? 4 : 2;
+}
+
+/**
+ * Adaptive step budget for fast_scout pre-flight agents:
+ * 3 steps for small/medium repos, scaling up to 8 for giant repos (>500 files).
+ */
+export function resolveScoutStepBudget(repoFileCount: number): number {
+  if (repoFileCount > 500) {
+    return Math.min(8, 3 + Math.ceil((repoFileCount - 500) / 500) + 1);
+  }
+  return 3;
 }
 
 export function mapUiRoleToPreset(role: SubagentRoleKey): SubagentPreset {
@@ -421,13 +437,13 @@ export function planAutoSubagents(input: AutoSubagentPlanInput): AutoSubagentPla
           role: "Suspect File Locator",
           preset: "researcher",
           allowWrite: false,
-          prompt: `Giant repo (${input.repoFileCount} files). Use search_code and find_symbol to locate the top 3-5 exact suspect source files and line numbers for:\n"${clippedRequest}"\nReturn ONLY a terse path:line bullet list (<= 650 chars) with zero prose.`,
+          prompt: `Giant repo (${input.repoFileCount} files). Use search_code, find_symbol, and repo_map/get_dependency_graph to locate the exact suspect source files and stop early once confident for:\n"${clippedRequest}"\nReturn ONLY valid JSON: {"files":["path:line"],"symbols":["Name"],"entry_points":["path"],"test_cmd":""}`,
         },
         {
           role: "Test & Repro Scout",
           preset: "verifier",
           allowWrite: false,
-          prompt: `Giant repo (${input.repoFileCount} files). Locate the exact existing test file(s) and targeted test command covering:\n"${clippedRequest}"\nUse search_code/list_files. Return ONLY exact test path(s) and command (<= 550 chars).`,
+          prompt: `Giant repo (${input.repoFileCount} files). Locate the exact existing test file(s) and targeted test command covering:\n"${clippedRequest}"\nUse search_code/list_files. Return ONLY valid JSON: {"files":["test_path"],"symbols":[],"entry_points":[],"test_cmd":"exact command"}`,
         },
       ],
     };

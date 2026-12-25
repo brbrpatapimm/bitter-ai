@@ -1,6 +1,7 @@
 import { resolveToolHandler } from "@/lib/chat/tools/registry";
 import { withToolRecovery } from "@/lib/harness-iq";
 import { budgetToolResultOutput } from "@/lib/efficiency/tool-result-budgeter";
+import { classifyToolRiskTier } from "@/lib/permissions/policy";
 import { resolveSkillToolAlias } from "@/lib/skills/runtime-bridge";
 import { isToolAllowedForTurn } from "./tool-access";
 import { resolveLocalPath } from "@/lib/local-fs";
@@ -259,6 +260,17 @@ export async function executeStepTools(context: ExecuteStepToolsInput) {
       return { targetHint };
     };
     const { targetHint } = recordToolResult();
+    if (call.name === "scrape_url" || call.name === "web_search" || call.name === "deep_research") {
+      toolTurn.taintSources = toolTurn.taintSources ?? [];
+      if (!toolTurn.taintSources.includes(call.name)) {
+        toolTurn.taintSources.push(call.name);
+      }
+    } else if (
+      toolTurn.taintSources?.length &&
+      (classifyToolRiskTier(call.name, args) === "T3" || classifyToolRiskTier(call.name, args) === "T4")
+    ) {
+      traceRecorder.recordGuard(`taint_active:${call.name}`);
+    }
     const trackExplorationBeforeEdit = () => {
       stuckDetector.recordAction(call.name, targetHint || "");
       if (

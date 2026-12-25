@@ -4,6 +4,7 @@ import {
   createTeamBudgetLedger,
   isCliModelId,
   planAutoSubagents,
+  resolveScoutStepBudget,
   resolveSessionSubagentModelChain,
   resolveSubagentPreset,
   runParallelSubagents,
@@ -194,7 +195,7 @@ export async function launchAutomaticSubagents({
           fileMap,
           signal: autoSubAbort.signal,
           checkpointId: turnCheckpointId,
-          maxSteps: 3,
+          maxSteps: resolveScoutStepBudget(repoFileCount),
           perStepTimeoutMs: 25_000,
           onGroupUpdate: (agents) => {
             send("subagent_update", {

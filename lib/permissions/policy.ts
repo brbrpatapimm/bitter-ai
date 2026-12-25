@@ -185,3 +185,140 @@ export class PermissionGrantStore {
     };
   }
 }
+
+export type PermissionRiskTier = "T1" | "T2" | "T3" | "T4";
+
+const T1_READ_TOOLS = new Set([
+  "read_file",
+  "list_files",
+  "search_code",
+  "find_symbol",
+  "repo_map",
+  "find_callers",
+  "read_symbol",
+  "semantic_code_search",
+  "lsp_query",
+  "lsp_diagnostics",
+  "git_inspect",
+  "get_dependency_graph",
+  "list_checkpoints",
+]);
+
+const T2_WRITE_TOOLS = new Set([
+  "write_file",
+  "edit_file",
+  "rollback_checkpoint",
+  "update_plan",
+]);
+
+const T4_SENSITIVE_CMD_RE =
+  /\b(rm\s+-rf|remove-item\b.*-recurse|del\s+\/[fsq]|format\s+[a-z]:|git\s+push\s+--force|git\s+reset\s+--hard|\.env\b|id_rsa|credentials|api[_-]?key|token|secret)\b/i;
+
+export function classifyToolRiskTier(
+  toolName: string,
+  args?: Record<string, unknown>
+): PermissionRiskTier {
+  const name = (toolName ?? "").trim().toLowerCase();
+  if (name === "run_command" || name === "shell_exec") {
+    const cmd = String(args?.command ?? args?.CommandLine ?? args?.cmd ?? "");
+    if (T4_SENSITIVE_CMD_RE.test(cmd)) return "T4";
+    return "T3";
+  }
+  if (name === "write_file" || name === "edit_file") {
+    const targetPath = String(args?.path ?? args?.filePath ?? "");
+    if (/(?:^|[/\\])\.env(?:\.[a-z0-9._-]+)?$|credentials|id_rsa|\.(?:pem|key)$/i.test(targetPath.trim())) {
+      return "T4";
+    }
+    return "T2";
+  }
+  if (T1_READ_TOOLS.has(name)) return "T1";
+  if (T2_WRITE_TOOLS.has(name)) return "T2";
+  if (
+    name === "control_app" ||
+    name === "control_browser" ||
+    name === "control_window" ||
+    name === "control_input" ||
+    name === "control_media" ||
+    name === "scrape_url" ||
+    name === "web_search" ||
+    name === "deep_research" ||
+    name.startsWith("mcp_")
+  ) {
+    return "T3";
+  }
+  return "T3";
+}
+
+export interface TaintAccessDecision {
+  allowed: boolean;
+  requiresSandboxOrApproval: boolean;
+  riskTier: PermissionRiskTier;
+  tainted: boolean;
+  sources: string[];
+  reason: string;
+}
+
+/**
+ * Tracks untrusted external data sources entering a turn/session (web scrapes,
+ * search snippets, external skill payloads). When tainted, high-risk T3/T4 tool
+ * calls require sandbox isolation or explicit user approval to prevent prompt-injection
+ * escalation into host shell/desktop actions.
+ */
+export class TurnTaintTracker {
+  private readonly sources = new Set<string>();
+
+  markTainted(source: string): void {
+    const clean = (source ?? "").trim().slice(0, 120);
+    if (clean) this.sources.add(clean);
+  }
+
+  isTainted(): boolean {
+    return this.sources.size > 0;
+  }
+
+  getSources(): string[] {
+    return Array.from(this.sources);
+  }
+
+  evaluateToolAccess(
+    toolName: string,
+    args?: Record<string, unknown>,
+    opts?: { sandboxed?: boolean; userApproved?: boolean }
+  ): TaintAccessDecision {
+    const riskTier = classifyToolRiskTier(toolName, args);
+    const tainted = this.isTainted();
+    const sources = this.getSources();
+    if (!tainted || riskTier === "T1" || riskTier === "T2") {
+      return {
+        allowed: true,
+        requiresSandboxOrApproval: false,
+        riskTier,
+        tainted,
+        sources,
+        reason: tainted
+          ? `${riskTier} tool allowed within workspace bounds.`
+          : "Turn is untainted.",
+      };
+    }
+    if (opts?.userApproved || (riskTier === "T3" && opts?.sandboxed)) {
+      return {
+        allowed: true,
+        requiresSandboxOrApproval: false,
+        riskTier,
+        tainted,
+        sources,
+        reason: opts?.userApproved
+          ? `Allowed by explicit user approval (${riskTier}).`
+          : `Allowed inside sandbox isolation (${riskTier}).`,
+      };
+    }
+    return {
+      allowed: false,
+      requiresSandboxOrApproval: true,
+      riskTier,
+      tainted,
+      sources,
+      reason: `Turn is tainted by untrusted external content (${sources.join(", ")}); ${riskTier} tool "${toolName}" requires sandbox execution or explicit user approval.`,
+    };
+  }
+}

@@ -32,6 +32,7 @@ export {
   resolveTieredSubagentModelChain,
   resolveSessionSubagentModelChain,
   planAutoSubagents,
+  resolveScoutStepBudget,
   resolveSubagentPreset,
   getSubagentCapabilities,
 } from "./subagents/routing";

@@ -6,6 +6,7 @@ import { evaluateCommandPolicy, evaluateLocalCommandPolicy } from "@/lib/command
 import { executeWorkspaceCommand } from "@/lib/workspace-command";
 import { redactSecrets } from "@/lib/secret-mask";
 import { shouldAutoEscalateToTournament } from "@/lib/adversarial-critic";
+import { validatePowerShell51Command } from "@/lib/chat/ps51-validator";
 import { executeSandboxedCommand, type SandboxMode } from "@/lib/sandbox-exec";
 import { executeLocalShellCommand } from "@/lib/local-fs";
 import { formatTestFailureDigestBlock, parseTestFailureDigest } from "@/lib/swe-diagnostics";
@@ -59,6 +60,7 @@ export async function handleRunCommand(context: ToolExecutionContext): Promise<T
     return "continue";
   }
 
+  const ps51Check = process.platform === "win32" ? validatePowerShell51Command(command) : { valid: true, warnings: [] };
   const safeCommand = redactSecrets(command, knownSecrets);
   const check = isLocalMode
     ? evaluateLocalCommandPolicy(command)
@@ -359,6 +361,7 @@ export async function handleRunCommand(context: ToolExecutionContext): Promise<T
         output: safeOutput,
         ...(testDigestBlock ? { testDigest: testDigestBlock } : {}),
         ...(tournamentEscalationHint ? { tournamentEscalationHint } : {}),
+        ...(!ps51Check.valid ? { ps51Warning: ps51Check.hint, ps51Warnings: ps51Check.warnings } : {}),
       }),
     });
     if (stuckDirective) {
