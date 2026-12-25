@@ -36,6 +36,34 @@ export const SHELL_MUTATION_OR_TEST_RE =
 
 export const WEB_SEARCH_RESET_TOOLS = new Set(["deep_research", "write_file", "edit_file", "run_command"]);
 
+export type LoopGuardMode = "edit" | "audit_readonly" | "research" | "debug";
+
+const READONLY_EXPLICIT_RE =
+  /\b(?:read-only|read\s+only|jangan\s+edit|tanpa\s+edit|don't\s+edit|do\s+not\s+edit|no\s+edits?|audit|tinjau|review|jelaskan|explain|analisa|analisis|analyze|summarize|ringkas)\b/i;
+
+const EDIT_ACTION_HINT_RE =
+  /\b(?:fix|edit|modify|update|patch|refactor|implement|create|write|add|remove|delete|rename|migrate|perbaiki|ubah|editkan|buatkan|tambahkan|hapus|implementasikan)\b/i;
+
+const RESEARCH_INTENT_RE =
+  /\b(?:research|riset|search|cari|compare|bandingkan|benchmark|dokumentasi|docs)\b/i;
+
+const DEBUG_INTENT_RE =
+  /\b(?:debug|diagnos|investigat|trace|crash|stack\s*trace|error|bug|flaky|timeout|hang)\b/i;
+
+export function classifyLoopGuardMode(message?: string, isPlanMode?: boolean): LoopGuardMode {
+  if (isPlanMode) return "audit_readonly";
+  const text = (message || "").trim();
+  if (!text) return "edit";
+  const explicitReadOnly = /\b(?:read-only|read\s+only|jangan\s+edit|tanpa\s+edit|don't\s+edit|do\s+not\s+edit|no\s+edits?)\b/i.test(text);
+  if (explicitReadOnly) return "audit_readonly";
+  if (READONLY_EXPLICIT_RE.test(text) && !EDIT_ACTION_HINT_RE.test(text)) {
+    return RESEARCH_INTENT_RE.test(text) ? "research" : "audit_readonly";
+  }
+  if (RESEARCH_INTENT_RE.test(text) && !EDIT_ACTION_HINT_RE.test(text)) return "research";
+  if (DEBUG_INTENT_RE.test(text) && !EDIT_ACTION_HINT_RE.test(text)) return "debug";
+  return "edit";
+}
+
 export interface GuardToolCallCheck {
   allowed: boolean;
   reason?:

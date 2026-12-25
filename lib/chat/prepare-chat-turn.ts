@@ -30,7 +30,13 @@ export async function prepareChatTurn(auth: AuthContext, data: ChatRequestPayloa
   const contextBlocks = loadTurnContextBlocks(setup);
   const catalog = prepareTurnCatalog(setup);
   const blocks = await buildTurnPromptBlocks({ ...setup, ...contextBlocks, ...catalog });
-  const { systemPrompt } = buildSystemPrompt({ ...setup, ...contextBlocks, ...catalog, ...blocks });
+  const { systemPrompt } = buildSystemPrompt({
+    ...setup,
+    ...contextBlocks,
+    ...catalog,
+    ...blocks,
+    sessionKey: conversation.conversationId || input.localCwd || "default",
+  });
   const { chatMessages } = prepareChatHistory({ ...setup, systemPrompt });
   const userContext = prepareUserContext({ ...setup, ...contextBlocks, ...catalog, chatMessages });
 

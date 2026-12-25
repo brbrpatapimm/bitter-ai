@@ -51,6 +51,17 @@ jobs:
       - name: Run core suite
         run: npm test
 
+      - name: Run offline deterministic eval gate
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .eval-out | Out-Null
+          npm run eval:arena -- --report-json=.eval-out/arena.json
+          npm run test:optimizer -- --report-json=.eval-out/optimizer.json
+          npm run eval:initiative -- --report-json=.eval-out/initiative.json
+          npx tsx scripts/eval-compare.ts --baseline=docs/benchmarks/baseline.json --candidate=.eval-out/arena.json
+          npx tsx scripts/eval-compare.ts --baseline=docs/benchmarks/baseline.json --candidate=.eval-out/optimizer.json
+          npx tsx scripts/eval-compare.ts --baseline=docs/benchmarks/baseline.json --candidate=.eval-out/initiative.json
+
       - name: Install Chromium for Playwright
         run: npm exec -- playwright install chromium --only-shell
 

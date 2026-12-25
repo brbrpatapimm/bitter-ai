@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-25T13:54:20.704Z",
+  "suites": {
+    "arena": {
+      "passed": 90,
+      "total": 90,
+      "metrics": {
+        "pass_rate": 1,
+        "avg_tokens_in": 0,
+        "avg_tokens_out": 0,
+        "cache_hit_ratio": 0,
+        "avg_tool_calls": 0,
+        "avg_latency_ms": 452.56,
+        "false_loop_breaks": 0
+      }
+    },
+    "optimizer": {
+      "passed": 28,
+      "total": 28,
+      "metrics": {
+        "pass_rate": 1,
+        "avg_tokens_in": 4007,
+        "avg_tokens_out": 0,
+        "cache_hit_ratio": 1,
+        "avg_tool_calls": 0,
+        "avg_latency_ms": 3,
+        "false_loop_breaks": 0
+      }
+    },
+    "initiative": {
+      "passed": 15,
+      "total": 15,
+      "metrics": {
+        "pass_rate": 1,
+        "avg_tokens_in": 660,
+        "avg_tokens_out": 0,
+        "cache_hit_ratio": 1,
+        "avg_tool_calls": 0,
+        "avg_latency_ms": 20,
+        "false_loop_breaks": 0
+      }
+    }
+  }
+}

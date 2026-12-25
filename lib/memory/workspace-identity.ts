@@ -1,7 +1,116 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { redactSecrets } from "@/lib/secret-mask";
+
+export const PROJECT_MANIFEST_FILES = [
+  "package.json",
+  "pyproject.toml",
+  "Cargo.toml",
+  "go.mod",
+  "pom.xml",
+  "build.gradle",
+  "build.gradle.kts",
+  "composer.json",
+  "Gemfile",
+  "deno.json",
+  "mix.exs",
+] as const;
+
+const GENERIC_FOLDER_NAMES = new Set(["downloads", "desktop", "documents"]);
+
+function normalizePathForComparison(rawPath: string): string {
+  const normalized = path.resolve(rawPath).replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!normalized) return "/";
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+/**
+ * Returns true for generic non-project directories (Downloads, Desktop, Documents,
+ * user home directory, Temp/tmp, or filesystem roots) that must never accumulate
+ * repository-specific operational rules.
+ */
+export function isGenericNonProjectDir(dirPath?: string | null): boolean {
+  const raw = (dirPath || "").trim();
+  if (!raw) return true;
+  const norm = normalizePathForComparison(raw);
+  // Filesystem root (`/` or `c:`)
+  if (norm === "/" || /^[a-z]:$/.test(norm)) return true;
+
+  const homeNorm = normalizePathForComparison(os.homedir());
+  const tmpNorm = normalizePathForComparison(os.tmpdir());
+  if (norm === homeNorm || norm === tmpNorm) return true;
+
+  if (
+    norm === `${homeNorm}/downloads` ||
+    norm === `${homeNorm}/desktop` ||
+    norm === `${homeNorm}/documents` ||
+    norm === `${homeNorm}/appdata/local/temp`
+  ) {
+    return true;
+  }
+
+  // Also match standard Windows/Unix user-folder layouts even when homedir differs (e.g. fixtures).
+  const userSubMatch = /^(?:[a-z]:)?\/(?:users|home)\/[^/]+\/([^/]+)$/.exec(norm);
+  if (userSubMatch && GENERIC_FOLDER_NAMES.has(userSubMatch[1])) return true;
+  if (/^(?:[a-z]:)?\/(?:users|home)\/[^/]+$/.test(norm)) return true;
+  if (/^(?:\/tmp|\/var\/tmp|[a-z]:\/windows\/temp|[a-z]:\/temp)$/.test(norm)) return true;
+
+  return false;
+}
+
+function hasGitMarker(dir: string): boolean {
+  try {
+    return fs.existsSync(path.join(dir, ".git"));
+  } catch {
+    return false;
+  }
+}
+
+function hasProjectManifest(dir: string): boolean {
+  try {
+    for (const file of PROJECT_MANIFEST_FILES) {
+      if (fs.existsSync(path.join(dir, file))) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves the canonical project root for a local path:
+ *  1) nearest ancestor containing `.git` (stopping before generic non-project dirs)
+ *  2) nearest ancestor containing a known project manifest (`package.json`, `Cargo.toml`, etc.)
+ *  3) `null` when no project marker is found or when located in a generic folder.
+ */
+export function resolveCanonicalProjectRoot(cwd?: string | null): string | null {
+  const raw = (cwd || "").trim();
+  if (!raw) return null;
+  const start = path.resolve(raw);
+  if (isGenericNonProjectDir(start)) return null;
+
+  // Collect candidate ancestor dirs strictly below generic non-project folders & FS root.
+  const chain: string[] = [];
+  let cur = start;
+  while (true) {
+    if (isGenericNonProjectDir(cur)) break;
+    chain.push(cur);
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  if (chain.length === 0) return null;
+
+  for (const dir of chain) {
+    if (hasGitMarker(dir)) return normalizePathForComparison(dir);
+  }
+  for (const dir of chain) {
+    if (hasProjectManifest(dir)) return normalizePathForComparison(dir);
+  }
+  return null;
+}
 
 export interface WorkspaceIdentity {
   rawKey: string;
