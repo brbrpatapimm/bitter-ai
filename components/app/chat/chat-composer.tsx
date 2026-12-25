@@ -73,7 +73,7 @@ export function ChatComposer({ props, draft, isEmptyStartState, isStreamingThisC
   }, [activeConvId, isDesktop, onChangeGoalState]);
 
   const mutateGoal = React.useCallback(
-    async (action: "pause" | "cancel" | "clear") => {
+    async (action: "pause" | "cancel" | "clear" | "update", extra?: { maxRounds?: number | null }) => {
       if (!activeConvId) return;
       if ((action === "pause" || action === "cancel") && isStreamingThisConv) {
         onStopStreaming();
@@ -82,7 +82,7 @@ export function ChatComposer({ props, draft, isEmptyStartState, isStreamingThisC
         const res = await fetch("/api/goals", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action, conversationId: activeConvId }),
+          body: JSON.stringify({ action, conversationId: activeConvId, ...extra }),
         });
         const data = (await res.json().catch(() => null)) as { ok?: boolean; goal?: PersistedGoalState | null } | null;
         if (data?.ok && onChangeGoalState) {
@@ -140,6 +140,7 @@ export function ChatComposer({ props, draft, isEmptyStartState, isStreamingThisC
             onResume={() => void onSendMessage("/goal resume")}
             onCancel={() => void mutateGoal("cancel")}
             onDismiss={() => void mutateGoal("clear")}
+            onUpdateMaxRounds={(maxRounds) => void mutateGoal("update", { maxRounds })}
           />
 
           {/* Antigravity-Style Interactive Question Dock right above the chat composer */}

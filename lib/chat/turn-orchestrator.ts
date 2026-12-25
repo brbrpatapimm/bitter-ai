@@ -282,6 +282,7 @@ export async function runChatTurn(
       const roundStartedAt = new Date().toISOString();
       const toolsCountBeforeRound = toolsUsed.length;
       turnProgress.stepsExecutedInRound = 0;
+      turnProgress.toolCallsExecutedInRound = 0;
       turnProgress.lastStepText = "";
       turnProgress.emittedInteractiveAskUser = false;
       turnProgress.emittedInteractivePlan = false;
@@ -337,7 +338,10 @@ export async function runChatTurn(
 
       if (!activeGoal) break;
 
-      const roundToolsCount = toolsUsed.length - toolsCountBeforeRound;
+      const roundToolsCount = Math.max(
+        turnProgress.toolCallsExecutedInRound,
+        toolsUsed.length - toolsCountBeforeRound
+      );
       const rawRoundOutput = turnProgress.lastStepText || toolTurn.assistantText;
       const touchedPaths = collectedToolItems
         .filter(

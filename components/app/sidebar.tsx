@@ -17,6 +17,7 @@ import { TablerBlocksIcon, TablerSubtaskIcon } from "@/components/ui/tabler-icon
 import { press, springs } from "@/lib/motion";
 import { useKeybindLabels } from "@/lib/use-keybinds";
 import type { ConversationData, ProfileData, WorkspaceData } from "@/lib/types";
+import type { GoalStatus } from "@/lib/chat/goal-mode";
 
 interface SidebarProps {
   workspaces: WorkspaceData[];
@@ -29,6 +30,7 @@ interface SidebarProps {
   activeAutomationsCount?: number;
   streamingConvId: string | null;
   streamingConvIds?: string[];
+  goalStatusByConv?: Record<string, GoalStatus>;
   profile: ProfileData;
   email: string | null;
   defaultLocalDir: string;
@@ -98,7 +100,7 @@ export const Sidebar = React.memo(function Sidebar(props: SidebarProps) {
   const {
     workspaces, conversations, activeWorkspaceId, activeConversationId, viewMode,
     runningAgentsCount, unreadAgentsCount, activeAutomationsCount = 0,
-    streamingConvId, streamingConvIds, profile, email, defaultLocalDir,
+    streamingConvId, streamingConvIds, goalStatusByConv, profile, email, defaultLocalDir,
     onSelectInbox, onSelectAgents, onSelectAutomations, onSelectExplore,
     onSelectWorkspace, onSelectConversation, onNewChat, onRenameConversation,
     onDeleteConversation, onCreateWorkspace, onUpdateWorkspace, onTogglePinWorkspace,
@@ -223,6 +225,7 @@ export const Sidebar = React.memo(function Sidebar(props: SidebarProps) {
         viewMode={viewMode}
         streamingConvId={streamingConvId}
         streamingConvIds={streamingConvIds}
+        goalStatusByConv={goalStatusByConv}
         defaultLocalDir={defaultLocalDir}
         onSelectWorkspace={onSelectWorkspace}
         onSelectConversation={onSelectConversation}

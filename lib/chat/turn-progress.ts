@@ -16,6 +16,7 @@ export interface TurnRunProgress {
   exitedByLimit: boolean;
   exitedByLoopBreaker: boolean;
   stepsExecutedInRound: number;
+  toolCallsExecutedInRound: number;
   lastStepText: string;
   emittedInteractiveAskUser: boolean;
   emittedInteractivePlan: boolean;
@@ -64,6 +65,7 @@ export function createTurnRunProgress(pendingUserInsert: Promise<void> | null): 
     exitedByLimit: false,
     exitedByLoopBreaker: false,
     stepsExecutedInRound: 0,
+    toolCallsExecutedInRound: 0,
     lastStepText: "",
     emittedInteractiveAskUser: false,
     emittedInteractivePlan: false,

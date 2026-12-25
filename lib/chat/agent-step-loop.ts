@@ -211,6 +211,7 @@ export async function runAgentSteps(context: RunAgentStepsInput) {
     });
     if (executeStepToolsResult.action === "return") return "return" as const;
     const { stepToolStartIdx } = executeStepToolsResult;
+    turnProgress.toolCallsExecutedInRound += calls.length;
 
     // Track serial single-tool streaks & adaptive effort signals across steps
     verifyToolStep({

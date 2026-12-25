@@ -95,7 +95,7 @@ export async function handleControlApp(context: ToolExecutionContext): Promise<T
       });
     } else if (safety.sensitive && !userExplicitlyConfirmed) {
       const targetLabel =
-        ctrlParams.app || ctrlParams.elementName || ctrlParams.target || "aplikasi";
+        ctrlParams.app || ctrlParams.elementName || ctrlParams.target || "app";
       const isCloseAction =
         ctrlParams.action === "window" && ctrlParams.windowAction === "close";
       const autoConfirmItem: UserQuestionItem = {
@@ -105,16 +105,16 @@ export async function handleControlApp(context: ToolExecutionContext): Promise<T
         questions: [
           {
             question: isCloseAction
-              ? `Konfirmasi mau tutup ${targetLabel}?`
-              : safety.reason || `Konfirmasi aksi pada ${targetLabel}?`,
+              ? `Confirm closing ${targetLabel}?`
+              : safety.reason || `Confirm action on ${targetLabel}?`,
             options: isCloseAction
               ? [
-                  `Ya, tutup ${targetLabel} sekarang (Recommended)`,
-                  `Batal — biarkan ${targetLabel} tetap terbuka`,
+                  `Yes, close ${targetLabel} now (Recommended)`,
+                  `Cancel — keep ${targetLabel} open`,
                 ]
               : [
-                  "Ya, lanjutkan sekarang (Recommended)",
-                  "Batal — jangan lakukan",
+                  "Yes, continue now (Recommended)",
+                  "Cancel — do not run",
                 ],
             isMultiSelect: false,
           },

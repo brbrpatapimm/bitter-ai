@@ -70,8 +70,8 @@ export async function compactOnRequest({
         ? `\n\n${compactRes.summaryBlock}`
         : "";
       const msgOut = compactRes.compacted
-        ? `Konteks sesi berhasil dipadatkan (**-${compactRes.savedPct}%**, \`${Math.round(compactRes.beforeChars / 4).toLocaleString()} -> ${Math.round(compactRes.afterChars / 4).toLocaleString()} est. tokens\`, mode: ${compactRes.usedLlm ? "Semantic LLM" : "Structured Deterministic"}, Dead-End Ledger: ${compactRes.deadEndsCount} item). Siap lanjut ke langkah berikutnya.${summaryPreview}`
-        : `Konteks sesi saat ini sudah ringkas (\`${Math.round(compactRes.beforeChars / 4).toLocaleString()} est. tokens\`), belum ada histori panjang yang perlu dipadatkan.`;
+        ? `Session context compacted (**-${compactRes.savedPct}%**, \`${Math.round(compactRes.beforeChars / 4).toLocaleString()} -> ${Math.round(compactRes.afterChars / 4).toLocaleString()} est. tokens\`, mode: ${compactRes.usedLlm ? "Semantic LLM" : "Structured Deterministic"}, Dead-End Ledger: ${compactRes.deadEndsCount} item(s)). Ready for the next step.${summaryPreview}`
+        : `Session context is already compact (\`${Math.round(compactRes.beforeChars / 4).toLocaleString()} est. tokens\`); no long history needs compaction yet.`;
       toolTurn.assistantText = msgOut;
       send("text", { text: msgOut });
       turnProgress.forceFinalWrapUp = true;

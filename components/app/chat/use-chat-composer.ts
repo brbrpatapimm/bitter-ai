@@ -116,7 +116,7 @@ export function useChatComposer(
         .join("\n");
       outgoingText = trimmed
         ? `${quotedBlock}\n\n${trimmed}`
-        : `${quotedBlock}\n\nJelaskan bagian ini lebih detail.`;
+        : `${quotedBlock}\n\nExplain this section in more detail.`;
     }
     if (isStreamingThisConv && promptQueue.items.length >= MAX_PROMPT_QUEUE_ITEMS) {
       toast.warning(`Queue is full (max ${MAX_PROMPT_QUEUE_ITEMS} items).`);

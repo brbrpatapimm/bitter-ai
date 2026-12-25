@@ -5,21 +5,21 @@ import { AlertTriangle, ChevronDown, ChevronRight, FileText, Loader2, Trash2 } f
 import type { UndoPreviewEntryItem, UndoPreviewPayload } from "./chat-types";
 
 const REASON_LABELS: Record<string, string> = {
-  external_or_manual_edit: "Diedit manual atau di luar giliran ini",
-  concurrent_external_edit_after_write: "Diedit eksternal tepat setelah penulisan agen",
-  partial_chain_stopped_at_conflict: "Dipulihkan sebagian — berhenti pada konflik giliran lebih lama",
-  created_file_modified: "File baru telah diedit setelah dibuat agen",
-  deleted_file_recreated: "File yang dihapus telah dibuat ulang",
-  file_deleted_externally: "File telah dihapus di luar giliran ini",
-  modified_by_newer_turn_or_chat: "Diubah giliran atau chat lain yang lebih baru",
-  legacy_checkpoint_no_after_hash: "Checkpoint lama tanpa hash akhir",
-  incomplete_operation_needs_review: "Operasi belum selesai saat crash",
-  corrupt_or_missing_backup: "Salinan cadangan hilang atau rusak",
-  outside_workspace: "Di luar workspace",
-  symlink_escape: "Tautan simbolik keluar workspace",
-  already_at_before_state: "Isi sudah sama seperti kondisi awal",
-  verified_restore: "Akan dipulihkan persis ke kondisi awal",
-  verified_delete: "File baru hasil agen akan dihapus",
+  external_or_manual_edit: "Modified manually or outside this turn",
+  concurrent_external_edit_after_write: "Modified externally right after agent write",
+  partial_chain_stopped_at_conflict: "Partially restored — stopped at an older conflict",
+  created_file_modified: "Created file was modified after agent created it",
+  deleted_file_recreated: "Deleted file was recreated",
+  file_deleted_externally: "File was deleted outside this turn",
+  modified_by_newer_turn_or_chat: "Modified by a newer turn or another chat",
+  legacy_checkpoint_no_after_hash: "Legacy checkpoint without post-write hash",
+  incomplete_operation_needs_review: "Operation incomplete after crash",
+  corrupt_or_missing_backup: "Backup copy missing or corrupted",
+  outside_workspace: "Outside workspace",
+  symlink_escape: "Symlink escapes workspace",
+  already_at_before_state: "Already matches initial state",
+  verified_restore: "Will restore exactly to initial state",
+  verified_delete: "Agent-created file will be deleted",
 };
 
 function formatBytes(bytes: number | null): string {
@@ -70,11 +70,11 @@ function PreviewRow({
             <span className="block text-[10px] text-text-secondary">
               {REASON_LABELS[entry.reason] ?? entry.reason}
               {" · "}
-              {entry.currentIsBinary || entry.beforeIsBinary ? "Biner" : "Teks"}
+              {entry.currentIsBinary || entry.beforeIsBinary ? "Binary" : "Text"}
               {" · "}
               {formatBytes(entry.currentExisted ? entry.currentSizeBytes : null)}
               {" → "}
-              {entry.beforeExisted ? formatBytes(entry.beforeSizeBytes) : "dihapus"}
+              {entry.beforeExisted ? formatBytes(entry.beforeSizeBytes) : "deleted"}
             </span>
           </span>
         </button>
@@ -90,8 +90,8 @@ function PreviewRow({
           />
           <span>
             {forced
-              ? "Paksa pulihkan (versi sekarang disimpan ke cadangan)"
-              : "Pertahankan versi sekarang (bawaan aman)"}
+              ? "Force restore (current version saved to backup)"
+              : "Keep current version (safe default)"}
           </span>
         </label>
       )}
@@ -127,14 +127,14 @@ export function UndoPreviewPanel({
     return (
       <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-border bg-secondary/30 px-3 py-2 text-[11px] text-text-secondary">
         <Loader2 className="size-3.5 animate-spin" />
-        <span>Memeriksa perubahan file & konflik...</span>
+        <span>Checking file changes & conflicts...</span>
       </div>
     );
   }
   if (error) {
     return (
       <div className="mt-2.5 space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-        <p>Pratinjau tidak tersedia: {error}</p>
+        <p>Preview unavailable: {error}</p>
         <div className="flex flex-wrap gap-2">
           {onRetryPreview && (
             <button
@@ -143,7 +143,7 @@ export function UndoPreviewPanel({
               onClick={onRetryPreview}
               className="rounded border border-amber-400/50 px-2 py-0.5 text-[10px] font-medium hover:bg-amber-500/20"
             >
-              Muat ulang pratinjau
+              Reload preview
             </button>
           )}
           {onUndoChatOnly && (
@@ -153,7 +153,7 @@ export function UndoPreviewPanel({
               onClick={onUndoChatOnly}
               className="rounded border border-border px-2 py-0.5 text-[10px] font-medium text-foreground hover:bg-secondary/60"
             >
-              Undo chat saja
+              Undo chat only
             </button>
           )}
         </div>
@@ -163,14 +163,14 @@ export function UndoPreviewPanel({
   if (!preview || preview.entries.length === 0) return null;
 
   const groups: Array<{ title: string; items: UndoPreviewEntryItem[] }> = [
-    { title: `Akan dipulihkan (${preview.summary.restore})`, items: preview.entries.filter((e) => e.category === "restore") },
-    { title: `Akan dihapus (${preview.summary.delete})`, items: preview.entries.filter((e) => e.category === "delete") },
+    { title: `To restore (${preview.summary.restore})`, items: preview.entries.filter((e) => e.category === "restore") },
+    { title: `To delete (${preview.summary.delete})`, items: preview.entries.filter((e) => e.category === "delete") },
     {
-      title: `Konflik & perlu ditinjau (${preview.summary.conflict + preview.summary.legacyUnverified + preview.summary.incompleteOperation})`,
+      title: `Conflicts & review (${preview.summary.conflict + preview.summary.legacyUnverified + preview.summary.incompleteOperation})`,
       items: preview.entries.filter((e) => e.category === "conflict" || e.category === "legacy_unverified" || e.category === "incomplete_operation"),
     },
-    { title: `Tanpa salinan cadangan (${preview.summary.missingBackup})`, items: preview.entries.filter((e) => e.category === "missing_backup") },
-    { title: `Tidak berubah (${preview.summary.unchanged})`, items: preview.entries.filter((e) => e.category === "unchanged") },
+    { title: `Missing backup (${preview.summary.missingBackup})`, items: preview.entries.filter((e) => e.category === "missing_backup") },
+    { title: `Unchanged (${preview.summary.unchanged})`, items: preview.entries.filter((e) => e.category === "unchanged") },
   ].filter((g) => g.items.length > 0);
 
   return (
@@ -193,8 +193,8 @@ export function UndoPreviewPanel({
       ))}
       {preview.retention && (
         <p className="border-t border-border/60 pt-1.5 text-[10px] text-text-secondary">
-          Retensi: {preview.retention.count}/{preview.retention.maxCount} checkpoint · maks {preview.retention.maxAgeDays} hari
-          {preview.retention.protectedCount > 0 ? ` · ${preview.retention.protectedCount} dilindungi` : ""}
+          Retention: {preview.retention.count}/{preview.retention.maxCount} checkpoints · max {preview.retention.maxAgeDays} days
+          {preview.retention.protectedCount > 0 ? ` · ${preview.retention.protectedCount} protected` : ""}
         </p>
       )}
     </div>
