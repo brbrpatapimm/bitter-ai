@@ -15,6 +15,11 @@ import {
   evaluateSkillCandidate,
   rollbackSkillVersion,
 } from "@/lib/skills/lifecycle";
+import {
+  deleteSkillCandidateDir,
+  listSkillCandidates,
+  promoteSkillCandidateDir,
+} from "@/lib/skills/candidates";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -59,6 +64,11 @@ const postSchema = z.discriminatedUnion("action", [
     cwd: z.string().optional(),
   }),
   z.object({
+    action: z.literal("delete_candidate"),
+    slug: z.string().min(1).max(120),
+    cwd: z.string().optional(),
+  }),
+  z.object({
     action: z.literal("rollback_skill"),
     slug: z.string().min(1).max(120),
     targetVersion: z.number().int().min(1).optional(),
@@ -95,9 +105,12 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Local desktop mode required" }, { status: 403 });
   }
   const { searchParams } = new URL(request.url);
+  if (searchParams.get("candidates") === "1") {
+    return NextResponse.json({ candidates: listSkillCandidates() });
+  }
   const cwd = searchParams.get("cwd") || undefined;
   const skills = listAllSkills(cwd);
-  return NextResponse.json({ skills });
+  return NextResponse.json({ skills, candidates: listSkillCandidates() });
 }
 
 export async function POST(request: Request) {
@@ -161,11 +174,37 @@ export async function POST(request: Request) {
   }
 
   if (parsed.data.action === "promote_candidate") {
+    if (!parsed.data.userApproved) {
+      return NextResponse.json({ ok: false, error: "Explicit user approval is required." }, { status: 400 });
+    }
+    const dirRes = promoteSkillCandidateDir(parsed.data.slug);
     const promRes = approveAndEnableSkillCandidate({
       slug: parsed.data.slug,
       userApproved: parsed.data.userApproved,
     });
-    return NextResponse.json(promRes, { status: promRes.ok ? 200 : 400 });
+    if (dirRes.ok || promRes.ok) {
+      return NextResponse.json({
+        ok: true,
+        slug: parsed.data.slug,
+        skills: listAllSkills(parsed.data.cwd),
+        candidates: listSkillCandidates(),
+      });
+    }
+    return NextResponse.json(
+      { ok: false, error: dirRes.error || promRes.error || "Failed to promote candidate." },
+      { status: 400 }
+    );
+  }
+
+  if (parsed.data.action === "delete_candidate") {
+    const delRes = deleteSkillCandidateDir(parsed.data.slug);
+    return NextResponse.json(
+      {
+        ...delRes,
+        candidates: listSkillCandidates(),
+      },
+      { status: delRes.ok ? 200 : 400 }
+    );
   }
 
   if (parsed.data.action === "rollback_skill") {

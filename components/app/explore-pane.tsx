@@ -173,6 +173,7 @@ function ExplorePaneImpl({
                 onToggleSkill={(s, next) => void skillsState.handleToggleSkill(s, next)}
                 onOpenMarketplaceSkills={() => openMarketplaceTab("skills")}
                 onOpenGithubDialog={() => skillsState.setGithubDialogOpen(true)}
+                onRefreshSkills={() => void loadSkills()}
               />
             ) : activeTab === "mcp" ? (
               <McpTabView

@@ -14,6 +14,7 @@ export interface CriticIssue {
   severity: "critical" | "high" | "medium";
   issue: string;
   fix: string;
+  evidence?: string;
 }
 
 export interface AdversarialCriticResult {
@@ -138,7 +139,39 @@ export function selectCrossFamilyCriticModel(
  * Fails closed (`verdict: "skipped"`, `reviewIncomplete: true`) on empty or invalid JSON
  * so unparseable reviewer output is never treated as approval.
  */
-export function parseAdversarialCriticResponse(raw: string): {
+const SPECULATIVE_CRITIC_RE =
+  /\b(?:could consider|might want to|consider adding|nice to have|for better readability|stylistic|optional improvement|prefer using)\b/i;
+const HARD_BUG_SIGNAL_RE =
+  /\b(?:crash|throws?|exception|race condition|deadlock|injection|xss|ssrf|csrf|overflow|null|undefined|nan|corrupt|leak|bypass|broken|mismatch|off-by-one|regress|wrong result|infinite loop|fail(?:s|ed|ing)?|data loss|path traversal)\b/i;
+const ABSOLUTE_PATH_DEMAND_RE =
+  /\b(?:absolute paths?|full paths?|fully qualified paths?|full file paths?)\b/i;
+const FILENAME_ONLY_SPEC_RE = /\bfilenames?\b/i;
+
+function shouldDropFalsePositiveFinding(
+  finding: CriticIssue,
+  userRequest?: string
+): boolean {
+  const combined = `${finding.issue} ${finding.fix}`;
+  if (finding.file === "unknown" && !finding.line && !finding.evidence) {
+    return true;
+  }
+  if (SPECULATIVE_CRITIC_RE.test(combined) && !HARD_BUG_SIGNAL_RE.test(combined)) {
+    return true;
+  }
+  if (userRequest) {
+    const reqAsksFilenames = FILENAME_ONLY_SPEC_RE.test(userRequest);
+    const reqAsksAbsPaths = ABSOLUTE_PATH_DEMAND_RE.test(userRequest);
+    if (reqAsksFilenames && !reqAsksAbsPaths && ABSOLUTE_PATH_DEMAND_RE.test(combined)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function parseAdversarialCriticResponse(
+  raw: string,
+  opts?: { userRequest?: string }
+): {
   verdict: "approve" | "issues_found" | "skipped";
   criticalIssues: CriticIssue[];
   reviewIncomplete: boolean;
@@ -195,14 +228,18 @@ export function parseAdversarialCriticResponse(raw: string): {
       const issue = String(rec.issue || rec.message || "").trim();
       const fix = String(rec.fix || rec.suggestion || "").trim();
       const file = String(rec.file || rec.path || "unknown").trim();
+      const evidence = String(rec.evidence || rec.snippet || "").trim();
       if (!issue) continue;
-      criticalIssues.push({
+      const entry: CriticIssue = {
         file: file.slice(0, 140),
         ...(typeof rec.line === "number" && rec.line > 0 ? { line: Math.round(rec.line) } : {}),
         severity: sevRaw,
         issue: issue.slice(0, 260),
         fix: (fix || "Fix this defect directly.").slice(0, 240),
-      });
+        ...(evidence ? { evidence: evidence.slice(0, 200) } : {}),
+      };
+      if (shouldDropFalsePositiveFinding(entry, opts?.userRequest)) continue;
+      criticalIssues.push(entry);
       if (criticalIssues.length >= 5) break;
     }
 
@@ -373,10 +410,11 @@ export async function runAdversarialDiffCritic(opts: {
   const criticPrompt = [
     "You are a ruthless, precision-only adversarial code reviewer auditing another AI model's patch.",
     "Report ONLY genuine `critical` or `high` severity bugs: broken contracts, missing callers, race conditions, off-by-one/null/0 edge cases, security vulnerabilities, or accidental regressions.",
-    "NEVER report style nitpicks, comments, naming, or speculative issues.",
-    'Return STRICT JSON ONLY: {"verdict":"approve"|"issues_found","criticalIssues":[{"file":"...","line":1,"severity":"critical"|"high","issue":"...","fix":"..."}]}',
+    "Respect the literal user specification — NEVER demand absolute paths when filenames were requested, and NEVER demand unrequested fields, abstractions, or extra validation beyond the stated task.",
+    "NEVER report style nitpicks, comments, naming, or speculative issues. Every finding MUST include a verbatim `evidence` snippet from the patch proving the defect.",
+    'Return STRICT JSON ONLY: {"verdict":"approve"|"issues_found","criticalIssues":[{"file":"...","line":1,"severity":"critical"|"high","evidence":"...","issue":"...","fix":"..."}]}',
     "",
-    `User task: ${opts.userRequest.replace(/\s+/g, " ").trim().slice(0, 350)}`,
+    `User task: ${opts.userRequest.replace(/\s+/g, " ").trim().slice(0, 1200)}`,
     `Touched files: ${uniquePaths.slice(0, 12).join(", ")}`,
     "",
     "Patch / Code:",
@@ -422,7 +460,9 @@ export async function runAdversarialDiffCritic(opts: {
       }
     }
 
-    const parsed = parseAdversarialCriticResponse(rawReply);
+    const parsed = parseAdversarialCriticResponse(rawReply, {
+      userRequest: opts.userRequest,
+    });
     return {
       ok: true,
       ran: true,
