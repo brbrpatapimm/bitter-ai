@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.16.0-beta.9 — Sub-Agent Routing Controls, Provider Slots & MCP Safety
+
+- Enforced session-inherited sub-agent routing (`inherit_parent`) with cross-provider fallback off by default, strict pinned-model isolation, allowlisted failover, and 90s CLI reasoning step timeout (#146).
+- Added global runtime `provider-slots.ts` serialization across concurrent sub-agent groups and API-to-CLI fallbacks, plus strict rejection of models missing from non-empty live catalogs (#146).
+- Forwarded per-task `preset`, `roleModels`, and routing mode to pre-flight auto-subagents and propagated latest `liveModels` into `resumeSubagentSession` (#146).
+- Wired R06 sub-agent routing controls into **Settings → Agent** (`inherit_parent` / `auto` / `custom`, cross-provider fallback toggle, per-role pickers, unavailable-model warning, and Reset) (#146).
+- Prevented MCP `conversationId` deduplication collisions, forwarded abort signals cleanly in `bitter_send_prompt`, rejected incomplete chat streams before `done`, and surfaced structured reviewer telemetry (#145, #146).
+- Resolved Review-141 control-independence and rollout consistency issues (#144).
+
+
 ## v0.16.0-beta.8 — Local MCP Loopback Fix & Live Activity Stream
 
 - Fixed local MCP server `403 Forbidden` caused by Next.js 15 populating loopback `x-forwarded-for` headers while still blocking non-loopback proxy hops and spoofed hosts (#142).
