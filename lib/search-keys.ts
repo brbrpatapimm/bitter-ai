@@ -2,6 +2,7 @@ import "server-only";
 import fs from "fs";
 import path from "path";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 
 export type SearchApiProvider = "tavily" | "brave" | "serpapi" | "tineye";
 
@@ -43,7 +44,7 @@ function readStoredSearchKeys(): StoredSearchKeys {
   const filePath = getSearchKeysFilePath();
   if (!fs.existsSync(filePath)) return {};
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
+    const parsed = readJsonFileSync<Record<string, unknown>>(filePath);
     const out: StoredSearchKeys = {};
     for (const p of ALL_PROVIDERS) {
       if (typeof parsed[p] === "string" && parsed[p].trim()) {

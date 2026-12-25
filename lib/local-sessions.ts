@@ -2,6 +2,8 @@ import "server-only";
 import fs from "fs";
 import path from "path";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import { writeFileAtomicSync } from "@/lib/local-fs/atomic-write";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 
 export interface LocalSessionMessage {
   id: string;
@@ -134,7 +136,7 @@ export function recordLocalSessionMessage(opts: {
     let record: LocalSessionRecord;
 
     if (fs.existsSync(filePath)) {
-      record = JSON.parse(fs.readFileSync(filePath, "utf8")) as LocalSessionRecord;
+      record = readJsonFileSync<LocalSessionRecord>(filePath);
     } else {
       record = {
         id: opts.conversationId,
@@ -193,13 +195,13 @@ export function truncateLocalSessionMessages(
   try {
     const filePath = getSessionFilePath(conversationId);
     if (!fs.existsSync(filePath)) return;
-    const record = JSON.parse(fs.readFileSync(filePath, "utf8")) as LocalSessionRecord;
+    const record = readJsonFileSync<LocalSessionRecord>(filePath);
     const safeKeep = Math.max(0, Math.floor(keepCount));
     record.messages = Array.isArray(record.messages)
       ? record.messages.slice(0, safeKeep)
       : [];
     record.updatedAt = new Date().toISOString();
-    fs.writeFileSync(filePath, JSON.stringify(record, null, 2), "utf8");
+    writeFileAtomicSync(filePath, JSON.stringify(record, null, 2));
   } catch {
     // Non-fatal local mirror
   }
@@ -213,9 +215,7 @@ export function listLocalSessions(limit = 15): LocalSessionSummary[] {
 
     for (const f of files) {
       try {
-        const rec = JSON.parse(
-          fs.readFileSync(path.join(dir, f), "utf8")
-        ) as LocalSessionRecord;
+        const rec = readJsonFileSync<LocalSessionRecord>(path.join(dir, f));
         const lastMsg = rec.messages[rec.messages.length - 1];
         const lastAssistant = [...rec.messages].reverse().find((m) => m.role === "assistant");
         summaries.push({
@@ -251,7 +251,7 @@ export function readLocalSession(conversationIdOrLatest = "latest"): LocalSessio
     }
     const filePath = getSessionFilePath(targetId);
     if (!fs.existsSync(filePath)) return null;
-    return JSON.parse(fs.readFileSync(filePath, "utf8")) as LocalSessionRecord;
+    return readJsonFileSync<LocalSessionRecord>(filePath);
   } catch {
     return null;
   }

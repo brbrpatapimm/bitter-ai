@@ -250,7 +250,7 @@ export function readLegacyOwnershipRegistry(
   const filePath = getLegacyOwnershipRegistryPath(memoryRootDir);
   if (!fs.existsSync(filePath)) return {};
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, ""));
     return parsed && typeof parsed === "object"
       ? (parsed as Record<string, LegacyOwnershipEntry>)
       : {};

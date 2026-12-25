@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { rejectSensitiveWorkspaceRoot } from "@/lib/workforce/workspace-guard";
 import {
   attachUiWindowWithoutInterruptingLiveJobs,
   claimNextResidentJobs,
@@ -37,6 +38,8 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const workspaceRoot = url.searchParams.get("workspaceRoot")?.trim() || "";
   if (!workspaceRoot) return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
+  const blockedGet = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blockedGet) return blockedGet;
   return NextResponse.json({
     config: getResidentWorkerConfig({ ownerId: auth.userId, workspaceRoot }),
     ...listResidentQueueAndHistory({ ownerId: auth.userId, workspaceRoot }),
@@ -55,6 +58,8 @@ export async function POST(request: Request) {
   }
   const workspaceRoot = typeof body.workspaceRoot === "string" ? body.workspaceRoot.trim() : "";
   if (!workspaceRoot) return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
+  const blockedPost = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blockedPost) return blockedPost;
 
   if (body.action === "update_config") {
     return NextResponse.json({

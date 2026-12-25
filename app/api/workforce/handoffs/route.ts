@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { rejectSensitiveWorkspaceRoot } from "@/lib/workforce/workspace-guard";
 import {
   acceptTaskHandoff,
   assertTaskWriteOwnership,
@@ -27,6 +28,8 @@ export async function GET(request: Request) {
   if (!workspaceRoot || !taskId) {
     return NextResponse.json({ error: "workspaceRoot and taskId are required" }, { status: 400 });
   }
+  const blockedGet = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blockedGet) return blockedGet;
   const assignment = getTaskAssignment({ taskId, ownerId: auth.userId, workspaceRoot });
   if (!assignment) return NextResponse.json({ error: "Task not found" }, { status: 404 });
   return NextResponse.json({ assignment });
@@ -46,6 +49,8 @@ export async function POST(request: Request) {
   if (!workspaceRoot) {
     return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
   }
+  const blockedPost = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blockedPost) return blockedPost;
 
   if (body.action === "create") {
     const res = createTaskAssignment({
