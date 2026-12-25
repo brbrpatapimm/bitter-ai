@@ -98,6 +98,11 @@ export function SettingsTabContent({
           key="agent"
           activeTraitCount={agentState.personalization.traits.length}
           autoSubagentsEnabled={agentState.autoSubagentsEnabled}
+          models={models}
+          subagentRouting={agentState.subagentRouting}
+          savingSubagentRouting={agentState.savingSubagentRouting}
+          onUpdateSubagentRouting={(patch) => void agentState.handleUpdateSubagentRouting(patch)}
+          onResetSubagentRouting={() => void agentState.handleResetSubagentRouting()}
           autoMemoryEnabled={agentState.autoMemoryEnabled}
           globalMemoryDraft={agentState.globalMemoryDraft}
           savingMemory={agentState.savingMemory}

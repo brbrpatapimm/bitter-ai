@@ -98,6 +98,16 @@ export interface ActiveWorkspaceRef {
 
 export type SearchKeyProvider = "tavily" | "brave" | "serpapi" | "tineye";
 
+export type SubagentRoutingMode = "inherit_parent" | "auto" | "custom";
+export type SubagentRoleKey = "planner" | "explorer" | "coder" | "reviewer" | "verifier";
+
+export interface SubagentRoutingState {
+  mode: SubagentRoutingMode;
+  allowCrossProviderFallback: boolean;
+  roleModels: Partial<Record<SubagentRoleKey, string>>;
+  allowedFallbackModels?: string[];
+}
+
 export interface SearchKeyStatus {
   provider: SearchKeyProvider;
   configured: boolean;
@@ -150,7 +160,7 @@ export const SETTINGS_NAV: SettingsNavItem[] = [
     id: "agent",
     label: "Agent",
     icon: SlidersHorizontal,
-    keywords: "output style concise detailed memory notes behavior subagents",
+    keywords: "output style concise detailed memory notes behavior subagents routing fallback planner explorer coder reviewer verifier",
   },
   {
     id: "providers",
