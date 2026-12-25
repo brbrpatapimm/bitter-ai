@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.16.0-beta.13 — Persistent Multi-Round Autonomous `/goal` Engine
+
+- Upgraded **`/goal`** into a persistent, multi-round autonomous execution loop with configurable flags (`--max-rounds=N`, `--unlimited`, `--steps=N`, `--timeout=Nm`, `--no-auto-continue`) and lifecycle commands (`status`, `pause`, `resume`, `cancel`) (#157).
+- Added atomic per-conversation goal state persistence (`<dataDir>/goals/<id>.goal.json`), in-process active-run tracking, and safe restart reconciliation (`reconcileGoalAfterRestart`) so interrupted runs transition cleanly to `paused` (#157).
+- Added server-side continuation audit loops inside `turn-orchestrator.ts` that enforce `<!-- GOAL_COMPLETE -->` + verification gates, anti-stall detection, repeated loop-breaker escalation, Stop compliance, and sentinel stripping before display (#157).
+- Added authenticated `GET`/`POST /api/goals` recovery and control routes, live SSE `goal_state` events, and the docked English `GoalStatusBanner` above the chat composer (#157).
+- Re-synced persisted goal state in `finish-chat-stream.ts` immediately after Stop/abort/error interrupts so the banner flips from `Running` to `Paused` live, and omitted conflicting `round="1"` contracts on `/goal resume` (#158).
+
+
 ## v0.16.0-beta.12 — ACP XML Bridge Hardening, Language-Agnostic Learning, English UI & `/goal` Mode
 
 - Fixed parallel ACP XML `write_file`/`read_file`/`edit_file` parameter drops and empty-content writes (`0`-byte guard), plus stripped lone unmatched trailing `</content>` wrapper leaks while keeping valid XML/HTML intact (#155).
