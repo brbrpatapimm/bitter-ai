@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { BITTER_APP_VERSION } from "@/lib/app-version";
 import { getDefaultLocalCwd } from "@/lib/local-fs";
 import { recordMcpActivityFinish, recordMcpActivityStart } from "@/lib/mcp-server/activity-log";
 import { isLoopbackMcpRequest } from "@/lib/mcp-server/request-guard";
@@ -36,7 +37,7 @@ export async function GET(request: Request) {
   }
   return NextResponse.json({
     name: "bitter-ai",
-    version: "0.1.0",
+    version: BITTER_APP_VERSION,
     protocol: "MCP Streamable HTTP (JSON-RPC 2.0)",
     protocolVersion: DEFAULT_PROTOCOL_VERSION,
     toolCount: BITTER_MCP_TOOLS.length,
@@ -57,7 +58,7 @@ function handleInitialize(id: unknown, params?: Record<string, unknown>) {
   return rpcOk(id, {
     protocolVersion: negotiated,
     capabilities: { tools: { listChanged: false } },
-    serverInfo: { name: "bitter-ai", version: "0.1.0" },
+    serverInfo: { name: "bitter-ai", version: BITTER_APP_VERSION },
     instructions:
       "Bitter AI local desktop agent MCP server. Exposes local filesystem, safe command execution, live web search, webpage scraping, and Bitter AI skills tools.",
   });

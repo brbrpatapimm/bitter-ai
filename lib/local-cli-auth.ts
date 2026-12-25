@@ -3,6 +3,7 @@ import { createHash } from "crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 import { decryptSecret, encryptSecret } from "@/lib/secret-crypto";
 
 export interface LocalCliSessionPair {
@@ -44,7 +45,7 @@ function readStore(baseDataDir?: string): LocalCliAuthStoreFile {
   const fp = getLocalCliAuthFilePath(baseDataDir);
   if (!fs.existsSync(fp)) return { tokens: [] };
   try {
-    const raw = JSON.parse(fs.readFileSync(fp, "utf8")) as { tokens?: unknown };
+    const raw = readJsonFileSync<{ tokens?: unknown }>(fp);
     if (!Array.isArray(raw.tokens)) return { tokens: [] };
     return {
       tokens: raw.tokens.filter(
@@ -175,7 +176,7 @@ export function removeLocalCliTokenBinding(tokenId: string, baseDataDir?: string
   const mcpTokenPath = getLocalMcpTokenFilePath(baseDataDir);
   if (fs.existsSync(mcpTokenPath)) {
     try {
-      const cur = JSON.parse(fs.readFileSync(mcpTokenPath, "utf8")) as { id?: string };
+      const cur = readJsonFileSync<{ id?: string }>(mcpTokenPath);
       if (cur.id === tokenId) {
         fs.unlinkSync(mcpTokenPath);
       }
@@ -191,7 +192,7 @@ export function readMirroredLocalMcpToken(
   const fp = getLocalMcpTokenFilePath(baseDataDir);
   if (!fs.existsSync(fp)) return null;
   try {
-    const parsed = JSON.parse(fs.readFileSync(fp, "utf8")) as { id?: unknown; token?: unknown };
+    const parsed = readJsonFileSync<{ id?: unknown; token?: unknown }>(fp);
     if (typeof parsed.token !== "string" || !parsed.token.trim().startsWith("btr_")) {
       return null;
     }

@@ -2,6 +2,7 @@ import "server-only";
 import fs from "fs";
 import path from "path";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 
 export type SkillSourceKind = "bitter" | "workspace" | "external";
 
@@ -47,7 +48,7 @@ export function readSkillsState(): SkillsStateFile {
   const p = getSkillsStatePath();
   if (!fs.existsSync(p)) return { disabledIds: [] };
   try {
-    const parsed = JSON.parse(fs.readFileSync(p, "utf8")) as Partial<SkillsStateFile>;
+    const parsed = readJsonFileSync<Partial<SkillsStateFile>>(p);
     return {
       disabledIds: Array.isArray(parsed.disabledIds) ? parsed.disabledIds.map((x) => String(x)) : [],
     };

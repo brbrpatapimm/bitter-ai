@@ -3,6 +3,7 @@ import "server-only";
 import fs from "node:fs";
 import path from "node:path";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 import { decryptSecret, encryptSecret } from "@/lib/secret-crypto";
 import { HUB_BY_ID, getProviderGatewayId } from "./catalog";
 import type {
@@ -110,7 +111,7 @@ export function readHubStore(baseDataDir?: string): StoredProvidersHubFile {
   const filePath = getHubStorePath(baseDataDir);
   if (!fs.existsSync(filePath)) return emptyHubStore();
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<StoredProvidersHubFile>;
+    const parsed = readJsonFileSync<Partial<StoredProvidersHubFile>>(filePath);
     return {
       defaultProviderId:
         typeof parsed.defaultProviderId === "string" && parsed.defaultProviderId.trim()

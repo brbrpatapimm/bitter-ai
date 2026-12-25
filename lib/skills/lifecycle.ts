@@ -6,6 +6,7 @@ import path from "node:path";
 import { getBitterDataDir } from "@/lib/mcp-store";
 import { redactSecrets } from "@/lib/secret-mask";
 import { writeFileAtomicSync } from "@/lib/local-fs/atomic-write";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 import { scanMemorySafety } from "@/lib/bitter-memory";
 
 export type SkillOrigin = "user" | "bundled" | "imported" | "learned";
@@ -120,7 +121,7 @@ function readLedger(baseDataDir?: string): SkillLedgerFile {
   const p = getLedgerPath(baseDataDir);
   if (!fs.existsSync(p)) return { schemaVersion: 1, records: {} };
   try {
-    const parsed = JSON.parse(fs.readFileSync(p, "utf8")) as Partial<SkillLedgerFile>;
+    const parsed = readJsonFileSync<Partial<SkillLedgerFile>>(p);
     if (parsed && typeof parsed === "object" && parsed.records && typeof parsed.records === "object") {
       return { schemaVersion: 1, records: parsed.records };
     }

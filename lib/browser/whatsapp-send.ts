@@ -96,7 +96,7 @@ async function resolveWaTargetComposer(
         url: waTab.url,
         title: waTab.title,
         ambiguousContacts: names,
-        detail: `Ditemukan ${names.length} kontak yang mendekati "${cleanContact}": ${names.join(", ")}.`,
+        detail: `Found ${names.length} contacts matching "${cleanContact}": ${names.join(", ")}.`,
         error: `Multiple contacts match "${cleanContact}" (${names.join(", ")}). Ask user which contact to message.`,
       },
     };
@@ -111,7 +111,7 @@ async function resolveWaTargetComposer(
         method: "cdp_whatsapp_send",
         url: waTab.url,
         title: waTab.title,
-        error: `Kontak yang mendekati "${cleanContact}" tidak ditemukan di WhatsApp Web.`,
+        error: `No contact matching "${cleanContact}" was found on WhatsApp Web.`,
       },
     };
   }

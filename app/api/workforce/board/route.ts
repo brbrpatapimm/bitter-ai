@@ -34,15 +34,25 @@ export async function GET(request: Request) {
     if (!res.ok) return NextResponse.json({ error: res.error }, { status: 404 });
     return NextResponse.json(res);
   }
+  const rawCursor = url.searchParams.get("cursor");
+  const parsedCursor = rawCursor !== null ? Number(rawCursor) : undefined;
+  const cursorUpdatedAt =
+    parsedCursor !== undefined && Number.isFinite(parsedCursor) && parsedCursor >= 0
+      ? parsedCursor
+      : undefined;
+  const rawLimit = url.searchParams.get("limit");
+  const parsedLimit = rawLimit !== null ? Number(rawLimit) : undefined;
+  const limit =
+    parsedLimit !== undefined && Number.isFinite(parsedLimit) && parsedLimit >= 1
+      ? Math.min(200, Math.floor(parsedLimit))
+      : undefined;
   const snap = getTeamBoardSnapshot({
     ownerId: auth.userId,
     workspaceRoot,
     filterAgentId: url.searchParams.get("agentId")?.trim() || undefined,
     filterStage: (url.searchParams.get("stage")?.trim() || undefined) as TeamExecutionStage | undefined,
-    cursorUpdatedAt: url.searchParams.get("cursor")
-      ? Number(url.searchParams.get("cursor"))
-      : undefined,
-    limit: url.searchParams.get("limit") ? Number(url.searchParams.get("limit")) : undefined,
+    cursorUpdatedAt,
+    limit,
   });
   return NextResponse.json(snap);
 }
@@ -75,11 +85,13 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "record_artifact") {
+    const rawRev = Number(body.revision ?? 1);
+    const revision = Number.isFinite(rawRev) && rawRev >= 1 ? Math.floor(rawRev) : 1;
     const artifact = recordTeamArtifact({
       taskId: String(body.taskId ?? ""),
       ownerId: auth.userId,
       workspaceRoot,
-      revision: Number(body.revision ?? 1),
+      revision,
       kind: String(body.kind ?? "report") as "diff" | "test" | "report",
       baselineSha: typeof body.baselineSha === "string" ? body.baselineSha : null,
       targetSha: typeof body.targetSha === "string" ? body.targetSha : null,
@@ -97,12 +109,14 @@ export async function POST(request: Request) {
   }
 
   if (body.action === "update_task") {
+    const rawRev = Number(body.revision ?? 1);
+    const rawAttempt = Number(body.attempt ?? 1);
     const res = applyTeamBoardUpdate({
       taskId: String(body.taskId ?? ""),
       ownerId: auth.userId,
       workspaceRoot,
-      revision: Number(body.revision ?? 1),
-      attempt: Number(body.attempt ?? 1),
+      revision: Number.isFinite(rawRev) && rawRev >= 1 ? Math.floor(rawRev) : 1,
+      attempt: Number.isFinite(rawAttempt) && rawAttempt >= 1 ? Math.floor(rawAttempt) : 1,
       childOutcomes: Array.isArray(body.childOutcomes)
         ? (body.childOutcomes as TeamChildOutcome[])
         : undefined,

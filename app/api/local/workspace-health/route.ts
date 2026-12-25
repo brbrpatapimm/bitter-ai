@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import fs from "fs";
 import { resolveAuth } from "@/lib/auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { isSensitiveHostConfigDir } from "@/lib/request-security";
 import { inspectWorkspaceStack, runGitInspect } from "@/lib/project-intel";
 
 export const runtime = "nodejs";
@@ -20,6 +21,12 @@ export async function GET(request: Request) {
   const cwd = (url.searchParams.get("cwd") || "").trim();
   if (!cwd || !fs.existsSync(cwd)) {
     return NextResponse.json({ available: false });
+  }
+  if (isSensitiveHostConfigDir(cwd)) {
+    return NextResponse.json(
+      { error: "Inspecting sensitive host config directories is blocked" },
+      { status: 403 }
+    );
   }
 
   const stackInfo = inspectWorkspaceStack(cwd);

@@ -3,6 +3,8 @@ import fs from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import { writeFileAtomicSync } from "@/lib/local-fs/atomic-write";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 import { reportSwallowedError } from "@/lib/metrics/swallowed-errors";
 import { fetchLiveModels, getClientForModel } from "@/lib/llm";
 import { resolveModelChain } from "@/lib/models";
@@ -33,7 +35,7 @@ export function listAutomations(): ScheduledAutomationItem[] {
   const filePath = getAutomationsPath();
   if (!fs.existsSync(filePath)) return [];
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
+    const parsed = readJsonFileSync<unknown>(filePath);
     const list = Array.isArray(parsed) ? (parsed as ScheduledAutomationItem[]) : [];
     // Recover stale "running" automations left behind by an unexpected app restart/crash
     if (!bootStaleRecovered) {
@@ -60,7 +62,7 @@ export function listAutomations(): ScheduledAutomationItem[] {
 }
 
 function saveAutomations(items: ScheduledAutomationItem[]): void {
-  fs.writeFileSync(getAutomationsPath(), JSON.stringify(items, null, 2), "utf8");
+  writeFileAtomicSync(getAutomationsPath(), JSON.stringify(items, null, 2));
 }
 
 export function createAutomation(input: {

@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { scanMemorySafety } from "@/lib/bitter-memory";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 import { redactSecrets } from "@/lib/secret-mask";
 import {
   EXPLICIT_GLOBAL_SCOPE_RE,
@@ -76,7 +77,7 @@ function readSeenHabitRoots(baseDataDir?: string): Record<string, string[]> {
   const filePath = getHabitRootsPath(baseDataDir);
   if (!fs.existsSync(filePath)) return {};
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const parsed = readJsonFileSync<unknown>(filePath);
     return parsed && typeof parsed === "object" ? (parsed as Record<string, string[]>) : {};
   } catch {
     return {};
@@ -429,7 +430,7 @@ function readCandidatesStore(baseDataDir?: string): Record<string, HabitCandidat
   const p = getHabitCandidatesPath(baseDataDir);
   if (!fs.existsSync(p)) return {};
   try {
-    const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
+    const parsed = readJsonFileSync<unknown>(p);
     return parsed && typeof parsed === "object" ? (parsed as Record<string, HabitCandidateObservation>) : {};
   } catch {
     return {};

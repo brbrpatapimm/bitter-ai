@@ -2,6 +2,7 @@ import "server-only";
 import fs from "fs";
 import path from "path";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 
 export interface MonitorSettings {
   enabled: boolean;
@@ -92,7 +93,7 @@ export function readMonitorSettings(): MonitorSettings {
   const filePath = getMonitorConfigPath();
   if (!fs.existsSync(filePath)) return { ...DEFAULT_SETTINGS };
   try {
-    const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as Partial<MonitorSettings>;
+    const raw = readJsonFileSync<Partial<MonitorSettings>>(filePath);
     const interval =
       raw.intervalSec === 5 || raw.intervalSec === 10 || raw.intervalSec === 20 || raw.intervalSec === 30
         ? raw.intervalSec
