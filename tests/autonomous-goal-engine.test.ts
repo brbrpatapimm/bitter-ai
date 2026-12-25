@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { resolveChatRequest } from "@/lib/chat/turn-request";
 import {
   buildGoalContinuationPrompt,
   buildGoalExecutionContract,
@@ -124,6 +125,39 @@ describe("autonomous /goal command parsing & contracts", () => {
 
     expect(stripGoalSentinels(`All done!\n\n${GOAL_COMPLETE_SENTINEL}\n`)).toBe("All done!");
     expect(stripGoalSentinels(`Stopped.\n${GOAL_CANCELLED_SENTINEL}`)).toBe("Stopped.");
+  });
+
+  it("omits round=1 contract block on /goal resume and bare /goal to avoid conflicting audit rounds", () => {
+    const startReq = resolveChatRequest({
+      data: {
+        message: "/goal build webhook SDK",
+        executionMode: "auto",
+        skipAutoPlan: false,
+        fromQueue: false,
+      },
+    });
+    expect(startReq.goalContractBlock).toContain('round="1"');
+
+    const resumeReq = resolveChatRequest({
+      data: {
+        message: "/goal resume",
+        executionMode: "auto",
+        skipAutoPlan: false,
+        fromQueue: false,
+      },
+    });
+    expect(resumeReq.goalAction).toBe("resume");
+    expect(resumeReq.goalContractBlock).toBe("");
+
+    const bareReq = resolveChatRequest({
+      data: {
+        message: "/goal",
+        executionMode: "auto",
+        skipAutoPlan: false,
+        fromQueue: false,
+      },
+    });
+    expect(bareReq.goalContractBlock).toBe("");
   });
 });
 
