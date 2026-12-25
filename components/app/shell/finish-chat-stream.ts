@@ -1,6 +1,23 @@
 import type { ChatStreamEffects, StreamRun } from "./chat-stream-context";
 import type { SendChatMessage } from "./shell-types";
+import type { PersistedGoalState } from "@/lib/chat/goal-mode";
 import { summarizePreview } from "./chat-stream-preview";
+
+function syncGoalAfterInterrupt(effects: ChatStreamEffects, run: StreamRun, wasStopped: boolean, supersededByNewRun: boolean) {
+  if (supersededByNewRun || !effects.desktop.isDesktop) return;
+  if (!wasStopped && !run.streamErrored && run.doneReceived) return;
+  const targetConvId =
+    run.resolvedConvId ||
+    (run.streamKey && !run.streamKey.startsWith("__draft__:") ? run.streamKey : null);
+  if (!targetConvId) return;
+  fetch(`/api/goals?conversationId=${encodeURIComponent(targetConvId)}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data: { ok?: boolean; goal?: PersistedGoalState | null } | null) => {
+      if (!data?.ok) return;
+      effects.stream.setGoalStateForConv(targetConvId, data.goal ?? null);
+    })
+    .catch(() => {});
+}
 
 export function finishChatStream(effects: ChatStreamEffects, run: StreamRun, handleSendMessage: SendChatMessage) {
   const { controller, runId, fgSessionKey } = run;
@@ -51,6 +68,7 @@ export function finishChatStream(effects: ChatStreamEffects, run: StreamRun, han
     setActiveDraftKey(null);
   }
   void refreshLiveModels();
+  syncGoalAfterInterrupt(effects, run, wasStopped, supersededByNewRun);
 
   if (!supersededByNewRun) effects.queue.onTurnFinished(run, handleSendMessage);
 }

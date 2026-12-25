@@ -45,7 +45,7 @@ export function resolveChatRequest({ data }: ResolveChatRequestInput) {
   const goalHasExplicitFlags = goalCmd.hasExplicitFlags;
   const goalObjective = goalCmd.objective;
   const goalContractBlock =
-    isGoalMode && (goalAction === "start" || goalAction === "resume")
+    isGoalMode && goalAction === "start" && Boolean(goalObjective)
       ? buildGoalExecutionContract(goalObjective, {
           stepsPerRound: goalOptions.stepsPerRound,
           maxRounds: goalOptions.maxRounds,
