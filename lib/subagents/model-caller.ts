@@ -17,6 +17,7 @@ import {
 import type { AvailableModel } from "@/lib/models";
 import type { SubagentAttemptRecord, SubagentFailureKind } from "@/lib/types";
 import { getProviderIdFromModel } from "./routing";
+import { reserveProviderRequest } from "./provider-slots";
 import type { TeamBudgetLedger } from "./team-budget";
 
 export function stripRawToolMarkup(text: string): string {
@@ -89,22 +90,24 @@ function selectCandidates(params: {
       ? new Set(params.allowedFallbackModels.map((s) => s.trim()).filter(Boolean))
       : null;
 
+  let hasEligibleModel = false;
   const eligible = deduped.filter((id, index) => {
     if (hasCatalog) {
       const entry = byId.get(id);
-      if (entry && (entry.available === false || entry.executionStatus === "exhausted")) return false;
-      if (entry && params.withTools && entry.supportsTools === false) return false;
+      if (!entry || entry.available === false || entry.executionStatus === "exhausted") return false;
+      if (params.withTools && entry.supportsTools === false) return false;
     }
     if (index > 0) {
       if (allowSet && !allowSet.has(id)) return false;
       if (!allowCross && primaryProvider && getProviderIdFromModel(id) !== primaryProvider) return false;
     }
+    hasEligibleModel = true;
     return !isModelOnCooldown(id);
   });
 
   const candidates = eligible.slice(0, 6);
   if (!candidates.length) {
-    throw new Error(requestedModel ? "All sub-agent models are on cooldown." : "No eligible sub-agent model.");
+    throw new Error(hasEligibleModel ? "All sub-agent models are on cooldown." : "No eligible sub-agent model.");
   }
   return { pin: undefined, candidates, requestedModel };
 }
@@ -129,6 +132,7 @@ export async function callSubagentModel(params: {
   signal: AbortSignal;
   onAttempt?: (attempt: SubagentAttemptRecord) => void;
   onModelAttempt?: (id: string) => void;
+  onProviderWait?: (ms: number) => void;
   onModelUsed: (id: string) => void;
 }): Promise<OpenAI.Chat.Completions.ChatCompletionMessage> {
   if (params.signal.aborted) throw getAbortError(params.signal);
@@ -155,6 +159,8 @@ export async function callSubagentModel(params: {
       throw new Error("Child token budget exhausted before model dispatch (zero allowance blocked).");
     }
 
+    const queuedAt = Date.now();
+    const release = await reserveProviderRequest(candidate, params.signal);
     const attemptAbort = new AbortController();
     let timedOut = false;
     const onParentAbort = () => attemptAbort.abort(params.signal.reason);
@@ -168,6 +174,8 @@ export async function callSubagentModel(params: {
     const tReq = Date.now();
     let phase: "client_init" | "request" = "client_init";
     try {
+      if (params.signal.aborted) throw getAbortError(params.signal);
+      params.onProviderWait?.(tReq - queuedAt);
       params.onModelAttempt?.(candidate);
       const { client, upstreamModel } = getClientForModel(candidate);
       phase = "request";
@@ -336,6 +344,7 @@ export async function callSubagentModel(params: {
       const info = isRateLimitOrRetryableError(lastErr);
       if (timedOut || info.retryable) markModelTemporarilyUnavailable(candidate);
     } finally {
+      release();
       clearTimeout(timer);
       params.signal.removeEventListener("abort", onParentAbort);
     }

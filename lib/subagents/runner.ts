@@ -354,6 +354,7 @@ export async function runSingleSubagent(opts: RunSubagentOptions): Promise<Subag
         if (a.outcome === "failed" && a.failureKind) state.failureKind = a.failureKind;
       },
       onModelAttempt: (m) => { state.lastAttemptedModel = m; },
+      onProviderWait: (ms) => { state.queueWaitMs = (state.queueWaitMs ?? 0) + ms; },
       onModelUsed: (m) => { state.modelUsed = m; },
     });
 
