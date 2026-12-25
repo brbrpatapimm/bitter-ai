@@ -46,6 +46,7 @@ export function completeToolStep({
   // Stop immediately once an interactive ask_user dock has been shown — avoids wasting an extra
   // 15-25s LLM round-trip & quota just to emit a filler line above the clickable options.
   if (toolStep.emittedInteractiveAskUser) {
+    turnProgress.emittedInteractiveAskUser = true;
     if (!toolTurn.assistantText.trim()) {
       const isIndonesianPrompt =
         /\b(saya|aku|tolong|buatkan|pilih|buka|coba|pakai|dengan|untuk|yang|tidak|bisa|sudah|belum|lanjut)\b/i.test(
@@ -61,6 +62,7 @@ export function completeToolStep({
   }
 
   if (toolStep.emittedInteractivePlan) {
+    turnProgress.emittedInteractivePlan = true;
     return "break" as const;
   }
 

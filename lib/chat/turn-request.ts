@@ -40,8 +40,18 @@ export function resolveChatRequest({ data }: ResolveChatRequestInput) {
 
   const goalCmd = parseGoalCommand(message);
   const isGoalMode = goalCmd.invoked;
+  const goalAction = goalCmd.action;
+  const goalOptions = goalCmd.options;
+  const goalHasExplicitFlags = goalCmd.hasExplicitFlags;
   const goalObjective = goalCmd.objective;
-  const goalContractBlock = isGoalMode ? buildGoalExecutionContract(goalObjective) : "";
+  const goalContractBlock =
+    isGoalMode && (goalAction === "start" || goalAction === "resume")
+      ? buildGoalExecutionContract(goalObjective, {
+          stepsPerRound: goalOptions.stepsPerRound,
+          maxRounds: goalOptions.maxRounds,
+          autoContinue: goalOptions.autoContinue,
+        })
+      : "";
   const effectiveMessage = isGoalMode && goalObjective ? goalObjective : message;
 
   const preControlCmd = parseControlDeviceCommand(effectiveMessage);
@@ -99,6 +109,9 @@ export function resolveChatRequest({ data }: ResolveChatRequestInput) {
     planTrigger,
     isPlanMode,
     isGoalMode,
+    goalAction,
+    goalOptions,
+    goalHasExplicitFlags,
     goalObjective,
     goalContractBlock,
     planLang,

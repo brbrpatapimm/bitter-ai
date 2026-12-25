@@ -23,7 +23,22 @@ import { FileTimeTracker } from "@/lib/code-intel";
 import { ComputerUseActionGuard } from "@/lib/mouse-control";
 import { resolveSessionSubagentModelChain, resolveSubagentModelChain } from "@/lib/subagents";
 import { ToolLoopBreaker } from "@/lib/bitter-guards";
-import { GOAL_MAX_STEPS, GOAL_MAX_WALL_CLOCK_MS } from "@/lib/chat/goal-mode";
+import {
+  buildGoalContinuationPrompt,
+  evaluateGoalRoundOutcome,
+  formatGoalRoundLabel,
+  GOAL_MAX_STEPS,
+  GOAL_MAX_WALL_CLOCK_MS,
+  stripGoalSentinels,
+  type PersistedGoalState,
+} from "@/lib/chat/goal-mode";
+import { handleGoalControlCommand } from "@/lib/chat/goal-loop";
+import {
+  markGoalRunActive,
+  markGoalRunInactive,
+  pauseGoal,
+  recordGoalRound,
+} from "@/lib/chat/goal-store";
 import { classifyLoopGuardMode } from "@/lib/guards/loop-breaker-rules";
 import { buildFastSemanticSummarizer } from "@/lib/context-compactor";
 import { SemanticStuckDetector, VerifyRetryBudgetTracker } from "@/lib/swe-diagnostics";
@@ -78,6 +93,8 @@ export async function runChatTurn(
   }
 
   const { persistPartialOnInterrupt } = createPartialPersistence({ ...prepared, collectedToolItems, turnProgress, toolTurn });
+  let activeGoal: PersistedGoalState | null = null;
+  let goalRunRegistered = false;
 
   send("meta", {
     conversationId: activeConversationId,
@@ -87,6 +104,27 @@ export async function runChatTurn(
   });
 
   try {
+    // Immediate zero-LLM `/goal status`, `/goal pause`, `/goal cancel` handling,
+    // or init/resume persistent state for autonomous multi-round `/goal` execution.
+    if (prepared.isGoalMode) {
+      const goalInit = await handleGoalControlCommand({ prepared, send, turnProgress });
+      if (goalInit.handled) return;
+      activeGoal = goalInit.activeGoal;
+      if (activeGoal && activeConversationId) {
+        markGoalRunActive(activeConversationId);
+        goalRunRegistered = true;
+        send("goal_state", { goal: activeGoal });
+        if (prepared.goalAction === "resume" || !prepared.goalObjective?.trim()) {
+          prepared.chatMessages.push({
+            role: "system",
+            content: buildGoalContinuationPrompt(
+              activeGoal,
+              "Resuming from persisted checkpoint. Audit what is already complete on disk, finish all remaining requirements, verify, and emit <!-- GOAL_COMPLETE --> only when fully verified."
+            ),
+          });
+        }
+      }
+    }
 
 
     // Committed Antigravity-style live step-checklist tracker:
@@ -178,18 +216,22 @@ export async function runChatTurn(
     const PLAN_MODE_MAX_STEPS = 10;
     const isGoalMode = Boolean(prepared.isGoalMode);
     const isUnlimitedCodingTurn = isLocalMode && !isPlanMode && !isGoalMode;
-    const MAX_AGENT_STEPS = isGoalMode
-      ? GOAL_MAX_STEPS
-      : isUnlimitedCodingTurn
-        ? Number.POSITIVE_INFINITY
-        : 24;
-    const MAX_TURN_WALL_CLOCK_MS = isGoalMode
-      ? GOAL_MAX_WALL_CLOCK_MS
-      : isUnlimitedCodingTurn
-        ? Number.POSITIVE_INFINITY
-        : 7 * 60_000;
+    const MAX_AGENT_STEPS = activeGoal
+      ? activeGoal.stepsPerRound
+      : isGoalMode
+        ? GOAL_MAX_STEPS
+        : isUnlimitedCodingTurn
+          ? Number.POSITIVE_INFINITY
+          : 24;
+    const MAX_TURN_WALL_CLOCK_MS = activeGoal
+      ? activeGoal.roundWallClockMs
+      : isGoalMode
+        ? GOAL_MAX_WALL_CLOCK_MS
+        : isUnlimitedCodingTurn
+          ? Number.POSITIVE_INFINITY
+          : 7 * 60_000;
     const effectiveMaxSteps = isPlanMode ? PLAN_MODE_MAX_STEPS : MAX_AGENT_STEPS;
-    const turnLoopStartedAt = Date.now();
+    let turnLoopStartedAt = Date.now();
 
     const loadedSkillSlugs = new Set<string>(
       autoTriggeredSkills.map((s) => s.slug.toLowerCase())
@@ -236,44 +278,147 @@ export async function runChatTurn(
             toolTurn,
           });
 
-    const runAgentStepsResult = await runAgentSteps({
-                                        ...prepared,
-                                        request,
-                                        effectiveMaxSteps,
-                                        computeStepBudgetChars,
-                                        send,
-                                        turnProgress,
-                                        fastSemanticSummarizer,
-                                        fileReadDedupCache,
-                                        traceRecorder,
-                                        PLAN_MODE_MAX_STEPS,
-                                        collectedToolItems,
-                                        toolsUsed,
-                                        turnLoopStartedAt,
-                                        MAX_TURN_WALL_CLOCK_MS,
-                                        toolTurn,
-                                        loadedLazyMcpTools,
-                                        emitLiveUpdate,
-                                        computerUseGuard,
-                                        ACTION_GUARD_TOOLS,
-                                        loopBreaker,
-                                        syncPlanToClient,
-                                        cleanPreviewCounts,
-                                        fileTimeTracker,
-                                        turnCheckpointId,
-                                        strategyTracker,
-                                        writeFileCountByPath,
-                                        stuckDetector,
-                                        subagentModelChain,
-                                        loadedSkillSlugs,
-                                        usedSkillsMap,
-                                        syncSkillsUsed,
-                                        verifyRetryTracker,
-                                        serialBatchTracker,
-                                        timelineContext,
-                                        usageContext,
-                                      });
-    if (runAgentStepsResult === "return") return;
+    while (true) {
+      const roundStartedAt = new Date().toISOString();
+      const toolsCountBeforeRound = toolsUsed.length;
+      turnProgress.stepsExecutedInRound = 0;
+      turnProgress.lastStepText = "";
+      turnProgress.emittedInteractiveAskUser = false;
+      turnProgress.emittedInteractivePlan = false;
+      turnProgress.forceFinalWrapUp = false;
+      turnProgress.exitedByLimit = false;
+      turnProgress.exitedByLoopBreaker = false;
+      turnLoopStartedAt = Date.now();
+
+      const runAgentStepsResult = await runAgentSteps({
+                                          ...prepared,
+                                          request,
+                                          effectiveMaxSteps,
+                                          computeStepBudgetChars,
+                                          send,
+                                          turnProgress,
+                                          fastSemanticSummarizer,
+                                          fileReadDedupCache,
+                                          traceRecorder,
+                                          PLAN_MODE_MAX_STEPS,
+                                          collectedToolItems,
+                                          toolsUsed,
+                                          turnLoopStartedAt,
+                                          MAX_TURN_WALL_CLOCK_MS,
+                                          toolTurn,
+                                          loadedLazyMcpTools,
+                                          emitLiveUpdate,
+                                          computerUseGuard,
+                                          ACTION_GUARD_TOOLS,
+                                          loopBreaker,
+                                          syncPlanToClient,
+                                          cleanPreviewCounts,
+                                          fileTimeTracker,
+                                          turnCheckpointId,
+                                          strategyTracker,
+                                          writeFileCountByPath,
+                                          stuckDetector,
+                                          subagentModelChain,
+                                          loadedSkillSlugs,
+                                          usedSkillsMap,
+                                          syncSkillsUsed,
+                                          verifyRetryTracker,
+                                          serialBatchTracker,
+                                          timelineContext,
+                                          usageContext,
+                                        });
+      if (runAgentStepsResult === "return") {
+        if (activeGoal && activeConversationId && request.signal.aborted) {
+          activeGoal = pauseGoal(activeConversationId, "Stopped by user.") ?? activeGoal;
+          send("goal_state", { goal: activeGoal });
+        }
+        return;
+      }
+
+      if (!activeGoal) break;
+
+      const roundToolsCount = toolsUsed.length - toolsCountBeforeRound;
+      const rawRoundOutput = turnProgress.lastStepText || toolTurn.assistantText;
+      const touchedPaths = collectedToolItems
+        .filter(
+          (item): item is import("@/lib/types").FileProposal =>
+            item.kind === "write_file" && item.status === "applied"
+        )
+        .map((item) => item.path);
+
+      const evaluation = evaluateGoalRoundOutcome({
+        state: activeGoal,
+        aborted: request.signal.aborted,
+        outputText: rawRoundOutput,
+        stepsExecuted: turnProgress.stepsExecutedInRound,
+        toolCallsExecuted: roundToolsCount,
+        hadFileEdits: toolTurn.hadFileEdits,
+        canUseLocalFs: prepared.canUseLocalFs,
+        verificationStatus: toolTurn.verification.status,
+        exitedByLimit: turnProgress.exitedByLimit,
+        exitedByLoopBreaker: turnProgress.exitedByLoopBreaker,
+        emittedInteractiveAskUser: turnProgress.emittedInteractiveAskUser,
+        emittedInteractivePlan: turnProgress.emittedInteractivePlan,
+        hasUnrecoveredTestFailure:
+          toolTurn.unrecoveredTestStuckDetector || toolTurn.consecutivePostEditTestFailures > 0,
+      });
+
+      const shouldContinue = evaluation.action === "continue";
+      activeGoal = recordGoalRound({
+        state: activeGoal,
+        record: {
+          round: activeGoal.round,
+          startedAt: roundStartedAt,
+          finishedAt: new Date().toISOString(),
+          steps: turnProgress.stepsExecutedInRound,
+          toolCalls: roundToolsCount,
+          verificationStatus: toolTurn.verification.status,
+          sentinel: evaluation.sentinel,
+          decision: evaluation.action,
+          reason: evaluation.reason,
+          summary: stripGoalSentinels(rawRoundOutput).slice(0, 280),
+        },
+        nextStatus: evaluation.nextStatus,
+        nextReason: evaluation.reason,
+        nextStallCount: evaluation.nextStallCount,
+        nextLoopBreakerCount: evaluation.nextLoopBreakerCount,
+        outcomeSignature: evaluation.outcomeSignature,
+        touchedFiles: touchedPaths,
+        checkpointId: turnCheckpointId,
+        verificationStatus: toolTurn.verification.status,
+        incrementRound: shouldContinue,
+      });
+      send("goal_state", { goal: activeGoal });
+
+      if (!shouldContinue) {
+        const cleaned = stripGoalSentinels(toolTurn.assistantText);
+        if (cleaned !== toolTurn.assistantText.trim()) {
+          toolTurn.assistantText = cleaned;
+          send("replace_text", { text: toolTurn.assistantText });
+        }
+        break;
+      }
+
+      send("status", {
+        message: `Goal ${formatGoalRoundLabel(activeGoal)}: ${evaluation.reason}`,
+      });
+      if (rawRoundOutput.trim()) {
+        prepared.chatMessages.push({
+          role: "assistant",
+          content: stripGoalSentinels(rawRoundOutput).slice(0, 4000),
+        });
+      }
+      prepared.chatMessages.push({
+        role: "system",
+        content: buildGoalContinuationPrompt(activeGoal, evaluation.auditPromptReason),
+      });
+      // Reset sticky verification state only if verification passed or failed isn't cleared yet
+      if (toolTurn.assistantText.trim()) {
+        const sep = "\n\n";
+        toolTurn.assistantText = stripGoalSentinels(toolTurn.assistantText) + sep;
+        send("replace_text", { text: toolTurn.assistantText });
+      }
+    }
 
     // Finalize committed checklist cleanly without ever appending bogus steps:
     // - Normal completion: mark remaining non-terminal steps `done` so nothing is stuck in `in_progress`.
@@ -290,6 +435,10 @@ export async function runChatTurn(
     });
 
     if (request.signal.aborted) {
+      if (activeGoal && activeConversationId) {
+        activeGoal = pauseGoal(activeConversationId, "Stopped by user.") ?? activeGoal;
+        send("goal_state", { goal: activeGoal });
+      }
       if (timelineContext) {
         emitStoppedEvent(timelineContext, { summary: "Chat turn stopped by user." });
       }
@@ -309,6 +458,7 @@ export async function runChatTurn(
                                          collectedToolItems,
                                          turnProgress,
                                          turnCheckpointId,
+                                         goalState: activeGoal,
                                        });
 
     if (timelineContext) {
@@ -323,6 +473,18 @@ export async function runChatTurn(
     // Closed-loop background trace persistence + self-learning reflection (runs AFTER SSE `done`, 0ms user delay)
     learnFromChatTurn({ ...prepared, turnProgress, toolTurn, traceRecorder, finalContentText, turnOutcome });
   } catch (err) {
+    if (activeGoal && activeConversationId) {
+      activeGoal =
+        pauseGoal(
+          activeConversationId,
+          request.signal.aborted
+            ? "Stopped by user."
+            : err instanceof Error
+              ? err.message.slice(0, 200)
+              : "Interrupted by error."
+        ) ?? activeGoal;
+      send("goal_state", { goal: activeGoal });
+    }
     if (timelineContext) {
       if (request.signal.aborted) {
         emitStoppedEvent(timelineContext, { summary: "Chat turn interrupted by user." });
@@ -346,6 +508,9 @@ export async function runChatTurn(
             send,
           });
   } finally {
+    if (goalRunRegistered && activeConversationId) {
+      markGoalRunInactive(activeConversationId);
+    }
     controller.close();
   }
 }
