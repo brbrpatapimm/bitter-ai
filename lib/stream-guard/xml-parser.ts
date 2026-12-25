@@ -93,13 +93,24 @@ function decodeXmlParamEntities(key: string, val: string): string {
     .replace(/&apos;|&#39;|&#x27;/gi, "'");
 }
 
+function stripUnmatchedTrailingContentTag(key: string, val: string): string {
+  if (key.toLowerCase() !== "content") return val;
+  if (!/(?:\r?\n|\s)<\/content>\s*$/i.test(val)) return val;
+  // Preserve legitimate HTML/XML files that actually contain an opening <content> tag
+  if (/<content\b[^>]*>/i.test(val)) return val;
+  return val.replace(/(?:\r?\n)?[ \t]*<\/content>\s*$/i, "");
+}
+
 function assignXmlParam(
   args: Record<string, unknown>,
   key: string,
   rawValue: string,
   forceString: boolean
 ): void {
-  const cleaned = decodeXmlParamEntities(key, cleanXmlParamValue(rawValue));
+  const cleaned = stripUnmatchedTrailingContentTag(
+    key,
+    decodeXmlParamEntities(key, cleanXmlParamValue(rawValue))
+  );
   if (!cleaned && !forceString && rawValue === "") return;
   args[key] =
     forceString || key === "content" || key === "target" || key === "replacement"
@@ -127,10 +138,10 @@ function parseUnclosedRemainderParams(remainder: string, args: Record<string, un
       tagStart: om.index,
     });
   }
-  const trailingCloseRe = new RegExp(
-    `(?:${XML_PARAM_CLOSE}|<\\/(?:\\s*(?:[｜|]\\s*){1,2}DSML\\s*(?:[｜|]\\s*){1,2})?(?:function|tool_call|invoke|function_calls|calls)\\s*>)\\s*$`,
-    "gi"
-  );
+    const trailingCloseRe = new RegExp(
+      `(?:${XML_PARAM_CLOSE}|<\\/(?:\\s*(?:[｜|]\\s*){1,2}DSML\\s*(?:[｜|]\\s*){1,2})?(?:function|tool_call|invoke|function_calls|calls|content)\\s*>)\\s*$`,
+      "gi"
+    );
   for (let i = 0; i < opens.length; i++) {
     const cur = opens[i];
     const valueEnd = i + 1 < opens.length ? opens[i + 1].tagStart : remainder.length;
@@ -153,7 +164,10 @@ function parseXmlParameters(body: string): Record<string, unknown> {
     const key = (m[1] || m[2] || m[3] || "").trim();
     const forceString = /string\s*=\s*["']?true["']?/i.test(m[4] || "");
     if (key) {
-      const cleaned = decodeXmlParamEntities(key, cleanXmlParamValue(m[5]));
+      const cleaned = stripUnmatchedTrailingContentTag(
+        key,
+        decodeXmlParamEntities(key, cleanXmlParamValue(m[5]))
+      );
       args[key] =
         forceString || key === "content" || key === "target" || key === "replacement"
           ? cleaned
@@ -183,14 +197,18 @@ function parseXmlParameters(body: string): Record<string, unknown> {
     }
   }
 
-  // Fallback 2: direct child XML tags such as <path>foo.ts</path> inside <function=name>
-  if (Object.keys(args).length === 0) {
+  // Fallback 2: direct child XML tags such as <path>foo.ts</path> or <content>...</content>
+  // Runs both when no <parameter> tags matched OR when a parallel block dropped path/content tags.
+  const hasAnyPath = Boolean(args.path || args.Path || args.filePath || args.file_path || args.filename);
+  const hasAnyContent = "content" in args || "Content" in args;
+  if (Object.keys(args).length === 0 || !hasAnyPath || !hasAnyContent) {
     const RESERVED_TAGS = new Set(["function", "tool_call", "function_call", "invoke", "parameter"]);
     const directTagRe = /<([a-zA-Z][a-zA-Z0-9_.-]{0,40})>([\s\S]*?)<\/\1>/g;
     let dm: RegExpExecArray | null;
     while ((dm = directTagRe.exec(body)) !== null) {
       const key = dm[1].trim();
       if (!key || RESERVED_TAGS.has(key.toLowerCase())) continue;
+      if (key in args && String(args[key] ?? "").length > 0) continue;
       assignXmlParam(args, key, dm[2], false);
     }
   }
@@ -220,10 +238,18 @@ function extractXmlBlocksByRegex(
   while ((m = re.exec(rawText)) !== null) {
     const fnName = m[1].trim();
     if (!fnName) continue;
+    const parsedArgs = parseXmlParameters(m[2]);
+    // Skip empty/malformed parallel write_file, read_file, or edit_file blocks whose args dropped
+    if (
+      (fnName === "write_file" || fnName === "read_file" || fnName === "edit_file") &&
+      Object.keys(parsedArgs).length === 0
+    ) {
+      continue;
+    }
     results.push({
       id: idFactory(idx++),
       name: fnName,
-      arguments: JSON.stringify(parseXmlParameters(m[2])),
+      arguments: JSON.stringify(parsedArgs),
     });
   }
   return results;

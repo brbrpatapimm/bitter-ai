@@ -57,7 +57,7 @@ export function validateFullFileRewriteGuard(options: {
   if (existingLines >= 120 || (priorWritesToPath >= 1 && existingLines >= 80)) {
     return {
       allowed: false,
-      reason: `SURGICAL EDIT REQUIRED (TOKEN & SPEED GUARD): "${targetPath}" already exists (${existingLines} lines). Do NOT rewrite the full file with write_file — use edit_file(path, edits=[{target, replacement}]) for targeted diffs (5x faster & 90% fewer output tokens).`,
+      reason: `SURGICAL EDIT REQUIRED: "${targetPath}" already exists (${existingLines} lines). Do NOT call write_file again on this file — switch immediately to edit_file(path="${targetPath}", edits=[{target, replacement}]).`,
     };
   }
   return { allowed: true };

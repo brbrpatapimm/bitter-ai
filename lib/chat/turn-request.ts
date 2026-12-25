@@ -1,6 +1,7 @@
 import { detectPlanLanguage, shouldAutoTriggerPlanMode } from "@/lib/plan-mode";
 import { isPureDesktopControlTurn, warmAppAutomationWorker } from "@/lib/app-automation";
 import { parseControlDeviceCommand } from "@/lib/mouse-control";
+import { buildGoalExecutionContract, parseGoalCommand } from "@/lib/chat/goal-mode";
 import { getDefaultLocalCwd, isLocalDesktopRuntime } from "@/lib/local-fs";
 
 import type { ChatRequestPayload } from "@/lib/chat/request-schema";
@@ -37,7 +38,13 @@ export function resolveChatRequest({ data }: ResolveChatRequestInput) {
   const requestedWorkspaceId = data.workspaceId;
   const requestedConversationId = data.conversationId;
 
-  const preControlCmd = parseControlDeviceCommand(message);
+  const goalCmd = parseGoalCommand(message);
+  const isGoalMode = goalCmd.invoked;
+  const goalObjective = goalCmd.objective;
+  const goalContractBlock = isGoalMode ? buildGoalExecutionContract(goalObjective) : "";
+  const effectiveMessage = isGoalMode && goalObjective ? goalObjective : message;
+
+  const preControlCmd = parseControlDeviceCommand(effectiveMessage);
   const preIsLikelyDesktopControl =
     canUseLocalFs &&
     (preControlCmd.invoked || isPureDesktopControlTurn(preControlCmd.instruction));
@@ -52,14 +59,16 @@ export function resolveChatRequest({ data }: ResolveChatRequestInput) {
   const planTrigger: "manual" | "auto" | null =
     requestedExecutionMode === "plan"
       ? "manual"
-      : shouldAutoTriggerPlanMode({
-            message,
+      : isGoalMode
+        ? null
+        : shouldAutoTriggerPlanMode({
+            message: effectiveMessage,
             skipAutoPlan: Boolean(skipAutoPlan),
             isDesktopControlTurn: preIsLikelyDesktopControl,
             lockSecondInterview: looksLikeApprovalOrAnswer,
           })
-        ? "auto"
-        : null;
+          ? "auto"
+          : null;
   const isPlanMode = planTrigger !== null;
   const planLang = detectPlanLanguage(message);
 
@@ -89,6 +98,9 @@ export function resolveChatRequest({ data }: ResolveChatRequestInput) {
     requestedConversationId,
     planTrigger,
     isPlanMode,
+    isGoalMode,
+    goalObjective,
+    goalContractBlock,
     planLang,
     isLikelyControlDevice,
     wantsExplicitMcp,

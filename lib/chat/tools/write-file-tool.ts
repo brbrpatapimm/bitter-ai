@@ -57,7 +57,7 @@ async function writeLocalCheckedFile(params: {
     }
     return { finalPath: writtenPath, error: null };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Gagal menulis file lokal";
+    const msg = err instanceof Error ? err.message : "Failed to write local file";
     await markFileCheckpointFailed({ checkpointId, owner, cwd, targetPath: finalPath, operationId: snapshot.operationId, reason: msg });
     return { finalPath, error: msg };
   }
@@ -87,8 +87,28 @@ export async function handleWriteFile(context: ToolExecutionContext): Promise<To
   const rawPath = String(
     readAliasedValue(args, ["path", "filePath", "file_path", "filename", "Path"]) ?? ""
   ).trim();
-  const proposedContent = String(args.content ?? args.Content ?? "");
+  const hasExplicitContent =
+    (Object.prototype.hasOwnProperty.call(args, "content") && args.content !== undefined && args.content !== null) ||
+    (Object.prototype.hasOwnProperty.call(args, "Content") && args.Content !== undefined && args.Content !== null);
+  const proposedContent = hasExplicitContent ? String(args.content ?? args.Content) : "";
   toolTurn.hadEditAttempt = true;
+  if (!rawPath || !hasExplicitContent) {
+    const reason = !rawPath
+      ? "Missing required 'path' parameter for write_file. Retry sequentially (max 2-3 files per step) with concrete path and content."
+      : `Missing required 'content' parameter for write_file("${rawPath}"). Refused to create a 0-byte file; retry write_file sequentially with full content.`;
+    recordToolEditFailure(toolTurn, reason, false);
+    chatMessages.push({
+      role: "tool",
+      tool_call_id: call.id,
+      content: JSON.stringify({
+        applied: false,
+        invalidArguments: true,
+        path: rawPath,
+        error: reason,
+      }),
+    });
+    return;
+  }
   const writeRequestedFile = async () => {
     let finalPath = rawPath;
     let originalContent = "";
@@ -186,7 +206,7 @@ export async function handleWriteFile(context: ToolExecutionContext): Promise<To
           fileMap.set(finalPath, proposedContent);
         }
       } catch (err) {
-        writeError = err instanceof Error ? err.message : "Gagal menyimpan file";
+        writeError = err instanceof Error ? err.message : "Failed to save file";
       }
     }
     return { finalPath, originalContent, writeError };
@@ -231,12 +251,25 @@ export async function handleWriteFile(context: ToolExecutionContext): Promise<To
       !writeError && canUseLocalFs
         ? await getFileDiagnostics(finalPath, toolTurn.currentLocalCwd)
         : null;
+    const requiresEditPivot =
+      Boolean(writeError) &&
+      /SURGICAL EDIT REQUIRED|DESTRUCTIVE OVERWRITE BLOCKED|READ BEFORE OVERWRITE/i.test(writeError ?? "");
     chatMessages.push({
       role: "tool",
       tool_call_id: call.id,
       content: JSON.stringify(
         writeError
-          ? { applied: false, path: finalPath, error: writeError }
+          ? {
+              applied: false,
+              path: finalPath,
+              error: writeError,
+              ...(requiresEditPivot
+                ? {
+                    requiredNextTool: "edit_file",
+                    pivotDirective: `Do NOT retry write_file on "${finalPath}". Call edit_file(path="${finalPath}", edits=[{target, replacement}]) immediately.`,
+                  }
+                : {}),
+            }
           : {
               applied: true,
               path: finalPath,

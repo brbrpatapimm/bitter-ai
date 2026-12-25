@@ -282,37 +282,54 @@ export function reflectAndLearnFromTurn(
       const succeedingTools = Array.from(
         new Set(trace.tools.filter((t) => t.ok).map((t) => t.name))
       ).slice(0, 8);
-      const SKILL_STOPWORDS = new Set([
-        "di", "ke", "dari", "yang", "untuk", "dengan", "pada", "atau", "dan", "ini", "itu",
-        "saya", "aku", "kamu", "anda", "tolong", "coba", "bantu", "carikan", "cari", "maksud",
-        "masukin", "masuk", "masukkan", "link", "versi", "suport", "support", "apakah", "gimana",
-        "bagaimana", "bisa", "sudah", "belum", "tidak", "bukan", "dong", "saja", "pake", "mau",
-        "ingin", "punya", "adalah", "path", "command", "break", "cek", "lihat",
-        "subfolder", "folder", "file", "files", "project", "workspace", "trial", "god", "test",
-        "buat", "buatkan", "bangun", "bikin", "tulis", "ubah", "edit", "fix", "perbaiki",
-        "pakai", "gunakan", "memakai", "lengkap", "murni", "sekarang", "lanjut", "semua",
-        "sepertinya", "ooke", "okay", "menemukan", "nemu", "kedip", "lewat", "langsung",
-        "masukan", "nyala", "mati", "biasa", "lebih", "sangat", "banget", "cuma", "cuman",
-        "dulu", "nanti", "lagi", "tadi", "kayak", "seperti",
-        "the", "and", "for", "with", "from", "into", "that", "this", "build", "create",
-        "make", "write", "implement", "add", "update", "run", "using", "zero", "dependency",
-        "please", "help", "find", "show", "give", "what", "where", "when", "check", "look",
-      ]);
-      const domainTokens = Array.from(
-        new Set(
-          normalizeMemoryTopicKey(options.userMessage)
+      // Language-agnostic semantic slug derivation:
+      // Prefer concrete technical targets from verified tool calls (file basenames, paths,
+      // extensions) plus code-shaped tokens, never brittle natural-language word lists.
+      const targetTokens = trace.tools
+        .map((t) => (typeof t.target === "string" ? t.target : ""))
+        .filter(Boolean)
+        .flatMap((raw) => {
+          const base = raw.split(/[\\/]/).pop() ?? raw;
+          const cleanBase = base.replace(/\.(?:test|spec)\.[a-z0-9]+$/i, "").replace(/\.[a-z0-9]+$/i, "");
+          return normalizeMemoryTopicKey(cleanBase)
             .split("-")
-            .filter((t) => t.length >= 4 && !/^\d+$/.test(t) && !SKILL_STOPWORDS.has(t))
+            .filter((tok) => tok.length >= 3 && !/^\d+$/.test(tok) && !/^(src|lib|app|dist|test|tests|index|main|page|route|utils|helper|helpers|package|tsconfig|config|json|file|files)$/.test(tok));
+        });
+      const promptTechTokens = Array.from(
+        new Set(
+          (options.userMessage.match(/[a-zA-Z0-9_.-]+\.(?:ts|tsx|js|jsx|mjs|py|rs|go|sql|css|html)|`([a-zA-Z0-9_-]{3,24})`|([a-z]+(?:_[a-z]+)+|[a-z]+[A-Z][a-zA-Z]+)/g) ?? [])
+            .map((m) => normalizeMemoryTopicKey(m.replace(/[`]/g, "").replace(/\.[a-z0-9]+$/i, "")))
+            .flatMap((s) => s.split("-"))
+            .filter((tok) => tok.length >= 3 && !/^\d+$/.test(tok))
         )
       );
-      const topicSlug = domainTokens.slice(0, 3).join("-");
-      const skillName = `learned-${trace.turnMode}-${topicSlug || "workflow"}`.slice(0, 48);
-      const triggers = domainTokens.slice(0, 5);
+      const uniqueTargets = Array.from(new Set(targetTokens));
+      const domainTokens = Array.from(new Set([...uniqueTargets, ...promptTechTokens])).slice(0, 5);
+      const fallbackTools = succeedingTools
+        .map((t) => normalizeMemoryTopicKey(t))
+        .filter((t) => t && t !== "run-command" && t !== "read-file" && t !== "list-files")
+        .slice(0, 2);
+      const slugParts = (domainTokens.length >= 2 ? domainTokens : [...domainTokens, ...fallbackTools]).slice(0, 3);
+      const topicSlug = slugParts.join("-") || "workflow";
+      const skillName = `learned-${trace.turnMode}-${topicSlug}`.slice(0, 48);
+      const triggers = Array.from(new Set([...domainTokens, ...fallbackTools])).slice(0, 5);
+
+      // Deduplicate pitfalls by normalized signature so repeated tool errors do not clutter SKILL.md
+      const seenPitfallSigs = new Set<string>();
+      const uniquePitfalls: string[] = [];
+      for (const f of failedSteps) {
+        const errText = (f.error || "failure").replace(/\s+/g, " ").trim().slice(0, 180);
+        const sig = `${f.name}:${errText.toLowerCase()}`;
+        if (seenPitfallSigs.has(sig)) continue;
+        seenPitfallSigs.add(sig);
+        uniquePitfalls.push(`Guard against ${f.name} error: ${errText}`);
+        if (uniquePitfalls.length >= 6) break;
+      }
 
       const lessonBody = [
         `Mode: ${trace.turnMode} (${trace.tools.length} tool calls, ${trace.recoveredErrors} recovered errors).`,
         `Pitfalls hit & recovered:`,
-        ...failedSteps.map((f) => `- ${f.name}: ${f.error || "failed"}`),
+        ...uniquePitfalls.map((p) => `- ${p}`),
         `Verified tool sequence that succeeded: ${succeedingTools.join(" -> ")}.`,
       ].join("\n");
 
@@ -320,15 +337,13 @@ export function reflectAndLearnFromTurn(
         triggers.length >= 2 && Boolean(topicSlug)
           ? distillProceduralSkill({
               name: skillName,
-              description: `Auto-distilled verified ${trace.turnMode} workflow from self-recovered run: ${options.userMessage.replace(/\s+/g, " ").trim().slice(0, 110)}`,
+              description: `Auto-distilled verified ${trace.turnMode} workflow from self-recovered run (${topicSlug})`,
               triggers,
               procedure: [
                 `Use this proven tool sequence for ${trace.turnMode} tasks: ${succeedingTools.join(" -> ")}.`,
                 "Verify outputs cleanly before concluding and avoid repeating the failure modes below.",
               ],
-              pitfalls: failedSteps.map(
-                (f) => `Guard against ${f.name} error: ${(f.error || "failure").slice(0, 180)}`
-              ),
+              pitfalls: uniquePitfalls,
               verification: `Confirm zero unrecovered tool errors across ${succeedingTools.join(", ")}.`,
               autoDistilled: true,
               baseSkillsDir: options.skillsDir,
