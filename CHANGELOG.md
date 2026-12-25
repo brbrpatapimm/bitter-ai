@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.16.0-beta.11 — Master Harness Improvement Roadmap (Sprints 1–4)
+
+- **Foundation (`#150`):** Isolated repo rule scopes to canonical `.git`/manifest roots, refactored system prompt into a 3-zone KV-cache-safe layout with prefix-cache metrics, added mode-aware `ToolLoopBreaker` (`audit_readonly` / `research`), wired offline deterministic eval gates (`--report-json`, `eval-compare.ts`, baseline) into CI, and fixed silent `beforeExit` in `lib/warm-shell.ts`.
+- **Harness Stabilization (`#151`):** Added redacted swallowed-error telemetry (`lib/metrics/swallowed-errors.ts`) surfaced via `/api/doctor` and wired across 12 background handlers, split `control_app` into Zod-validated `control_browser`/`control_window`/`control_input`/`control_media` with native JSON capability routing, added top-8 lexical skill matching and 16KB tool-result budgeter with spill logs, and routed auto-distilled skills to `.candidates/` with verification gating and health pruning.
+- **Quality & Security (`#152`):** Added `>= 0.8` confidence gating for auto-research, extended 2× failure auto-escalation to `solve_with_tournament` inside `run_verification`, returned 10-line mismatch snippets on `edit_file` failures, added static PowerShell 5.1 syntax warnings (`&&`/`||`), upgraded `fast_scout` to structured JSON with adaptive `3 → 8` step budgets and up to 4 parallel read-only API sub-agents, and added `T1`–`T4` tool risk tiers with turn taint tracking and audit metadata.
+- **Polish & Scale (`#153`):** Removed duplicate sidebar `Search Ctrl K`, capped Inbox/Agent Hub badges at `99+`, added chat header truncation with tooltip, added `ruff server` Python LSP fallback and forwarded `mismatchContext` to the live model, split `lib/workforce/action-reviewer.ts` into `<350` LOC modules, moved root logo to `docs/assets/bitter-logo.png`, removed scratch reference image, added `docs/CONTRIBUTING_HARNESS.md`, and enforced bare-catch / `@ts-ignore` / core layer boundary guards in `scripts/verify-core.ts`.
+
+
 ## v0.16.0-beta.10 — Cross-Session Search Stability, Error Labels & Explicit Failover
 
 - Fixed `TypeError: syns is not iterable` in `searchCrossSessionEvidence` caused by `Object.prototype` property lookups (such as `constructor`) on plain-object concept and source-policy maps (#148).
