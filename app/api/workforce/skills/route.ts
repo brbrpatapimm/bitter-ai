@@ -2,6 +2,7 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { rejectSensitiveWorkspaceRoot } from "@/lib/workforce/workspace-guard";
 import { computeCanonicalWorkspaceKey } from "@/lib/workforce/agent-profiles";
 import { getTeachDraft } from "@/lib/workforce/teach-recorder";
 import {
@@ -61,6 +62,8 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const workspaceRoot = url.searchParams.get("workspaceRoot")?.trim() || "";
   if (!workspaceRoot) return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
+  const blocked = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blocked) return blocked;
   const routineId = url.searchParams.get("routineId")?.trim();
   const replayRunId = url.searchParams.get("replayRunId")?.trim();
   const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(workspaceRoot));
@@ -115,6 +118,8 @@ export async function POST(request: Request) {
   }
   const workspaceRoot = typeof body.workspaceRoot === "string" ? body.workspaceRoot.trim() : "";
   if (!workspaceRoot) return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
+  const blocked = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blocked) return blocked;
 
   if (body.action === "create_from_draft") {
     const draft = getTeachDraft({

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.16.0-beta.18 — QA Round 4: Full Workforce Route Guard Coverage & Complete BOM Sweep
+
+- **100% Workforce Route Guards:** Added `rejectSensitiveWorkspaceRoot` (`HTTP 403`) to the remaining 6 `/api/workforce/*` routes (`action-review`, `interactive-board`, `skills`, `teach`, `timeline`, `usage`), completing sensitive host directory protection across all 13 workforce endpoints.
+- **Complete UTF-8 BOM Sweep:** Stripped leading `\uFEFF` before `JSON.parse` across all remaining 19 reads in `lib/migration/scope-migration.ts`, `lib/migration/startup-preflight.ts`, `lib/providers/cli-env.ts`, `lib/providers/codex-desktop.ts`, `lib/providers/local-import.ts`, `lib/testing/impact-verification.ts`, `lib/testing/journey-evidence.ts`, `lib/workforce/native-resident-lifecycle.ts`, and `lib/workflow/stages/verification.ts`.
+- **Regression & XML Stress Tests:** Added `tests/qa-round4-batch.test.ts` verifying 13/13 workforce guard coverage, 0 unguarded BOM JSON reads across those 9 modules, and parallel XML `<content>` tag handling.
+
+
 ## v0.16.0-beta.17 — QA Round 3: Checkpoints/Workforce Security Guards, BOM Migration & Matcher Modularity
 
 - **Sensitive Config Directory Guards:** Added shared `rejectSensitiveWorkspaceRoot` helper (`lib/workforce/workspace-guard.ts`) and enforced `HTTP 403` on sensitive host config directories across `/api/checkpoints`, `/api/checkpoints/review-undo`, `/api/workforce/profiles`, `/api/workforce/board`, `/api/workforce/routines`, `/api/workforce/handoffs`, `/api/workforce/worker`, `/api/workforce/messages`, and `/api/workforce/inbox`.

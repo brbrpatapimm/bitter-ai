@@ -92,7 +92,7 @@ export function acquireMigrationWriterLock(
   } catch {
     let holder = "unknown";
     try {
-      const parsed = JSON.parse(fs.readFileSync(lockFilePath, "utf8")) as { writerId?: string };
+      const parsed = JSON.parse(fs.readFileSync(lockFilePath, "utf8").replace(/^\uFEFF/, "")) as { writerId?: string };
       if (parsed.writerId) holder = parsed.writerId;
     } catch {
       // ignore
@@ -104,7 +104,7 @@ export function acquireMigrationWriterLock(
 export function releaseMigrationWriterLock(lockFilePath: string, writerId: string): boolean {
   if (!fs.existsSync(lockFilePath)) return false;
   try {
-    const parsed = JSON.parse(fs.readFileSync(lockFilePath, "utf8")) as { writerId?: string };
+    const parsed = JSON.parse(fs.readFileSync(lockFilePath, "utf8").replace(/^\uFEFF/, "")) as { writerId?: string };
     if (parsed.writerId && parsed.writerId !== writerId) return false;
   } catch {
     // allow cleanup of corrupt lock
@@ -376,7 +376,7 @@ export function purgeConfirmedWorkspaceScope(params: {
   params.onInvalidateIndex?.(scopeKey);
   const revokedGrantCount = params.grantStore ? params.grantStore.revokeWorkspace(scopeKey, params.nowMs) : 0;
 
-  const doc = JSON.parse(fs.readFileSync(params.storeFilePath, "utf8")) as ProfileStoreDocument;
+  const doc = JSON.parse(fs.readFileSync(params.storeFilePath, "utf8").replace(/^\uFEFF/, "")) as ProfileStoreDocument;
   const kept: ScopedDataRecord[] = [];
   let removedCount = 0;
   for (const rec of doc.records) {

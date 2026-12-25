@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { resolveAuth } from "@/lib/auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
+import { rejectSensitiveWorkspaceRoot } from "@/lib/workforce/workspace-guard";
 import {
   cancelTeachRecording,
   finishAndSaveTeachDraft,
@@ -27,6 +28,8 @@ export async function GET(request: Request) {
   if (!workspaceRoot) {
     return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
   }
+  const blocked = rejectSensitiveWorkspaceRoot(workspaceRoot);
+  if (blocked) return blocked;
   return NextResponse.json({
     status: getTeachRecordingStatus(auth.userId),
     drafts: listTeachDrafts({ ownerId: auth.userId, workspaceRoot }),
@@ -47,6 +50,8 @@ export async function POST(request: Request) {
 
   if (body.action === "start") {
     if (!workspaceRoot) return NextResponse.json({ error: "workspaceRoot is required" }, { status: 400 });
+    const blockedStart = rejectSensitiveWorkspaceRoot(workspaceRoot);
+    if (blockedStart) return blockedStart;
     return NextResponse.json(
       {
         ok: true,

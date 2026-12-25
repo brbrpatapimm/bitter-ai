@@ -89,7 +89,7 @@ export function readLocalOpenCodeAuthMap(): Record<
   for (const fp of getOpenCodeAuthFilePaths()) {
     try {
       if (!fs.existsSync(fp)) continue;
-      const raw = JSON.parse(fs.readFileSync(fp, "utf8")) as unknown;
+      const raw = JSON.parse(fs.readFileSync(fp, "utf8").replace(/^\uFEFF/, "")) as unknown;
       if (raw && typeof raw === "object" && !Array.isArray(raw)) {
         return raw as Record<string, { key?: string; access?: string; type?: string }>;
       }
@@ -124,7 +124,7 @@ export function readLocalGeminiAccountEmail(): string | null {
   try {
     const accountsPath = path.join(os.homedir(), ".gemini", "google_accounts.json");
     if (!fs.existsSync(accountsPath)) return null;
-    const acc = JSON.parse(fs.readFileSync(accountsPath, "utf8")) as { active?: string };
+    const acc = JSON.parse(fs.readFileSync(accountsPath, "utf8").replace(/^\uFEFF/, "")) as { active?: string };
     if (typeof acc.active === "string" && acc.active.trim()) {
       return acc.active.trim();
     }

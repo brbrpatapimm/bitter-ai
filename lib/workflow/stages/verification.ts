@@ -86,7 +86,7 @@ function resolveExplicitNegativeControlSpec(
   try {
     const pkgPath = path.join(workCwd, "package.json");
     if (fs.existsSync(pkgPath)) {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { scripts?: Record<string, unknown> };
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8").replace(/^\uFEFF/, "")) as { scripts?: Record<string, unknown> };
       scripts = pkg.scripts ?? {};
     }
   } catch {
@@ -112,7 +112,7 @@ function resolveExplicitNegativeControlSpec(
   try {
     const manifestPath = path.join(workCwd, ".bitter", "verification.json");
     if (fs.existsSync(manifestPath)) {
-      const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8").replace(/^\uFEFF/, "")) as Record<string, unknown>;
       const cmd = typeof parsed.negativeControlCommand === "string" ? parsed.negativeControlCommand.trim() : "";
       if (cmd && !TRIVIAL_NOOP_CMD_RE.test(cmd)) {
         if (isDuplicateOfPrimary(cmd)) return null;

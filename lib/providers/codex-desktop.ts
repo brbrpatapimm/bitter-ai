@@ -204,7 +204,7 @@ export function readCodexDesktopAuthInfo(codexHomeOverride?: string): CodexAuthI
 
   try {
     const stat = fs.statSync(authPath);
-    const parsed = JSON.parse(fs.readFileSync(authPath, "utf8")) as {
+    const parsed = JSON.parse(fs.readFileSync(authPath, "utf8").replace(/^\uFEFF/, "")) as {
       auth_mode?: string;
       OPENAI_API_KEY?: string | null;
       tokens?: { id_token?: string; access_token?: string; refresh_token?: string };
@@ -236,7 +236,7 @@ export function readCodexCachedModels(codexHomeOverride?: string): CodexCachedMo
   if (!fs.existsSync(cachePath)) return [];
 
   try {
-    const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8")) as {
+    const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8").replace(/^\uFEFF/, "")) as {
       models?: Array<{
         slug?: string;
         id?: string;

@@ -134,7 +134,7 @@ function readGeminiAccountsActive(geminiDir: string): string {
   try {
     const accountsPath = path.join(geminiDir, "google_accounts.json");
     if (!fs.existsSync(accountsPath)) return "Google CLI session";
-    const acc = JSON.parse(fs.readFileSync(accountsPath, "utf8")) as { active?: string };
+    const acc = JSON.parse(fs.readFileSync(accountsPath, "utf8").replace(/^\uFEFF/, "")) as { active?: string };
     if (acc.active && typeof acc.active === "string") return acc.active;
   } catch {
     // Keep default label
@@ -148,7 +148,7 @@ async function importGeminiCliCredentials(baseDataDir?: string): Promise<LocalIm
   const geminiPath = path.join(geminiDir, "oauth_creds.json");
   if (fs.existsSync(geminiPath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(geminiPath, "utf8")) as {
+      const parsed = JSON.parse(fs.readFileSync(geminiPath, "utf8").replace(/^\uFEFF/, "")) as {
         access_token?: string;
         refresh_token?: string;
         expiry_date?: number;
@@ -214,7 +214,7 @@ function importClaudeCliCredentials(baseDataDir?: string): LocalImportResult {
   let detected = false;
   if (fs.existsSync(credPath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(credPath, "utf8")) as {
+      const parsed = JSON.parse(fs.readFileSync(credPath, "utf8").replace(/^\uFEFF/, "")) as {
         claudeAiOauth?: { accessToken?: string };
         accessToken?: string;
       };
@@ -227,7 +227,7 @@ function importClaudeCliCredentials(baseDataDir?: string): LocalImportResult {
   }
   if (fs.existsSync(claudeJsonPath)) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(claudeJsonPath, "utf8")) as {
+      const parsed = JSON.parse(fs.readFileSync(claudeJsonPath, "utf8").replace(/^\uFEFF/, "")) as {
         oauthAccount?: { emailAddress?: string; displayName?: string };
       };
       const email = parsed.oauthAccount?.emailAddress?.trim();
