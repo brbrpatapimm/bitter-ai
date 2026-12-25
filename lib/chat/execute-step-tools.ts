@@ -1,5 +1,6 @@
 import { resolveToolHandler } from "@/lib/chat/tools/registry";
 import { withToolRecovery } from "@/lib/harness-iq";
+import { budgetToolResultOutput } from "@/lib/efficiency/tool-result-budgeter";
 import { resolveSkillToolAlias } from "@/lib/skills/runtime-bridge";
 import { isToolAllowedForTurn } from "./tool-access";
 import { resolveLocalPath } from "@/lib/local-fs";
@@ -197,6 +198,17 @@ export async function executeStepTools(context: ExecuteStepToolsInput) {
     const recordToolResult = () => {
       const targetHint = resolveToolTraceTarget(args);
       const lastToolMsg = chatMessages[chatMessages.length - 1];
+      if (
+        lastToolMsg &&
+        lastToolMsg.role === "tool" &&
+        lastToolMsg.tool_call_id === call.id &&
+        typeof lastToolMsg.content === "string"
+      ) {
+        const budgeted = budgetToolResultOutput(call.name, lastToolMsg.content);
+        if (budgeted.truncated) {
+          lastToolMsg.content = budgeted.content;
+        }
+      }
       if (
         lastToolMsg &&
         lastToolMsg.role === "tool" &&

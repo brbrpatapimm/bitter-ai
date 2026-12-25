@@ -15,6 +15,7 @@ import {
 } from "@/lib/models";
 import { readAgentPreferences } from "@/lib/agent-context";
 import { discoverLocalOfflineLlms } from "@/lib/local-llm-hub";
+import { reportSwallowedError } from "@/lib/metrics/swallowed-errors";
 import {
   CACHE_TTL_MS,
   OFFLINE_RETRY_TTL_MS,
@@ -111,7 +112,9 @@ export function getInitialModelsForSsr(): { models: AvailableModel[]; live: bool
       live: llmState.modelsCache.live,
     };
   }
-  void fetchLiveModels().catch(() => {});
+  void fetchLiveModels().catch((err) => {
+    reportSwallowedError("llm_catalog", "ssr_background_refresh", err);
+  });
   const cfg = resolveGatewayConfig();
   const primaryProviderName = cfg.mode === "custom" ? "Custom Gateway" : "FreeLLMAPI";
   return {
@@ -128,8 +131,14 @@ export async function fetchLiveModels(
   forceRefresh = false
 ): Promise<{ models: AvailableModel[]; live: boolean }> {
   await Promise.all([
-    refreshGoogleOAuthTokenIfNeeded().catch(() => false),
-    refreshCopilotApiTokenIfNeeded().catch(() => false),
+    refreshGoogleOAuthTokenIfNeeded().catch((err) => {
+      reportSwallowedError("llm_catalog", "refresh_google_oauth", err);
+      return false;
+    }),
+    refreshCopilotApiTokenIfNeeded().catch((err) => {
+      reportSwallowedError("llm_catalog", "refresh_copilot_token", err);
+      return false;
+    }),
   ]);
   if (!forceRefresh && llmState.modelsCache) {
     const ttl = llmState.modelsCache.live ? CACHE_TTL_MS : OFFLINE_RETRY_TTL_MS;
@@ -157,12 +166,21 @@ export async function fetchLiveModels(
 
   const [primaryRes, poolModels, cliModels, localHub] = await Promise.all([
     fetchPrimaryGatewayModels(cfg.baseUrl, cfg.apiKey, primaryProviderName),
-    fetchCloudPoolModels().catch(() => [] as AvailableModel[]),
-    fetchSignedInCliModels().catch(() => [] as AvailableModel[]),
+    fetchCloudPoolModels().catch((err) => {
+      reportSwallowedError("llm_catalog", "fetch_cloud_pool_models", err);
+      return [] as AvailableModel[];
+    }),
+    fetchSignedInCliModels().catch((err) => {
+      reportSwallowedError("llm_catalog", "fetch_cli_models", err);
+      return [] as AvailableModel[];
+    }),
     discoverLocalOfflineLlms({
       forceRefresh,
       customBaseUrl: prefs.customLocalLlmUrl,
-    }).catch(() => ({ models: [] as AvailableModel[] })),
+    }).catch((err) => {
+      reportSwallowedError("llm_catalog", "discover_local_llms", err);
+      return { models: [] as AvailableModel[] };
+    }),
   ]);
 
   const hiddenByGateway = getHiddenHubModelsByGateway();

@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import { reportSwallowedError } from "@/lib/metrics/swallowed-errors";
 import { fetchLiveModels, getClientForModel } from "@/lib/llm";
 import { resolveModelChain } from "@/lib/models";
 import { runDeepResearch, isDeepResearchPrompt } from "@/lib/deep-research";
@@ -352,7 +353,10 @@ export async function executeAutomationById(id: string): Promise<ScheduledAutoma
     const low = item.prompt.toLowerCase();
 
     if (item.workspaceCwd && /\b(git|repo|workspace|proyek|project|status|branch|commit)\b/i.test(low)) {
-      const gitSt = await runGitInspect(item.workspaceCwd, "status").catch(() => null);
+      const gitSt = await runGitInspect(item.workspaceCwd, "status").catch((err) => {
+        reportSwallowedError("automations", "git_inspect_context", err);
+        return null;
+      });
       if (gitSt?.output) {
         contextChunks.push(`Workspace Git Status (${item.workspaceCwd}):\n${gitSt.output.slice(0, 1800)}`);
       }
@@ -364,7 +368,10 @@ export async function executeAutomationById(id: string): Promise<ScheduledAutoma
         contextChunks.push(`Live Deep Research Sources:\n${dr.evidenceBlock.slice(0, 5000)}`);
       }
     } else if (/\b(berita|news|harga|price|cuaca|weather|tren|trend|terbaru|latest|update|rilis|release|ai)\b/i.test(low)) {
-      const ws = await runWebSearch(item.prompt, 5).catch(() => null);
+      const ws = await runWebSearch(item.prompt, 5).catch((err) => {
+        reportSwallowedError("automations", "web_search_context", err);
+        return null;
+      });
       if (ws?.results?.length) {
         contextChunks.push(
           "Live Web Results:\n" +

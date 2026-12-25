@@ -330,6 +330,7 @@ export function reflectAndLearnFromTurn(
                 (f) => `Guard against ${f.name} error: ${(f.error || "failure").slice(0, 180)}`
               ),
               verification: `Confirm zero unrecovered tool errors across ${succeedingTools.join(", ")}.`,
+              autoDistilled: true,
               baseSkillsDir: options.skillsDir,
             })
           : { ok: false, slug: undefined };

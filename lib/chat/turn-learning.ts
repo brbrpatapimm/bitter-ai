@@ -1,4 +1,5 @@
 import { persistTurnTrace } from "@/lib/chat/turn-state";
+import { reportSwallowedError } from "@/lib/metrics/swallowed-errors";
 import { reflectAndLearnFromTurn } from "@/lib/self-learning";
 import { mapOutcomeToLegacyTrace } from "@/lib/chat/turn-outcome/decision";
 import type { TurnCompletionOutcome } from "@/lib/prompt-queue";
@@ -65,7 +66,7 @@ export function learnFromChatTurn({
         autoMemoryEnabled: agentPrefs.autoMemoryEnabled,
       });
     }
-  } catch {
-    // Non-fatal background learning failure
+  } catch (err) {
+    reportSwallowedError("self-learning", "learnFromChatTurn", err);
   }
 }

@@ -294,11 +294,37 @@ export function buildBitterMemoryPromptBlock(baseDataDir?: string): string {
 
 export const buildHermesMemoryPromptBlock = buildBitterMemoryPromptBlock;
 
+const RAW_SENTENCE_SLUG_RE =
+  /^learned-(?:coding|general|research|desktop)-(?:batas|tolong|bagaimana|kenapa|apakah|selalu|jangan|saya|aku|anda|buatkan|perbaiki)/i;
+
+export function validateSemanticSkillSlug(rawName: string): { ok: boolean; slug: string; reason?: string } {
+  const slug = rawName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  if (!slug || slug.length < 3) {
+    return { ok: false, slug, reason: "Skill name must be a concise semantic slug (min 3 chars)." };
+  }
+  const parts = slug.split("-").filter(Boolean);
+  if (parts.length > 6 || RAW_SENTENCE_SLUG_RE.test(slug)) {
+    return {
+      ok: false,
+      slug,
+      reason: "Skill slug must use a concise semantic domain-pattern name (<= 6 words), not a raw sentence.",
+    };
+  }
+  return { ok: true, slug };
+}
+
 function sanitizeSkillSlug(rawName: string): string {
   const clean = rawName
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 60);
   return clean || `learned-skill-${Date.now()}`;
@@ -307,6 +333,7 @@ function sanitizeSkillSlug(rawName: string): string {
 export interface DistillSkillResult {
   ok: boolean;
   slug: string;
+  status?: "active" | "candidate";
   filePath?: string;
   error?: string;
 }
@@ -321,9 +348,14 @@ export function distillProceduralSkill(options: {
   procedure: string[];
   pitfalls?: string[];
   verification?: string;
+  status?: "active" | "candidate";
+  autoDistilled?: boolean;
   baseSkillsDir?: string;
 }): DistillSkillResult {
   const slug = sanitizeSkillSlug(options.name);
+  const effectiveStatus: "active" | "candidate" = options.autoDistilled
+    ? "candidate"
+    : options.status ?? "active";
   const cleanDesc = options.description.replace(/\r?\n+/g, " ").trim();
   const cleanTriggers = (options.triggers ?? [])
     .map((t) => t.replace(/\r?\n+/g, " ").trim())
@@ -332,6 +364,20 @@ export function distillProceduralSkill(options: {
   const cleanProc = options.procedure.map((p) => p.trim()).filter(Boolean);
   const cleanPitfalls = (options.pitfalls ?? []).map((p) => p.trim()).filter(Boolean);
   const cleanVerification = (options.verification ?? "").trim();
+
+  if (options.autoDistilled) {
+    const slugCheck = validateSemanticSkillSlug(options.name);
+    if (!slugCheck.ok) {
+      return { ok: false, slug: slugCheck.slug, error: slugCheck.reason };
+    }
+    if (!cleanVerification) {
+      return {
+        ok: false,
+        slug: slugCheck.slug,
+        error: "Auto-distilled skills require verified evidence before creating a candidate.",
+      };
+    }
+  }
 
   if (!cleanDesc || cleanProc.length === 0) {
     return {
@@ -360,7 +406,10 @@ export function distillProceduralSkill(options: {
   }
 
   const rootSkillsDir = options.baseSkillsDir ?? path.join(os.homedir(), ".bitter-ai", "skills");
-  const skillDir = path.join(rootSkillsDir, slug);
+  const skillDir =
+    effectiveStatus === "candidate"
+      ? path.join(rootSkillsDir, ".candidates", slug)
+      : path.join(rootSkillsDir, slug);
   fs.mkdirSync(skillDir, { recursive: true });
   const filePath = path.join(skillDir, "SKILL.md");
 
@@ -368,6 +417,7 @@ export function distillProceduralSkill(options: {
     "---",
     `name: ${slug}`,
     `description: ${JSON.stringify(cleanDesc)}`,
+    ...(effectiveStatus === "candidate" ? ["status: candidate"] : []),
     ...(cleanTriggers.length > 0
       ? ["triggers:", ...cleanTriggers.map((t) => `  - ${JSON.stringify(t)}`)]
       : []),
@@ -395,6 +445,7 @@ export function distillProceduralSkill(options: {
   return {
     ok: true,
     slug,
+    status: effectiveStatus,
     filePath,
   };
 }

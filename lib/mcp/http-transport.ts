@@ -1,5 +1,6 @@
 import "server-only";
 import type { McpServerConfig } from "@/lib/mcp-store";
+import { reportSwallowedError } from "@/lib/metrics/swallowed-errors";
 import {
   extractInitMetadata,
   MCP_PROTOCOL_VERSION,
@@ -93,7 +94,9 @@ export async function runHttpMcpSequence<T>(
     clientInfo: { name: "bitter-ai", version: "0.1.0" },
   });
   const initMeta = extractInitMetadata(rawInit);
-  await sendRequest("notifications/initialized", undefined, true).catch(() => {});
+  await sendRequest("notifications/initialized", undefined, true).catch((err) => {
+    reportSwallowedError("mcp_http", "notifications_initialized", err);
+  });
 
   return await action((method, params) => sendRequest(method, params, false), initMeta);
 }

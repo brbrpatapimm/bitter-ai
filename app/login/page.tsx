@@ -11,7 +11,9 @@ const EARLY_AUTH_WINDOW_SCRIPT = `
     if (typeof inv === "function") {
       inv("window_set_mode", { mode: "auth" }).catch(function () {});
     }
-  } catch (e) {}
+  } catch {
+    // Ignore early inline auth window script failures before React mounts
+  }
 })();
 `;
 
