@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.16.0-beta.17 — QA Round 3: Checkpoints/Workforce Security Guards, BOM Migration & Matcher Modularity
+
+- **Sensitive Config Directory Guards:** Added shared `rejectSensitiveWorkspaceRoot` helper (`lib/workforce/workspace-guard.ts`) and enforced `HTTP 403` on sensitive host config directories across `/api/checkpoints`, `/api/checkpoints/review-undo`, `/api/workforce/profiles`, `/api/workforce/board`, `/api/workforce/routines`, `/api/workforce/handoffs`, `/api/workforce/worker`, `/api/workforce/messages`, and `/api/workforce/inbox`.
+- **BOM Safety & Atomic Writes:** Migrated `lib/local-sessions.ts`, `lib/mcp-store.ts`, `lib/search-keys.ts`, `lib/mcp-server/send-prompt.ts`, and `lib/llm/gateway.ts` to `readJsonFileSync`, stripped UTF-8 BOM in `lib/memory/workspace-identity.ts`, and switched `lib/mcp-store.ts` and `lib/local-sessions.ts` writes to `writeFileAtomicSync`.
+- **Modularity:** Extracted rule sets/constants from `lib/skills/matcher.ts` (372 LOC → <290 LOC) into `lib/skills/matcher-rules.ts`.
+
+
 ## v0.16.0-beta.16 — QA Round 2: API Validation, Local Path Guards, MCP Version & Shared BOM Helper
 
 - **Automations & Prompt Queue Validation:** Rejected invalid `intervalMinutes` (must be finite `5..10080`) with `HTTP 400` and returned `400`/`404` on empty/missing automation IDs in `/api/automations` (with atomic writes in `automations-store.ts`); rejected malformed UUIDs with `HTTP 400` in `/api/prompt-queue`.
