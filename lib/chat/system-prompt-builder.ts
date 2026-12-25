@@ -34,6 +34,7 @@ interface BuildSystemPromptInput {
   slashCommandCliHintBlock: string;
   planModeBlock: string;
   noSecondInterviewBlock: string;
+  goalContractBlock?: string;
   /** Optional turn metadata used for live-context gating, budgeting, and prefix telemetry. */
   message?: string;
   isDesktopControlTurn?: boolean;
@@ -154,6 +155,7 @@ export function buildSystemPrompt({
   slashCommandCliHintBlock,
   planModeBlock,
   noSecondInterviewBlock,
+  goalContractBlock = "",
   message,
   isDesktopControlTurn,
   isActiveDesktopContext,
@@ -212,6 +214,7 @@ export function buildSystemPrompt({
     { name: "slashCommandCliHintBlock", text: slashCommandCliHintBlock, priority: 75 },
     { name: "planModeBlock", text: planModeBlock, priority: 95 },
     { name: "noSecondInterviewBlock", text: noSecondInterviewBlock, priority: 100 },
+    { name: "goalContractBlock", text: goalContractBlock, priority: 100 },
   ];
 
   const budgetTokens = Math.max(

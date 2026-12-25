@@ -12,27 +12,17 @@ interface PlanApprovalCardProps {
 }
 
 const LABELS = {
-  id: {
-    safeNote: "Bisa dibatalkan kapan saja",
-    approvedNote: "Rencana disetujui",
-    edit: "Ubah",
-    approve: "Setujui & Jalankan",
-    fallbackTitle: "Rencana siap dijalankan",
-  },
-  en: {
-    safeNote: "Can be undone anytime",
-    approvedNote: "Plan approved",
-    edit: "Edit",
-    approve: "Approve & Run",
-    fallbackTitle: "Plan ready",
-  },
+  safeNote: "Can be undone anytime",
+  approvedNote: "Plan approved",
+  edit: "Edit",
+  approve: "Approve & Run",
+  fallbackTitle: "Plan ready",
 } as const;
 
 /**
  * 03 · Summary + Steps Ghost Card
  * Whisper-ghost monochrome card with plain-language title + 1-sentence summary,
  * hairline divider, numbered steps, zero left status dot, and muted graphite gray CTA.
- * All copy automatically matches the user's prompt language.
  */
 export function PlanApprovalCard({
   item,
@@ -40,8 +30,7 @@ export function PlanApprovalCard({
   onApprove,
   onEdit,
 }: PlanApprovalCardProps) {
-  const lang = item.lang === "id" ? "id" : "en";
-  const t = LABELS[lang];
+  const t = LABELS;
   const isApproved = item.status === "approved";
   const steps = Array.isArray(item.steps) ? item.steps.filter(Boolean) : [];
   const hasStructuredContent = Boolean(item.title || item.summary || steps.length > 0);

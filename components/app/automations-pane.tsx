@@ -36,17 +36,17 @@ const INTERVAL_OPTIONS = [
 const STARTER_ROUTINES = [
   {
     name: "Daily AI & Tech Brief",
-    prompt: "Lakukan deep research berita dan rilis AI & teknologi paling penting hari ini, ringkas jadi 5 poin utama dengan sumber link.",
+    prompt: "Run deep research on the most important AI and technology releases today, and summarize them into 5 concise bullets with source links.",
     intervalMinutes: 1440,
   },
   {
     name: "Workspace Git Health Check",
-    prompt: "Cek git status dan ringkas file yang belum di-commit di workspace aktif beserta saran prioritas.",
+    prompt: "Check git status and summarize uncommitted files in the active workspace with prioritized next steps.",
     intervalMinutes: 60,
   },
   {
     name: "Hourly Trend Monitor",
-    prompt: "Cari perkembangan terbaru soal Next.js, TypeScript, dan open-source AI tools hari ini secara singkat.",
+    prompt: "Search for the latest developments in Next.js, TypeScript, and open-source AI tools today and share a brief summary.",
     intervalMinutes: 360,
   },
 ];

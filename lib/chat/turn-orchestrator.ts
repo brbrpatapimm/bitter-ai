@@ -23,6 +23,7 @@ import { FileTimeTracker } from "@/lib/code-intel";
 import { ComputerUseActionGuard } from "@/lib/mouse-control";
 import { resolveSessionSubagentModelChain, resolveSubagentModelChain } from "@/lib/subagents";
 import { ToolLoopBreaker } from "@/lib/bitter-guards";
+import { GOAL_MAX_STEPS, GOAL_MAX_WALL_CLOCK_MS } from "@/lib/chat/goal-mode";
 import { classifyLoopGuardMode } from "@/lib/guards/loop-breaker-rules";
 import { buildFastSemanticSummarizer } from "@/lib/context-compactor";
 import { SemanticStuckDetector, VerifyRetryBudgetTracker } from "@/lib/swe-diagnostics";
@@ -175,11 +176,18 @@ export async function runChatTurn(
           });
 
     const PLAN_MODE_MAX_STEPS = 10;
-    const isUnlimitedCodingTurn = isLocalMode && !isPlanMode;
-    const MAX_AGENT_STEPS = isUnlimitedCodingTurn ? Number.POSITIVE_INFINITY : 24;
-    const MAX_TURN_WALL_CLOCK_MS = isUnlimitedCodingTurn
-      ? Number.POSITIVE_INFINITY
-      : 7 * 60_000;
+    const isGoalMode = Boolean(prepared.isGoalMode);
+    const isUnlimitedCodingTurn = isLocalMode && !isPlanMode && !isGoalMode;
+    const MAX_AGENT_STEPS = isGoalMode
+      ? GOAL_MAX_STEPS
+      : isUnlimitedCodingTurn
+        ? Number.POSITIVE_INFINITY
+        : 24;
+    const MAX_TURN_WALL_CLOCK_MS = isGoalMode
+      ? GOAL_MAX_WALL_CLOCK_MS
+      : isUnlimitedCodingTurn
+        ? Number.POSITIVE_INFINITY
+        : 7 * 60_000;
     const effectiveMaxSteps = isPlanMode ? PLAN_MODE_MAX_STEPS : MAX_AGENT_STEPS;
     const turnLoopStartedAt = Date.now();
 

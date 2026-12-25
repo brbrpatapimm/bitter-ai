@@ -135,7 +135,7 @@ export const VisualFlowCanvas = React.memo(function VisualFlowCanvas({
         window.setTimeout(() => setExportedRecently(false), 1800);
       }
     } catch {
-      toast.error("Gagal mengekspor SVG");
+      toast.error("Failed to export SVG");
     } finally {
       setExportingSvg(false);
     }

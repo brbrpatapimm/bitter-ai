@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Sparkles,
   Stethoscope,
+  Target,
   Trash2,
   Wrench,
 } from "lucide-react";
@@ -61,6 +62,15 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandItem[] = [
     category: "built-in",
     badge: "Session",
     immediate: true,
+  },
+  {
+    id: "cmd-goal",
+    command: "goal",
+    title: "/goal",
+    description: "Run autonomously end-to-end with checkpoints & verification (24-step cap, stoppable anytime)",
+    category: "built-in",
+    badge: "Auto",
+    immediate: false,
   },
   {
     id: "cmd-plan",
@@ -139,6 +149,8 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandItem[] = [
 function getSlashIcon(cmd: SlashCommandItem) {
   if (cmd.category === "skill") return Sparkles;
   switch (cmd.command) {
+    case "goal":
+      return Target;
     case "control-device":
       return MousePointerClick;
     case "compact":

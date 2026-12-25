@@ -155,8 +155,8 @@ export function UiReferencePreviewPanel({
         </div>
         <p className="text-xs font-medium text-foreground/90">No UI references yet</p>
         <p className="max-w-[240px] text-[11.5px] leading-relaxed text-muted-foreground">
-          Minta Bitter AI membuatkan referensi UI/GUI di chat, lalu klik{" "}
-          <span className="text-foreground/85">Open Preview</span> untuk melihat dan mengetesnya di sini.
+          Ask Bitter AI to generate UI/GUI references in chat, then click{" "}
+          <span className="text-foreground/85">Open Preview</span> to inspect and test them here.
         </p>
       </div>
     );
@@ -247,7 +247,7 @@ export function UiReferencePreviewPanel({
                           className="inline-flex h-6 items-center gap-1 rounded-md border border-foreground/[0.14] bg-foreground/[0.06] px-2 text-[10.5px] font-medium text-foreground/90 transition-colors hover:border-foreground/[0.26] hover:bg-foreground/[0.12]"
                         >
                           <Check className="size-2.5" />
-                          <span>Pilih</span>
+                          <span>Select</span>
                         </button>
                       )}
                     </div>
@@ -324,7 +324,7 @@ export function UiReferencePreviewPanel({
             className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 bg-secondary/35 px-2.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             <CornerDownRight className="size-3" />
-            <span>Revisi</span>
+            <span>Revise</span>
           </button>
         )}
         {onPickOption && (
@@ -337,7 +337,7 @@ export function UiReferencePreviewPanel({
             className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-foreground/[0.15] bg-foreground/[0.07] px-2.5 text-[11px] font-medium text-foreground/95 transition-colors hover:border-foreground/[0.28] hover:bg-foreground/[0.13]"
           >
             <Check className="size-3" />
-            <span>Pilih Ini</span>
+            <span>Use This</span>
           </button>
         )}
       </div>

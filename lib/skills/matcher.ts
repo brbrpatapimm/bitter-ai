@@ -33,7 +33,7 @@ const BILINGUAL_SKILL_SYNONYMS: Array<{ promptRe: RegExp; skillHints: string[] }
     skillHints: ["auth0", "auth"],
   },
   {
-    promptRe: /\b(figma|mockup|wireframe|prototype|frame|kanvas|diagram|flowchart|mermaid)\b/i,
+    promptRe: /\b(figma|mockup|wireframe|ui\s+prototype|interactive\s+prototype|flowchart|mermaid|architecture\s+diagram)\b/i,
     skillHints: ["figma", "diagram", "mobbin"],
   },
   {
@@ -185,18 +185,26 @@ function scoreLexicalParts(
   let distinctMatches = 0;
   if (slugLower.length >= 4 && hasWholeWord(ctx.cleanMsg, slugLower)) {
     score += 40;
-    distinctMatches += 2;
+    distinctMatches += /[-_\s]/.test(slugLower) ? 2 : 1;
   } else if (nameLower.length >= 4 && hasWholeWord(ctx.cleanMsg, nameLower)) {
     score += 36;
-    distinctMatches += 2;
+    distinctMatches += /[-_\s]/.test(nameLower) ? 2 : 1;
   }
   if (!allowPartsAndDesc) return { score, distinctMatches };
   const ignoredAutoParts = new Set(["learned", "general", "coding"]);
-  const slugParts = slugLower
-    .split(/[-_]+/)
-    .filter((p) => p.length >= 4 && !SKILL_STOPWORDS.has(p) && (!isAutoLearned || !ignoredAutoParts.has(p)));
+  const slugParts = Array.from(
+    new Set(
+      slugLower
+        .split(/[-_]+/)
+        .filter((p) => p.length >= 4 && !SKILL_STOPWORDS.has(p) && (!isAutoLearned || !ignoredAutoParts.has(p)))
+    )
+  );
+  const matchedParts = new Set<string>();
   for (const part of slugParts) {
-    if (ctx.msgTokens.has(part)) {
+    if (ctx.msgTokens.has(part) && !matchedParts.has(part)) {
+      matchedParts.add(part);
+      // Avoid double-counting a single-word slug that already matched as a whole word
+      if (slugParts.length === 1 && slugLower === part && distinctMatches >= 1) continue;
       score += 16;
       distinctMatches += 1;
     }
@@ -220,10 +228,13 @@ function scoreSkillMatch(skill: InstalledSkill, ctx: MatchContext): number | nul
   const isGenericExternal = skill.sourceKind === "external" && GENERIC_EXTERNAL_SKILL_SLUGS.has(slugLower);
   const allowPartsAndDesc = !STRICT_TRIGGER_ONLY_SLUGS.has(slugLower);
 
-  let score = scoreBuiltinTriggers(slugLower, ctx);
+  const builtinScore = scoreBuiltinTriggers(slugLower, ctx);
+  let score = builtinScore;
+  let hintMatched = false;
   for (const hint of ctx.activeHints) {
     if (slugLower.includes(hint) || nameLower.includes(hint)) {
       score += 24;
+      hintMatched = true;
       break;
     }
   }
@@ -241,8 +252,14 @@ function scoreSkillMatch(skill: InstalledSkill, ctx: MatchContext): number | nul
     distinctMatches += overlap;
   }
 
-  const minThreshold = isAutoLearned ? 32 : 22;
-  return score >= minThreshold && (!isAutoLearned || distinctMatches >= 2) ? score : null;
+  // Language-agnostic external skill precision gate:
+  // Prevent single ambiguous technical terms (e.g. "prototype", "migrate", "index") from
+  // hijacking unrelated coding prompts unless explicitly invoked or matched by >=2 terms.
+  const isExternal = skill.sourceKind === "external";
+  const isCuratedMatch = builtinScore > 0 || hintMatched;
+  const minThreshold = isAutoLearned ? 32 : isExternal && !isCuratedMatch ? 30 : 22;
+  const minDistinct = isAutoLearned ? 2 : isCuratedMatch ? 0 : isExternal ? 2 : 1;
+  return score >= minThreshold && distinctMatches >= minDistinct ? score : null;
 }
 
 function collectActiveHints(cleanMsg: string): Set<string> {
