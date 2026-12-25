@@ -68,14 +68,9 @@ export function isSubstantiveTaskPrompt(message: string, hasAttachments: boolean
   );
 }
 
-function buildConfirmationOptions(cleanQ: string, isIndonesian: boolean): string[] {
+function buildConfirmationOptions(cleanQ: string): string[] {
   const isCloseQ = /\b(tutup|close)\b/i.test(cleanQ);
   const isDeleteQ = /\b(hapus|delete|remove)\b/i.test(cleanQ);
-  if (isIndonesian) {
-    if (isCloseQ) return ["Ya, tutup sekarang (Recommended)", "Batal — biarkan tetap terbuka"];
-    if (isDeleteQ) return ["Ya, hapus sekarang", "Batal — jangan hapus (Recommended)"];
-    return ["Ya, lanjutkan (Recommended)", "Tidak / Batal"];
-  }
   if (isCloseQ) return ["Yes, close it now (Recommended)", "Cancel — keep it open"];
   if (isDeleteQ) return ["Yes, delete it", "Cancel — keep it (Recommended)"];
   return ["Yes, proceed (Recommended)", "No / Cancel"];
@@ -121,8 +116,7 @@ function extractNumberedOptionsQuestion(
 }
 
 function extractActionConfirmationQuestion(
-  lines: string[],
-  isIndonesian: boolean
+  lines: string[]
 ): DetectedUserQuestion[] | null {
   const tailLines = lines.slice(-3).join(" ");
   if (!tailLines.includes("?")) return null;
@@ -141,7 +135,7 @@ function extractActionConfirmationQuestion(
   if (!isActionConfirm) return null;
 
   const cleanQ = lastQ.replace(/\*\*/g, "").trim();
-  return [{ question: cleanQ, options: buildConfirmationOptions(cleanQ, isIndonesian), isMultiSelect: false }];
+  return [{ question: cleanQ, options: buildConfirmationOptions(cleanQ), isMultiSelect: false }];
 }
 
 function cleanInlineMarkdown(text: string): string {
@@ -161,7 +155,7 @@ function stripQuestionHeadingPrefix(line: string): string {
   );
 }
 
-function buildRecommendedPairOptions(recRaw: string | null, isIndonesian: boolean): string[] {
+function buildRecommendedPairOptions(recRaw: string | null): string[] {
   if (recRaw) {
     const cleanRec = cleanInlineMarkdown(recRaw)
       .replace(/^(?:➡️|->|→|recommended\s*:|rekomendasi\s*:)\s*/i, "")
@@ -171,20 +165,14 @@ function buildRecommendedPairOptions(recRaw: string | null, isIndonesian: boolea
       const labeledRec = /\(recommended\)/i.test(cleanRec)
         ? cleanRec
         : `${cleanRec} (Recommended)`;
-      return [
-        labeledRec,
-        isIndonesian ? "Tidak — pilih pendekatan lain" : "No — choose a different option",
-      ];
+      return [labeledRec, "No — choose a different option"];
     }
   }
-  return isIndonesian
-    ? ["Ya, setuju (Recommended)", "Tidak — pilih opsi lain"]
-    : ["Yes, proceed with default (Recommended)", "No — choose a different option"];
+  return ["Yes, proceed with default (Recommended)", "No — choose a different option"];
 }
 
 function extractMultiQuestionBlocks(
-  lines: string[],
-  isIndonesian: boolean
+  lines: string[]
 ): DetectedUserQuestion[] | null {
   const startPattern = /^(?:#+\s*)?(?:(?:❓|❔)\s*)?(?:\*{0,2})?(?:Q\d+|Question\s+\d+)(?:\*{0,2})?\s*[:\-–—.]/i;
   const starts: number[] = [];
@@ -219,7 +207,7 @@ function extractMultiQuestionBlocks(
     const options =
       subChoices.length >= 2
         ? subChoices.slice(0, 5)
-        : buildRecommendedPairOptions(recLine, isIndonesian);
+        : buildRecommendedPairOptions(recLine);
     parsed.push({ question: qText, options, isMultiSelect: false });
   }
 
@@ -228,8 +216,7 @@ function extractMultiQuestionBlocks(
 
 function extractBulletedDecisionQuestions(
   lines: string[],
-  prose: string,
-  isIndonesian: boolean
+  prose: string
 ): DetectedUserQuestion[] | null {
   if (!/\b(pilih|balas|keputusan|jawab|reply\s+with|choose|select|answer|clarify|decide)\b/i.test(prose)) {
     return null;
@@ -251,7 +238,7 @@ function extractBulletedDecisionQuestions(
     const options =
       rawParts.length >= 2 && rawParts.length <= 5
         ? rawParts.map((opt, idx) => (idx === 0 ? `${opt} (Recommended)` : opt))
-        : buildRecommendedPairOptions(null, isIndonesian);
+        : buildRecommendedPairOptions(null);
     parsed.push({ question: qText, options, isMultiSelect: false });
     if (parsed.length >= 4) break;
   }
@@ -282,12 +269,7 @@ export function extractImplicitUserQuestion(assistantText: string): DetectedUser
     .filter(Boolean);
   if (lines.length === 0) return null;
 
-  const isIndonesian =
-    /\b(apakah|konfirmasi|mau|pilih|lanjutkan|lanjut|tutup|hapus|batal|kamu|anda|yang mana|silakan|ingin|balas|keputusan)\b/i.test(
-      prose
-    );
-
-  const multiQ = extractMultiQuestionBlocks(lines, isIndonesian);
+  const multiQ = extractMultiQuestionBlocks(lines);
   if (multiQ) return multiQ;
 
   if (prose.length > 2500) return null;
@@ -295,10 +277,10 @@ export function extractImplicitUserQuestion(assistantText: string): DetectedUser
   const numbered = extractNumberedOptionsQuestion(lines, prose);
   if (numbered) return numbered;
 
-  const bulleted = extractBulletedDecisionQuestions(lines, prose, isIndonesian);
+  const bulleted = extractBulletedDecisionQuestions(lines, prose);
   if (bulleted) return bulleted;
 
-  return extractActionConfirmationQuestion(lines, isIndonesian);
+  return extractActionConfirmationQuestion(lines);
 }
 
 const RESUME_CONTINUATION_RE =

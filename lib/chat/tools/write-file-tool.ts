@@ -91,11 +91,15 @@ export async function handleWriteFile(context: ToolExecutionContext): Promise<To
     (Object.prototype.hasOwnProperty.call(args, "content") && args.content !== undefined && args.content !== null) ||
     (Object.prototype.hasOwnProperty.call(args, "Content") && args.Content !== undefined && args.Content !== null);
   const proposedContent = hasExplicitContent ? String(args.content ?? args.Content) : "";
+  const isIntentionalEmptyMarker = /^(?:\.gitkeep|\.keep|__init__\.py|\.nomedia)$/i.test(path.basename(rawPath));
+  const isEmptyNewFileWrite = hasExplicitContent && proposedContent.length === 0 && !isIntentionalEmptyMarker;
   toolTurn.hadEditAttempt = true;
-  if (!rawPath || !hasExplicitContent) {
+  if (!rawPath || !hasExplicitContent || isEmptyNewFileWrite) {
     const reason = !rawPath
       ? "Missing required 'path' parameter for write_file. Retry sequentially (max 2-3 files per step) with concrete path and content."
-      : `Missing required 'content' parameter for write_file("${rawPath}"). Refused to create a 0-byte file; retry write_file sequentially with full content.`;
+      : isEmptyNewFileWrite
+        ? `Empty 'content' parameter for write_file("${rawPath}"). Refused to write a 0-byte file; retry write_file sequentially with full content (or use .gitkeep/__init__.py for intentional marker files).`
+        : `Missing required 'content' parameter for write_file("${rawPath}"). Refused to create a 0-byte file; retry write_file sequentially with full content.`;
     recordToolEditFailure(toolTurn, reason, false);
     chatMessages.push({
       role: "tool",

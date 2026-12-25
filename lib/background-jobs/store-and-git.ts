@@ -48,7 +48,7 @@ function readJobsRaw(): InternalBackgroundJob[] {
   const fp = getJobsFilePath();
   if (!fs.existsSync(fp)) return [];
   try {
-    const parsed = JSON.parse(fs.readFileSync(fp, "utf8")) as unknown;
+    const parsed = JSON.parse(fs.readFileSync(fp, "utf8").replace(/^\uFEFF/, "")) as unknown;
     return Array.isArray(parsed) ? (parsed as InternalBackgroundJob[]) : [];
   } catch {
     return [];

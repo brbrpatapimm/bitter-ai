@@ -157,6 +157,15 @@ function normalizeRunCommand(call: ParsedToolCall, parsedArgs: Record<string, un
   };
 }
 
+const CONTENT_KEYS = ["content", "Content", "contents", "code", "text", "file_content", "fileContent", "CodeContent", "body"];
+
+function pickFirstOptionalString(rec: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const k of keys) {
+    if (rec[k] !== undefined && rec[k] !== null) return String(rec[k]);
+  }
+  return undefined;
+}
+
 const MULTI_EDIT_NAMES = new Set(["multi_replace", "multi_replace_file_content", "multi_edit"]);
 const EDIT_NAMES = new Set([
   "replace_string_in_file", "replace_in_file", "replace_file_content", "str_replace",
@@ -197,13 +206,15 @@ export function normalizeToolCalls(calls: ParsedToolCall[]): ParsedToolCall[] {
       continue;
     }
     if (WRITE_NAMES.has(lowerName)) {
+      const resolvedPath = pickFirstString(parsedArgs, PATH_KEYS);
+      const resolvedContent = pickFirstOptionalString(parsedArgs, CONTENT_KEYS);
+      const normalizedWrite: Record<string, unknown> = { path: resolvedPath };
+      // Never fabricate content: "" when content was omitted/dropped — let write_file reject it safely.
+      if (resolvedContent !== undefined) normalizedWrite.content = resolvedContent;
       expanded.push({
         id: call.id,
         name: "write_file",
-        arguments: JSON.stringify({
-          path: pickFirstString(parsedArgs, PATH_KEYS),
-          content: pickFirstString(parsedArgs, ["content", "Content", "code", "text", "file_content", "CodeContent"]),
-        }),
+        arguments: JSON.stringify(normalizedWrite),
       });
       continue;
     }
