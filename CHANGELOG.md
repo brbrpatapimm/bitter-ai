@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.16.0-beta.16 — QA Round 2: API Validation, Local Path Guards, MCP Version & Shared BOM Helper
+
+- **Automations & Prompt Queue Validation:** Rejected invalid `intervalMinutes` (must be finite `5..10080`) with `HTTP 400` and returned `400`/`404` on empty/missing automation IDs in `/api/automations` (with atomic writes in `automations-store.ts`); rejected malformed UUIDs with `HTTP 400` in `/api/prompt-queue`.
+- **Local Workspace Path Guards:** Prevented `/api/local/search` and `/api/local/files` from silently falling back to `Downloads` when an explicit `cwd` does not exist (`HTTP 404`), and enforced `isSensitiveHostConfigDir` (`HTTP 403`) across `/api/local/search`, `/api/local/files`, and `/api/local/workspace-health`.
+- **Workforce Board & MCP Server:** Sanitized `cursor`/`limit`/`revision`/`attempt` bounds in `/api/workforce/board`, and replaced hardcoded `"0.1.0"` with `BITTER_APP_VERSION` in `/api/mcp`.
+- **Shared UTF-8 BOM Helper & English Sweep:** Added `lib/local-fs/json-file.ts` (`stripUtf8Bom`, `readJsonFileSync`) and adopted it across 9 core config/state stores (`automations-store`, `local-cli-auth`, `agent-context`, `providers/store`, `skills/lifecycle`, `skills/types`, `skills/scanner`, `screen-monitor/settings`, `habits-engine`); translated remaining Indonesian WhatsApp errors in `lib/browser/whatsapp-send.ts`.
+
+
 ## v0.16.0-beta.15 — Empty `write_file` Guard, Skill Precision Gate, BOM Safety & English Runtime Sweep
 
 - **Empty `write_file` Fix (`#163`):** Stopped `lib/stream-guard/tool-normalizer.ts` from fabricating `content: ""` when content is missing/dropped (also accepts `contents`, `fileContent`, `body` aliases), and rejected 0-byte writes on non-marker files inside `lib/chat/tools/write-file-tool.ts`.
