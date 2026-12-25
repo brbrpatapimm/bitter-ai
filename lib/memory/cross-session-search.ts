@@ -150,7 +150,7 @@ const STOPWORDS = new Set([
  * Lightweight bilingual Indonesian <-> English concept expansion for paraphrase recall.
  * Maps common engineering terms to shared canonical concept keys without external models.
  */
-const BILINGUAL_CONCEPT_MAP: Record<string, string[]> = {
+const BILINGUAL_CONCEPT_MAP: Record<string, string[]> = Object.assign(Object.create(null), {
   pilih: ["choose", "selected", "decision", "keputusan"],
   memilih: ["choose", "selected", "decision", "keputusan"],
   dipilih: ["choose", "selected", "decision", "keputusan"],
@@ -199,7 +199,14 @@ const BILINGUAL_CONCEPT_MAP: Record<string, string[]> = {
   ringkasan: ["summary", "compaction"],
   jaringan: ["network", "retry", "timeout", "http"],
   timeout: ["jaringan", "retry", "deadline"],
-};
+});
+
+function getConceptSynonyms(token: string): string[] {
+  const raw = Object.prototype.hasOwnProperty.call(BILINGUAL_CONCEPT_MAP, token)
+    ? BILINGUAL_CONCEPT_MAP[token]
+    : undefined;
+  return Array.isArray(raw) ? raw : [];
+}
 
 function normalizeScope(scope: string): string {
   return (scope || "").trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
@@ -220,10 +227,8 @@ function tokenizeText(text: string): string[] {
 function expandQueryConcepts(tokens: string[]): { primary: string[]; expanded: Set<string> } {
   const expanded = new Set<string>(tokens);
   for (const tok of tokens) {
-    const syns = BILINGUAL_CONCEPT_MAP[tok];
-    if (syns) {
-      for (const s of syns) expanded.add(s);
-    }
+    const syns = getConceptSynonyms(tok);
+    for (const s of syns) expanded.add(s);
     // Simple prefix stripping for common Indonesian/English inflections
     if (tok.length >= 5 && tok.endsWith("ing")) expanded.add(tok.slice(0, -3));
     if (tok.length >= 5 && tok.endsWith("ed")) expanded.add(tok.slice(0, -2));
@@ -341,10 +346,8 @@ export function searchCrossSessionEvidence(
     // Also expand document tokens for symmetric bilingual paraphrase recall
     const expandedDoc = new Set(docTokens);
     for (const tok of docTokens) {
-      const syns = BILINGUAL_CONCEPT_MAP[tok];
-      if (syns) {
-        for (const s of syns) expandedDoc.add(s);
-      }
+      const syns = getConceptSynonyms(tok);
+      for (const s of syns) expandedDoc.add(s);
     }
     docTokenSets.set(doc.id, expandedDoc);
     for (const term of expanded) {
@@ -379,7 +382,7 @@ export function searchCrossSessionEvidence(
 
     for (const tok of primary) {
       const exactHit = rawDocTokens.has(tok) || haystack.includes(tok);
-      const conceptSyns = BILINGUAL_CONCEPT_MAP[tok] ?? [];
+      const conceptSyns = getConceptSynonyms(tok);
       const synHit = !exactHit && (docTokens.has(tok) || conceptSyns.some((s) => rawDocTokens.has(s)));
       if (exactHit) {
         primaryHits += 1;
@@ -412,7 +415,12 @@ export function searchCrossSessionEvidence(
     const lexical = exactPhraseHit ? Math.min(1.25, lexicalBase + 0.35) : lexicalBase;
     if (lexical < minRelevanceScore) continue;
 
-    const sourcePriority = MEMORY_SOURCE_POLICIES[doc.sourceKind]?.priorityWeight ?? 0.1;
+    const sourcePriority = Object.prototype.hasOwnProperty.call(
+      MEMORY_SOURCE_POLICIES,
+      doc.sourceKind
+    )
+      ? MEMORY_SOURCE_POLICIES[doc.sourceKind].priorityWeight
+      : 0.1;
     const confirmation = doc.confirmed ? 0.14 : 0;
     const docScope = normalizeScope(doc.workspaceScope);
     const workspaceMatch = docScope === callerScope ? 0.14 : docScope === "global" ? 0.05 : 0.03;

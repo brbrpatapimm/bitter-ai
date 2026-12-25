@@ -54,6 +54,18 @@ interface RequestStepCompletionInput {
   knownSecrets?: string[];
 }
 
+export function shouldAllowWave2Recovery(input: {
+  isExplicitModelSelection: boolean;
+  allowCrossProviderFallback: boolean;
+  step: number;
+  hadFileEdits: boolean;
+  rateLimited: boolean;
+}): boolean {
+  if (!input.isExplicitModelSelection) return true;
+  if (!input.allowCrossProviderFallback) return false;
+  return input.step > 0 || input.hadFileEdits || input.rateLimited;
+}
+
 export async function requestStepCompletion(context: RequestStepCompletionInput) {
   const { turnProgress, isRegenerateRetry, step, liveCatalogById, stepProgress, isExplicitModelSelection, toolTurn, toolCallMap, isDeepOrPlan, isDesktopControlTurn, request, send, isFinalWrapUpStep, hasImageAttachments, modelChain, agentPrefs } = context;
   const runCandidateChain = async (rawCandidates: string[]) => {
@@ -264,10 +276,16 @@ export async function requestStepCompletion(context: RequestStepCompletionInput)
   await runCandidateChain(modelChain);
 
   // Wave 2 Automatic Recovery:
-  // Fires in Auto mode, OR mid-turn after real tool progress / full Wave-1 rate-limit exhaustion
-  // so a 95%-completed coding turn never aborts right on the final summary/fix step.
-  const allowWave2Recovery =
-    !isExplicitModelSelection || step > 0 || toolTurn.hadFileEdits || isRateLimitOrRetryableError(stepProgress.lastErr).rateLimited;
+  // Fires in Auto mode, OR for explicit model picks only when cross-provider fallback is enabled.
+  const allowWave2Recovery = shouldAllowWave2Recovery({
+    isExplicitModelSelection,
+    allowCrossProviderFallback: Boolean(
+      agentPrefs.subagentRouting?.allowCrossProviderFallback
+    ),
+    step,
+    hadFileEdits: toolTurn.hadFileEdits,
+    rateLimited: isRateLimitOrRetryableError(stepProgress.lastErr).rateLimited,
+  });
   if (allowWave2Recovery && !stepProgress.completionOk && !request.signal.aborted && stepProgress.lastErr) {
     const firstWaveInfo = isRateLimitOrRetryableError(stepProgress.lastErr);
     if (firstWaveInfo.rateLimited || firstWaveInfo.retryable) {
