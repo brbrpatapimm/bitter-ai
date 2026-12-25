@@ -94,6 +94,7 @@ export const STDIO_LSP_SPECS: Record<string, Array<{ bin: string; args: string[]
   ".py": [
     { bin: "basedpyright-langserver", args: ["--stdio"], langId: "python" },
     { bin: "pyright-langserver", args: ["--stdio"], langId: "python" },
+    { bin: "ruff", args: ["server"], langId: "python" },
   ],
   ".rs": [{ bin: "rust-analyzer", args: [], langId: "rust" }],
   ".go": [{ bin: "gopls", args: [], langId: "go" }],

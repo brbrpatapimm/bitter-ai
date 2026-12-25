@@ -201,7 +201,8 @@ export function ChatHeader({ props, header }: { props: ChatPaneProps; header: Re
               setTitleDraft(activeConversation.title);
               setEditingTitle(true);
             }}
-            className="truncate rounded-md px-1.5 py-0.5 text-[13px] font-medium text-foreground transition-colors hover:bg-secondary/60 disabled:pointer-events-none"
+            title={activeConversation?.title || "New conversation"}
+            className="min-w-0 max-w-[45vw] truncate rounded-md px-1.5 py-0.5 text-[13px] font-medium text-foreground transition-colors hover:bg-secondary/60 disabled:pointer-events-none"
           >
             {activeConversation?.title || "New conversation"}
           </button>

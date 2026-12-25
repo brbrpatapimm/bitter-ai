@@ -180,6 +180,7 @@ function buildEditToolPayload(params: {
   replacementsCount: number;
   matchStrategy?: string;
   editPreview?: string;
+  mismatchContext?: string;
   qualityWarnings: unknown[];
   diagnostics: { diagnostics: unknown[]; summary: string } | null;
   completionConflict: string | null;
@@ -190,6 +191,7 @@ function buildEditToolPayload(params: {
       applied: false,
       path: params.resolvedPath,
       ...(params.completionConflict ? { conflict: true } : {}),
+      ...(params.mismatchContext ? { mismatchContext: params.mismatchContext } : {}),
       error: params.effectiveError,
     };
   }
@@ -436,6 +438,7 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
           replacementsCount: editRes.replacementsCount,
           matchStrategy: editRes.matchStrategy,
           editPreview: editRes.editPreview,
+          mismatchContext: "mismatchContext" in editRes ? editRes.mismatchContext : undefined,
           qualityWarnings: editQualityWarnings,
           diagnostics: editDiagnostics,
           completionConflict: completionConflict ?? (editRes.conflict ? (editRes.error ?? "conflict") : null),

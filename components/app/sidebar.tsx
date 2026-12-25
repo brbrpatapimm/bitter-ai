@@ -2,10 +2,9 @@
 
 import * as React from "react";
 import { motion } from "motion/react";
-import { Clock, Inbox, Plus, Search, Settings } from "lucide-react";
+import { Clock, Inbox, Plus, Settings } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
 import { Separator } from "@/components/ui/separator";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
@@ -103,14 +102,15 @@ export const Sidebar = React.memo(function Sidebar(props: SidebarProps) {
     onSelectInbox, onSelectAgents, onSelectAutomations, onSelectExplore,
     onSelectWorkspace, onSelectConversation, onNewChat, onRenameConversation,
     onDeleteConversation, onCreateWorkspace, onUpdateWorkspace, onTogglePinWorkspace,
-    onSelectWorkspaceFolder, onDeleteWorkspace, onOpenCommandPalette, onOpenSettings,
+    onSelectWorkspaceFolder, onDeleteWorkspace, onOpenSettings,
   } = props;
+  void props.onOpenCommandPalette;
   const [wsDialogOpen, setWsDialogOpen] = React.useState(false);
   const [settingsTarget, setSettingsTarget] = React.useState<WorkspaceData | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<WorkspaceData | null>(null);
   const { getTokens, getLabel } = useKeybindLabels();
-  const cmdTokens = getTokens("commandPalette");
-  const cmdLabel = getLabel("commandPalette");
+  void getTokens;
+  void getLabel;
 
   const displayName = profile.name || email?.split("@")[0] || "User";
   const initials = displayName.slice(0, 2).toUpperCase();
@@ -118,28 +118,6 @@ export const Sidebar = React.memo(function Sidebar(props: SidebarProps) {
   return (
     <aside className="flex h-full min-h-0 flex-col overflow-hidden bg-sidebar text-sidebar-foreground select-none">
       <div className="space-y-2.5 px-3 pt-1 pb-2.5">
-        <motion.button
-          type="button"
-          {...press}
-          onClick={onOpenCommandPalette}
-          title={cmdLabel ? `Command Palette (${cmdLabel})` : "Command Palette"}
-          className="flex h-8 w-full items-center justify-between rounded-lg border border-border bg-card/70 px-2.5 text-[13px] text-muted-foreground transition-colors duration-150 ease-[var(--motion-ease-out)] hover:border-control-border-hover hover:text-foreground"
-        >
-          <span className="inline-flex items-center gap-2">
-            <Search className="size-4 stroke-[1.5] text-muted-foreground" />
-            <span>Search</span>
-          </span>
-          {cmdTokens.length > 0 && (
-            <span className="inline-flex items-center gap-1">
-              {cmdTokens.map((tok) => (
-                <Kbd key={tok} className="h-4 min-w-4 px-1 text-[10px]">
-                  {tok}
-                </Kbd>
-              ))}
-            </span>
-          )}
-        </motion.button>
-
         <div className="space-y-1.5">
           <SidebarNavButton
             active={viewMode === "inbox"}
@@ -149,7 +127,7 @@ export const Sidebar = React.memo(function Sidebar(props: SidebarProps) {
             badge={
               conversations.length > 0 ? (
                 <span className="relative z-10 font-mono text-xs tabular-nums text-muted-foreground">
-                  {conversations.length}
+                  {conversations.length > 99 ? "99+" : conversations.length}
                 </span>
               ) : null
             }
@@ -184,7 +162,7 @@ export const Sidebar = React.memo(function Sidebar(props: SidebarProps) {
               </span>
             ) : unreadAgentsCount > 0 ? (
               <span className="relative z-10 font-mono text-xs tabular-nums text-foreground">
-                {unreadAgentsCount}
+                {unreadAgentsCount > 99 ? "99+" : unreadAgentsCount}
               </span>
             ) : null}
           </motion.button>
