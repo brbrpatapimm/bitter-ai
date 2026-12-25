@@ -64,7 +64,7 @@ export async function buildTurnPromptBlocks({
       ? buildRepoOperationalBrief(workspaceMemoryScope, { cwd: localCwd })
       : { block: "", count: 0, chars: 0 };
 
-  const orderedAvailableSkills = [
+  const availableSkillsPool = [
     ...enabledSkills.filter(
       (s) => s.sourceKind !== "external" && !hasDisableModelInvocationFrontmatter(s.content)
     ),
@@ -72,18 +72,39 @@ export async function buildTurnPromptBlocks({
       (s) => s.sourceKind === "external" && !hasDisableModelInvocationFrontmatter(s.content)
     ),
   ];
+  const promptTokens = new Set(
+    (message || "")
+      .toLowerCase()
+      .split(/[^a-z0-9_-]+/)
+      .filter((t) => t.length >= 2)
+  );
+  const rankSkill = (s: import("@/lib/skills-store").InstalledSkill, idx: number): number => {
+    const hay = `${s.slug} ${s.name} ${s.description}`.toLowerCase();
+    let score = s.sourceKind !== "external" ? 1 : 0;
+    for (const tok of promptTokens) {
+      if (s.slug.toLowerCase().includes(tok)) score += 4;
+      else if (hay.includes(tok)) score += 2;
+    }
+    return score * 1000 - idx;
+  };
+  const topAvailableSkills = availableSkillsPool
+    .map((s, idx) => ({ skill: s, rank: rankSkill(s, idx) }))
+    .sort((a, b) => b.rank - a.rank)
+    .slice(0, 8)
+    .map((entry) => entry.skill);
+  const hiddenSkillCount = Math.max(0, availableSkillsPool.length - topAvailableSkills.length);
   const skillsPromptBlock =
-    orderedAvailableSkills.length > 0 && !directInvokedSkill
+    topAvailableSkills.length > 0 && !directInvokedSkill
       ? [
           "",
           "<available_skills>",
-          "Installed skills (call read_skill(name) only when clearly needed):",
-          ...orderedAvailableSkills
-            .slice(0, 60)
-            .map(
-              (s) =>
-                `- ${s.slug} (${s.name}): ${s.description.replace(/\s+/g, " ").slice(0, 100)}`
-            ),
+          hiddenSkillCount > 0
+            ? `Top ${topAvailableSkills.length} relevant skills (${hiddenSkillCount} more installed; call read_skill(name) if needed):`
+            : "Installed skills (call read_skill(name) only when clearly needed):",
+          ...topAvailableSkills.map(
+            (s) =>
+              `- ${s.slug} (${s.name}): ${s.description.replace(/\s+/g, " ").slice(0, 100)}`
+          ),
           "</available_skills>",
         ].join("\n")
       : "";

@@ -8,6 +8,7 @@ import { readMcpServers } from "@/lib/mcp-store";
 import { readMonitorSettings } from "@/lib/screen-monitor";
 import { detectSandboxCapabilities } from "@/lib/sandbox-exec";
 import { buildRepoOperationalBrief } from "@/lib/repo-learning";
+import { getSwallowedErrorSummary } from "@/lib/metrics/swallowed-errors";
 import { BITTER_APP_VERSION } from "@/lib/app-version";
 
 export const runtime = "nodejs";
@@ -43,6 +44,14 @@ export async function GET(request: Request) {
       ? "wsl"
       : "local";
   const repoBrief = buildRepoOperationalBrief(workspaceId, { cwd });
+  const swallowedErrors = getSwallowedErrorSummary();
+  const swallowedLabel =
+    swallowedErrors.total > 0
+      ? `${swallowedErrors.total} captured (${Object.entries(swallowedErrors.bySubsystem)
+          .slice(0, 5)
+          .map(([k, v]) => `${k}:${v}`)
+          .join(", ")})`
+      : "0 captured";
 
   const report = [
     `### Bitter AI Doctor Diagnostic (v${BITTER_APP_VERSION})`,
@@ -62,7 +71,8 @@ export async function GET(request: Request) {
     `- **Thinking & Style**: Effort \`${prefs.defaultEffort.toUpperCase()}\` · Style \`${prefs.outputStyle}\``,
     `- **Extensions**: ${enabledSkills.length}/${skills.length} Skills active · ${enabledMcp.length}/${mcpServers.length} MCP servers enabled`,
     `- **Screen Monitor**: ${monitor.enabled ? `Active (${monitor.intervalSec}s interval)` : "Off (on-demand screenshot tool ready)"}`,
+    `- **Swallowed Errors**: ${swallowedLabel}`,
   ].join("\n");
 
-  return NextResponse.json({ ok: true, report });
+  return NextResponse.json({ ok: true, report, swallowedErrors });
 }

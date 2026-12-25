@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { writeFileAtomicBuffer } from "@/lib/local-fs/atomic-write";
 import { getBitterDataDir } from "@/lib/mcp-store";
+import { reportSwallowedError } from "@/lib/metrics/swallowed-errors";
 import {
   isValidCheckpointId,
   pathKey,
@@ -111,7 +112,10 @@ export async function markFileCheckpointFailed(options: {
     const disk = await readDiskFileState(resolvedTarget, { readContent: false });
     resolvePendingEntryStatus(entry, disk, reason ?? "write_failed");
     await writeCheckpointJson(cpFile, cp);
-  }).catch(() => undefined);
+  }).catch((err) => {
+    reportSwallowedError("checkpoints", "mark_pending_failed", err);
+    return undefined;
+  });
 }
 
 async function recoverIncompleteInDir(dir: string): Promise<RecoveryReport> {
@@ -167,7 +171,10 @@ async function appendStartupRecoveryLog(report: StartupRecoveryReport, baseDataD
     const existing = await readStartupRecoveryLog(baseDataDir);
     const next = [...existing, report].slice(-MAX_STARTUP_LOG_ENTRIES);
     await writeFileAtomicBuffer(logPath, JSON.stringify({ version: 1, runs: next }, null, 2));
-  }).catch(() => undefined);
+  }).catch((err) => {
+    reportSwallowedError("checkpoints", "append_startup_recovery_log", err);
+    return undefined;
+  });
 }
 
 export async function recoverAllWorkspaceCheckpoints(options?: {

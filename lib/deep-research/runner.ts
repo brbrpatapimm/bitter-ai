@@ -1,5 +1,6 @@
 import "server-only";
 import path from "path";
+import { reportSwallowedError } from "@/lib/metrics/swallowed-errors";
 import {
   runWebSearch,
   scrapeWebUrl,
@@ -115,7 +116,10 @@ async function assembleResearchEvidence(params: {
 
   const scrapedList = await Promise.all(
     selectedWeb.slice(0, scrapeTargetCount).map((cand) =>
-      withTimeout(scrapeWebUrl(cand.url, "markdown").catch(() => null), scrapeTimeoutMs, null)
+      withTimeout(scrapeWebUrl(cand.url, "markdown").catch((err) => {
+        reportSwallowedError("deep_research", "scrape_candidate", err);
+        return null;
+      }), scrapeTimeoutMs, null)
     )
   );
 

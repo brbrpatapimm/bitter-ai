@@ -46,14 +46,19 @@ export function buildLearningCases({ tmpDataDir, tmpSkillsDir }: ArenaWorkspace)
           baseDataDir: tmpDataDir,
           skillsDir: tmpSkillsDir,
         });
-        const skillFile = out.distilledSkillName
+        const candidateSkillFile = out.distilledSkillName
+          ? path.join(tmpSkillsDir, ".candidates", out.distilledSkillName, "SKILL.md")
+          : "";
+        const activeSkillFile = out.distilledSkillName
           ? path.join(tmpSkillsDir, out.distilledSkillName, "SKILL.md")
           : "";
         return (
           out.episodeIndexed &&
           out.lessonRecorded &&
           Boolean(out.distilledSkillName) &&
-          fs.existsSync(skillFile)
+          fs.existsSync(candidateSkillFile) &&
+          fs.readFileSync(candidateSkillFile, "utf8").includes("status: candidate") &&
+          !fs.existsSync(activeSkillFile)
         );
       },
     },

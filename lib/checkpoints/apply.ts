@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { clearAllCodeGraphSyncTimers } from "@/lib/code-graph/db";
 import { notifyLspFileChanged } from "@/lib/lsp-engine";
+import { reportSwallowedError } from "@/lib/metrics/swallowed-errors";
 import { writeFileAtomicBuffer } from "@/lib/local-fs/atomic-write";
 import { mapWriteErrorReason, readDiskFileState, type RollbackSkipDetail } from "./types";
 import { saveConflictBackup, writeCheckpointJson } from "./storage";
@@ -169,7 +170,10 @@ export async function executePlannedAction(params: {
   const outcome = await applyPlannedAction(dir, action, forced && requiresForce, expectedPreviewToken);
   if (outcome.backupPath) {
     summary.backupPaths.push(outcome.backupPath);
-    await writeCheckpointJson(path.join(dir, `${action.primaryCheckpoint.id}.json`), action.primaryCheckpoint).catch(() => undefined);
+    await writeCheckpointJson(path.join(dir, `${action.primaryCheckpoint.id}.json`), action.primaryCheckpoint).catch((err) => {
+      reportSwallowedError("checkpoints", "persist_after_apply", err);
+      return undefined;
+    });
   }
   recordAppliedOutcome({ action, outcome, summary });
 }

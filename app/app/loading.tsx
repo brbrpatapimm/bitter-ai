@@ -8,7 +8,9 @@ const EARLY_WORKSPACE_BOOT_SCRIPT = `
     }
     // IMPORTANT: Do NOT call window_set_mode("workspace") here!
     // Desktop stays in its compact floating 356x164 splash until WorkspaceShell is mounted & ready.
-  } catch (e) {}
+  } catch {
+    // Ignore early inline boot script failures before React mounts
+  }
 })();
 `;
 

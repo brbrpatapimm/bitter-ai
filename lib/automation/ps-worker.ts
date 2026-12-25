@@ -9,6 +9,7 @@ import {
   type ScreenActivityEntry,
 } from "@/lib/screen-monitor";
 import { buildPersistentWorkerScript, getWorkerScriptPath } from "./ps-script-builder";
+import { reportSwallowedError } from "@/lib/metrics/swallowed-errors";
 import type { WorkerCaptureResponse } from "./types";
 
 interface PendingRequest {
@@ -156,7 +157,9 @@ class PersistentPowerShellWorker {
   }
 
   public warmup(): void {
-    void this.ensureStarted().catch(() => {});
+    void this.ensureStarted().catch((err) => {
+      reportSwallowedError("desktop_ps_worker", "warmup", err);
+    });
   }
 
   public call<T>(

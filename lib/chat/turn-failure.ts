@@ -3,6 +3,7 @@ import { redactSecrets } from "@/lib/secret-mask";
 import { persistTurnTrace } from "@/lib/chat/turn-state";
 import { reflectAndLearnFromTurn } from "@/lib/self-learning";
 import { evaluateTurnOutcome } from "@/lib/prompt-queue";
+import { reportSwallowedError } from "@/lib/metrics/swallowed-errors";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
 
 interface HandleFailedChatTurnInput {
@@ -75,8 +76,8 @@ export async function handleFailedChatTurn({
         errorSummary: "Aborted by client/user",
       });
       persistTurnTrace(abortedTrace);
-    } catch {
-      // Non-fatal trace failure
+    } catch (traceErr) {
+      reportSwallowedError("chat-trace", "persistAbortedTrace", traceErr);
     }
   } else {
     const info = isRateLimitOrRetryableError(err);
@@ -143,8 +144,8 @@ export async function handleFailedChatTurn({
           autoMemoryEnabled: agentPrefs.autoMemoryEnabled,
         });
       }
-    } catch {
-      // Non-fatal trace/learning failure
+    } catch (traceErr) {
+      reportSwallowedError("chat-trace", "persistErrorTrace", traceErr);
     }
   }
 }

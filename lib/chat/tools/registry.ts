@@ -18,6 +18,12 @@ import { handleCaptureScreenshot } from "./screenshot-tool";
 import { handleCompareScreenshots } from "./compare-screenshots-tool";
 import { handleInspectAppUi, handleGetScreenActivity } from "./desktop-tools";
 import { handleControlApp } from "./control-app-tool";
+import {
+  handleControlBrowser,
+  handleControlInput,
+  handleControlMedia,
+  handleControlWindow,
+} from "./desktop-split-shim";
 import { handleSpawnSubagents, handleMessageSubagent, handleSolveWithTournament } from "./subagent-tools";
 import { handleManageHabits, handleSaveMemory, handleManageMemory, handleLearnSkill, handleSessionSearch } from "./memory-tools";
 import { handleReadSkill } from "./skill-tools";
@@ -63,6 +69,10 @@ const handlers = new Map<string, ToolHandler>([
   ["compare_screenshots", handleCompareScreenshots],
   ["inspect_app_ui", handleInspectAppUi],
   ["control_app", handleControlApp],
+  ["control_browser", handleControlBrowser],
+  ["control_window", handleControlWindow],
+  ["control_input", handleControlInput],
+  ["control_media", handleControlMedia],
   ["get_screen_activity", handleGetScreenActivity],
   ["spawn_subagents", handleSpawnSubagents],
   ["message_subagent", handleMessageSubagent],

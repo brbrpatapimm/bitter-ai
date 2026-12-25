@@ -1,6 +1,7 @@
 import "server-only";
 
 import { spawn } from "node:child_process";
+import { reportSwallowedError } from "@/lib/metrics/swallowed-errors";
 import { wireAgyChildEvents } from "./acp-protocol";
 import { buildCliEnv, resolveAgyBinaryPath } from "./runtime";
 import {
@@ -64,7 +65,9 @@ export function prewarmAgyAcpDaemon(extraEnv?: Record<string, string>): void {
   if (!resolveAgyBinaryPath()) return;
   const st = getAgyDaemonState();
   if (st.child && st.readyPromise) return;
-  void ensureAgyAcpDaemon(extraEnv).catch(() => {});
+  void ensureAgyAcpDaemon(extraEnv).catch((err) => {
+    reportSwallowedError("acp-daemon", "prewarmAgyAcpDaemon", err);
+  });
 }
 
 /**

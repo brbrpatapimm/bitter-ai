@@ -1,5 +1,6 @@
 import "server-only";
 import { readMcpServers, type McpServerConfig } from "@/lib/mcp-store";
+import { reportSwallowedError } from "@/lib/metrics/swallowed-errors";
 import { runHttpMcpSequence } from "./http-transport";
 import { inspectInFlight, toolsCache } from "./state";
 import { runStdioMcpSequence } from "./stdio-transport";
@@ -120,7 +121,9 @@ export function warmActiveMcpServersInBackground(): void {
     const cached = toolsCache.get(server.id);
     if (cached && Date.now() - cached.fetchedAt < getMcpCacheTtlMs(server, cached.result.ok)) continue;
     if (inspectInFlight.has(server.id)) continue;
-    void inspectMcpServer(server, false).catch(() => {});
+    void inspectMcpServer(server, false).catch((err) => {
+      reportSwallowedError("mcp", `warm_server:${server.id}`, err);
+    });
   }
 }
 
@@ -130,7 +133,9 @@ async function inspectServerWithBudget(server: McpServerConfig, maxWaitMs: numbe
 
   const inspectPromise = inspectMcpServer(server, false);
   if (maxWaitMs === 0) {
-    void inspectPromise.catch(() => {});
+    void inspectPromise.catch((err) => {
+      reportSwallowedError("mcp", `inspect_background:${server.id}`, err);
+    });
     return { serverId: server.id, ok: false, tools: [], latencyMs: 0, error: `Warming MCP server (${server.name}) in background` };
   }
   if (maxWaitMs < 0) return await inspectPromise;

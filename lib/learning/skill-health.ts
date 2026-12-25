@@ -337,3 +337,65 @@ export function getSkillHealthStatus(params: {
         .all(ownerId, workspaceKey);
   return rows.map((r) => mapHealthRow(r as Record<string, unknown>));
 }
+
+export const SKILL_MIN_SUCCESS_RATE = 0.6;
+export const SKILL_STALE_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * Flags/demotes noisy skills (successRate < 60% with >= 4 runs) and prunes stale
+ * un-invoked telemetry rows older than 30 days.
+ */
+export function pruneStaleOrNoisySkills(params: {
+  ownerId: string;
+  workspaceRoot: string;
+  nowMs?: number;
+  baseDataDir?: string;
+}): { noisyDemoted: string[]; stalePruned: string[] } {
+  const db = ensureSkillHealthSchema(params.baseDataDir);
+  const ownerId = params.ownerId.trim();
+  const workspaceKey = computeCanonicalWorkspaceKey(path.resolve(params.workspaceRoot));
+  const now = params.nowMs ?? Date.now();
+  const staleBefore = now - SKILL_STALE_DAYS_MS;
+
+  const records = getSkillHealthStatus({
+    ownerId,
+    workspaceRoot: params.workspaceRoot,
+    baseDataDir: params.baseDataDir,
+  });
+
+  const noisyDemoted: string[] = [];
+  const stalePruned: string[] = [];
+
+  for (const rec of records) {
+    if (
+      !rec.autoDemoted &&
+      rec.runs >= SKILL_MIN_RUNS_FOR_RATE_CHECK &&
+      rec.successRate < SKILL_MIN_SUCCESS_RATE
+    ) {
+      db.prepare(
+        `UPDATE skill_version_telemetry
+         SET auto_demoted = 1, last_error = COALESCE(last_error, ?), updated_at = ?
+         WHERE owner_id = ? AND workspace_key = ? AND skill_id = ? AND version = ?`
+      ).run(
+        `Auto-demoted: low success rate (${Math.round(rec.successRate * 100)}% over ${rec.runs} runs)`,
+        now,
+        ownerId,
+        workspaceKey,
+        rec.skillId,
+        rec.version
+      );
+      noisyDemoted.push(`${rec.skillId}@v${rec.version}`);
+      continue;
+    }
+
+    if (rec.updatedAt > 0 && rec.updatedAt < staleBefore) {
+      db.prepare(
+        `DELETE FROM skill_version_telemetry
+         WHERE owner_id = ? AND workspace_key = ? AND skill_id = ? AND version = ?`
+      ).run(ownerId, workspaceKey, rec.skillId, rec.version);
+      stalePruned.push(`${rec.skillId}@v${rec.version}`);
+    }
+  }
+
+  return { noisyDemoted, stalePruned };
+}
