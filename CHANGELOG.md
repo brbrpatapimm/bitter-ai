@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.16.0-beta.19 — Hermes Round 1: 30-Scenario Memory Benchmark, Small-Model Lesson Extractor & Approval Gate
+
+- **30-Scenario Cross-Session Memory Benchmark:** Added `scripts/eval-hermes-memory.ts` (`npm run eval:hermes-memory`) measuring recalled, used-in-prompt, FTS miss rate, false positives, superseded leaks, scope leaks, and top-5 cap violations. Baseline: `28/30` (recalled `21/21`, FTS misses `0/21` → embeddings not needed yet, `2/15` distractor false positives targeted in Round 2).
+- **Small-Model Structured Lesson Extractor:** Added `lib/learning/structured-lesson-extractor.ts` and `lib/learning/small-model-runner.ts` with fixed Zod JSON schema (`situation`, `action`, `evidence`, `scope: "global"|"repo"`, `kind: "user_correction"|"verified_fix"`), secret/hypothesis/unverified filtering, duplicate merging, and contradicting rule superseding.
+- **User Approval Gate:** Staged extracted lessons as `pending_approval` (never silently modifying active memory) and exposed `pending_lessons_list`, `pending_lesson_approve`, and `pending_lesson_reject` via `/api/memory`. Wired post-turn background execution in `lib/chat/turn-learning.ts`.
+
+
 ## v0.16.0-beta.18 — QA Round 4: Full Workforce Route Guard Coverage & Complete BOM Sweep
 
 - **100% Workforce Route Guards:** Added `rejectSensitiveWorkspaceRoot` (`HTTP 403`) to the remaining 6 `/api/workforce/*` routes (`action-review`, `interactive-board`, `skills`, `teach`, `timeline`, `usage`), completing sensitive host directory protection across all 13 workforce endpoints.
