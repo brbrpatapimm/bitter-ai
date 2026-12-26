@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.16.0-beta.26 — Round 2 Smoke50 Fix: Mid-Stream Code/Tool Fence Monologue Guard
+
+- **R2-BUG-1 (False Monologue Loop Abort):** Updated `detectMonologueLoop` (`lib/stream-guard/turn-detectors.ts`) to strip unclosed trailing fenced code blocks and `<tool_call>`/`<parameter>`/`<function>` XML payloads mid-stream and raised the shingle degeneration threshold from `42%` → `50%` (`prose.length >= 480`). Avoided cooling down an explicitly pinned model on transient monologue aborts in `lib/chat/model-candidate-failure.ts`.
+- **Regression Tests:** Added `tests/beta26-monologue-fence-guard.test.ts` verifying mid-stream code/tool immunity and genuine runaway degeneration detection.
+
+
 ## v0.16.0-beta.25 — Round 1 Smoke50 Fixes: Question Classification, Test Fixture Integrity & Read-First Pivot
 
 - **R1-BUG-1 (Task Kind Classification):** Expanded `QUESTION_LEAD_RE` (`lib/chat/turn-outcome/decision.ts`) with Indonesian/English comparison starters (`mending`, `apakah`, `lebih baik`, `manakah`, `which`, `should`, `compare`, etc.) and stripped technical noun `JSON Patch` before testing `EDIT_REQUEST_RE`, preventing opinion questions from being misclassified as `edit` tasks.

@@ -20,7 +20,13 @@ const MONOLOGUE_LEAK_PHRASES: RegExp[] = [
  */
 export function detectMonologueLoop(text: string): { isLoop: boolean; reason?: string } {
   if (!text || text.length < 180) return { isLoop: false };
-  const prose = text.replace(/```[\s\S]*?```/g, " ").trim();
+  const prose = text
+    .replace(/```[\s\S]*?```/g, " ")
+    // Also strip unclosed trailing fenced code or XML tool blocks mid-stream
+    // so structured code/tool payloads do not trip prose repetition detection.
+    .replace(/```[\s\S]*$/, " ")
+    .replace(/<(?:tool_call|parameter|function)\b[\s\S]*$/i, " ")
+    .trim();
   if (prose.length < 140) return { isLoop: false };
 
   let phraseHits = 0;
@@ -31,7 +37,7 @@ export function detectMonologueLoop(text: string): { isLoop: boolean; reason?: s
     return { isLoop: true, reason: `leaked_tool_monologue (${phraseHits} signals)` };
   }
 
-  if (prose.length >= 420) {
+  if (prose.length >= 480) {
     const words = prose
       .toLowerCase()
       .replace(/[^a-z0-9\s']/g, " ")
@@ -47,7 +53,7 @@ export function detectMonologueLoop(text: string): { isLoop: boolean; reason?: s
         else seen.add(shingle);
       }
       const repeatRatio = repeats / Math.max(1, totalShingles);
-      if (repeatRatio >= 0.42) {
+      if (repeatRatio >= 0.5) {
         return { isLoop: true, reason: `repetitive_degeneration (${Math.round(repeatRatio * 100)}%)` };
       }
     }
