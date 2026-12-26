@@ -122,7 +122,28 @@ export async function handleGoalControlCommand(params: {
   }
 
   if (action === "pause") {
-    const paused = convId ? pauseGoal(convId, "Paused by user via /goal pause.") : null;
+    const existing = convId ? readGoalState(convId) : null;
+    if (!existing) {
+      await emitAndPersistGoalControlReply({
+        prepared,
+        send,
+        turnProgress,
+        text: "No active `/goal` run to pause in this conversation.",
+        goalState: null,
+      });
+      return { handled: true };
+    }
+    if (existing.status === "completed" || existing.status === "cancelled") {
+      await emitAndPersistGoalControlReply({
+        prepared,
+        send,
+        turnProgress,
+        text: `Goal is already **${existing.status}**.\n\n${formatGoalStatusMarkdown(existing)}`,
+        goalState: existing,
+      });
+      return { handled: true };
+    }
+    const paused = pauseGoal(convId!, "Paused by user via /goal pause.");
     const text = paused
       ? `Goal paused.\n\n${formatGoalStatusMarkdown(paused)}`
       : "No active `/goal` run to pause in this conversation.";
@@ -131,7 +152,28 @@ export async function handleGoalControlCommand(params: {
   }
 
   if (action === "cancel") {
-    const cancelled = convId ? cancelGoal(convId, "Cancelled by user via /goal cancel.") : null;
+    const existing = convId ? readGoalState(convId) : null;
+    if (!existing) {
+      await emitAndPersistGoalControlReply({
+        prepared,
+        send,
+        turnProgress,
+        text: "No `/goal` run to cancel in this conversation.",
+        goalState: null,
+      });
+      return { handled: true };
+    }
+    if (existing.status === "completed") {
+      await emitAndPersistGoalControlReply({
+        prepared,
+        send,
+        turnProgress,
+        text: `Goal is already **completed**.\n\n${formatGoalStatusMarkdown(existing)}`,
+        goalState: existing,
+      });
+      return { handled: true };
+    }
+    const cancelled = cancelGoal(convId!, "Cancelled by user via /goal cancel.");
     const text = cancelled
       ? `Goal cancelled.\n\n${formatGoalStatusMarkdown(cancelled)}`
       : "No `/goal` run to cancel in this conversation.";

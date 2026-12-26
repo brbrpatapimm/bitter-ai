@@ -8,6 +8,7 @@ import { appendMemoryNote } from "@/lib/agent-context";
 import {
   canonicalWorkspaceEpisodicScope,
   requireWorkspaceKey,
+  resolveMemoryWorkspaceKey,
   sanitizeMemoryText,
 } from "@/lib/memory/workspace-identity";
 import {
@@ -49,7 +50,13 @@ export function handleManageHabits(context: ToolExecutionContext): ToolExecution
       const actionText = String(args.action_text ?? args.actionText ?? "").trim();
       const rawScope = typeof args.scope === "string" ? args.scope.trim() : "";
       const activeCwd = toolTurn?.currentLocalCwd || context.localCwd || "";
-      const activeWsKey = requireWorkspaceKey(context.workspaceId || context.activeWorkspaceId);
+      const activeWsKey = requireWorkspaceKey(
+        resolveMemoryWorkspaceKey({
+          workspaceId: context.workspaceId || context.activeWorkspaceId,
+          localCwd: activeCwd,
+          isLocalMode,
+        })
+      );
       const workspaceScope = activeWsKey ? canonicalWorkspaceEpisodicScope(activeWsKey) : undefined;
       const resolved = resolveHabitScopeForSave({
         text: actionText,
@@ -106,7 +113,13 @@ export function handleSaveMemory(context: ToolExecutionContext): ToolExecutionRe
     args.scope === "global" ? "global" : "workspace";
   const checked = sanitizeMemoryText(rawNote);
   const preview = checked.text.slice(0, 60);
-  const targetWorkspaceKey = scope === "workspace" ? requireWorkspaceKey(workspaceId || localCwd) : undefined;
+  const activeCwd = context.toolTurn?.currentLocalCwd || localCwd;
+  const targetWorkspaceKey =
+    scope === "workspace"
+      ? requireWorkspaceKey(
+          resolveMemoryWorkspaceKey({ workspaceId, localCwd: activeCwd, isLocalMode: context.isLocalMode })
+        )
+      : undefined;
 
   let payload: Record<string, unknown>;
   if (!rawNote) {

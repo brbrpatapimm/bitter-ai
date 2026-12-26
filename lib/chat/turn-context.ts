@@ -3,6 +3,7 @@ import { listAllSkills } from "@/lib/skills-store";
 import { classifyChatTurnIntent } from "@/lib/chat/intent-router";
 import { getSuppressedSkillNames } from "@/lib/memory-index";
 import { appendMemoryNote, readAgentPreferences } from "@/lib/agent-context";
+import { resolveMemoryWorkspaceKey } from "@/lib/memory/workspace-identity";
 
 import type { ChatRequestPayload } from "@/lib/chat/request-schema";
 
@@ -79,8 +80,13 @@ export function collectTurnContext({
   if (agentPrefs.autoMemoryEnabled && message.trim()) {
     const prevAssistantRow = (historyRows ?? []).find((r) => r.role === "assistant");
     const learned = extractAutoLearnedHabits(message, String(prevAssistantRow?.content || ""));
+    const autoLearnWorkspaceKey = resolveMemoryWorkspaceKey({
+      workspaceId,
+      localCwd,
+      isLocalMode: isLocalMode && canUseLocalFs,
+    });
     for (const h of learned) {
-      appendMemoryNote(h.note, h.scope, workspaceId || localCwd);
+      appendMemoryNote(h.note, h.scope, autoLearnWorkspaceKey || undefined);
     }
   }
 
