@@ -17,7 +17,7 @@ import { formatStatusMeta, type OverviewModifiedFile, type OverviewSubagentItem 
 
 const SKILLS_LIMIT = 6;
 const COUNT_PILL_CLASS =
-  "rounded-full bg-foreground/[0.07] px-1.5 py-px font-mono text-[10px] tabular-nums text-muted-foreground";
+  "rounded-full bg-foreground/[0.055] px-1.5 py-px font-mono text-[10px] tabular-nums text-muted-foreground/80";
 
 function SubagentStatusIcon({ status }: { status: OverviewSubagentItem["status"] }) {
   if (status === "running") return <Loader2 className="size-3.5 animate-spin text-foreground" />;
@@ -34,10 +34,10 @@ export function OverviewSubagentsSection({ subagents }: { subagents: OverviewSub
   );
 
   return (
-    <section className="px-4 py-3.5">
+    <section className="rounded-2xl bg-foreground/[0.028] px-3 py-2.5">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-foreground/80">
             <TablerSubtaskIcon className="size-3.5" />
             <span>Sub-agents</span>
           </span>
@@ -137,28 +137,25 @@ export function OverviewModifiedFilesSection({
   modifiedFiles: OverviewModifiedFile[];
   onSelectModifiedFile?: (filePath: string) => void;
 }) {
+  const [open, setOpen] = React.useState(true);
   const [showAll, setShowAll] = React.useState(false);
 
   return (
-    <section className="px-4 py-3.5">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <span className="text-[11px] font-medium text-muted-foreground">Modified Files</span>
-          <span className={COUNT_PILL_CLASS}>{modifiedFiles.length}</span>
-        </div>
-        {modifiedFiles.length > 2 && (
-          <button
-            type="button"
-            onClick={() => setShowAll((v) => !v)}
-            className="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none"
-          >
-            {showAll ? "Show less" : `See all (${modifiedFiles.length})`}
-          </button>
-        )}
-      </div>
+    <section className="rounded-2xl bg-foreground/[0.028] px-3 py-2.5">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 text-left text-[11.5px] text-foreground/80 transition-colors hover:text-foreground focus-visible:outline-none"
+      >
+        <span className="font-medium">Modified Files</span>
+        <span className="inline-flex items-center gap-1 font-mono text-[10.5px] tabular-nums text-muted-foreground/75">
+          <span>{modifiedFiles.length}</span>
+          {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+        </span>
+      </button>
 
-      {modifiedFiles.length > 0 && (
-        <div className="mt-2 space-y-0.5">
+      {open && modifiedFiles.length > 0 && (
+        <div className="mt-2 space-y-0.5 border-t border-foreground/[0.045] pt-2">
           {(showAll ? modifiedFiles : modifiedFiles.slice(0, 2)).map((file) => {
             const statusMeta = formatStatusMeta(file.status);
             return (
@@ -167,24 +164,28 @@ export function OverviewModifiedFilesSection({
                 type="button"
                 onClick={() => onSelectModifiedFile?.(file.path)}
                 title={file.path}
-                className="group flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 -mx-2 text-left transition-colors hover:bg-foreground/[0.06] active:bg-foreground/[0.09] focus-visible:outline-none"
+                className="group flex w-full min-w-0 items-center justify-between gap-2 rounded-xl px-2 py-1.5 -mx-2 text-left transition-colors hover:bg-foreground/[0.045] active:bg-foreground/[0.07] focus-visible:outline-none"
               >
-                <FileCode2 className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
-                <div className="min-w-0 flex-1 overflow-hidden">
-                  <div className="truncate font-mono text-xs text-foreground">{file.name}</div>
-                  {file.dir && (
-                    <div className="truncate font-mono text-[10.5px] text-muted-foreground/75">
-                      {file.dir}
-                    </div>
-                  )}
-                </div>
-                <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] text-muted-foreground">
+                <span className="flex min-w-0 items-center gap-2">
+                  <FileCode2 className="size-3.5 shrink-0 text-muted-foreground/65 transition-colors group-hover:text-foreground/85" />
+                  <span className="truncate font-mono text-[11.5px] text-foreground/82">{file.name}</span>
+                </span>
+                <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] text-muted-foreground/75">
                   <span className={cn("size-1.5 rounded-full", statusMeta.dotClass)} />
                   {statusMeta.label}
                 </span>
               </button>
             );
           })}
+          {modifiedFiles.length > 2 && (
+            <button
+              type="button"
+              onClick={() => setShowAll((v) => !v)}
+              className="mt-0.5 rounded-full px-2 py-0.5 text-[10.5px] text-muted-foreground/75 transition-colors hover:bg-foreground/[0.05] hover:text-foreground/85 focus-visible:outline-none"
+            >
+              {showAll ? "Show less" : `See all (${modifiedFiles.length})`}
+            </button>
+          )}
         </div>
       )}
     </section>
@@ -192,44 +193,52 @@ export function OverviewModifiedFilesSection({
 }
 
 export function OverviewSkillsSection({ skillsUsed }: { skillsUsed: SkillUsedEntry[] }) {
+  const [open, setOpen] = React.useState(false);
   const [showAll, setShowAll] = React.useState(false);
   if (skillsUsed.length === 0) return null;
   const visible = showAll ? skillsUsed : skillsUsed.slice(0, SKILLS_LIMIT);
 
   return (
-    <section className="px-4 py-3.5">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-            <Sparkles className="size-3" />
-            Active Skills
-          </span>
-          <span className={COUNT_PILL_CLASS}>{skillsUsed.length}</span>
-        </div>
-        {skillsUsed.length > SKILLS_LIMIT && (
-          <button
-            type="button"
-            onClick={() => setShowAll((v) => !v)}
-            className="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none"
-          >
-            {showAll ? "Show less" : `See all (${skillsUsed.length})`}
-          </button>
-        )}
-      </div>
-      <div className="flex flex-wrap gap-1.5">
-        {visible.map((skill) => (
-          <span
-            key={skill.slug}
-            className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-foreground/[0.05] px-2 py-0.5 text-[11px] text-foreground/90"
-            title={skill.sourceLabel || skill.slug}
-          >
-            <span className="truncate font-medium">{skill.name}</span>
-            <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-wide text-muted-foreground">
-              {skill.mode}
+    <section className="rounded-2xl bg-foreground/[0.028] px-3 py-2.5">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 text-left text-[11.5px] text-foreground/80 transition-colors hover:text-foreground focus-visible:outline-none"
+      >
+        <span className="inline-flex items-center gap-1.5 font-medium">
+          <Sparkles className="size-3 opacity-75" />
+          Active Skills
+        </span>
+        <span className="inline-flex items-center gap-1 font-mono text-[10.5px] tabular-nums text-muted-foreground/75">
+          <span>{skillsUsed.length}</span>
+          {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+        </span>
+      </button>
+      {open && (
+        <div className="mt-2 flex flex-wrap gap-1.5 border-t border-foreground/[0.045] pt-2">
+          {visible.map((skill) => (
+            <span
+              key={skill.slug}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-foreground/[0.05] px-2.5 py-0.5 text-[11px] text-foreground/80"
+              title={skill.sourceLabel || skill.slug}
+            >
+              <span className="truncate font-medium">{skill.name}</span>
+              <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-wide text-muted-foreground/70">
+                {skill.mode}
+              </span>
             </span>
-          </span>
-        ))}
-      </div>
+          ))}
+          {skillsUsed.length > SKILLS_LIMIT && (
+            <button
+              type="button"
+              onClick={() => setShowAll((v) => !v)}
+              className="rounded-full px-2 py-0.5 text-[10.5px] text-muted-foreground/75 transition-colors hover:bg-foreground/[0.05] hover:text-foreground/85 focus-visible:outline-none"
+            >
+              {showAll ? "Show less" : `+${skillsUsed.length - SKILLS_LIMIT}`}
+            </button>
+          )}
+        </div>
+      )}
     </section>
   );
 }

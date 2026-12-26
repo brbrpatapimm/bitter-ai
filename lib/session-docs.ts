@@ -22,6 +22,9 @@ import {
 
 export const MAX_MANAGED_DOC_CHARS = 60_000;
 export const MAX_DYNAMIC_DOCS_CONTEXT_CHARS = 1_800;
+export const CUSTOM_SESSION_DOC_PREFIX = "session:custom:";
+const MAX_CUSTOM_SESSION_DOCS = 20;
+const RESERVED_SESSION_DOC_STEMS = new Set(["task", "plan", "session"]);
 
 const CHECKBOX_LINE_RE = /^(\s*[-*]\s+)\[([ xX/])\](\s+.+)$/;
 
@@ -96,6 +99,143 @@ export function readSessionDoc(
   }
   const filePath = getManagedSessionDocPath(conversationId, kind, baseDataDir);
   return readFileSafe(filePath).content.trim();
+}
+
+export function sanitizeCustomSessionDocFileName(raw: string): string | null {
+  const cleaned = String(raw ?? "").trim();
+  if (!cleaned || /[\\/:\0]/.test(cleaned) || cleaned.includes("..")) return null;
+  const stem = cleaned
+    .replace(/\.md$/i, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[-._]+|[-._]+$/g, "")
+    .slice(0, 52);
+  if (!stem || RESERVED_SESSION_DOC_STEMS.has(stem)) return null;
+  return `${stem}.md`;
+}
+
+function summarizeCustomDocSubtitle(content: string): string {
+  const heading = content.match(/^#{1,3}\s+(.+)$/m)?.[1]?.trim();
+  if (heading) return heading.slice(0, 90);
+  const chars = content.trim().length;
+  return chars > 0 ? `Session note · ${chars} chars` : "Custom session document";
+}
+
+function resolveCustomSessionDocPath(
+  conversationId: string,
+  rawName: string,
+  baseDataDir?: string
+): { fileName: string; filePath: string } | null {
+  const fileName = sanitizeCustomSessionDocFileName(rawName);
+  if (!fileName) return null;
+  const dir = getSessionDocsDir(conversationId, baseDataDir);
+  const filePath = path.resolve(dir, fileName);
+  const rel = path.relative(dir, filePath);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) return null;
+  return { fileName, filePath };
+}
+
+export function listCustomSessionDocs(
+  conversationId: string,
+  baseDataDir?: string
+): ManagedDocItem[] {
+  if (!conversationId) return [];
+  const dir = path.join(baseDataDir ?? getBitterDataDir(), "sessions", sanitizeConvId(conversationId));
+  if (!fs.existsSync(dir)) return [];
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const items: Array<{ item: ManagedDocItem; mtimeMs: number }> = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !/\.md$/i.test(entry.name)) continue;
+    const lower = entry.name.toLowerCase();
+    if (lower === "task.md" || lower === "plan.md" || lower === "session.md") continue;
+    const safeName = sanitizeCustomSessionDocFileName(entry.name);
+    if (!safeName) continue;
+    const fullPath = path.join(dir, entry.name);
+    const file = readFileSafe(fullPath);
+    if (!file.exists) continue;
+    const progress = computeTaskProgress(file.content);
+    const mtimeMs = file.updatedAt ? Date.parse(file.updatedAt) || 0 : 0;
+    items.push({
+      mtimeMs,
+      item: {
+        id: `${CUSTOM_SESSION_DOC_PREFIX}${safeName}`,
+        name: entry.name,
+        scope: "session",
+        badge: "Note",
+        subtitle: summarizeCustomDocSubtitle(file.content),
+        content: file.content,
+        exists: true,
+        editable: true,
+        updatedAt: file.updatedAt,
+        ...(progress.total > 0 ? { taskProgress: progress } : {}),
+      },
+    });
+  }
+  return items
+    .sort((a, b) => b.mtimeMs - a.mtimeMs || a.item.name.localeCompare(b.item.name))
+    .slice(0, MAX_CUSTOM_SESSION_DOCS)
+    .map((entry) => entry.item);
+}
+
+export function readCustomSessionDoc(
+  conversationId: string,
+  rawName: string,
+  baseDataDir?: string
+): { ok: boolean; fileName?: string; content: string; error?: string } {
+  if (!conversationId) return { ok: false, content: "", error: "Missing conversationId." };
+  const resolved = resolveCustomSessionDocPath(conversationId, rawName, baseDataDir);
+  if (!resolved) return { ok: false, content: "", error: "Invalid custom session doc name." };
+  const file = readFileSafe(resolved.filePath);
+  if (!file.exists) return { ok: false, fileName: resolved.fileName, content: "", error: `${resolved.fileName} not found.` };
+  return { ok: true, fileName: resolved.fileName, content: file.content.trim() };
+}
+
+export function writeCustomSessionDoc(
+  conversationId: string,
+  rawName: string,
+  content: string,
+  baseDataDir?: string
+): { ok: boolean; docId?: string; fileName?: string; content: string; error?: string } {
+  if (!conversationId) return { ok: false, content: "", error: "Missing conversationId." };
+  const resolved = resolveCustomSessionDocPath(conversationId, rawName, baseDataDir);
+  if (!resolved) {
+    return {
+      ok: false,
+      content: "",
+      error: "Invalid filename (use a simple slug like architecture.md or bugs.md; task/plan/session are reserved).",
+    };
+  }
+  const existing = listCustomSessionDocs(conversationId, baseDataDir);
+  const alreadyExists = fs.existsSync(resolved.filePath);
+  if (!alreadyExists && existing.length >= MAX_CUSTOM_SESSION_DOCS) {
+    return { ok: false, content: "", error: `Custom session doc limit reached (${MAX_CUSTOM_SESSION_DOCS}).` };
+  }
+  const trimmed = String(content ?? "").slice(0, MAX_MANAGED_DOC_CHARS).trim();
+  fs.writeFileSync(resolved.filePath, trimmed ? `${trimmed}\n` : "", "utf8");
+  return {
+    ok: true,
+    docId: `${CUSTOM_SESSION_DOC_PREFIX}${resolved.fileName}`,
+    fileName: resolved.fileName,
+    content: trimmed,
+  };
+}
+
+export function deleteCustomSessionDoc(
+  conversationId: string,
+  rawName: string,
+  baseDataDir?: string
+): { ok: boolean; fileName?: string; error?: string } {
+  if (!conversationId) return { ok: false, error: "Missing conversationId." };
+  const resolved = resolveCustomSessionDocPath(conversationId, rawName, baseDataDir);
+  if (!resolved) return { ok: false, error: "Invalid custom session doc name." };
+  if (!fs.existsSync(resolved.filePath)) return { ok: false, error: `${resolved.fileName} not found.` };
+  fs.unlinkSync(resolved.filePath);
+  return { ok: true, fileName: resolved.fileName };
 }
 
 export function writeSessionDoc(
@@ -430,7 +570,8 @@ export function listManagedDocs(options: {
         exists: summaryFile.exists,
         editable: true,
         updatedAt: summaryFile.updatedAt,
-      }
+      },
+      ...listCustomSessionDocs(conversationId, baseDataDir)
     );
   }
 
@@ -515,6 +656,13 @@ export function saveManagedDoc(options: {
     return { ok: true, content: saved };
   }
 
+  if (docId.startsWith(CUSTOM_SESSION_DOC_PREFIX)) {
+    if (!conversationId) return { ok: false, content: "", error: "Missing conversationId." };
+    const rawName = docId.slice(CUSTOM_SESSION_DOC_PREFIX.length);
+    const saved = writeCustomSessionDoc(conversationId, rawName, bounded, baseDataDir);
+    return { ok: saved.ok, content: saved.content, error: saved.error };
+  }
+
   const projectCand = PROJECT_DOC_CANDIDATES.find((c) => c.id === docId);
   if (projectCand) {
     if (!cwd || !fs.existsSync(cwd)) {
@@ -596,6 +744,15 @@ export function buildDynamicSessionDocsBlock(
   const planDoc = readSessionDoc(conversationId, "plan", baseDataDir);
   if (planDoc) {
     parts.push(`<session_plan>\n${planDoc.slice(0, 600)}\n</session_plan>`);
+  }
+
+  const customDocs = listCustomSessionDocs(conversationId, baseDataDir);
+  if (customDocs.length > 0) {
+    const indexLines = customDocs
+      .slice(0, 8)
+      .map((d) => `- ${d.name}: ${d.subtitle}`)
+      .join("\n");
+    parts.push(`<session_custom_docs>\n${indexLines}\n</session_custom_docs>`);
   }
 
   const joined = parts.join("\n").trim();

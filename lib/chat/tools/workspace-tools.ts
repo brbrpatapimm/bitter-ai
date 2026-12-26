@@ -8,6 +8,12 @@ import type { EngineeringTaskPriority, WorkflowPreset } from "@/lib/types";
 import { readGlobalHabitsMarkdown } from "@/lib/habits-engine";
 import { readProjectDocSection } from "@/lib/project-docs-index";
 import { readSessionStateDoc } from "@/lib/session-state-doc";
+import {
+  deleteCustomSessionDoc,
+  listCustomSessionDocs,
+  readCustomSessionDoc,
+  writeCustomSessionDoc,
+} from "@/lib/session-docs";
 
 import type { ToolExecutionContext, ToolExecutionResult } from "./context";
 
@@ -172,6 +178,48 @@ export function handleReadProjectDoc(context: ToolExecutionContext): ToolExecuti
   send("tool_call", {
     name: "read_project_doc",
     path: section ? `${rawDoc}.md#${section}` : `${rawDoc}.md`,
+  });
+  chatMessages.push({
+    role: "tool",
+    tool_call_id: call.id,
+    content: JSON.stringify(payload),
+  });
+}
+
+export function handleManageSessionDoc(context: ToolExecutionContext): ToolExecutionResult {
+  const { args, activeConversationId, send, chatMessages, call } = context;
+  if (!activeConversationId) {
+    chatMessages.push({
+      role: "tool",
+      tool_call_id: call.id,
+      content: JSON.stringify({ ok: false, error: "No active conversationId for session docs." }),
+    });
+    return;
+  }
+  const action = String(args.action ?? "list").toLowerCase();
+  const rawName = readTrimmedString(args.name);
+  const content = typeof args.content === "string" ? args.content : "";
+  let payload: Record<string, unknown>;
+  if (action === "list") {
+    const docs = listCustomSessionDocs(activeConversationId).map((d) => ({
+      id: d.id,
+      name: d.name,
+      subtitle: d.subtitle,
+      chars: d.content.length,
+    }));
+    payload = { ok: true, docs };
+  } else if (action === "read") {
+    payload = readCustomSessionDoc(activeConversationId, rawName ?? "");
+  } else if (action === "write") {
+    payload = writeCustomSessionDoc(activeConversationId, rawName ?? "", content);
+  } else if (action === "delete") {
+    payload = deleteCustomSessionDoc(activeConversationId, rawName ?? "");
+  } else {
+    payload = { ok: false, error: `Unsupported action: ${action}` };
+  }
+  send("tool_call", {
+    name: "manage_session_doc",
+    path: rawName ? `${action}:${rawName}` : action,
   });
   chatMessages.push({
     role: "tool",

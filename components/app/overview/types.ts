@@ -174,8 +174,8 @@ export function getFolderLabel(cwd?: string | null): string {
 }
 
 export function formatStatusMeta(status?: string): { label: string; dotClass: string } {
-  if (!status || status === "pending") return { label: "Pending", dotClass: "bg-amber-400" };
-  if (status === "applied") return { label: "Saved", dotClass: "bg-emerald-400" };
-  if (status === "rejected") return { label: "Skipped", dotClass: "bg-muted-foreground/60" };
-  return { label: status.charAt(0).toUpperCase() + status.slice(1), dotClass: "bg-muted-foreground" };
+  if (!status || status === "pending") return { label: "Pending", dotClass: "bg-amber-300/75" };
+  if (status === "applied") return { label: "Saved", dotClass: "bg-emerald-400/70" };
+  if (status === "rejected") return { label: "Skipped", dotClass: "bg-muted-foreground/50" };
+  return { label: status.charAt(0).toUpperCase() + status.slice(1), dotClass: "bg-muted-foreground/70" };
 }

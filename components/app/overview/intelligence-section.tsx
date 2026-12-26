@@ -202,7 +202,7 @@ export function OverviewIntelligenceSection({
   const update = intel?.update;
 
   return (
-    <section className="space-y-3 px-4 py-3.5">
+    <section className="space-y-2.5 rounded-2xl bg-foreground/[0.028] px-3 py-2.5">
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
           <Brain className="size-3" />

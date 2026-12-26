@@ -11,7 +11,6 @@ import {
   FileDiff,
   FolderOpen,
   Loader2,
-  ShieldCheck,
   Square,
   XCircle,
 } from "lucide-react";
@@ -22,6 +21,7 @@ import type { OverviewActivitySummary } from "./types";
 interface OverviewActivitySectionProps {
   activity: OverviewActivitySummary;
   compact?: boolean;
+  taskProgress?: { done: number; total: number; pct: number } | null;
   onQuickVerify?: () => void;
   onOpenDiff?: () => void;
   onOpenFiles?: () => void;
@@ -33,16 +33,16 @@ function StatusIcon({ status }: { status: OverviewActivitySummary["status"] }) {
     return <Loader2 className="size-3 shrink-0 animate-spin text-foreground" />;
   }
   if (status === "verified") {
-    return <CheckCircle2 className="size-3 shrink-0 text-emerald-500" />;
+    return <CheckCircle2 className="size-3 shrink-0 text-emerald-400/80" />;
   }
   if (status === "failed") {
-    return <XCircle className="size-3 shrink-0 text-destructive" />;
+    return <XCircle className="size-3 shrink-0 text-rose-400/80 dark:text-rose-300/85" />;
   }
   if (status === "cancelled") {
-    return <Square className="size-2.5 shrink-0 text-muted-foreground" />;
+    return <Square className="size-2.5 shrink-0 text-muted-foreground/75" />;
   }
   if (status === "partial" || status === "blocked" || status === "completed_unverified") {
-    return <AlertCircle className="size-3 shrink-0 text-amber-500" />;
+    return <AlertCircle className="size-3 shrink-0 text-amber-500/80 dark:text-amber-200/80" />;
   }
   if (status === "no_changes") {
     return <CircleDashed className="size-3 shrink-0 text-muted-foreground" />;
@@ -51,13 +51,13 @@ function StatusIcon({ status }: { status: OverviewActivitySummary["status"] }) {
 }
 
 function statusBadgeTone(status: OverviewActivitySummary["status"]): string {
-  if (status === "verified") return "text-emerald-600 dark:text-emerald-400";
-  if (status === "failed") return "text-destructive";
-  if (status === "running" || status === "stopping") return "text-foreground";
+  if (status === "verified") return "text-emerald-600/90 dark:text-emerald-300/85";
+  if (status === "failed") return "text-rose-600/90 dark:text-rose-300/85";
+  if (status === "running" || status === "stopping") return "text-foreground/85";
   if (status === "partial" || status === "blocked" || status === "completed_unverified") {
-    return "text-amber-600 dark:text-amber-300";
+    return "text-amber-600/90 dark:text-amber-200/85";
   }
-  return "text-muted-foreground";
+  return "text-muted-foreground/80";
 }
 
 function ActivityDetailsGrid({ activity }: { activity: OverviewActivitySummary }) {
@@ -106,6 +106,7 @@ function ActivityDetailsGrid({ activity }: { activity: OverviewActivitySummary }
 export function OverviewActivitySection({
   activity,
   compact = false,
+  taskProgress = null,
   onQuickVerify,
   onOpenDiff,
   onOpenFiles,
@@ -116,11 +117,28 @@ export function OverviewActivitySection({
   const isStopping = activity.status === "stopping";
 
   if (compact) {
-    const showVerificationLine = activity.verificationState !== "not_run";
+    const headlineNorm = activity.headline.trim().toLowerCase().replace(/[.]+$/, "");
+    const detailNorm = (activity.verificationDetail || "").trim().toLowerCase().replace(/[.]+$/, "");
+    const showVerificationLine =
+      activity.verificationState !== "not_run" && detailNorm.length > 0 && detailNorm !== headlineNorm;
+    const isFailed = activity.status === "failed";
+    const isWarn =
+      activity.status === "partial" ||
+      activity.status === "blocked" ||
+      activity.status === "completed_unverified";
     return (
-      <section aria-label="Agent activity" className="space-y-1.5 px-4 py-3.5">
+      <section
+        aria-label="Agent activity"
+        className={cn(
+          "rounded-[18px] p-3.5 transition-colors",
+          isFailed
+            ? "bg-gradient-to-br from-rose-400/[0.085] via-foreground/[0.028] to-foreground/[0.02]"
+            : isWarn
+              ? "bg-gradient-to-br from-amber-300/[0.07] via-foreground/[0.028] to-foreground/[0.02]"
+              : "bg-foreground/[0.03]"
+        )}
+      >
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-medium text-muted-foreground">Activity</span>
           <span
             data-activity-status={activity.status}
             className={cn(
@@ -128,25 +146,75 @@ export function OverviewActivitySection({
               statusBadgeTone(activity.status)
             )}
           >
-            <StatusIcon status={activity.status} />
+            <span
+              className={cn(
+                "size-1.5 rounded-full",
+                isFailed
+                  ? "bg-rose-300/90"
+                  : activity.status === "verified"
+                    ? "bg-emerald-300/85"
+                    : isWarn
+                      ? "bg-amber-200/85"
+                      : "bg-muted-foreground/60"
+              )}
+            />
             <span>{activity.statusLabel}</span>
           </span>
-        </div>
-
-        <div className="flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="flex min-w-0 flex-1 items-center gap-1 text-left text-xs text-foreground/90 transition-opacity hover:opacity-80 focus-visible:outline-none"
+            className="inline-flex items-center gap-0.5 font-mono text-[10px] text-muted-foreground/75 transition-colors hover:text-foreground/85 focus-visible:outline-none"
             title="Toggle activity details"
           >
+            <span>{expanded ? "Hide" : "Details"}</span>
             {expanded ? (
-              <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
+              <ChevronDown className="size-3" />
             ) : (
-              <ChevronRight className="size-3 shrink-0 text-muted-foreground/70" />
+              <ChevronRight className="size-3" />
             )}
-            <span className="truncate">{activity.headline}</span>
           </button>
+        </div>
+
+        <p className="mt-2 text-[12px] leading-snug text-foreground/85">
+          {activity.headline}
+        </p>
+
+        {!expanded && showVerificationLine && (
+          <p
+            data-verification-state={activity.verificationState}
+            className="mt-1 truncate font-mono text-[10px] text-muted-foreground/70"
+            title={activity.verificationDetail}
+          >
+            {activity.verificationDetail}
+          </p>
+        )}
+
+        {!expanded && !showVerificationLine && activity.verificationState !== "not_run" && (
+          <span data-verification-state={activity.verificationState} className="sr-only">
+            {activity.verificationDetail}
+          </span>
+        )}
+
+        {activity.fallbackFrom && (
+          <p className="mt-1 text-[10.5px] text-amber-600/85 dark:text-amber-200/80">
+            Fallback used (requested: {activity.fallbackFrom}).
+          </p>
+        )}
+
+        {/* 05B · Clean Fraction footer (no loading ring, no progress bar) */}
+        <div className="mt-3 flex items-baseline justify-between gap-2">
+          {taskProgress ? (
+            <div className="flex items-baseline gap-1.5">
+              <span className="font-mono text-[14px] font-medium tabular-nums text-foreground/85">
+                {taskProgress.done}/{taskProgress.total}
+              </span>
+              <span className="text-[10.8px] text-muted-foreground/75">tasks done</span>
+            </div>
+          ) : (
+            <span className="font-mono text-[10.5px] text-muted-foreground/70">
+              {activity.appliedFiles} saved
+            </span>
+          )}
 
           {isActive && onStopStreaming ? (
             <Button
@@ -156,7 +224,7 @@ export function OverviewActivitySection({
               aria-label={isStopping ? "Stopping active run" : "Abort active run"}
               disabled={isStopping}
               onClick={onStopStreaming}
-              className="h-6 shrink-0 gap-1 px-2 text-[11px]"
+              className="h-6 shrink-0 gap-1 rounded-full px-3 text-[11px]"
             >
               <Square className="size-2.5" />
               <span>{isStopping ? "Stopping..." : "Stop"}</span>
@@ -166,32 +234,19 @@ export function OverviewActivitySection({
               <button
                 type="button"
                 onClick={onQuickVerify}
-                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-foreground/[0.08] px-2 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none"
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-foreground/[0.85] px-3 text-[11px] font-medium text-background transition-colors hover:bg-foreground focus-visible:outline-none"
               >
-                <ShieldCheck className="size-3" />
                 <span>Verify</span>
               </button>
             )
           )}
         </div>
 
-        {!expanded && showVerificationLine && (
-          <div
-            data-verification-state={activity.verificationState}
-            className="truncate pl-4 font-mono text-[10.5px] text-muted-foreground"
-            title={activity.verificationDetail}
-          >
-            {activity.verificationDetail}
+        {expanded && (
+          <div className="mt-3">
+            <ActivityDetailsGrid activity={activity} />
           </div>
         )}
-
-        {activity.fallbackFrom && (
-          <p className="pl-4 text-[10.5px] text-amber-600 dark:text-amber-300">
-            Fallback used (requested: {activity.fallbackFrom}).
-          </p>
-        )}
-
-        {expanded && <ActivityDetailsGrid activity={activity} />}
       </section>
     );
   }

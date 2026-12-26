@@ -1,7 +1,7 @@
 import { handleAskUser, handlePresentUiReferences } from "./interaction-tools";
 import { handlePresentPlan, handleUpdatePlan } from "./plan-tools";
 import { handleDeepResearch, handleWebSearch, handleScrapeUrl, handleReverseImageSearch } from "./research-tools";
-import { handleScheduleAutomation, handleManageDevServer, handleReadProjectDoc, handleManageEngineeringTasks } from "./workspace-tools";
+import { handleScheduleAutomation, handleManageDevServer, handleReadProjectDoc, handleManageSessionDoc, handleManageEngineeringTasks } from "./workspace-tools";
 import { handleConvertPdfToEditablePptx } from "./document-tools";
 import { handleInspectImage, handleGenerateImage } from "./image-tools";
 import { handleInspectVideo } from "./video-tools";
@@ -78,6 +78,7 @@ const handlers = new Map<string, ToolHandler>([
   ["message_subagent", handleMessageSubagent],
   ["solve_with_tournament", handleSolveWithTournament],
   ["read_project_doc", handleReadProjectDoc],
+  ["manage_session_doc", handleManageSessionDoc],
   ["manage_engineering_tasks", handleManageEngineeringTasks],
   ["manage_habits", handleManageHabits],
   ["save_memory", handleSaveMemory],

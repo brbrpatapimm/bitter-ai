@@ -192,21 +192,21 @@ describe("Unified Obsidian Hairline Right Panel & Docs UI", () => {
     fireEvent.click(screen.getByRole("button", { name: /Review/i }));
     expect(onOpenDiff).toHaveBeenCalledTimes(1);
 
-    // Green progress bar on task.md
-    const bar = screen.getByTestId("task-progress-bar");
-    expect(bar.className).toContain("bg-emerald-500");
-    expect(bar.getAttribute("style")).toContain("width: 50%");
+    // Clean fraction readout on task.md (no loading ring or progress bar)
+    expect(screen.queryByTestId("task-progress-bar")).toBeNull();
+    expect(screen.getByText("2/4")).toBeTruthy();
 
     // Empty subagents stays clean without verbose empty sentence
     expect(screen.queryByText(/No active sub-agents in this session/i)).toBeNull();
 
-    // Modified files limited to 3 with See all (5) toggle
+    // Modified files limited to 2 with See all (5) toggle
     expect(screen.getByText("file-0.ts")).toBeTruthy();
     expect(screen.queryByText("file-4.ts")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "See all (5)" }));
     expect(screen.getByText("file-4.ts")).toBeTruthy();
 
-    // Project & Global docs limited to 4 with See all (6) button opening Docs -> workspace
+    // Context Docs accordion starts collapsed and exposes See all (6) opening Docs -> workspace
+    fireEvent.click(screen.getByRole("button", { name: /Context Docs/i }));
     fireEvent.click(screen.getByRole("button", { name: "See all (6)" }));
     expect(onOpenDocs).toHaveBeenCalledWith({ subTab: "workspace", docId: null });
   });
@@ -302,9 +302,10 @@ describe("Unified Obsidian Hairline Right Panel & Docs UI", () => {
     expect(screen.queryByRole("button", { name: "Review diff" })).toBeNull();
     expect(screen.queryByRole("button", { name: "View files" })).toBeNull();
     expect(screen.getByText(/0 tests executed/i)).toBeTruthy();
+    expect(screen.getByText("tasks done")).toBeTruthy();
 
-    // Expanding Activity reveals full telemetry on demand
-    fireEvent.click(screen.getByRole("button", { name: /2 file change\(s\) applied/i }));
+    // Expanding Details reveals full telemetry on demand
+    fireEvent.click(screen.getByRole("button", { name: /^Details$/i }));
     expect(screen.getAllByText("Unavailable").length).toBeGreaterThanOrEqual(2);
   });
 
