@@ -2,6 +2,7 @@
 
 ## v0.16.0-beta.26 — Round 2 Smoke50 Fix: Mid-Stream Code/Tool Fence Monologue Guard
 
+- **Leaked Prompt Envelope Strip (User-Reported Bug):** Added `<additional_metadata>`, `<system_message>`, `<ephemeral_message>` block stripping and stray `</?user_request>` tag removal across `StreamSanitizer`, `sanitizeHistoryAssistantText`, and `stripMetaSelfTalk` (`lib/stream-guard/types.ts`, `lib/stream-guard/sanitizer.ts`) with chunk-boundary partial prefix holdback.
 - **R2-BUG-1 (False Monologue Loop Abort):** Updated `detectMonologueLoop` (`lib/stream-guard/turn-detectors.ts`) to strip unclosed trailing fenced code blocks and `<tool_call>`/`<parameter>`/`<function>` XML payloads mid-stream and raised the shingle degeneration threshold from `42%` → `50%` (`prose.length >= 480`). Avoided cooling down an explicitly pinned model on transient monologue aborts in `lib/chat/model-candidate-failure.ts`.
 - **Regression Tests:** Added `tests/beta26-monologue-fence-guard.test.ts` verifying mid-stream code/tool immunity and genuine runaway degeneration detection.
 
