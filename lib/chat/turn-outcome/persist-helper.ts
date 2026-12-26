@@ -11,7 +11,10 @@ import type { ToolTurnState } from "@/lib/chat/tools/context";
 import type { TurnRunProgress } from "@/lib/chat/turn-progress";
 
 const ALREADY_SATISFIED_RE =
-  /\b(already\s+(?:satisfied|implemented|present|fixed|up\s+to\s+date|matches|meets)|no\s+changes?\s+(?:needed|required)|sudah\s+(?:sesuai|terpenuhi|benar|ada|diperbaiki)|tidak\s+perlu\s+perubahan)\b/i;
+  /\b(already\s+(?:satisfied|implemented|present|fixed|up\s+to\s+date|matches|meets)|no\s+changes?\s+(?:needed|required)|no\s+(?:failing\s+tests?\s+(?:or\s+)?|code\s+)?(?:fix(?:es)?|edits?|patches?|modifications?)\s+(?:were\s+|are\s+)?(?:needed|required)|sudah\s+(?:sesuai|terpenuhi|benar|ada|diperbaiki)|tidak\s+(?:perlu\s+perubahan|ada\s+(?:perbaikan|bug|error))|semua\s+(?:tes|test)\s+(?:sudah\s+)?lulus)\b/i;
+
+const CONDITIONAL_FIX_PROMPT_RE =
+  /\b(fix\s+any|if\s+(?:any|needed|failing)|perbaiki\s+(?:jika|kalau|yang\s+gagal))\b/i;
 
 function resolveVerificationEvidence(
   toolTurn: ToolTurnState,
@@ -110,20 +113,26 @@ function resolveTurnGuardFlags(
   };
 }
 
-function isEditAlreadySatisfied(
+export function isEditAlreadySatisfied(
   taskKind: string,
   appliedCount: number,
   failedEdits: number,
   rejectedCount: number,
-  assistantText: string
+  assistantText: string,
+  opts?: { message?: string; verification?: VerificationEvidence | null }
 ): boolean {
-  return (
-    taskKind === "edit" &&
-    appliedCount === 0 &&
-    failedEdits === 0 &&
-    rejectedCount === 0 &&
-    ALREADY_SATISFIED_RE.test(assistantText)
-  );
+  if (taskKind !== "edit" || appliedCount !== 0 || failedEdits !== 0 || rejectedCount !== 0) {
+    return false;
+  }
+  if (ALREADY_SATISFIED_RE.test(assistantText)) return true;
+  const v = opts?.verification;
+  const verifiedCleanPass =
+    Boolean(v) &&
+    v!.status === "passed" &&
+    v!.exitCode === 0 &&
+    !v!.stale &&
+    !v!.modifiedDuringRun;
+  return verifiedCleanPass && CONDITIONAL_FIX_PROMPT_RE.test(opts?.message || "");
 }
 
 const SHELL_FILE_MUTATION_RE =
@@ -212,7 +221,8 @@ export function buildPersistedTurnOutcome(params: {
       appliedCount,
       failedEdits,
       patchInspect.manifest.rejectedPaths.length,
-      toolTurn.assistantText
+      toolTurn.assistantText,
+      { message, verification }
     ),
     hasConflict: Boolean(toolTurn.hadCheckpointConflict),
     conflictDetail: toolTurn.lastConflictDetail ?? null,

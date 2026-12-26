@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.16.0-beta.24 — Already-Satisfied Test-Fix Verification
+
+- **Edit Verifier Polish:** Expanded `ALREADY_SATISFIED_RE` and exported `isEditAlreadySatisfied` (`lib/chat/turn-outcome/persist-helper.ts`) to recognize green conditional test-fix turns (e.g. `"no failing tests or fixes were needed"`, `"no fixes needed"`, or fresh passing `npm test` `exitCode === 0` for `"fix any"` prompts) as `already_satisfied` (`success`) instead of false `no_changes` (`error`). Preserved strict failure when edits fail, tests fail, or verification is stale.
+- **Regression Tests:** Added `tests/beta24-already-satisfied.test.ts` covering positive and negative cases.
+
+
 ## v0.16.0-beta.23 — Human-Like Communication Style & Real-Session Audit Fixes (BUG-A..F)
 
 - **Human-Like Communication Style:** Added `adaptive_stance` trait (`lib/types.ts`, `lib/personalization.ts`) — decisive on clear facts (bugs/errors/security risks), neutral and balanced on opinions/trade-offs. Refined `direct` for natural 1-sentence leads and updated `no_tables` to allow Markdown tables only for numeric/data comparisons with `>= 3` rows.
