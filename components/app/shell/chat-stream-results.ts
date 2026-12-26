@@ -76,6 +76,21 @@ export function createResultEvents(effects: ChatStreamEffects, run: StreamRun): 
           ? payload.message
           : "Error calling model";
       run.streamErrorDetail = errMsg;
+      setStreamsByConv((prev) => {
+        const cur = prev[run.streamKey];
+        const byResolved = run.resolvedConvId ? prev[run.resolvedConvId] : undefined;
+        const shouldClearKey = cur && cur.runId === runId;
+        const shouldClearResolved =
+          run.resolvedConvId &&
+          run.resolvedConvId !== run.streamKey &&
+          byResolved &&
+          byResolved.runId === runId;
+        if (!shouldClearKey && !shouldClearResolved) return prev;
+        const next = { ...prev };
+        if (shouldClearKey) delete next[run.streamKey];
+        if (shouldClearResolved && run.resolvedConvId) delete next[run.resolvedConvId];
+        return next;
+      });
       if (isViewingThisStream()) {
         if (partialSaved) {
           toast.warning("Interrupted — partial progress was saved.");

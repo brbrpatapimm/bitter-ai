@@ -122,7 +122,7 @@ export async function prepareChatConversation({
     ? priorHistoryRows
     : [{ role: "user", content: storedUserContent, tool_calls: null }, ...priorHistoryRows.slice(0, 23)];
 
-  if (conversationId) {
+  if (conversationId && !isRegenerateRetry) {
     recordLocalSessionMessage({
       conversationId,
       title: titleSeed.slice(0, 80),

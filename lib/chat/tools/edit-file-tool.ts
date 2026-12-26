@@ -346,7 +346,10 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
           path: resolvedEditPath,
           checkpointBlocked: true,
           checkpointReason: snapshot.reason ?? "snapshot_unavailable",
-          error: `Blocked edit because a recoverable checkpoint snapshot could not be recorded (${snapshot.reason ?? "unknown"}).`,
+          error:
+            snapshot.reason === "outside_workspace"
+              ? `Blocked edit because "${resolvedEditPath}" is outside the active workspace root (checkpoints require workspace scope). Add or switch the workspace folder to edit it safely with undo support.`
+              : `Blocked edit because a recoverable checkpoint snapshot could not be recorded (${snapshot.reason ?? "unknown"}).`,
         }),
       });
       return "continue";

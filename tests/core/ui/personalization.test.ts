@@ -12,7 +12,7 @@ test("55. v0.10.0 Personalization Combine Engine, Conflict Guard, Default Match 
 
   // 1. Default language is strictly "auto" (Match prompt)
   assert.equal(pers.DEFAULT_PERSONALIZATION.language, "auto", "Default personalization language must be 'auto' (Match prompt)");
-  assert.equal(pers.PERSONALIZATION_TRAITS.length, 9, "Style Swatch grid should have 9 balanced traits (3x3)");
+  assert.equal(pers.PERSONALIZATION_TRAITS.length, 10, "Style Swatch grid should have 10 balanced traits (2x5)");
 
   // 2. Multi-select combine: users can combine 2, 3, 5+ traits simultaneously
   let mix = pers.togglePersonalizationTrait([], "direct");
@@ -53,7 +53,7 @@ test("55. v0.10.0 Personalization Combine Engine, Conflict Guard, Default Match 
     customInstructions: "Reference exact line numbers.",
   });
   assert.ok(compiled.includes("Response length: SHORT"));
-  assert.ok(compiled.includes("HARD RULE — NO MARKDOWN TABLES"), "no_tables must emit an unambiguous hard rule against reflexive Markdown tables");
+  assert.ok(compiled.includes("TABLE RULE: Do NOT use Markdown tables"), "no_tables must emit an unambiguous rule against reflexive Markdown tables");
   assert.ok(compiled.includes("Combined communication traits (direct, critical, code_first, no_tables)"));
   assert.ok(compiled.includes("Match the user's prompt language naturally."));
   assert.ok(compiled.includes("Live updates: OFF"));

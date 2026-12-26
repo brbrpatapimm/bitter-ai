@@ -26,6 +26,7 @@ export type OutputStyle = "concise" | "detailed" | "explanatory" | "custom";
 
 export type PersonalizationTraitId =
   | "direct"
+  | "adaptive_stance"
   | "critical"
   | "mentor"
   | "casual"

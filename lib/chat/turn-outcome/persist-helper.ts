@@ -126,6 +126,20 @@ function isEditAlreadySatisfied(
   );
 }
 
+const SHELL_FILE_MUTATION_RE =
+  /\b(?:Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|Remove-Item)\b|\[(?:System\.)?IO\.File\]::Write(?:AllText|AllLines|AllBytes)|\bfs\.writeFile(?:Sync)?\b|\bsed\s+-i\b/i;
+
+function hasSuccessfulShellFileMutation(items: AgentToolItem[]): boolean {
+  return items.some(
+    (item) =>
+      item.kind === "run_command" &&
+      item.status === "executed" &&
+      item.exitCode === 0 &&
+      typeof item.command === "string" &&
+      SHELL_FILE_MUTATION_RE.test(item.command)
+  );
+}
+
 export function buildPersistedTurnOutcome(params: {
   aborted: boolean;
   message?: string;
@@ -190,6 +204,7 @@ export function buildPersistedTurnOutcome(params: {
     exitedByLimit: turnProgress.exitedByLimit,
     taskKind,
     effectiveAppliedCount: appliedCount,
+    shellFileMutation: hasSuccessfulShellFileMutation(collectedToolItems),
     failedEditAttempts: failedEdits,
     rejectedProposalsCount: patchInspect.manifest.rejectedPaths.length,
     alreadySatisfied: isEditAlreadySatisfied(

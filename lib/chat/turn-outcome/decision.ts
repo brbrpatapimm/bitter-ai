@@ -278,6 +278,16 @@ function evaluateCompletionOutcome(
   verification: VerificationEvidence | null
 ): UnifiedTurnOutcome {
   if (meta.taskKind === "edit" && applied === 0) {
+    if (signals.shellFileMutation) {
+      return makeOutcome(meta, {
+        status: "completed_unverified",
+        normal: true,
+        queueAction: "continue",
+        pauseReason: null,
+        pauseDetail: null,
+        summary: "File changes applied via shell command (unverified diff).",
+      });
+    }
     return evaluateNoChangesOutcome(signals, meta);
   }
   if ((applied > 0 || meta.taskKind === "verify") && !isFreshVerificationPass(verification)) {

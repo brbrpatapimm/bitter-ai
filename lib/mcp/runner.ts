@@ -70,7 +70,7 @@ export async function inspectMcpServer(server: McpServerConfig, forceRefresh = f
       const ttlLabel = ttlMs < 60_000 ? `${Math.round(ttlMs / 1000)}s` : `${Math.round(ttlMs / 60_000)}m`;
       const isLocalLoopback = ttlMs === LOCAL_FAILED_CACHE_TTL_MS;
       const wasOfflineSameErr = prevCached && !prevCached.result.ok && prevCached.result.error === errMsg;
-      if (!isLocalLoopback || !wasOfflineSameErr) {
+      if (!wasOfflineSameErr) {
         appendMcpLog(
           isLocalLoopback ? "WARN" : "ERROR",
           server.id,

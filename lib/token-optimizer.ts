@@ -404,22 +404,35 @@ export function resolveLazyMcpToolSchemas(
   const qFilter = (params.query || "").trim().toLowerCase();
   const maxResults = Math.min(40, Math.max(1, params.maxResults ?? 24));
 
-  const matched = bindings.filter((b) => {
-    const idLow = b.server.id.toLowerCase();
-    const nameLow = b.server.name.toLowerCase();
-    const srvMatch =
-      !srvFilter ||
-      idLow === srvFilter ||
-      idLow.includes(srvFilter) ||
-      nameLow.includes(srvFilter) ||
-      normSrv(idLow) === srvNorm ||
-      normSrv(idLow).includes(srvNorm) ||
-      normSrv(nameLow).includes(srvNorm);
-    if (!srvMatch) return false;
-    if (!qFilter) return true;
-    const hay = `${b.functionName} ${b.tool.name} ${b.tool.description}`.toLowerCase();
-    return qFilter.split(/\s+/).every((tok) => hay.includes(tok));
-  });
+  const qTokens = qFilter.split(/[\s,;]+/).filter(Boolean);
+  const scored = bindings
+    .map((b) => {
+      const idLow = b.server.id.toLowerCase();
+      const nameLow = b.server.name.toLowerCase();
+      const srvMatch =
+        !srvFilter ||
+        idLow === srvFilter ||
+        idLow.includes(srvFilter) ||
+        nameLow.includes(srvFilter) ||
+        normSrv(idLow) === srvNorm ||
+        normSrv(idLow).includes(srvNorm) ||
+        normSrv(nameLow).includes(srvNorm);
+      if (!srvMatch) return null;
+      if (qTokens.length === 0) return { b, score: 1, nameHits: 0 };
+      const nameHay = `${b.functionName} ${b.tool.name}`.toLowerCase();
+      const fullHay = `${nameHay} ${b.tool.description}`.toLowerCase();
+      let hits = 0;
+      let nameHits = 0;
+      for (const tok of qTokens) {
+        if (fullHay.includes(tok)) hits++;
+        if (nameHay.includes(tok)) nameHits++;
+      }
+      if (hits === 0) return null;
+      return { b, score: hits, nameHits };
+    })
+    .filter((entry): entry is { b: LazyMcpBindingLike; score: number; nameHits: number } => entry !== null)
+    .sort((a, b) => b.score - a.score || b.nameHits - a.nameHits || a.b.functionName.localeCompare(b.b.functionName));
+  const matched = scored.map((entry) => entry.b);
 
   const sliced = matched.slice(0, maxResults);
   const serverSet = Array.from(new Set(sliced.map((b) => b.server.id)));
