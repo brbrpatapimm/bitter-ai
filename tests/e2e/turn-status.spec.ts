@@ -94,6 +94,22 @@ async function openSeededConversation(page: Page, convId: string, title: string)
   expect((await convLoad).status()).toBe(200);
 }
 
+async function openOverviewPanel(page: Page) {
+  const activity = page.locator('section[aria-label="Agent activity"]');
+  const openEditorBtn = page.getByRole("button", { name: /^Open Editor$/i });
+  const overviewBtn = page.getByRole("button", { name: /^Overview$/i });
+  if (!(await activity.isVisible().catch(() => false))) {
+    if (await openEditorBtn.isVisible().catch(() => false)) {
+      await openEditorBtn.click();
+    }
+    await expect(activity.or(overviewBtn)).toBeVisible({ timeout: 20_000 });
+    if (await overviewBtn.isVisible().catch(() => false)) {
+      await overviewBtn.click();
+    }
+  }
+  await expect(activity).toBeVisible({ timeout: 20_000 });
+}
+
 test.describe("Stage 03 — Real Browser Turn Outcome, Stop & 429 Flows (03.01, 03.03, 03.06, T07, T08, T10)", () => {
   test.afterEach(async ({ request }) => {
     await request.post(`${fixtureOrigin}/test/reset`);
@@ -340,6 +356,7 @@ test.describe("Stage 03 — Real Browser Turn Outcome, Stop & 429 Flows (03.01, 
 
     const { externalRequests } = await setupBrowserSession(page, localDir);
     await openSeededConversation(page, zeroConvId, "U1 Zero Tests Activity");
+    await openOverviewPanel(page);
 
     const activity = page.locator('section[aria-label="Agent activity"]');
     await expect(activity).toBeVisible({ timeout: 20_000 });
@@ -358,6 +375,7 @@ test.describe("Stage 03 — Real Browser Turn Outcome, Stop & 429 Flows (03.01, 
     // Reload and confirm stale verification still never shows Checks passed
     await page.reload();
     await page.getByText("U1 Stale Check Activity").first().click();
+    await openOverviewPanel(page);
     await expect(activity.locator('[data-verification-state="skipped"]')).toBeVisible({ timeout: 20_000 });
     await expect(activity).toContainText(/stale/i);
     await expect(activity).not.toContainText(/Checks passed/i);
@@ -468,6 +486,7 @@ test.describe("Stage 03 — Real Browser Turn Outcome, Stop & 429 Flows (03.01, 
 
     await expect(page.locator('[data-turn-outcome="completed_unverified"]')).toHaveCount(1);
     await expect(page.locator('[data-turn-outcome="verified"]')).toHaveCount(1);
+    await openOverviewPanel(page);
     const activity = page.locator('section[aria-label="Agent activity"]');
     await expect(activity).toContainText(/Build passed \(unit tests not run\)/i);
 
@@ -475,6 +494,7 @@ test.describe("Stage 03 — Real Browser Turn Outcome, Stop & 429 Flows (03.01, 
     await page.getByText("Card 08 Two-Turn Outcomes").first().click();
     await expect(page.locator('[data-turn-outcome="completed_unverified"]')).toHaveCount(1);
     await expect(page.locator('[data-turn-outcome="verified"]')).toHaveCount(1);
+    await openOverviewPanel(page);
     await expect(activity).toContainText(/Build passed \(unit tests not run\)/i);
     expect(externalRequests).toEqual([]);
   });
