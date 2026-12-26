@@ -1,4 +1,4 @@
-import { readAliasedValue } from "@/lib/chat/tools/arguments";
+import { readAliasedValue, sanitizeToolFilePath } from "@/lib/chat/tools/arguments";
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeWorkspacePath, persistWorkspaceFile } from "@/lib/workspace-files";
@@ -84,9 +84,9 @@ export async function handleWriteFile(context: ToolExecutionContext): Promise<To
     chatMessages,
     toolTurn,
    } = context;
-  const rawPath = String(
-    readAliasedValue(args, ["path", "filePath", "file_path", "filename", "Path"]) ?? ""
-  ).trim();
+  const rawPath = sanitizeToolFilePath(
+    readAliasedValue(args, ["path", "filePath", "file_path", "filename", "Path"])
+  );
   const hasExplicitContent =
     (Object.prototype.hasOwnProperty.call(args, "content") && args.content !== undefined && args.content !== null) ||
     (Object.prototype.hasOwnProperty.call(args, "Content") && args.Content !== undefined && args.Content !== null);

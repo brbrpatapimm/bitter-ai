@@ -107,10 +107,14 @@ function assignXmlParam(
   rawValue: string,
   forceString: boolean
 ): void {
-  const cleaned = stripUnmatchedTrailingContentTag(
+  const cleanedRaw = stripUnmatchedTrailingContentTag(
     key,
     decodeXmlParamEntities(key, cleanXmlParamValue(rawValue))
   );
+  const isPathKey = /^(?:path|file_?path|target_?file|filename|file)$/i.test(key);
+  const cleaned = isPathKey
+    ? cleanedRaw.replace(/<\/?\s*(?:path|file_?path|target_?file|filename|file|start_line|end_line|content|target|replacement|parameter|function|invoke|tool_call)\b[\s\S]*$/i, "").trim()
+    : cleanedRaw;
   if (!cleaned && !forceString && rawValue === "") return;
   args[key] =
     forceString || key === "content" || key === "target" || key === "replacement"

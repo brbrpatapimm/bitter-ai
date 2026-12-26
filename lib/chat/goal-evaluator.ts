@@ -88,20 +88,20 @@ function resolveContinuationAudit(
   }
   if (exitedByLimit) {
     return {
-      reason: "Round step/time budget reached; checkpointed and continuing next round.",
-      auditPromptReason: `The previous round reached its segment step/time cap and was checkpointed cleanly. Do NOT repeat completed work. Inspect current workspace progress, execute the next remaining steps in small verified batches (<=3 files/step), verify, and conclude with ${GOAL_COMPLETE_SENTINEL} only when fully done.`,
+      reason: "Segment budget reached; checkpointed and continuing seamlessly.",
+      auditPromptReason: `The previous segment reached its step/time cap and was checkpointed cleanly. Do NOT repeat completed work. Inspect current workspace progress, execute the next remaining steps in small verified batches (<=3 files/step), verify, and conclude with ${GOAL_COMPLETE_SENTINEL} only when fully done.`,
     };
   }
   if (exitedByLoopBreaker) {
     return {
-      reason: "Loop breaker triggered; resetting approach for next round.",
+      reason: "Loop breaker triggered; resetting approach to continue.",
       auditPromptReason:
-        "The previous round hit a repeated blocked-tool loop. Change strategy immediately — inspect the real error or file state first, avoid repeating the blocked call, and make concrete verified progress.",
+        "The previous segment hit a repeated blocked-tool loop. Change strategy immediately — inspect the real error or file state first, avoid repeating the blocked call, and make concrete verified progress.",
     };
   }
   return {
     reason: "Completion sentinel not emitted yet; continuing autonomously.",
-    auditPromptReason: `Your previous round ended without ${GOAL_COMPLETE_SENTINEL}. Audit what is actually done on disk, complete every remaining requirement, verify with tools, and only emit ${GOAL_COMPLETE_SENTINEL} once everything passes.`,
+    auditPromptReason: `Your previous segment ended without ${GOAL_COMPLETE_SENTINEL}. Audit what is actually done on disk, complete every remaining requirement, verify with tools, and only emit ${GOAL_COMPLETE_SENTINEL} once everything passes.`,
   };
 }
 
@@ -121,7 +121,10 @@ export function evaluateGoalRoundOutcome(input: GoalRoundEvaluationInput): GoalR
   const counters = { sentinel, nextStallCount, nextLoopBreakerCount, outcomeSignature };
 
   const verificationBlocksCompletion =
-    canUseLocalFs && hadFileEdits && (verificationStatus === "failed" || input.hasUnrecoveredTestFailure);
+    canUseLocalFs &&
+    hadFileEdits &&
+    verificationStatus !== "passed" &&
+    (verificationStatus === "failed" || input.hasUnrecoveredTestFailure);
 
   if (hasComplete && !verificationBlocksCompletion) {
     return makeDecision(

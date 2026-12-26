@@ -26,12 +26,12 @@ import { ToolLoopBreaker } from "@/lib/bitter-guards";
 import {
   buildGoalContinuationPrompt,
   evaluateGoalRoundOutcome,
-  formatGoalRoundLabel,
   GOAL_MAX_STEPS,
   GOAL_MAX_WALL_CLOCK_MS,
   stripGoalSentinels,
   type PersistedGoalState,
 } from "@/lib/chat/goal-mode";
+import { recordLocalSessionMessage } from "@/lib/local-sessions";
 import { handleGoalControlCommand } from "@/lib/chat/goal-loop";
 import {
   markGoalRunActive,
@@ -404,13 +404,30 @@ export async function runChatTurn(
       }
 
       send("status", {
-        message: `Goal ${formatGoalRoundLabel(activeGoal)}: ${evaluation.reason}`,
+        message: `Goal active — ${evaluation.reason}`,
       });
       if (rawRoundOutput.trim()) {
+        const cleanedRoundSummary = stripGoalSentinels(rawRoundOutput).slice(0, 4000);
         prepared.chatMessages.push({
           role: "assistant",
-          content: stripGoalSentinels(rawRoundOutput).slice(0, 4000),
+          content: cleanedRoundSummary,
         });
+        if (activeConversationId) {
+          recordLocalSessionMessage({
+            conversationId: activeConversationId,
+            workspaceCwd: prepared.canUseLocalFs ? toolTurn.currentLocalCwd : undefined,
+            message: {
+              role: "assistant",
+              content: cleanedRoundSummary,
+              modelUsed: toolTurn.modelUsed,
+              toolCalls: collectedToolItems,
+            },
+          });
+        }
+      }
+      if (toolTurn.verification.status !== "failed") {
+        toolTurn.unrecoveredTestStuckDetector = false;
+        toolTurn.consecutivePostEditTestFailures = 0;
       }
       prepared.chatMessages.push({
         role: "system",

@@ -231,9 +231,9 @@ export function formatGoalRoundLabel(
 
 export function formatGoalStatusMarkdown(state: PersistedGoalState): string {
   const lines = [
-    `**Goal Status:** ${STATUS_LABELS[state.status]} (${formatGoalRoundLabel(state)})`,
+    `**Goal Status:** ${STATUS_LABELS[state.status]}`,
     `- **Objective:** ${state.objective || "(unspecified)"}`,
-    `- **Progress:** ${state.totalSteps} step(s) · ${state.totalToolCalls} tool call(s) · ${state.totalRoundsCompleted} round(s) completed`,
+    `- **Progress:** ${state.totalSteps} step(s) · ${state.totalToolCalls} tool call(s)`,
     `- **Verification:** ${state.lastVerificationStatus}`,
   ];
   if (state.touchedFiles.length > 0) {

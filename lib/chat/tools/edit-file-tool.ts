@@ -1,4 +1,4 @@
-import { readAliasedValue } from "@/lib/chat/tools/arguments";
+import { readAliasedValue, sanitizeToolFilePath } from "@/lib/chat/tools/arguments";
 import { scanProposedCodeQuality } from "@/lib/code-quality";
 import { editLocalFileBatch, editLocalFileSurgical } from "@/lib/code-intel";
 import { reindexFileInCodeGraph } from "@/lib/code-graph";
@@ -54,7 +54,7 @@ export async function handleBatchEditFiles(
       .map((item) => {
         const rec = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
         return {
-          file: String(rec.file ?? rec.path ?? "").trim(),
+          file: sanitizeToolFilePath(rec.file ?? rec.path ?? ""),
           expectedBeforeHash: String(rec.expectedBeforeHash ?? rec.expectedBaseHash ?? "").trim(),
           expectedSymbol: String(rec.expectedSymbol ?? rec.symbol ?? "").trim(),
           nextContent: String(rec.nextContent ?? rec.replacement ?? rec.content ?? ""),
@@ -266,9 +266,9 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
     toolsUsed, strategyTracker, pendingSystemNudges, toolTurn,
   } = context;
   const parseEditInputs = () => {
-    const rawPath = String(
-      readAliasedValue(args, ["path", "filePath", "file_path", "filepath", "target_file", "targetFile", "filename", "file", "Path"]) ?? ""
-    ).trim();
+    const rawPath = sanitizeToolFilePath(
+      readAliasedValue(args, ["path", "filePath", "file_path", "filepath", "target_file", "targetFile", "filename", "file", "Path"])
+    );
     let rawEdits: unknown[] | null = Array.isArray(args.edits) ? args.edits : null;
     if (!rawEdits && typeof args.edits === "string") {
       try {
