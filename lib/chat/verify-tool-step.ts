@@ -97,6 +97,8 @@ export function verifyToolStep({
     if (stepProgress.stepVerifyRan && !isPlanMode && !isDesktopControlTurn) {
       if (!stepProgress.stepVerifyFailed) {
         verifyRetryTracker.recordPass();
+        stuckDetector.resetActionOscillation();
+        toolTurn.unrecoveredStuckDetector = false;
       } else {
         const retryDecision = verifyRetryTracker.recordFailure(
           stepProgress.stepVerifyErrText,

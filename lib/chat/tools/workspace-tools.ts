@@ -187,7 +187,7 @@ export function handleReadProjectDoc(context: ToolExecutionContext): ToolExecuti
 }
 
 export function handleManageSessionDoc(context: ToolExecutionContext): ToolExecutionResult {
-  const { args, activeConversationId, send, chatMessages, call } = context;
+  const { args, activeConversationId, send, chatMessages, call, toolTurn } = context;
   if (!activeConversationId) {
     chatMessages.push({
       role: "tool",
@@ -212,8 +212,10 @@ export function handleManageSessionDoc(context: ToolExecutionContext): ToolExecu
     payload = readCustomSessionDoc(activeConversationId, rawName ?? "");
   } else if (action === "write") {
     payload = writeCustomSessionDoc(activeConversationId, rawName ?? "", content);
+    if (payload.ok) toolTurn.hadSessionDocWrite = true;
   } else if (action === "delete") {
     payload = deleteCustomSessionDoc(activeConversationId, rawName ?? "");
+    if (payload.ok) toolTurn.hadSessionDocWrite = true;
   } else {
     payload = { ok: false, error: `Unsupported action: ${action}` };
   }

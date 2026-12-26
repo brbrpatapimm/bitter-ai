@@ -158,8 +158,22 @@ export function OverviewPanel({
   const taskProgress = taskDoc?.taskProgress && taskDoc.taskProgress.total > 0 ? taskDoc.taskProgress : null;
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden px-3 pt-0.5 pb-3">
-      <div className="min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto pb-2.5">
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden">
+      <div className="bitter-thin-scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 pb-4">
+        <OverviewNavSection
+          pendingProposalsCount={pendingProposalsCount}
+          modifiedFilesCount={modifiedFiles.length}
+          runningTerminal={runningTerminal}
+          totalDocsCount={totalDocsCount}
+          hasUiPreview={hasUiPreview}
+          uiPreviewCount={uiPreviewCount}
+          onOpenDiff={onOpenDiff}
+          onOpenFiles={onOpenFiles}
+          onOpenTerminal={onOpenTerminal}
+          onOpenDocs={onOpenDocs}
+          onOpenPreview={onOpenPreview}
+        />
+
         {activity && (
           <OverviewActivitySection
             activity={activity}
@@ -179,11 +193,11 @@ export function OverviewPanel({
           onSelectModifiedFile={onSelectModifiedFile}
         />
 
+        <OverviewSubagentsSection subagents={subagents} />
+
         <OverviewSessionDocsSection docsSnapshot={docsSnapshot} onOpenDocs={onOpenDocs} />
 
         <OverviewContextDocsSection docsSnapshot={docsSnapshot} onOpenDocs={onOpenDocs} />
-
-        <OverviewSubagentsSection subagents={subagents} />
 
         <OverviewSkillsSection skillsUsed={skillsUsed} />
 
@@ -208,20 +222,6 @@ export function OverviewPanel({
           />
         )}
       </div>
-
-      <OverviewNavSection
-        pendingProposalsCount={pendingProposalsCount}
-        modifiedFilesCount={modifiedFiles.length}
-        runningTerminal={runningTerminal}
-        totalDocsCount={totalDocsCount}
-        hasUiPreview={hasUiPreview}
-        uiPreviewCount={uiPreviewCount}
-        onOpenDiff={onOpenDiff}
-        onOpenFiles={onOpenFiles}
-        onOpenTerminal={onOpenTerminal}
-        onOpenDocs={onOpenDocs}
-        onOpenPreview={onOpenPreview}
-      />
     </div>
   );
 }

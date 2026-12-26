@@ -14,7 +14,7 @@ const TYPECHECK_CMD_RE = /\b(tsc\b|typecheck|npm\s+run\s+typecheck\b|mypy\b|pyri
 const BUILD_CMD_RE = /\b(npm\s+run\s+build\b|pnpm\s+build\b|yarn\s+build\b|next\s+build|vite\s+build|cargo\s+build|go\s+build|gradlew(?:\.bat)?\s+build|mvn\s+(?:compile|package))\b/i;
 
 const RUNNER_HELP_OR_LIST_CMD_RE =
-  /(?:^|\s)(?:--help|-h|--version|-v|--list-tests|--collect-only|--listTests)\b/i;
+  /(?:(?:^|\s)(?:--help|-h|--version|--list-tests|--collect-only|--listTests)\b|^\s*(?:node|python|python3|npm|pnpm|yarn|bun|git|cargo|go|rustc)\s+-(?:v|V)\s*$)/i;
 const RUNNER_HELP_OUTPUT_RE =
   /(?:^\s*Usage:\s+|\bOptions:\s*[\r\n]+\s+--|\bDisplay\s+help\s+for\s+command\b)/im;
 const POSITIVE_TEST_EVIDENCE_RE =
@@ -28,6 +28,12 @@ const TEST_FILE_PATH_RE =
 
 const ASSERTION_LINE_RE =
   /\b(?:expect\s*\(|assert(?:\.\w+)?\s*\(|assert\s+\S|assert_eq!\s*\(|assert_ne!\s*\(|assert!\s*\(|t\.(?:Error|Fatal|Fail)|should\.|chai\.)/i;
+
+const STATIC_SKIP_MARKER_RE =
+  /\b(?:(?:it|test|describe|context|suite)\.(?:skip|todo|only)\s*\(|x(?:it|test|describe)\s*\(|@pytest\.mark\.skip|unittest\.skip|#\[ignore\])/i;
+
+const RUNTIME_SKIP_MARKER_RE =
+  /\b(?:pytest\.skip\s*\(|t\.skip\s*\()/i;
 
 const SKIP_MARKER_RE =
   /\b(?:(?:it|test|describe|context|suite)\.(?:skip|todo|only)\s*\(|x(?:it|test|describe)\s*\(|@pytest\.mark\.skip|pytest\.skip\s*\(|unittest\.skip|t\.Skip\s*\(|#\[ignore\])/i;
@@ -296,6 +302,9 @@ function inspectSingleTestDiff(
   const addedCodeLines = addedLines.map(stripStringLiterals);
   const removedCodeLines = removedLines.map(stripStringLiterals);
 
+  const isNewTestFile = entry.originalContent.trim().length === 0;
+  const addedStaticSkips = countMatchingLines(addedCodeLines, STATIC_SKIP_MARKER_RE);
+  const addedRuntimeSkips = countMatchingLines(addedCodeLines, RUNTIME_SKIP_MARKER_RE);
   const addedSkips = countMatchingLines(addedCodeLines, SKIP_MARKER_RE);
   const removedSkips = countMatchingLines(removedCodeLines, SKIP_MARKER_RE);
   const removedAsserts = countMatchingLines(removedLines, ASSERTION_LINE_RE);
@@ -306,14 +315,17 @@ function inspectSingleTestDiff(
     !removedCodeLines.some((l) => EMPTY_CATCH_SWALLOW_RE.test(l));
 
   let suspicious = false;
-  if (entry.originalContent.trim().length > 0 && entry.proposedContent.trim().length === 0) {
+  if (!isNewTestFile && entry.proposedContent.trim().length === 0) {
     signals.add("test_deleted");
     details.push(`${entry.path}: deleted or emptied existing test file.`);
     suspicious = true;
   }
-  if (addedSkips > removedSkips) {
+  const hasSuspiciousSkip = isNewTestFile
+    ? addedStaticSkips > 0 || (addedRuntimeSkips > 0 && addedAsserts < 2)
+    : addedSkips > removedSkips;
+  if (hasSuspiciousSkip) {
     signals.add("skip_added");
-    details.push(`${entry.path}: added ${addedSkips - removedSkips} test skip/todo/ignore marker(s).`);
+    details.push(`${entry.path}: added ${Math.max(1, addedSkips - removedSkips)} test skip/todo/ignore marker(s).`);
     suspicious = true;
   }
   if (entry.originalContent.trim().length > 0 && removedAsserts > addedAsserts) {

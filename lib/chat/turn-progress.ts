@@ -22,6 +22,7 @@ export interface TurnRunProgress {
   emittedInteractivePlan: boolean;
   passiveDeferralNudged: boolean;
   unfulfilledAnnouncementNudged: boolean;
+  emptyResponseRetries: number;
   acpNativeToolRecoveries: number;
   consecutiveBlockedSteps: number;
   totalBlockedSteps: number;
@@ -71,6 +72,7 @@ export function createTurnRunProgress(pendingUserInsert: Promise<void> | null): 
     emittedInteractivePlan: false,
     passiveDeferralNudged: false,
     unfulfilledAnnouncementNudged: false,
+    emptyResponseRetries: 0,
     acpNativeToolRecoveries: 0,
     consecutiveBlockedSteps: 0,
     totalBlockedSteps: 0,

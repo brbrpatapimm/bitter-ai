@@ -266,12 +266,14 @@ export async function handleCandidateFailure({
               ? 0
               : 1
             : isPinnedPrimary
-              ? 2
+              ? info.rateLimited
+                ? 3
+                : 2
               : 1;
       const canAutoWaitRateLimit =
         !info.rateLimited ||
         info.retryAfterMs === null ||
-        info.retryAfterMs <= 25_000;
+        info.retryAfterMs <= 30_000;
       return { priorRetries, maxAutoRetries, canAutoWaitRateLimit };
     };
     const { priorRetries, maxAutoRetries, canAutoWaitRateLimit } = planTransientRetry();
@@ -284,10 +286,10 @@ export async function handleCandidateFailure({
       !request.signal.aborted
     ) {
       transientRetryCounts.set(attempt.winningModel, priorRetries + 1);
-      const baseWait = priorRetries === 0 ? 2_200 : 4_500;
+      const baseWait = priorRetries === 0 ? 2_500 : priorRetries === 1 ? 6_000 : 12_000;
       const retryWaitMs = info.rateLimited && info.retryAfterMs
-        ? Math.min(20_000, Math.max(2_000, info.retryAfterMs))
-        : Math.min(6_000, Math.max(baseWait, info.retryAfterMs ?? baseWait));
+        ? Math.min(30_000, Math.max(2_000, info.retryAfterMs))
+        : Math.min(12_000, Math.max(baseWait, info.retryAfterMs ?? baseWait));
       send("status", {
         message: `Transient ${info.rateLimited ? "rate limit" : "gateway hiccup"} · auto-resuming ${(liveCatalogById.get(attempt.winningModel)?.name || attempt.winningModel).replace("::", " / ")} in ${Math.round(retryWaitMs / 1000)}s...`,
       });

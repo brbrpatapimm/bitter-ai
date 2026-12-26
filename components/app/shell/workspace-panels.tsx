@@ -65,7 +65,7 @@ export function WorkspacePanels({
       if (wideEditor && current < 42) {
         panel.resize(46);
       } else if (!wideEditor && current > 24) {
-        panel.resize(21);
+        panel.resize(22);
       }
     } catch {
       // Panel layout may not be registered yet on initial mount
@@ -107,9 +107,8 @@ export function WorkspacePanels({
         <ResizablePanel
           id="bitter-panel-main"
           order={2}
-          defaultSize={mountEditor ? (wideEditor ? 45 : 58) : 81}
+          defaultSize={mountEditor ? (wideEditor ? 45 : 59) : 81}
           minSize={28}
-          data-joined-right={mountEditor ? "true" : undefined}
           className="h-full min-h-0 overflow-hidden"
         >
           {main}
@@ -119,16 +118,16 @@ export function WorkspacePanels({
           <>
             <ResizableHandle
               id="bitter-handle-editor"
-              className="w-px bg-border after:w-2.5 hover:bg-foreground/25"
+              className="w-2.5 bg-transparent after:w-3 hover:bg-foreground/[0.08] rounded-full transition-colors"
             />
             <ResizablePanel
               ref={editorPanelRef}
               id="bitter-panel-editor"
               order={3}
-              defaultSize={wideEditor ? 46 : 21}
-              minSize={18}
+              defaultSize={wideEditor ? 46 : 22}
+              minSize={17}
               maxSize={62}
-              data-joined-left="true"
+              data-floating-card="true"
               className="h-full min-h-0 overflow-hidden"
             >
               <motion.div

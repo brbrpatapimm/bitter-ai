@@ -30,6 +30,7 @@ export interface ToolTurnState {
   unrecoveredStuckDetector: boolean;
   unrecoveredTestStuckDetector: boolean;
   hadFileEdits: boolean;
+  hadSessionDocWrite?: boolean;
   consecutivePostEditTestFailures: number;
   tournamentEscalationSuggested: boolean;
   hadDesktopControl: boolean;
@@ -154,6 +155,7 @@ export function createToolTurnState(modelUsed: string, currentLocalCwd: string):
     currentPlanSteps: [],
     hadDeepResearch: false,
     hadFileEdits: false,
+    hadSessionDocWrite: false,
     verification: { status: "pending" },
     verificationEvidence: null,
     hadPreEditVerificationFailure: false,

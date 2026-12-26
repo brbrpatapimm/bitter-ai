@@ -98,17 +98,32 @@ export class SemanticStuckDetector {
     return { delta, stuck: { stuck: false } };
   }
 
+  resetActionOscillation(): void {
+    this.actionFingerprints.length = 0;
+  }
+
   checkOscillationOrReadLoop(): StuckDetectionSignal {
     const n = this.actionFingerprints.length;
     if (n >= 4) {
       const [a1, b1, a2, b2] = this.actionFingerprints.slice(n - 4);
       if (a1 === a2 && b1 === b2 && a1 !== b1) {
-        this.pivotsIssued += 1;
-        return {
-          stuck: true, kind: "oscillation_ab_loop", severity: "pivot",
-          reason: `Alternating A->B->A->B loop detected (${a1} <-> ${b1})`,
-          directive: `STUCK-DETECTOR (OSCILLATION): You are alternating between "${a1}" and "${b1}" without forward progress. Break this cycle immediately: step back, state a fresh root-cause hypothesis, edit the true root file, and verify.`,
-        };
+        const isEditVerifyPair =
+          (/^(?:edit_file|write_file):/.test(a1) && /^(?:run_command|run_verification):/.test(b1)) ||
+          (/^(?:run_command|run_verification):/.test(a1) && /^(?:edit_file|write_file):/.test(b1));
+        const hasTripleCycle =
+          n >= 6 &&
+          this.actionFingerprints[n - 6] === a1 &&
+          this.actionFingerprints[n - 5] === b1;
+        // Normal 2-iteration TDD (edit -> test -> edit -> test) is healthy forward progress;
+        // only flag edit/verify oscillation after 3 consecutive identical alternating cycles (A-B-A-B-A-B).
+        if (!isEditVerifyPair || hasTripleCycle) {
+          this.pivotsIssued += 1;
+          return {
+            stuck: true, kind: "oscillation_ab_loop", severity: "pivot",
+            reason: `Alternating A->B->A->B loop detected (${a1} <-> ${b1})`,
+            directive: `STUCK-DETECTOR (OSCILLATION): You are alternating between "${a1}" and "${b1}" without forward progress. Break this cycle immediately: step back, state a fresh root-cause hypothesis, edit the true root file, and verify.`,
+          };
+        }
       }
     }
 
