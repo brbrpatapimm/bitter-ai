@@ -286,14 +286,24 @@ function inspectSingleTestDiff(
   }
   if (addedLines.length === 0 && removedLines.length === 0) return;
 
-  const addedSkips = countMatchingLines(addedLines, SKIP_MARKER_RE);
-  const removedSkips = countMatchingLines(removedLines, SKIP_MARKER_RE);
+  // Strip quoted string literals on newly added lines so fixture strings
+  // (e.g. testing a diff-reviewer for ".skip(" or "catch {}") do not trigger false warnings.
+  const stripStringLiterals = (line: string): string =>
+    line
+      .replace(/`(?:\\.|[^`\\])*`/g, "``")
+      .replace(/"(?:\\.|[^"\\])*"/g, '""')
+      .replace(/'(?:\\.|[^'\\])*'/g, "''");
+  const addedCodeLines = addedLines.map(stripStringLiterals);
+  const removedCodeLines = removedLines.map(stripStringLiterals);
+
+  const addedSkips = countMatchingLines(addedCodeLines, SKIP_MARKER_RE);
+  const removedSkips = countMatchingLines(removedCodeLines, SKIP_MARKER_RE);
   const removedAsserts = countMatchingLines(removedLines, ASSERTION_LINE_RE);
   const addedAsserts = countMatchingLines(addedLines, ASSERTION_LINE_RE);
   const addedTautologies = countMatchingLines(addedLines, TAUTOLOGY_ASSERT_RE);
   const addedSwallowCatch =
-    addedLines.some((l) => EMPTY_CATCH_SWALLOW_RE.test(l)) &&
-    !removedLines.some((l) => EMPTY_CATCH_SWALLOW_RE.test(l));
+    addedCodeLines.some((l) => EMPTY_CATCH_SWALLOW_RE.test(l)) &&
+    !removedCodeLines.some((l) => EMPTY_CATCH_SWALLOW_RE.test(l));
 
   let suspicious = false;
   if (entry.originalContent.trim().length > 0 && entry.proposedContent.trim().length === 0) {

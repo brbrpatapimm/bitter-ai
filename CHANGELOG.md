@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.16.0-beta.25 — Round 1 Smoke50 Fixes: Question Classification, Test Fixture Integrity & Read-First Pivot
+
+- **R1-BUG-1 (Task Kind Classification):** Expanded `QUESTION_LEAD_RE` (`lib/chat/turn-outcome/decision.ts`) with Indonesian/English comparison starters (`mending`, `apakah`, `lebih baik`, `manakah`, `which`, `should`, `compare`, etc.) and stripped technical noun `JSON Patch` before testing `EDIT_REQUEST_RE`, preventing opinion questions from being misclassified as `edit` tasks.
+- **R1-BUG-2 (Test Integrity Fixture False Positives):** Stripped quoted string literals before checking `SKIP_MARKER_RE` and `EMPTY_CATCH_SWALLOW_RE` in `inspectSingleTestDiff` (`lib/chat/turn-outcome/verifier.ts`), eliminating false `skip_added`/`assertion_weakened` warnings on tests that inspect diff fixture strings while preserving strict detection on real test code.
+- **R1-BUG-3 (`READ BEFORE OVERWRITE` Contradiction):** Separated `READ BEFORE OVERWRITE` from `SURGICAL EDIT REQUIRED` in `lib/chat/tools/write-file-tool.ts` so `requiredNextTool` consistently directs `read_file` first instead of contradicting the error with `edit_file`.
+- **Regression Tests:** Added `tests/beta25-r1-fixes.test.ts`.
+
+
 ## v0.16.0-beta.24 — Already-Satisfied Test-Fix Verification
 
 - **Edit Verifier Polish:** Expanded `ALREADY_SATISFIED_RE` and exported `isEditAlreadySatisfied` (`lib/chat/turn-outcome/persist-helper.ts`) to recognize green conditional test-fix turns (e.g. `"no failing tests or fixes were needed"`, `"no fixes needed"`, or fresh passing `npm test` `exitCode === 0` for `"fix any"` prompts) as `already_satisfied` (`success`) instead of false `no_changes` (`error`). Preserved strict failure when edits fail, tests fail, or verification is stale.

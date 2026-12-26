@@ -22,7 +22,8 @@ const VERIFY_ONLY_RE =
 const ANALYSIS_RE =
   /\b(explain|analyze|analyse|audit|review|inspect|compare|summarize|summarise|what\s+is|why\s+does|how\s+does|jelaskan|analisa|analisis|tinjau|periksa|apa\s+itu|mengapa|kenapa|bagaimana)\b/i;
 
-const QUESTION_LEAD_RE = /^\s*(?:what|why|how|explain|apa|kenapa|mengapa|bagaimana|jelaskan)\b/i;
+const QUESTION_LEAD_RE =
+  /^\s*(?:what|why|how|which|should|would|could|can|is|are|do|does|explain|compare|apa|apakah|kenapa|mengapa|bagaimana|jelaskan|mending|lebih\s+baik|manakah|mana\s+yang|sebaiknya|haruskah|bandingkan)\b/i;
 
 const FALSE_ALL_PASSED_RE =
   /\b(all\s+tests?\s+passed|everything\s+passed|fully\s+verified|verified\s+cleanly|semua\s+tes\s+lulus|semuanya\s+lulus|berhasil\s+diverifikasi|terverifikasi\s+penuh)\b/i;
@@ -69,7 +70,8 @@ export function classifyTurnTaskKind(input: {
   if (input.hadFileEdits || input.hadEditAttempt) return "edit";
   const msg = (input.message || "").trim();
   if (VERIFY_ONLY_RE.test(msg)) return "verify";
-  if (EDIT_REQUEST_RE.test(msg) && !QUESTION_LEAD_RE.test(msg)) return "edit";
+  const msgForEditIntent = msg.replace(/\bjson\s+patch\b/gi, "");
+  if (EDIT_REQUEST_RE.test(msgForEditIntent) && !QUESTION_LEAD_RE.test(msg)) return "edit";
   if (input.hadVerification && !msg) return "verify";
   return ANALYSIS_RE.test(msg) ? "analysis" : "question";
 }

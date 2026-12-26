@@ -255,9 +255,12 @@ export async function handleWriteFile(context: ToolExecutionContext): Promise<To
       !writeError && canUseLocalFs
         ? await getFileDiagnostics(finalPath, toolTurn.currentLocalCwd)
         : null;
+    const isReadBeforeOverwrite =
+      Boolean(writeError) && /READ BEFORE OVERWRITE/i.test(writeError ?? "");
     const requiresEditPivot =
       Boolean(writeError) &&
-      /SURGICAL EDIT REQUIRED|DESTRUCTIVE OVERWRITE BLOCKED|READ BEFORE OVERWRITE/i.test(writeError ?? "");
+      !isReadBeforeOverwrite &&
+      /SURGICAL EDIT REQUIRED|DESTRUCTIVE OVERWRITE BLOCKED/i.test(writeError ?? "");
     chatMessages.push({
       role: "tool",
       tool_call_id: call.id,
@@ -267,12 +270,17 @@ export async function handleWriteFile(context: ToolExecutionContext): Promise<To
               applied: false,
               path: finalPath,
               error: writeError,
-              ...(requiresEditPivot
+              ...(isReadBeforeOverwrite
                 ? {
-                    requiredNextTool: "edit_file",
-                    pivotDirective: `Do NOT retry write_file on "${finalPath}". Call edit_file(path="${finalPath}", edits=[{target, replacement}]) immediately.`,
+                    requiredNextTool: "read_file",
+                    pivotDirective: `Do NOT retry write_file on "${finalPath}" before reading it. Call read_file(path="${finalPath}") first, then update it with edit_file.`,
                   }
-                : {}),
+                : requiresEditPivot
+                  ? {
+                      requiredNextTool: "edit_file",
+                      pivotDirective: `Do NOT retry write_file on "${finalPath}". Call edit_file(path="${finalPath}", edits=[{target, replacement}]) immediately.`,
+                    }
+                  : {}),
             }
           : {
               applied: true,
