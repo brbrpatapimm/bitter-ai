@@ -339,6 +339,7 @@ export function recallRelevantMemories(
     workspaceScope?: string;
     workspaceRoot?: string;
     limit?: number;
+    minScore?: number;
     baseDataDir?: string;
     touchHits?: boolean;
     nowMs?: number;
@@ -401,6 +402,9 @@ export function recallRelevantMemories(
       scopeBoost * 0.12 +
       categoryBoost +
       trustBoost;
+    if (options?.minScore !== undefined && score < options.minScore) {
+      continue;
+    }
     scored.push({ ...rec, score, recallReason: buildRecallReason(rec, wsScope) });
   }
 

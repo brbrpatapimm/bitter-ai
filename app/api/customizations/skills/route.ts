@@ -20,6 +20,12 @@ import {
   listSkillCandidates,
   promoteSkillCandidateDir,
 } from "@/lib/skills/candidates";
+import {
+  archiveUnusefulSkills,
+  getSkillHealthMaintenanceReport,
+  listArchivedSkills,
+  restoreArchivedSkill,
+} from "@/lib/skills/maintenance";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -74,6 +80,17 @@ const postSchema = z.discriminatedUnion("action", [
     targetVersion: z.number().int().min(1).optional(),
     cwd: z.string().optional(),
   }),
+  z.object({
+    action: z.literal("archive_unused"),
+    maxIdleDays: z.number().int().min(1).max(365).optional(),
+    dryRun: z.boolean().optional(),
+    cwd: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal("restore_archived"),
+    slug: z.string().min(1).max(120),
+    cwd: z.string().optional(),
+  }),
 ]);
 
 const patchSchema = z.union([
@@ -107,6 +124,15 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   if (searchParams.get("candidates") === "1") {
     return NextResponse.json({ candidates: listSkillCandidates() });
+  }
+  if (searchParams.get("health") === "1") {
+    return NextResponse.json({
+      ...getSkillHealthMaintenanceReport(),
+      archived: listArchivedSkills(),
+    });
+  }
+  if (searchParams.get("archived") === "1") {
+    return NextResponse.json({ archived: listArchivedSkills() });
   }
   const cwd = searchParams.get("cwd") || undefined;
   const skills = listAllSkills(cwd);
@@ -213,6 +239,26 @@ export async function POST(request: Request) {
       targetVersion: parsed.data.targetVersion,
     });
     return NextResponse.json(rbRes, { status: rbRes.ok ? 200 : 400 });
+  }
+
+  if (parsed.data.action === "archive_unused") {
+    const res = archiveUnusefulSkills({
+      maxIdleDays: parsed.data.maxIdleDays,
+      dryRun: parsed.data.dryRun,
+    });
+    return NextResponse.json({
+      ok: true,
+      ...res,
+      archivedList: listArchivedSkills(),
+    });
+  }
+
+  if (parsed.data.action === "restore_archived") {
+    const res = restoreArchivedSkill(parsed.data.slug);
+    return NextResponse.json(
+      { ...res, archivedList: listArchivedSkills() },
+      { status: res.ok ? 200 : 400 }
+    );
   }
 
   const created = createManualSkill({

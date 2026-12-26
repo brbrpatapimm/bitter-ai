@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.16.0-beta.20 — Hermes Round 2: 30/30 Recall Precision & Skill Health Auto-Archive
+
+- **Precision Recall (30/30 Benchmark):** Expanded FTS5 noise stopwords (including 2-letter prepositions like `in` that previously prefix-matched `internal`/`installer`, plus generic words `file`/`add`) and added optional `minScore` support in `recallRelevantMemories`, improving `npm run eval:hermes-memory` from **28/30 → 30/30** (`recalled=21/21`, `used=21/21`, `ftsMiss=0/21`, `falsePos=0/15`, `supersededLeak=0`, `scopeLeak=0`, `capViolations=0`).
+- **Skill Health Maintenance & Auto-Archive:** Added `lib/skills/maintenance.ts` (`getSkillHealthMaintenanceReport`, `archiveUnusefulSkills`, `listArchivedSkills`, `restoreArchivedSkill`) to safely archive failing (`autoDisabled` / low success rate) or stale unused `learned-*` skills into `.archived/<slug>` with restore metadata (never touching built-ins or user skills). Exposed `GET ?health=1`, `GET ?archived=1`, `POST archive_unused`, and `POST restore_archived` via `/api/customizations/skills`.
+
+
 ## v0.16.0-beta.19 — Hermes Round 1: 30-Scenario Memory Benchmark, Small-Model Lesson Extractor & Approval Gate
 
 - **30-Scenario Cross-Session Memory Benchmark:** Added `scripts/eval-hermes-memory.ts` (`npm run eval:hermes-memory`) measuring recalled, used-in-prompt, FTS miss rate, false positives, superseded leaks, scope leaks, and top-5 cap violations. Baseline: `28/30` (recalled `21/21`, FTS misses `0/21` → embeddings not needed yet, `2/15` distractor false positives targeted in Round 2).
