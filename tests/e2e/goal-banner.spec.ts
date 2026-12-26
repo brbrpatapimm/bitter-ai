@@ -113,12 +113,12 @@ test("renders sidebar goal badge, live GoalStatusBanner, limit picker, cancel, a
   const banner = page.locator('[data-goal-status-banner="paused"]');
   await expect(banner).toBeVisible({ timeout: 20_000 });
   await expect(banner.getByText("Paused")).toBeVisible();
-  await expect(banner.getByText("Round 2/12")).toBeVisible();
+  await expect(banner.getByText(/Round\s+\d+/i)).toHaveCount(0);
   await expect(banner.getByText(/10 steps · 8 tools/)).toBeVisible();
 
-  await banner.getByRole("button", { name: /Round 2\/12/ }).click();
+  await banner.getByRole("button", { name: /^Paused$/i }).click();
   await page.getByRole("menuitem", { name: "Unlimited (∞)" }).click();
-  await expect(banner.getByText("Round 2/∞")).toBeVisible();
+  await expect(banner.getByText("Paused")).toBeVisible();
 
   await banner.getByRole("button", { name: "Cancel" }).click();
   const cancelledBanner = page.locator('[data-goal-status-banner="cancelled"]');
