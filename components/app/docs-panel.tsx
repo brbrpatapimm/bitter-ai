@@ -1,9 +1,10 @@
 "use client";
 
 import * as React from "react";
-import { Check, ChevronRight, FileText, Pencil, Plus, Save, X } from "lucide-react";
+import { Check, ChevronRight, Download, FileText, Pencil, Plus, Save, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { triggerTextDownload } from "@/lib/client-download";
 import { ScratchpadPanel } from "@/components/app/scratchpad-panel";
 import type { EditorSelectionContext } from "@/components/app/monaco-panel";
 import type { DocsSubTab } from "@/components/app/right-panel/types";
@@ -243,17 +244,30 @@ export function DocsPanel({
                 </button>
               </>
             ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setDraft(activeDoc.content);
-                  setEditing(true);
-                }}
-                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border/60 px-2.5 text-xs text-foreground transition-colors hover:bg-secondary/50 active:bg-secondary/75 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border/80"
-              >
-                <Pencil className="size-3" />
-                <span>Edit</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  aria-label={`Download ${activeDoc.name}`}
+                  title={`Download ${activeDoc.name}`}
+                  onClick={() =>
+                    triggerTextDownload(activeDoc.name, activeDoc.content, "text/markdown;charset=utf-8")
+                  }
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border/60 px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border/80"
+                >
+                  <Download className="size-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraft(activeDoc.content);
+                    setEditing(true);
+                  }}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border/60 px-2.5 text-xs text-foreground transition-colors hover:bg-secondary/50 active:bg-secondary/75 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border/80"
+                >
+                  <Pencil className="size-3" />
+                  <span>Edit</span>
+                </button>
+              </>
             )}
           </div>
         </div>

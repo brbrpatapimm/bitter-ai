@@ -112,10 +112,14 @@ export function useOpenFileLink({
               return;
             }
           }
-          // Fallback: reveal in OS File Explorer if file exists on disk
+          // Fallback: reveal in OS File Explorer only if the file actually exists
           if (isTauriDesktop()) {
-            await invokeTauri("open_in_explorer", { path: normWin });
-            return;
+            try {
+              await invokeTauri("open_in_explorer", { path: normWin });
+              return;
+            } catch {
+              // Fall through to error toast
+            }
           }
         } catch {
           // Fall through to error toast

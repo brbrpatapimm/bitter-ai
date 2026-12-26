@@ -33,6 +33,7 @@ export async function GET(request: Request) {
   const rawCwd = searchParams.get("cwd")?.trim() || "";
   const workspaceId = searchParams.get("workspaceId")?.trim() || "local";
   const singleFile = searchParams.get("file")?.trim() || "";
+  const isDownload = searchParams.get("download") === "1";
   if (rawCwd && !fs.existsSync(rawCwd)) {
     return NextResponse.json({ error: "Directory not found" }, { status: 404 });
   }
@@ -65,6 +66,42 @@ export async function GET(request: Request) {
     const stat = fs.statSync(resolvedTarget);
     if (stat.isDirectory()) {
       return NextResponse.json({ kind: "directory", path: resolvedTarget });
+    }
+    if (isDownload) {
+      if (stat.size > 50 * 1024 * 1024) {
+        return NextResponse.json({ error: "File too large to download directly (max 50 MB)" }, { status: 413 });
+      }
+      const bytes = fs.readFileSync(resolvedTarget);
+      const baseName = path.basename(resolvedTarget).replace(/[\r\n"\\]/g, "_");
+      const ext = path.extname(baseName).toLowerCase();
+      const mimeMap: Record<string, string> = {
+        ".md": "text/markdown; charset=utf-8",
+        ".txt": "text/plain; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".html": "text/html; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".js": "text/javascript; charset=utf-8",
+        ".ts": "text/plain; charset=utf-8",
+        ".tsx": "text/plain; charset=utf-8",
+        ".java": "text/plain; charset=utf-8",
+        ".py": "text/plain; charset=utf-8",
+        ".csv": "text/csv; charset=utf-8",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".svg": "image/svg+xml",
+        ".pdf": "application/pdf",
+        ".zip": "application/zip",
+      };
+      return new NextResponse(new Uint8Array(bytes), {
+        status: 200,
+        headers: {
+          "Content-Type": mimeMap[ext] ?? "application/octet-stream",
+          "Content-Disposition": `attachment; filename="${baseName}"`,
+          "Content-Length": String(bytes.byteLength),
+          "Cache-Control": "no-store",
+        },
+      });
     }
     if (stat.size > 1_000_000) {
       return NextResponse.json({ kind: "binary_or_large", path: resolvedTarget });

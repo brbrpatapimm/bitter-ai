@@ -218,17 +218,25 @@ if ($picked) {{ Write-Output $picked }}
 #[tauri::command]
 pub(crate) fn open_in_explorer(path: String) -> Result<(), String> {
     let trimmed = path.trim();
-    let target = if trimmed.is_empty() || !Path::new(trimmed).exists() {
+    let target = if trimmed.is_empty() {
         default_user_dir()
     } else {
-        PathBuf::from(trimmed)
+        let candidate = PathBuf::from(trimmed);
+        if !candidate.exists() {
+            return Err(format!("Path does not exist: {}", trimmed));
+        }
+        candidate
     };
 
     #[cfg(target_os = "windows")]
     {
-        Command::new("explorer")
-            .arg(&target)
-            .spawn()
+        let mut cmd = Command::new("explorer");
+        if target.is_file() {
+            cmd.arg(format!("/select,{}", target.display()));
+        } else {
+            cmd.arg(&target);
+        }
+        cmd.spawn()
             .map_err(|e| format!("Failed to open File Explorer: {}", e))?;
     }
     #[cfg(target_os = "macos")]

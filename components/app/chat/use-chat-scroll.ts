@@ -14,6 +14,7 @@ export function useChatScroll(
 ) {
   const { activeConversation, isStreaming, streamingText, messages, streamingTools, streamingSteps, viewMode } = props;
   const [activeMsgId, setActiveMsgId] = React.useState<string | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = React.useState(false);
   const [streamStartedAt, setStreamStartedAt] = React.useState<number | null>(null);
   const streamRevealedLenRef = React.useRef(0);
   const [finishedRevealIds, setFinishedRevealIds] = React.useState<Record<string, boolean>>({});
@@ -105,6 +106,8 @@ export function useChatScroll(
   const handleChatScrollChange = React.useCallback(
     (state: SmoothScrollState) => {
       isNearBottomRef.current = state.isNearBottom;
+      const shouldShow = !state.isNearBottom && state.scrollHeight - state.clientHeight > 80;
+      setShowScrollToBottom((prev) => (prev === shouldShow ? prev : shouldShow));
       setSelectionPopup((prev) => (prev ? null : prev));
       if (minimapItems.length === 0) return;
 
@@ -148,9 +151,18 @@ export function useChatScroll(
     setActiveMsgId(id);
   }, []);
 
+  const handleScrollToBottom = React.useCallback(() => {
+    isNearBottomRef.current = true;
+    setShowScrollToBottom(false);
+    chatScrollRef.current?.scrollToBottom(true);
+    const lastId = minimapItems[minimapItems.length - 1]?.id ?? null;
+    if (lastId) setActiveMsgId(lastId);
+  }, [isNearBottomRef, minimapItems]);
+
   React.useEffect(() => {
     if (viewMode !== "chat") return;
     isNearBottomRef.current = true;
+    setShowScrollToBottom(false);
     const raf = window.requestAnimationFrame(() => {
       chatScrollRef.current?.scrollToBottom(true);
       const lastId = minimapItems[minimapItems.length - 1]?.id ?? null;
@@ -169,9 +181,9 @@ export function useChatScroll(
   }, [isNearBottomRef, viewMode, messages.length, streamingText, streamingTools.length, streamingSteps.length]);
 
   return {
-    activeMsgId, streamStartedAt, streamRevealedLenRef, finishedRevealIds, setFinishedRevealIds,
+    activeMsgId, showScrollToBottom, streamStartedAt, streamRevealedLenRef, finishedRevealIds, setFinishedRevealIds,
     chatScrollRef, msgRefs, handleStreamRevealProgress, handleLiveRevealedLength,
-    minimapItems, handleChatScrollChange, handleMinimapJump,
+    minimapItems, handleChatScrollChange, handleMinimapJump, handleScrollToBottom,
   };
 }
 

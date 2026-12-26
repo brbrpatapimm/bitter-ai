@@ -2,9 +2,11 @@
 
 import * as React from "react";
 import {
+  Download,
   FileCode2,
   FilePlus2,
   FileText,
+  FolderOpen,
   FolderTree,
   MessageSquarePlus,
   RefreshCw,
@@ -13,7 +15,10 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { triggerTextDownload, triggerUrlDownload } from "@/lib/client-download";
+import { invokeTauri, isTauriDesktop } from "@/lib/tauri";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
@@ -42,6 +47,9 @@ interface RightPanelFilesBarProps {
   saving: boolean;
   onSave: () => void;
   onRefreshFiles?: () => void;
+  draftContent?: string;
+  localCwd?: string | null;
+  isDesktop?: boolean;
 }
 
 export function RightPanelFilesBar({
@@ -56,10 +64,40 @@ export function RightPanelFilesBar({
   saving,
   onSave,
   onRefreshFiles,
+  draftContent,
+  localCwd,
+  isDesktop,
 }: RightPanelFilesBarProps) {
   const { saveLabel, getLabel } = useKeybindLabels();
   const focusLabel = getLabel("focusInput");
   const fileLabel = selectedFile ? splitFilePath(selectedFile.path).name : null;
+
+  const handleDownloadFile = () => {
+    if (!selectedFile) return;
+    const name = splitFilePath(selectedFile.path).name || "file.txt";
+    const text = typeof draftContent === "string" ? draftContent : selectedFile.content;
+    if (!isDirty && isDesktop && localCwd) {
+      const qs = new URLSearchParams({
+        file: selectedFile.storage_path || selectedFile.path,
+        cwd: localCwd,
+        download: "1",
+      });
+      triggerUrlDownload(`/api/local/files?${qs.toString()}`, name);
+      return;
+    }
+    const mime = name.endsWith(".md") ? "text/markdown;charset=utf-8" : "text/plain;charset=utf-8";
+    triggerTextDownload(name, text, mime);
+  };
+
+  const handleRevealFile = async () => {
+    if (!selectedFile || !isTauriDesktop()) return;
+    const target = selectedFile.storage_path || selectedFile.path;
+    try {
+      await invokeTauri("open_in_explorer", { path: target });
+    } catch {
+      toast.error(`Could not reveal file: ${splitFilePath(target).name}`);
+    }
+  };
 
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-foreground/[0.06] px-3">
@@ -139,6 +177,28 @@ export function RightPanelFilesBar({
               {saveLabel}
             </Kbd>
           </Button>
+        )}
+        {selectedFile && (
+          <button
+            type="button"
+            aria-label="Download file"
+            title={`Download ${fileLabel || "file"}`}
+            onClick={handleDownloadFile}
+            className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none"
+          >
+            <Download className="size-3.5" />
+          </button>
+        )}
+        {selectedFile && isDesktop && (
+          <button
+            type="button"
+            aria-label="Open in folder"
+            title="Reveal in File Explorer"
+            onClick={() => void handleRevealFile()}
+            className="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none"
+          >
+            <FolderOpen className="size-3.5" />
+          </button>
         )}
         {onRefreshFiles && (
           <button
