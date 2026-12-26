@@ -198,6 +198,13 @@ function applySseBlock(block: string, acc: PromptSseAccum): void {
   }
 }
 
+function pickNonEmptyString(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
+}
+
 function buildSendPromptPayload(
   prompt: string,
   args: Record<string, unknown>,
@@ -205,7 +212,7 @@ function buildSendPromptPayload(
 ): Record<string, unknown> {
   const targetCwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : defaultCwd;
   const convId = typeof args.conversation_id === "string" ? args.conversation_id.trim() : "";
-  const modelPreset = typeof args.model_preset === "string" ? args.model_preset.trim() : "";
+  const modelPreset = pickNonEmptyString(args.model_preset, args.modelPreset, args.model);
   return {
     message: prompt,
     executionMode: args.execution_mode === "plan" ? "plan" : "auto",

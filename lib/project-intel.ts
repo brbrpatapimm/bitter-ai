@@ -2,6 +2,7 @@ import "server-only";
 import fs from "node:fs";
 import path from "node:path";
 import { executeLocalShellCommand, resolveLocalPath } from "@/lib/local-fs";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 import { parseVerificationOutput } from "@/lib/chat/turn-outcome/verifier";
 import type { VerificationTestCounts } from "@/lib/chat/turn-outcome/types";
 import {
@@ -73,11 +74,11 @@ export function inspectWorkspaceStack(cwd: string): WorkspaceStackSummary {
     else packageManagers.add("npm");
 
     try {
-      const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as {
+      const pkg = readJsonFileSync<{
         dependencies?: Record<string, string>;
         devDependencies?: Record<string, string>;
         scripts?: Record<string, string>;
-      };
+      }>(path.join(root, "package.json"));
       const allDeps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
       if (allDeps.next) frameworks.add("Next.js");
       if (allDeps.react) frameworks.add("React");

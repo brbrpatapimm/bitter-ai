@@ -10,6 +10,7 @@ import {
   type RefactorGroupFileSpec,
 } from "@/lib/checkpoints/review-undo";
 import { executeFileBatch, type FileBatchOpInput, type FileBatchResult } from "@/lib/file-batch";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 import { resolveLocalPath } from "@/lib/local-fs";
 import {
   selectImpactVerificationPlan,
@@ -100,7 +101,7 @@ export function reconcileSafeRefactorJournal(params: {
       reason: "Journal not found.",
     };
   }
-  const entry = JSON.parse(fs.readFileSync(params.journalPath, "utf8")) as SafeRefactorJournalEntry;
+  const entry = readJsonFileSync<SafeRefactorJournalEntry>(params.journalPath);
   if (entry.status === "committed") {
     return {
       found: true,
