@@ -312,6 +312,11 @@ const STOPWORDS = new Set([
   "the", "and", "for", "with", "from", "that", "this", "what", "how", "why",
   "are", "was", "were", "can", "will", "about", "into", "please", "tolong",
   "coba", "buat", "bikin", "jadi", "kalau", "karena", "agar", "biar",
+  "file", "files", "add", "write", "read", "code", "get", "set", "run",
+  "use", "using", "used", "new", "make", "help", "helper", "function",
+  "should", "which", "where", "when", "two",
+  "in", "to", "on", "of", "at", "by", "is", "it", "be", "as", "or", "an", "do", "if",
+  "di", "ke", "ya",
 ]);
 
 export function normalizeMemoryTopicKey(raw: string): string {
