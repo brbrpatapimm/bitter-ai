@@ -41,20 +41,20 @@ export function RightPanelHeader({
   return (
     <header
       className={cn(
-        "relative z-10 flex shrink-0 items-center justify-between gap-2 px-4",
+        "relative z-10 flex shrink-0 items-center justify-between gap-2 px-3.5",
         isOverview
-          ? "pt-3 pb-1.5"
+          ? "pt-3 pb-2"
           : "h-11 border-b border-foreground/[0.06]"
       )}
     >
       {isOverview ? (
         <div className="flex min-w-0 items-center gap-2">
-          <span className="text-xs font-medium text-muted-foreground">
+          <span className="text-[12px] font-medium tracking-[-0.01em] text-foreground/70">
             Overview
           </span>
           {runningSubagentsCount > 0 && (
             <span
-              className="size-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500"
+              className="size-1.5 shrink-0 animate-pulse rounded-full bg-emerald-400/75"
               title={`${runningSubagentsCount} sub-agent(s) running`}
             />
           )}
@@ -88,7 +88,7 @@ export function RightPanelHeader({
           onClick={onClose}
           aria-label="Close panel"
           title="Hide panel"
-          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground active:bg-foreground/[0.09] focus-visible:outline-none"
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground/75 transition-colors hover:bg-foreground/[0.06] hover:text-foreground/90 active:bg-foreground/[0.1] focus-visible:outline-none"
         >
           <X className="size-3.5" />
         </button>

@@ -154,27 +154,17 @@ export function OverviewPanel({
     (docsSnapshot?.projectDocs.length ?? 0) +
     (docsSnapshot?.globalDocs.length ?? 0);
 
-  return (
-    <div className="h-full min-h-0 w-full flex-1 overflow-x-hidden overflow-y-auto">
-      <div className="divide-y divide-foreground/[0.06]">
-        <OverviewNavSection
-          pendingProposalsCount={pendingProposalsCount}
-          modifiedFilesCount={modifiedFiles.length}
-          runningTerminal={runningTerminal}
-          totalDocsCount={totalDocsCount}
-          hasUiPreview={hasUiPreview}
-          uiPreviewCount={uiPreviewCount}
-          onOpenDiff={onOpenDiff}
-          onOpenFiles={onOpenFiles}
-          onOpenTerminal={onOpenTerminal}
-          onOpenDocs={onOpenDocs}
-          onOpenPreview={onOpenPreview}
-        />
+  const taskDoc = docsSnapshot?.sessionDocs.find((d) => d.id === "session:task");
+  const taskProgress = taskDoc?.taskProgress && taskDoc.taskProgress.total > 0 ? taskDoc.taskProgress : null;
 
+  return (
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden px-3 pt-0.5 pb-3">
+      <div className="min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto pb-2.5">
         {activity && (
           <OverviewActivitySection
             activity={activity}
             compact
+            taskProgress={taskProgress}
             onQuickVerify={
               onQuickPrompt
                 ? () => onQuickPrompt("Verify the workspace and run the relevant checks or tests.")
@@ -184,16 +174,16 @@ export function OverviewPanel({
           />
         )}
 
-        <OverviewSessionDocsSection docsSnapshot={docsSnapshot} onOpenDocs={onOpenDocs} />
-
         <OverviewModifiedFilesSection
           modifiedFiles={modifiedFiles}
           onSelectModifiedFile={onSelectModifiedFile}
         />
 
-        <OverviewSubagentsSection subagents={subagents} />
+        <OverviewSessionDocsSection docsSnapshot={docsSnapshot} onOpenDocs={onOpenDocs} />
 
         <OverviewContextDocsSection docsSnapshot={docsSnapshot} onOpenDocs={onOpenDocs} />
+
+        <OverviewSubagentsSection subagents={subagents} />
 
         <OverviewSkillsSection skillsUsed={skillsUsed} />
 
@@ -218,6 +208,20 @@ export function OverviewPanel({
           />
         )}
       </div>
+
+      <OverviewNavSection
+        pendingProposalsCount={pendingProposalsCount}
+        modifiedFilesCount={modifiedFiles.length}
+        runningTerminal={runningTerminal}
+        totalDocsCount={totalDocsCount}
+        hasUiPreview={hasUiPreview}
+        uiPreviewCount={uiPreviewCount}
+        onOpenDiff={onOpenDiff}
+        onOpenFiles={onOpenFiles}
+        onOpenTerminal={onOpenTerminal}
+        onOpenDocs={onOpenDocs}
+        onOpenPreview={onOpenPreview}
+      />
     </div>
   );
 }

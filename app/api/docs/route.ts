@@ -4,6 +4,8 @@ import { resolveAuth } from "@/lib/auth";
 import { isLocalDesktopRuntime } from "@/lib/local-fs";
 import {
   createStarterBitterMd,
+  CUSTOM_SESSION_DOC_PREFIX,
+  deleteCustomSessionDoc,
   listManagedDocs,
   MAX_MANAGED_DOC_CHARS,
   saveManagedDoc,
@@ -16,9 +18,15 @@ export const dynamic = "force-dynamic";
 const postSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("save"),
-    docId: z.string().trim().min(1).max(64),
+    docId: z.string().trim().min(1).max(80),
     content: z.string().max(MAX_MANAGED_DOC_CHARS),
     conversationId: z.string().trim().max(128).optional(),
+    cwd: z.string().trim().max(512).optional(),
+  }),
+  z.object({
+    action: z.literal("delete_session_doc"),
+    docId: z.string().trim().min(1).max(80),
+    conversationId: z.string().trim().min(1).max(128),
     cwd: z.string().trim().max(512).optional(),
   }),
   z.object({
@@ -89,6 +97,21 @@ export async function POST(request: Request) {
     }
     const snapshot = listManagedDocs({ conversationId: data.conversationId, cwd: safeCwd });
     return NextResponse.json({ ...snapshot, createdDocId: created.docId });
+  }
+
+  if (data.action === "delete_session_doc") {
+    if (!data.docId.startsWith(CUSTOM_SESSION_DOC_PREFIX)) {
+      return NextResponse.json({ error: "Only custom session docs can be deleted." }, { status: 400 });
+    }
+    const deleted = deleteCustomSessionDoc(
+      data.conversationId,
+      data.docId.slice(CUSTOM_SESSION_DOC_PREFIX.length)
+    );
+    if (!deleted.ok) {
+      return NextResponse.json({ error: deleted.error || "Failed to delete document." }, { status: 400 });
+    }
+    const snapshot = listManagedDocs({ conversationId: data.conversationId, cwd: safeCwd });
+    return NextResponse.json(snapshot);
   }
 
   // action === "save"

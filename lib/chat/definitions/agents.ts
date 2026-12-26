@@ -212,6 +212,34 @@ export const READ_PROJECT_DOC_TOOL: OpenAI.Chat.Completions.ChatCompletionTool =
   },
 };
 
+export const MANAGE_SESSION_DOC_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
+  type: "function",
+  function: {
+    name: "manage_session_doc",
+    description:
+      "Create, read, update, list, or delete custom Markdown docs tailored to this session (e.g., architecture.md, bugs.md, spec.md, api-notes.md, progression-notes.md). Choose whatever .md filenames best fit the work instead of forcing everything into task.md or plan.md.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["list", "read", "write", "delete"],
+          description: "Action to perform on session Markdown docs",
+        },
+        name: {
+          type: "string",
+          description: "Filename slug such as bugs.md, design-spec.md, or notes.md (required for read/write/delete; task/plan/session are reserved).",
+        },
+        content: {
+          type: "string",
+          description: "Full Markdown content to write (required for write).",
+        },
+      },
+      required: ["action"],
+    },
+  },
+};
+
 export const MANAGE_ENGINEERING_TASKS_TOOL: OpenAI.Chat.Completions.ChatCompletionTool = {
   type: "function",
   function: {
