@@ -104,7 +104,7 @@ function appendUserMessage(effects: ChatStreamEffects, input: ForegroundSessionI
 
 export function useChatStream(effects: ChatStreamEffects) {
   const { activeConversationIdRef } = effects.conversation;
-  const { setActiveQuestion, setShowEditor } = effects.presentation;
+  const { setActiveQuestion } = effects.presentation;
   const { cancelAutoRetryCountdown, rateLimitAutoRetriedRef, activeDraftKeyRef, abortByConvRef, nextRunIdRef, setActiveDraftKey, lastPromptByConvRef, setChatError, setFallbackFrom, setStreamsByConv, updateConvStream } = effects.stream;
   const { enqueueForConversation, userStoppedByConvRef } = effects.queue;
   const { activeWorkspaceId } = effects.workspace;
@@ -153,12 +153,6 @@ export function useChatStream(effects: ChatStreamEffects) {
     setChatError(null);
     setFallbackFrom(null);
     setActiveQuestion(null);
-    if (
-      options.conversationIdOverride === undefined ||
-      options.conversationIdOverride === activeConversationIdRef.current
-    ) {
-      setShowEditor(true);
-    }
     setStreamsByConv((prev) => ({
       ...prev,
       [streamKey]: {

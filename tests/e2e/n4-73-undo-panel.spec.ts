@@ -112,7 +112,7 @@ async function openConversationReviewTab(page: Page, convTitle: string) {
   );
   await page.getByText(convTitle).first().click();
   expect((await convLoad).status()).toBe(200);
-  // Wait for loaded messages & automatic showEditor(loadedMessages.length > 0) state commit
+  // Wait for loaded messages before toggling the Review panel if it is closed
   await expect(page.getByText("Rename parseFmt and also draft a pending proposal")).toBeVisible({ timeout: 20_000 });
 
   const nav = page.getByRole("navigation", { name: "Workspace navigation" });

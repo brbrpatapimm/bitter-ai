@@ -18,7 +18,7 @@ interface ConversationNavigationOptions {
   model: Pick<ReturnType<typeof useModelsAndPreferences>, "setExecutionMode" | "profile" | "setSelectedModel">;
   stream: Pick<ReturnType<typeof useChatStreamState>, "cancelAutoRetryCountdown" | "activeDraftKeyRef" | "setActiveDraftKey" | "setActiveModelUsed" | "setFallbackFrom" | "setChatError" | "setLatestStreamedMsgId" | "abortByConvRef" | "setStreamsByConv" | "lastPromptByConvRef">;
   queue: Pick<ReturnType<typeof usePromptQueueRunner>, "userStoppedByConvRef" | "immediateNextByConvRef" | "setQueueByConv" | "queueByConvRef" | "syncQueueToServer">;
-  presentation: Pick<ReturnType<typeof useShellPanels>, "setShowEditor" | "setRightTab" | "setActiveUiReference">;
+  presentation: Pick<ReturnType<typeof useShellPanels>, "setShowEditor" | "setRightTab" | "setActiveUiReference" | "setActiveProposalId">;
   setViewMode: React.Dispatch<React.SetStateAction<ShellViewMode>>;
 }
 
@@ -38,7 +38,7 @@ export function useConversationNavigation({
   const { setExecutionMode, profile, setSelectedModel } = model;
   const { cancelAutoRetryCountdown, activeDraftKeyRef, setActiveDraftKey, setActiveModelUsed, setFallbackFrom, setChatError, setLatestStreamedMsgId, abortByConvRef, setStreamsByConv, lastPromptByConvRef } = stream;
   const { userStoppedByConvRef, immediateNextByConvRef, setQueueByConv, queueByConvRef, syncQueueToServer } = queue;
-  const { setShowEditor, setRightTab, setActiveUiReference } = presentation;
+  const { setShowEditor, setRightTab, setActiveUiReference, setActiveProposalId } = presentation;
 
   const newChatDebounceRef = React.useRef<number>(0);
 
@@ -55,6 +55,7 @@ export function useConversationNavigation({
     setViewMode("chat");
     setRightTab("overview");
     setActiveUiReference(null);
+    setActiveProposalId(null);
     setChatError(null);
     setLatestStreamedMsgId(null);
 
@@ -69,7 +70,6 @@ export function useConversationNavigation({
     const conv = data.conversation as ConversationData;
     const loadedMessages = (data.messages ?? []) as MessageData[];
     setMessages(loadedMessages);
-    setShowEditor(loadedMessages.length > 0);
     const rawPreset = conv.model_preset || profile.default_model || "balanced";
     setSelectedModel(rawPreset === "fast" ? "balanced" : rawPreset);
     if (conv.workspace_id !== activeWorkspaceId) {
@@ -106,6 +106,7 @@ export function useConversationNavigation({
     setFallbackFrom(null);
     setShowEditor(false);
     setRightTab("overview");
+    setActiveProposalId(null);
     setViewMode("chat");
   };
   const handleNewChatRef = React.useRef(handleNewChat);

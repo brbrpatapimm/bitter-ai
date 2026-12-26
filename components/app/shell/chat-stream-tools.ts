@@ -107,12 +107,12 @@ export function createToolEvents(effects: ChatStreamEffects, run: StreamRun): Re
         ...cur,
         tools: [...cur.tools, prop],
       }));
-      if (isViewingThisStream()) {
+      if (isViewingThisStream() && prop.status === "pending") {
         setActiveProposalId(prop.id);
       }
       if (prop.status === "applied") {
         loadWorkspaceFiles(targetWorkspaceId).catch(() => { });
-      } else if (isViewingThisStream()) {
+      } else if (isViewingThisStream() && prop.status === "pending") {
         setShowEditor(true);
         setRightTab("diff");
       }
