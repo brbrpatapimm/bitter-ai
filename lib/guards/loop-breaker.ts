@@ -74,6 +74,33 @@ export class ToolLoopBreaker {
     return this.falseLoopBreaks;
   }
 
+  /**
+   * Clears read/discovery dedupe caches after context compaction prunes tool outputs,
+   * preventing self-inflicted `exact_repeat` loops when the model legitimately re-reads pruned files.
+   */
+  clearReadCaches(): void {
+    this.resetVerificationRepeatCounts();
+    this.readsPerFile.clear();
+    this.visitedReadTargets.clear();
+    this.visitedListTargets.clear();
+  }
+
+  /**
+   * Resets per-segment exploration and repeat counters between autonomous `/goal` segments
+   * so one segment hitting its exploration budget cannot immediately trip step 1 of the next segment.
+   * Preserves `writeCounts` (file churn guard) and `totalWebCalls` (web budget guard).
+   */
+  resetSegmentCounters(): void {
+    this.exactCounts.clear();
+    this.readsPerFile.clear();
+    this.visitedReadTargets.clear();
+    this.visitedListTargets.clear();
+    this.consecutiveShellDiscovery = 0;
+    this.consecutiveShellFileReads = 0;
+    this.consecutivePureReads = 0;
+    this.consecutiveListFiles = 0;
+  }
+
   private getEffectiveBudgets() {
     if (this.mode === "audit_readonly" || this.mode === "research") {
       return {

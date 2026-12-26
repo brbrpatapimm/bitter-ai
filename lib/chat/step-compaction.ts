@@ -11,6 +11,7 @@ interface PrepareStepContextInput {
   turnProgress: import("@/lib/chat/turn-progress").TurnRunProgress;
   fastSemanticSummarizer: ((transcriptText: string, deterministicDraft: string) => Promise<string | null>) | undefined;
   fileReadDedupCache: import("@/lib/efficiency-engine").FileReadDedupCache;
+  loopBreaker?: import("@/lib/guards/loop-breaker").ToolLoopBreaker;
   modelChain: PreparedChatTurn["modelChain"];
   traceRecorder: import("@/lib/chat/turn-state").TurnTraceRecorder;
 }
@@ -23,6 +24,7 @@ export async function prepareStepContext({
   turnProgress,
   fastSemanticSummarizer,
   fileReadDedupCache,
+  loopBreaker,
   modelChain,
   traceRecorder,
 }: PrepareStepContextInput) {
@@ -36,12 +38,21 @@ export async function prepareStepContext({
       )
     );
   } else {
-    // Tier 1: Zero-LLM Micro-Compaction prunes stale (>3-4 steps) read-only built-in & MCP payloads
-    // while keeping the last 14 messages intact (preventing amnesia on freshly read files!).
-    if (step >= 2) {
+    // Tier 1: Zero-LLM Micro-Compaction prunes stale read-only built-in & MCP payloads.
+    // Only trigger when context usage is actually meaningful so high-context models (420K chars)
+    // do NOT wipe freshly read specs/source files and trigger exact_repeat re-read spirals!
+    const statsBeforeTier1 = computeContextBudgetStats(
+      chatMessages as unknown as ChatCompressionMessage[],
+      stepCompressBudget
+    );
+    const isHighContextBudget = stepCompressBudget >= 200_000;
+    const microTriggerChars = isHighContextBudget
+      ? Math.round(stepCompressBudget * 0.4)
+      : Math.round(stepCompressBudget * 0.55);
+    if (step >= 2 && statsBeforeTier1.usedChars >= microTriggerChars) {
       const microRes = microCompactConversationHistory(
         chatMessages as unknown as ChatCompressionMessage[],
-        { keepRecentMessages: 14, minToolCharsToPrune: 650 }
+        { keepRecentMessages: isHighContextBudget ? 26 : 14, minToolCharsToPrune: 650 }
       );
       if (microRes.compactedCount > 0) {
         chatMessages.splice(
@@ -49,6 +60,8 @@ export async function prepareStepContext({
           chatMessages.length,
           ...(microRes.messages as unknown as OpenAI.Chat.Completions.ChatCompletionMessageParam[])
         );
+        // Allow legitimately re-reading any file whose payload micro-compaction just pruned.
+        loopBreaker?.clearReadCaches();
         if (microRes.savedPct >= 10) {
           send("context_compacted", {
             tier: "micro",
@@ -91,6 +104,7 @@ export async function prepareStepContext({
       if (semRes.compacted) {
         turnProgress.lastSemanticCompactStep = step;
         fileReadDedupCache.invalidateAll();
+        loopBreaker?.clearReadCaches();
         const isHighContextAcpActive = /^antigravity::/i.test(
           turnProgress.stickyWorkingModel || modelChain[0] || ""
         );
