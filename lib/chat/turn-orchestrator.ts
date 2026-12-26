@@ -149,7 +149,17 @@ export async function runChatTurn(
 
 
     const maxTotalWebCallsForTurn = autoDeepResearch ? 28 : 12;
-    const loopBreaker = new ToolLoopBreaker(3, 5, 4, 6, 8, 14, maxTotalWebCallsForTurn, 6);
+    const isGoalRun = Boolean(activeGoal);
+    const loopBreaker = new ToolLoopBreaker(
+      3,
+      isGoalRun ? 8 : 5,
+      isGoalRun ? 6 : 4,
+      6,
+      8,
+      isGoalRun ? 28 : 14,
+      maxTotalWebCallsForTurn,
+      isGoalRun ? 10 : 6
+    );
     loopBreaker.setMode(classifyLoopGuardMode(prepared.message, isPlanMode));
     const stuckDetector = new SemanticStuckDetector();
     const computerUseGuard = new ComputerUseActionGuard();
@@ -278,7 +288,9 @@ export async function runChatTurn(
             toolTurn,
           });
 
+    let segmentIndex = 0;
     while (true) {
+      segmentIndex += 1;
       const roundStartedAt = new Date().toISOString();
       const toolsCountBeforeRound = toolsUsed.length;
       turnProgress.stepsExecutedInRound = 0;
@@ -289,6 +301,15 @@ export async function runChatTurn(
       turnProgress.forceFinalWrapUp = false;
       turnProgress.exitedByLimit = false;
       turnProgress.exitedByLoopBreaker = false;
+      if (segmentIndex > 1) {
+        // Fresh segment budgets so one segment hitting a pacing/read cap can never kill
+        // step 1 of the next autonomous `/goal` continuation segment.
+        turnProgress.consecutiveBlockedSteps = 0;
+        turnProgress.totalBlockedSteps = 0;
+        turnProgress.explorationCallsBeforeEdit = 0;
+        turnProgress.actionPacingStage = 0;
+        loopBreaker.resetSegmentCounters();
+      }
       turnLoopStartedAt = Date.now();
 
       const runAgentStepsResult = await runAgentSteps({
