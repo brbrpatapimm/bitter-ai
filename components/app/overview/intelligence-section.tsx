@@ -199,73 +199,97 @@ export function OverviewIntelligenceSection({
   onTogglePrivacyMode: () => void;
   onQuickPrompt?: (prompt: string) => void;
 }) {
+  const [open, setOpen] = React.useState(false);
   const update = intel?.update;
 
   return (
-    <section className="space-y-2.5 rounded-2xl bg-foreground/[0.028] px-3 py-2.5">
+    <section className="border-t border-foreground/[0.06] py-2.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-          <Brain className="size-3" />
-          Intelligence
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground/85 focus-visible:outline-none"
+        >
+          <Brain className="size-3 shrink-0 opacity-70" />
+          <span>Intelligence</span>
           {intel?.version && (
-            <span className="rounded bg-secondary/70 px-1.5 py-px font-mono text-[9.5px] text-foreground/75">
+            <span className="rounded-md bg-foreground/[0.06] px-1.5 py-px font-mono text-[9.5px] text-muted-foreground/85">
               v{intel.version}
             </span>
           )}
-        </span>
-        <div className="flex items-center gap-1.5">
+          {liveContextStats && (
+            <span className="font-mono text-[10px] tabular-nums text-muted-foreground/65">
+              {liveContextStats.usagePct}%
+            </span>
+          )}
+        </button>
+        <div className="flex shrink-0 items-center gap-1">
           {update?.hasUpdate && update.releaseUrl && (
             <a
               href={update.releaseUrl}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-500 hover:bg-emerald-500/20"
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400 hover:bg-emerald-500/20"
               title={`Download Bitter AI v${update.latestVersion}`}
             >
               <ArrowUpCircle className="size-3" />
               v{update.latestVersion}
             </a>
           )}
+          {open && (
+            <button
+              type="button"
+              onClick={onRefreshIntel}
+              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground/70 hover:bg-foreground/[0.06] hover:text-foreground"
+              title="Refresh intelligence telemetry"
+            >
+              <RefreshCw className="size-3" />
+            </button>
+          )}
           <button
             type="button"
-            onClick={onRefreshIntel}
-            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
-            title="Refresh intelligence telemetry"
+            onClick={() => setOpen((v) => !v)}
+            aria-label={open ? "Collapse intelligence" : "Expand intelligence"}
+            className="inline-flex size-5 items-center justify-center rounded text-muted-foreground/70 hover:text-foreground/90 focus-visible:outline-none"
           >
-            <RefreshCw className="size-3" />
+            {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
           </button>
         </div>
       </div>
 
-      <ContextBudgetCard liveContextStats={liveContextStats} onQuickPrompt={onQuickPrompt} />
+      {open && (
+        <div className="mt-2.5 space-y-2.5">
+          <ContextBudgetCard liveContextStats={liveContextStats} onQuickPrompt={onQuickPrompt} />
 
-      {intel && (
-        <LocalPrivacyAndRamRow
-          intel={intel}
-          trimmingRam={trimmingRam}
-          togglingPrivacy={togglingPrivacy}
-          onTrimRam={onTrimRam}
-          onTogglePrivacyMode={onTogglePrivacyMode}
-        />
-      )}
+          {intel && (
+            <LocalPrivacyAndRamRow
+              intel={intel}
+              trimmingRam={trimmingRam}
+              togglingPrivacy={togglingPrivacy}
+              onTrimRam={onTrimRam}
+              onTogglePrivacyMode={onTogglePrivacyMode}
+            />
+          )}
 
-      {liveIntelligenceEvents.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {liveIntelligenceEvents.slice(-5).map((ev) => (
-            <span
-              key={ev.id}
-              className="inline-flex max-w-full items-center gap-1 rounded-full border border-border/70 bg-secondary/40 px-2 py-0.5 text-[10.5px] text-foreground/90"
-              title={ev.detail || ev.label}
-            >
-              <Activity className="size-2.5 shrink-0 text-emerald-500" />
-              <span className="truncate font-medium">{ev.label}</span>
-            </span>
-          ))}
+          {liveIntelligenceEvents.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {liveIntelligenceEvents.slice(-5).map((ev) => (
+                <span
+                  key={ev.id}
+                  className="inline-flex max-w-full items-center gap-1 rounded-md bg-foreground/[0.05] px-2 py-0.5 text-[10.5px] text-foreground/85"
+                  title={ev.detail || ev.label}
+                >
+                  <Activity className="size-2.5 shrink-0 text-emerald-500" />
+                  <span className="truncate">{ev.label}</span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {intel && (
+            <RepoRulesAndDoctor intel={intel} deletingRuleId={deletingRuleId} onDeleteRule={onDeleteRule} />
+          )}
         </div>
-      )}
-
-      {intel && (
-        <RepoRulesAndDoctor intel={intel} deletingRuleId={deletingRuleId} onDeleteRule={onDeleteRule} />
       )}
     </section>
   );

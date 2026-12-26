@@ -85,12 +85,22 @@ export async function handleWriteFile(context: ToolExecutionContext): Promise<To
     toolTurn,
    } = context;
   const rawPath = sanitizeToolFilePath(
-    readAliasedValue(args, ["path", "filePath", "file_path", "filename", "Path"])
+    readAliasedValue(args, ["path", "filePath", "file_path", "filepath", "target_file", "targetFile", "filename", "file", "Path"])
   );
-  const hasExplicitContent =
-    (Object.prototype.hasOwnProperty.call(args, "content") && args.content !== undefined && args.content !== null) ||
-    (Object.prototype.hasOwnProperty.call(args, "Content") && args.Content !== undefined && args.Content !== null);
-  const proposedContent = hasExplicitContent ? String(args.content ?? args.Content) : "";
+  const contentValue = readAliasedValue(args, [
+    "content",
+    "Content",
+    "file_content",
+    "fileContent",
+    "code",
+    "Code",
+    "text",
+    "Text",
+    "body",
+    "Body",
+  ]);
+  const hasExplicitContent = contentValue !== undefined && contentValue !== null;
+  const proposedContent = hasExplicitContent ? String(contentValue) : "";
   const isIntentionalEmptyMarker = /^(?:\.gitkeep|\.keep|__init__\.py|\.nomedia)$/i.test(path.basename(rawPath));
   const isEmptyNewFileWrite = hasExplicitContent && proposedContent.length === 0 && !isIntentionalEmptyMarker;
   toolTurn.hadEditAttempt = true;

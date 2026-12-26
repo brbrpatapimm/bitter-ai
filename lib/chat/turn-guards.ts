@@ -183,6 +183,26 @@ export function evaluateStepGuards({
     const verifyMentionedFilesResult = verifyMentionedFiles();
     if (verifyMentionedFilesResult !== undefined) return verifyMentionedFilesResult;
 
+    // Empty-response zero-tool recovery: if the model returned an empty response with 0 tool calls
+    // before producing any answer (common transient ACP/gateway hiccup), reset the ACP session and retry once.
+    if (
+      calls.length === 0 &&
+      !isFinalWrapUpStep &&
+      !stepProgress.stepText.trim() &&
+      !toolTurn.assistantText.trim() &&
+      turnProgress.emptyResponseRetries < 2
+    ) {
+      turnProgress.emptyResponseRetries += 1;
+      turnProgress.forceFreshAcpSessionNextStep = true;
+      traceRecorder.recordGuard(`empty_response_retry:${turnProgress.emptyResponseRetries}`);
+      chatMessages.push({
+        role: "system",
+        content:
+          "<empty_response_recovery>\nYour previous step produced empty output with no tool calls. Execute the user's request directly now — call the appropriate tools (e.g., write_file, edit_file, read_file, run_command) or provide the requested answer.\n</empty_response_recovery>",
+      });
+      return "continue" as const;
+    }
+
     if (
       calls.length === 0 &&
       canUseLocalFs &&

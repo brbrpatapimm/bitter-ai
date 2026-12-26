@@ -87,10 +87,13 @@ export async function handleFailedChatTurn({
       const safeStack = redactSecrets(err.stack || err.message, knownSecrets);
       console.error(`[chat] Internal runtime error: ${safeStack}`);
     }
+    const modelLabel = (toolTurn.modelUsed || "").replace("::", " / ").trim();
     const shortMsg = info.rateLimited
       ? /switch model/i.test(safeDetail)
         ? safeDetail
-        : "Rate limited by active gateway. Switch model or wait a moment."
+        : modelLabel
+          ? `Rate limited on ${modelLabel} by active gateway. Switch model or wait a moment.`
+          : "Rate limited by active gateway. Switch model or wait a moment."
       : internalRuntime
         ? `Internal runtime error: ${safeDetail}`
         : `Gateway error: ${safeDetail}`;

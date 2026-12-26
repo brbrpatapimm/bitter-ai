@@ -234,8 +234,8 @@ function runLocalEditOperation(params: {
           ...(sAnc ? { start_anchor: sAnc } : {}),
           ...(eAnc ? { end_anchor: eAnc } : {}),
           ...(insAnc ? { insert_after: insAnc } : {}),
-          target: String(readAliasedValue(rec, ["target", "Target", "old_string", "oldString", "find"]) ?? ""),
-          replacement: String(readAliasedValue(rec, ["replacement", "Replacement", "new_string", "newString", "replace"]) ?? ""),
+          target: String(readAliasedValue(rec, ["target", "Target", "old_string", "oldString", "old_text", "oldText", "old_str", "oldStr", "find", "search"]) ?? ""),
+          replacement: String(readAliasedValue(rec, ["replacement", "Replacement", "new_string", "newString", "new_text", "newText", "new_str", "newStr", "replace"]) ?? ""),
           replaceAll: Boolean(rec.replace_all ?? rec.replaceAll),
         };
       }),
@@ -269,21 +269,26 @@ export async function handleEditFile(context: ToolExecutionContext): Promise<Too
     const rawPath = sanitizeToolFilePath(
       readAliasedValue(args, ["path", "filePath", "file_path", "filepath", "target_file", "targetFile", "filename", "file", "Path"])
     );
-    let rawEdits: unknown[] | null = Array.isArray(args.edits) ? args.edits : null;
-    if (!rawEdits && typeof args.edits === "string") {
+    const rawEditsCandidate = args.edits ?? args.Edits;
+    let rawEdits: unknown[] | null = Array.isArray(rawEditsCandidate) ? rawEditsCandidate : null;
+    if (!rawEdits && typeof rawEditsCandidate === "string") {
       try {
-        const parsedEditsStr = JSON.parse(args.edits);
+        const parsedEditsStr = JSON.parse(rawEditsCandidate);
         if (Array.isArray(parsedEditsStr)) rawEdits = parsedEditsStr;
       } catch {
         // Ignore malformed JSON string
       }
     }
-    const target = String(readAliasedValue(args, ["target", "old_string", "oldString"]) ?? "");
-    const replacement = String(readAliasedValue(args, ["replacement", "new_string", "newString"]) ?? "");
-    const replaceAll = Boolean(args.replace_all ?? args.replaceAll);
-    const startAnchor = String(args.start_anchor ?? args.startAnchor ?? "").trim();
-    const endAnchor = String(args.end_anchor ?? args.endAnchor ?? "").trim();
-    const insertAfter = String(args.insert_after ?? args.insertAfter ?? "").trim();
+    const target = String(
+      readAliasedValue(args, ["target", "Target", "old_string", "oldString", "old_text", "oldText", "old_str", "oldStr", "find", "search"]) ?? ""
+    );
+    const replacement = String(
+      readAliasedValue(args, ["replacement", "Replacement", "new_string", "newString", "new_text", "newText", "new_str", "newStr", "replace"]) ?? ""
+    );
+    const replaceAll = Boolean(args.replace_all ?? args.replaceAll ?? args.ReplaceAll);
+    const startAnchor = String(args.start_anchor ?? args.startAnchor ?? args.StartAnchor ?? "").trim();
+    const endAnchor = String(args.end_anchor ?? args.endAnchor ?? args.EndAnchor ?? "").trim();
+    const insertAfter = String(args.insert_after ?? args.insertAfter ?? args.InsertAfter ?? "").trim();
     return { rawPath, rawEdits, target, replacement, replaceAll, startAnchor, endAnchor, insertAfter };
   };
   const { rawPath, rawEdits, target, replacement, replaceAll, startAnchor, endAnchor, insertAfter } = parseEditInputs();

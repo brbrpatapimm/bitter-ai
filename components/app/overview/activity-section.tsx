@@ -129,20 +129,13 @@ export function OverviewActivitySection({
     return (
       <section
         aria-label="Agent activity"
-        className={cn(
-          "rounded-[18px] p-3.5 transition-colors",
-          isFailed
-            ? "bg-gradient-to-br from-rose-400/[0.085] via-foreground/[0.028] to-foreground/[0.02]"
-            : isWarn
-              ? "bg-gradient-to-br from-amber-300/[0.07] via-foreground/[0.028] to-foreground/[0.02]"
-              : "bg-foreground/[0.03]"
-        )}
+        className="border-t border-foreground/[0.06] py-2.5"
       >
         <div className="flex items-center justify-between gap-2">
           <span
             data-activity-status={activity.status}
             className={cn(
-              "inline-flex items-center gap-1.5 text-[11px] font-medium",
+              "inline-flex items-center gap-1.5 text-[11.5px] font-medium",
               statusBadgeTone(activity.status)
             )}
           >
@@ -150,11 +143,11 @@ export function OverviewActivitySection({
               className={cn(
                 "size-1.5 rounded-full",
                 isFailed
-                  ? "bg-rose-300/90"
+                  ? "bg-rose-400/90"
                   : activity.status === "verified"
-                    ? "bg-emerald-300/85"
+                    ? "bg-emerald-400/85"
                     : isWarn
-                      ? "bg-amber-200/85"
+                      ? "bg-amber-300/85"
                       : "bg-muted-foreground/60"
               )}
             />
@@ -163,7 +156,7 @@ export function OverviewActivitySection({
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="inline-flex items-center gap-0.5 font-mono text-[10px] text-muted-foreground/75 transition-colors hover:text-foreground/85 focus-visible:outline-none"
+            className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground/75 transition-colors hover:text-foreground/90 focus-visible:outline-none"
             title="Toggle activity details"
           >
             <span>{expanded ? "Hide" : "Details"}</span>
@@ -175,14 +168,14 @@ export function OverviewActivitySection({
           </button>
         </div>
 
-        <p className="mt-2 text-[12px] leading-snug text-foreground/85">
+        <p className="mt-1.5 text-[12px] leading-relaxed text-foreground/75">
           {activity.headline}
         </p>
 
         {!expanded && showVerificationLine && (
           <p
             data-verification-state={activity.verificationState}
-            className="mt-1 truncate font-mono text-[10px] text-muted-foreground/70"
+            className="mt-1 truncate font-mono text-[10.5px] text-muted-foreground/65"
             title={activity.verificationDetail}
           >
             {activity.verificationDetail}
@@ -201,17 +194,16 @@ export function OverviewActivitySection({
           </p>
         )}
 
-        {/* 05B · Clean Fraction footer (no loading ring, no progress bar) */}
-        <div className="mt-3 flex items-baseline justify-between gap-2">
+        <div className="mt-2.5 flex items-center justify-between gap-2">
           {taskProgress ? (
             <div className="flex items-baseline gap-1.5">
-              <span className="font-mono text-[14px] font-medium tabular-nums text-foreground/85">
+              <span className="font-mono text-[12.5px] font-medium tabular-nums text-foreground/85">
                 {taskProgress.done}/{taskProgress.total}
               </span>
-              <span className="text-[10.8px] text-muted-foreground/75">tasks done</span>
+              <span className="text-[11px] text-muted-foreground/70">tasks done</span>
             </div>
           ) : (
-            <span className="font-mono text-[10.5px] text-muted-foreground/70">
+            <span className="font-mono text-[10.5px] text-muted-foreground/65">
               {activity.appliedFiles} saved
             </span>
           )}
@@ -224,7 +216,7 @@ export function OverviewActivitySection({
               aria-label={isStopping ? "Stopping active run" : "Abort active run"}
               disabled={isStopping}
               onClick={onStopStreaming}
-              className="h-6 shrink-0 gap-1 rounded-full px-3 text-[11px]"
+              className="h-6 shrink-0 gap-1 rounded-md px-2.5 text-[11px]"
             >
               <Square className="size-2.5" />
               <span>{isStopping ? "Stopping..." : "Stop"}</span>
@@ -234,7 +226,7 @@ export function OverviewActivitySection({
               <button
                 type="button"
                 onClick={onQuickVerify}
-                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-foreground/[0.85] px-3 text-[11px] font-medium text-background transition-colors hover:bg-foreground focus-visible:outline-none"
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-foreground/[0.1] bg-foreground/[0.04] px-2.5 text-[11px] font-medium text-foreground/80 transition-colors hover:bg-foreground/[0.09] hover:text-foreground focus-visible:outline-none"
               >
                 <span>Verify</span>
               </button>
@@ -243,7 +235,7 @@ export function OverviewActivitySection({
         </div>
 
         {expanded && (
-          <div className="mt-3">
+          <div className="mt-2.5">
             <ActivityDetailsGrid activity={activity} />
           </div>
         )}

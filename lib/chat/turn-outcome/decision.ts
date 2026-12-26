@@ -22,6 +22,9 @@ const VERIFY_ONLY_RE =
 const ANALYSIS_RE =
   /\b(explain|analyze|analyse|audit|review|inspect|compare|summarize|summarise|what\s+is|why\s+does|how\s+does|jelaskan|analisa|analisis|tinjau|periksa|apa\s+itu|mengapa|kenapa|bagaimana)\b/i;
 
+const PLAN_OR_NO_WRITE_RE =
+  /\b(?:plan\s+only|read[\s-]only|do\s+not\s+(?:create|edit|modify|write|change)|don'?t\s+(?:create|edit|modify|write|change)|without\s+(?:editing|modifying|writing|creating)|jangan\s+(?:ubah|edit|buat|tulis|modifikasi))\b/i;
+
 const QUESTION_LEAD_RE =
   /^\s*(?:what|why|how|which|should|would|could|can|is|are|do|does|explain|compare|apa|apakah|kenapa|mengapa|bagaimana|jelaskan|mending|lebih\s+baik|manakah|mana\s+yang|sebaiknya|haruskah|bandingkan)\b/i;
 
@@ -69,6 +72,7 @@ export function classifyTurnTaskKind(input: {
   if (input.isPlanMode || input.turnMode === "plan") return "plan";
   if (input.hadFileEdits || input.hadEditAttempt) return "edit";
   const msg = (input.message || "").trim();
+  if (PLAN_OR_NO_WRITE_RE.test(msg)) return "plan";
   if (VERIFY_ONLY_RE.test(msg)) return "verify";
   const msgForEditIntent = msg.replace(/\bjson\s+patch\b/gi, "");
   if (EDIT_REQUEST_RE.test(msgForEditIntent) && !QUESTION_LEAD_RE.test(msg)) return "edit";

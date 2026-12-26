@@ -136,7 +136,7 @@ export function isEditAlreadySatisfied(
 }
 
 const SHELL_FILE_MUTATION_RE =
-  /\b(?:Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|Remove-Item)\b|\[(?:System\.)?IO\.File\]::Write(?:AllText|AllLines|AllBytes)|\bfs\.writeFile(?:Sync)?\b|\bsed\s+-i\b/i;
+  /\b(?:Set-Content|Add-Content|Out-File|Copy-Item|Move-Item|Remove-Item)\b|\[(?:System\.)?IO\.File\]::Write(?:AllText|AllLines|AllBytes)|\b(?:fs\.)?(?:writeFile|appendFile)(?:Sync)?\s*\(|\bwrite_(?:text|bytes)\s*\(|\bopen\s*\([^)]*['"][wa]\+?['"]|\bsed\s+-i\b/i;
 
 function hasSuccessfulShellFileMutation(items: AgentToolItem[]): boolean {
   return items.some(
@@ -216,14 +216,16 @@ export function buildPersistedTurnOutcome(params: {
     shellFileMutation: hasSuccessfulShellFileMutation(collectedToolItems),
     failedEditAttempts: failedEdits,
     rejectedProposalsCount: patchInspect.manifest.rejectedPaths.length,
-    alreadySatisfied: isEditAlreadySatisfied(
-      taskKind,
-      appliedCount,
-      failedEdits,
-      patchInspect.manifest.rejectedPaths.length,
-      toolTurn.assistantText,
-      { message, verification }
-    ),
+    alreadySatisfied:
+      Boolean(toolTurn.hadSessionDocWrite) ||
+      isEditAlreadySatisfied(
+        taskKind,
+        appliedCount,
+        failedEdits,
+        patchInspect.manifest.rejectedPaths.length,
+        toolTurn.assistantText,
+        { message, verification }
+      ),
     hasConflict: Boolean(toolTurn.hadCheckpointConflict),
     conflictDetail: toolTurn.lastConflictDetail ?? null,
     partialDetails,

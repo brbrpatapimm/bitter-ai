@@ -87,8 +87,8 @@ describe("SidebarWorkspaceTree", () => {
   });
 });
 
-describe("WorkspacePanels unified joined layout", () => {
-  it("joins main and editor panels seamlessly when editor is open", () => {
+describe("WorkspacePanels floating card layout", () => {
+  it("renders editor/overview as an independent floating card separated from main workspace", () => {
     const { container, rerender } = render(
       <WorkspacePanels
         settingsOpen={false}
@@ -102,8 +102,9 @@ describe("WorkspacePanels unified joined layout", () => {
 
     const mainPanel = container.querySelector("#bitter-panel-main");
     const editorPanel = container.querySelector("#bitter-panel-editor");
-    expect(mainPanel?.getAttribute("data-joined-right")).toBe("true");
-    expect(editorPanel?.getAttribute("data-joined-left")).toBe("true");
+    expect(mainPanel?.getAttribute("data-joined-right")).toBeNull();
+    expect(editorPanel?.getAttribute("data-joined-left")).toBeNull();
+    expect(editorPanel?.getAttribute("data-floating-card")).toBe("true");
 
     rerender(
       <WorkspacePanels
