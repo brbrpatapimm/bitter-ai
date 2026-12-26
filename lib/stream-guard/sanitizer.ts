@@ -177,11 +177,15 @@ export function sanitizeHistoryAssistantText(text: string): string {
     .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, "")
     .replace(/<thought\b[^>]*>[\s\S]*?<\/thought>/gi, "")
     .replace(/<reasoning\b[^>]*>[\s\S]*?<\/reasoning>/gi, "")
+    .replace(/<additional_metadata\b[^>]*>[\s\S]*?(?:<\/additional_metadata>|$)/gi, "")
+    .replace(/<system_message\b[^>]*>[\s\S]*?(?:<\/system_message>|$)/gi, "")
+    .replace(/<ephemeral_message\b[^>]*>[\s\S]*?(?:<\/ephemeral_message>|$)/gi, "")
     .replace(/<tool_call\b[^>]*>[\s\S]*?(?:<\/tool_call>|$)/gi, "")
     .replace(/<function_call\b[^>]*>[\s\S]*?(?:<\/function_call>|$)/gi, "")
     .replace(/<function\s*=\s*[^>]+>[\s\S]*?(?:<\/function>|$)/gi, "")
     .replace(dsmlBlockRe, "")
     .replace(STRAY_CONTROL_TAG_RE, "")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
 
@@ -196,7 +200,11 @@ export function stripMetaSelfTalk(text: string): string {
   if (!text || !text.trim()) return "";
   const withoutInternalXml = text
     .replace(/<context_summary\b[^>]*>[\s\S]*?<\/context_summary>/gi, "")
-    .replace(/<\/?context_summary\b[^>]*>/gi, "");
+    .replace(/<\/?context_summary\b[^>]*>/gi, "")
+    .replace(/<additional_metadata\b[^>]*>[\s\S]*?(?:<\/additional_metadata>|$)/gi, "")
+    .replace(/<system_message\b[^>]*>[\s\S]*?(?:<\/system_message>|$)/gi, "")
+    .replace(/<ephemeral_message\b[^>]*>[\s\S]*?(?:<\/ephemeral_message>|$)/gi, "")
+    .replace(/<\/?(?:additional_metadata|system_message|ephemeral_message|user_request)\b[^>]*>/gi, "");
   const lines = withoutInternalXml.split(/\r?\n/);
   const kept = lines.filter((line) => {
     const t = line.trim();

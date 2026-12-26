@@ -25,6 +25,9 @@ export const ACP_NATIVE_TOOL_REJECTED_MARKER =
 export const HIDDEN_BLOCK_PAIRS: Array<{ open: RegExp; close: RegExp }> = [
   { open: /<bitter_acp_native_tool_rejected\b[^>]*>/i, close: /<\/bitter_acp_native_tool_rejected>/i },
   { open: /<context_summary\b[^>]*>/i, close: /<\/context_summary>/i },
+  { open: /<additional_metadata\b[^>]*>/i, close: /<\/additional_metadata>/i },
+  { open: /<system_message\b[^>]*>/i, close: /<\/system_message>/i },
+  { open: /<ephemeral_message\b[^>]*>/i, close: /<\/ephemeral_message>/i },
   { open: /<think\b[^>]*>/i, close: /<\/think>/i },
   { open: /<thought\b[^>]*>/i, close: /<\/thought>/i },
   { open: /<reasoning\b[^>]*>/i, close: /<\/reasoning>/i },
@@ -47,7 +50,7 @@ export const HIDDEN_BLOCK_PAIRS: Array<{ open: RegExp; close: RegExp }> = [
 ];
 
 export const STRAY_CONTROL_TAG_RE = new RegExp(
-  `<\\/?\\s*(?:(?:[｜|]\\s*){1,2}DSML\\s*(?:[｜|]\\s*){1,2}(?:function_calls|calls|invoke|parameter)|(?:bitter_acp_native_tool_rejected|context_summary|think|thought|reasoning|tool_call|function_call|function|parameter|invoke))\\b[^>]*>`,
+  `<\\/?\\s*(?:(?:[｜|]\\s*){1,2}DSML\\s*(?:[｜|]\\s*){1,2}(?:function_calls|calls|invoke|parameter)|(?:bitter_acp_native_tool_rejected|context_summary|additional_metadata|system_message|ephemeral_message|user_request|think|thought|reasoning|tool_call|function_call|function|parameter|invoke))\\b[^>]*>`,
   "gi"
 );
 
@@ -56,6 +59,14 @@ export const PARTIAL_OPEN_PREFIXES = [
   "</bitter_acp",
   "<context_summary",
   "</context_summary",
+  "<additional_metadata",
+  "</additional_metadata",
+  "<system_message",
+  "</system_message",
+  "<ephemeral_message",
+  "</ephemeral_message",
+  "<user_request",
+  "</user_request",
   "<think",
   "<thought",
   "<reasoning",
