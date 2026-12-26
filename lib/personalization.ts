@@ -24,7 +24,16 @@ export const PERSONALIZATION_TRAITS: readonly PersonalizationTraitDef[] = [
     label: "To the point",
     description: "Lead directly with the answer and next action.",
     wireWidths: [72, 46],
-    directive: "Lead directly with the answer, diff, or concrete action without preamble.",
+    directive:
+      "Lead directly with the answer in one natural, human sentence (e.g. 'Yes, I'll audit that further.' or 'Ada, saya akan audit lebih lanjut.') before tool work or concise details, with no robotic preamble.",
+  },
+  {
+    id: "adaptive_stance",
+    label: "Adaptive stance",
+    description: "Decisive on clear facts; neutral on opinions and trade-offs.",
+    wireWidths: [76, 54],
+    directive:
+      "Adapt your stance to evidence like a skilled human communicator: be clear and decisive when facts are certain (bugs, errors, security risks), and stay neutral and balanced on opinions, preferences, or architectural trade-offs.",
   },
   {
     id: "critical",
@@ -66,10 +75,10 @@ export const PERSONALIZATION_TRAITS: readonly PersonalizationTraitDef[] = [
   {
     id: "no_tables",
     label: "Avoid reflexive tables",
-    description: "Prefer clean prose and bullets over default tables.",
+    description: "Use tables only for numeric/data comparisons (>= 3 rows).",
     wireWidths: [78, 64],
     directive:
-      "HARD RULE — NO MARKDOWN TABLES: Do NOT use Markdown tables (| col | ... |) for summaries, status recaps, evaluations, or checklists. Use short prose or crisp bullet points instead. Only output a table if the user explicitly asks for one.",
+      "TABLE RULE: Do NOT use Markdown tables (| col | ... |) for summaries, status recaps, audits, evaluations, or checklists — use short natural prose or crisp bullets instead. Only use a table for numeric/data comparisons with at least 3 rows, or when the user explicitly asks for one.",
   },
   {
     id: "no_filler",
@@ -96,7 +105,7 @@ const TRAIT_BY_ID = new Map<PersonalizationTraitId, PersonalizationTraitDef>(
 );
 
 export const DEFAULT_PERSONALIZATION: PersonalizationConfig = {
-  traits: ["direct", "critical", "no_tables", "no_filler", "no_emoji"],
+  traits: ["direct", "adaptive_stance", "no_tables", "no_filler", "no_emoji"],
   responseLength: "balanced",
   language: "auto",
   liveUpdate: "brief",
@@ -117,7 +126,7 @@ export const PERSONALIZATION_PRESETS: readonly PersonalizationPreset[] = [
   {
     id: "default",
     label: "Default",
-    traits: ["direct", "critical", "no_tables", "no_filler", "no_emoji"],
+    traits: ["direct", "adaptive_stance", "no_tables", "no_filler", "no_emoji"],
     responseLength: "balanced",
     liveUpdate: "brief",
   },

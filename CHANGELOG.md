@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.16.0-beta.23 — Human-Like Communication Style & Real-Session Audit Fixes (BUG-A..F)
+
+- **Human-Like Communication Style:** Added `adaptive_stance` trait (`lib/types.ts`, `lib/personalization.ts`) — decisive on clear facts (bugs/errors/security risks), neutral and balanced on opinions/trade-offs. Refined `direct` for natural 1-sentence leads and updated `no_tables` to allow Markdown tables only for numeric/data comparisons with `>= 3` rows.
+- **BUG-A (Edit Verifier):** Recognized explicit shell file mutations (`Set-Content`, `Out-File`, `[IO.File]::WriteAllText`, `Copy-Item`, `Move-Item`, `Remove-Item`, `fs.writeFile`, `sed -i`) in `lib/chat/turn-outcome/persist-helper.ts` and `decision.ts` as `completed_unverified` instead of falsely marking successful shell-based fixes as `no_changes` (`error`).
+- **BUG-B (`outside_workspace` Error Clarity):** Improved blocked checkpoint edit error message in `lib/chat/tools/edit-file-tool.ts` to instruct adding/switching the workspace folder rather than implying an unexpected failure (workspace safety boundary preserved).
+- **BUG-C (Duplicate `/goal` Message):** Skipped `recordLocalSessionMessage` on `isRegenerateRetry` turns in `lib/chat/turn-conversation.ts` to prevent duplicate consecutive user messages.
+- **BUG-D (Sidebar Spinner Cleanup):** Cleared `streamsByConv` immediately on SSE `error` in `components/app/shell/chat-stream-results.ts` (including mapped `resolvedConvId`).
+- **BUG-E (Multi-Keyword `load_mcp_tools`):** Upgraded `resolveLazyMcpToolSchemas` (`lib/token-optimizer.ts`) from strict `.every()` AND matching to tokenized OR-ranking sorted by keyword hits and tool-name matches.
+- **BUG-F (Offline MCP Log Spam):** Suppressed consecutive identical offline failure logs across all servers in `lib/mcp/runner.ts` while still logging first failures, error changes, and reconnects.
+
+
 ## v0.16.0-beta.22 — Strict Per-Folder Memory Isolation & `/goal` Terminal Status Guard
 
 - **Cross-Folder Memory Isolation Fix (HIGH):** Added canonical `resolveMemoryWorkspaceKey` (`lib/memory/workspace-identity.ts`) using `fs.realpathSync.native` + normalized paths so local desktop/MCP turns isolate workspace memory, episodic recall, auto-learned habits, `save_memory`, and `manage_habits` strictly by `localCwd` rather than collapsing distinct folders into the shared fallback `workspaceId`. Cloud-only turns continue scoping by `workspaceId`.

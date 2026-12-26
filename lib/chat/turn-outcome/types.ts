@@ -148,6 +148,7 @@ export interface TurnOutcomeDecisionInput {
   exitedByLimit?: boolean;
   taskKind?: TurnTaskKind;
   effectiveAppliedCount?: number;
+  shellFileMutation?: boolean;
   failedEditAttempts?: number;
   rejectedProposalsCount?: number;
   alreadySatisfied?: boolean;
