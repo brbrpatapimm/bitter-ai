@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.16.0-beta.21 — MCP Model Alias Fix & Final UTF-8 BOM Read Sweep
+
+- **MCP `bitter_send_prompt` Model Alias Fix:** Honored `model` and `modelPreset` aliases alongside canonical `model_preset` (falling through empty/whitespace values), preventing silent fallback to the default preset when callers pass `model: "custom-*"`.
+- **Final UTF-8 BOM Read Sweep:** Eliminated the remaining 5 BOM-unsafe `JSON.parse(fs.readFileSync(...))` reads across `lib/file-batch/safe-refactor.ts`, `lib/learning/heldout-eval.ts`, `lib/lsp-diagnostics/runner.ts`, `lib/visual-doc/pdf-to-pptx.ts`, and `lib/project-intel.ts`, including BOM stripping before JSON syntax diagnostic position calculation.
+- **Regression Tests:** Added `model_preset`/`modelPreset`/`model` forwarding coverage in `tests/mcp-send-prompt-safety.test.ts` and BOM-read runtime tests in `tests/qa-round5-batch.test.ts`.
+
+
 ## v0.16.0-beta.20 — Hermes Round 2: 30/30 Recall Precision & Skill Health Auto-Archive
 
 - **Precision Recall (30/30 Benchmark):** Expanded FTS5 noise stopwords (including 2-letter prepositions like `in` that previously prefix-matched `internal`/`installer`, plus generic words `file`/`add`) and added optional `minScore` support in `recallRelevantMemories`, improving `npm run eval:hermes-memory` from **28/30 → 30/30** (`recalled=21/21`, `used=21/21`, `ftsMiss=0/21`, `falsePos=0/15`, `supersededLeak=0`, `scopeLeak=0`, `capViolations=0`).

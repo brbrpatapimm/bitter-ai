@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readJsonFileSync } from "@/lib/local-fs/json-file";
 import { hasSuspiciousOcrOutput, mergeDualPassOcrLines, runWindowsBatchOcrWithBoxes } from "./ocr";
 import { BUILD_PPTX_PART1_PY } from "./pptx-builder-part1";
 import { BUILD_PPTX_PART2_PY } from "./pptx-builder-part2";
@@ -119,7 +120,7 @@ export function convertPdfToVisualEditablePptx(
       };
     }
 
-    const metaData = JSON.parse(fs.readFileSync(metaJsonPath, "utf8")) as { pages?: Array<{ page: number; mode: string }> };
+    const metaData = readJsonFileSync<{ pages?: Array<{ page: number; mode: string }> }>(metaJsonPath);
     const ocrObj = runDualPassOcrForPages(metaData.pages ?? [], pagesDir, tmpDir);
     fs.writeFileSync(ocrJsonPath, JSON.stringify(ocrObj), "utf8");
 

@@ -132,4 +132,38 @@ describe("MCP send-prompt safety (dedup collision & abort forwarding)", () => {
     expect("conversationId" in r1 && r1.conversationId).toBe("conv-cwd-1");
     expect("conversationId" in r2 && r2.conversationId).toBe("conv-cwd-2");
   });
+
+  test("forwards model_preset, modelPreset, and model aliases to /api/chat", async () => {
+    const seenPresets: Array<string | undefined> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { modelPreset?: string };
+      seenPresets.push(body.modelPreset);
+      const sse =
+        `event: done\ndata: ${JSON.stringify({ conversationId: "conv-m", modelUsed: body.modelPreset ?? "balanced" })}\n\n`;
+      return new Response(sse, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    });
+
+    const req = () =>
+      new Request("http://127.0.0.1:3000/api/mcp", {
+        method: "POST",
+        headers: { Authorization: "Bearer btr_test_token" },
+      });
+
+    await handleBitterSendPrompt({ prompt: "p1", model_preset: "custom-sakelar-ai::m1" }, "C:\\default", req());
+    await handleBitterSendPrompt({ prompt: "p2", model: "custom-sakelar-ai::m2" }, "C:\\default", req());
+    await handleBitterSendPrompt({ prompt: "p3", modelPreset: "custom-sakelar-ai::m3" }, "C:\\default", req());
+    await handleBitterSendPrompt({ prompt: "p4", model_preset: "   ", model: "custom-sakelar-ai::m4" }, "C:\\default", req());
+    await handleBitterSendPrompt({ prompt: "p5" }, "C:\\default", req());
+
+    expect(seenPresets).toEqual([
+      "custom-sakelar-ai::m1",
+      "custom-sakelar-ai::m2",
+      "custom-sakelar-ai::m3",
+      "custom-sakelar-ai::m4",
+      undefined,
+    ]);
+  });
 });

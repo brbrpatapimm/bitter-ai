@@ -4,6 +4,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { buildSanitizedChildEnv, resolveLocalPath } from "@/lib/local-fs";
+import { readJsonFileSync, stripUtf8Bom } from "@/lib/local-fs/json-file";
 import { getPersistentTsDiagnostics, notifyLspFileChanged } from "@/lib/lsp-engine";
 import type { DiagnosticItem, FileDiagnosticsResult } from "@/lib/lsp-types";
 import {
@@ -69,10 +70,10 @@ function execToolDirect(
 function checkJsonOrHtml(resolvedPath: string, ext: string, startedAt: number): FileDiagnosticsResult {
   if (ext === ".json") {
     try {
-      JSON.parse(fs.readFileSync(resolvedPath, "utf8"));
+      readJsonFileSync(resolvedPath);
       return { ok: true, language: "json", diagnostics: [], summary: "No JSON syntax errors.", durationMs: Date.now() - startedAt };
     } catch (err) {
-      const raw = fs.existsSync(resolvedPath) ? fs.readFileSync(resolvedPath, "utf8") : "";
+      const raw = fs.existsSync(resolvedPath) ? stripUtf8Bom(fs.readFileSync(resolvedPath, "utf8")) : "";
       const diag = parseJsonSyntaxDiagnostic(raw, resolvedPath, err);
       return {
         ok: false, language: "json", diagnostics: [diag],

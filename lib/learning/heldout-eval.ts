@@ -266,7 +266,7 @@ export function runHeldoutBenchmark(params: {
 
   const resultsById = new Map<string, HeldoutCaseOutcome>();
   if (params.checkpointPath && fs.existsSync(params.checkpointPath)) {
-    const ckpt = JSON.parse(fs.readFileSync(params.checkpointPath, "utf8")) as BenchmarkCheckpointFile;
+    const ckpt = JSON.parse(fs.readFileSync(params.checkpointPath, "utf8").replace(/^\uFEFF/, "")) as BenchmarkCheckpointFile;
     if (
       ckpt.manifestHash !== validation.manifestHash ||
       ckpt.variant !== params.variant ||

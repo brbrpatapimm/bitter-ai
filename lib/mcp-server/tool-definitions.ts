@@ -217,7 +217,7 @@ export const BITTER_MCP_TOOLS = [
         prompt: { type: "string", description: "User prompt to send to Bitter AI" },
         conversation_id: { type: "string", description: "Optional existing conversation UUID to continue (omit to start a new conversation)" },
         cwd: { type: "string", description: "Optional local workspace folder path for Bitter AI to work in" },
-        model_preset: { type: "string", description: "Optional model preset or exact model ID (default 'balanced')" },
+        model_preset: { type: "string", description: "Optional model preset or exact model ID (default 'balanced'; aliases: model, modelPreset)" },
         execution_mode: { type: "string", enum: ["auto", "plan"], description: "Execution mode: 'auto' (default) or 'plan' (read-only planning)" },
         cli_token: {
           type: "string",
