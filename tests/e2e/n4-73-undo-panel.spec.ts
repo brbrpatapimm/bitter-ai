@@ -116,10 +116,15 @@ async function openConversationReviewTab(page: Page, convTitle: string) {
   await expect(page.getByText("Rename parseFmt and also draft a pending proposal")).toBeVisible({ timeout: 20_000 });
 
   const nav = page.getByRole("navigation", { name: "Workspace navigation" });
+  const openEditorBtn = page.getByRole("button", { name: /^Open Editor$/i });
+  const overviewBtn = page.getByRole("button", { name: /^Overview$/i });
   if (!(await nav.isVisible().catch(() => false))) {
-    const openEditorBtn = page.getByRole("button", { name: /^Open Editor$/i });
     if (await openEditorBtn.isVisible().catch(() => false)) {
       await openEditorBtn.click();
+    }
+    await expect(nav.or(overviewBtn)).toBeVisible({ timeout: 20_000 });
+    if (await overviewBtn.isVisible().catch(() => false)) {
+      await overviewBtn.click();
     }
   }
   await expect(nav).toBeVisible({ timeout: 20_000 });
