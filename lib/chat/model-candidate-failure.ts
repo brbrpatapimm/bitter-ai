@@ -149,9 +149,11 @@ export async function handleCandidateFailure({
   const retryRejectedModel = () => {
     // If a model entered a self-talk monologue loop or resolved to a safety classifier / roleplay model, switch immediately to next healthy model
     if (attempt.monologueLoopReason || attempt.nonAgentModelReason) {
-      markModelTemporarilyUnavailable(attempt.winningModel, 90_000);
-      if (toolTurn.modelUsed && toolTurn.modelUsed !== attempt.winningModel) {
-        markModelTemporarilyUnavailable(toolTurn.modelUsed, 90_000);
+      if (attempt.nonAgentModelReason || !isExplicitModelSelection) {
+        markModelTemporarilyUnavailable(attempt.winningModel, 90_000);
+        if (toolTurn.modelUsed && toolTurn.modelUsed !== attempt.winningModel) {
+          markModelTemporarilyUnavailable(toolTurn.modelUsed, 90_000);
+        }
       }
       if (attempt.nonAgentModelReason?.startsWith("non_agent_model:")) {
         const rejectedResolved = attempt.nonAgentModelReason.slice("non_agent_model:".length).trim();

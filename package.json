@@ -1,6 +1,6 @@
 {
   "name": "bitter-ai",
-  "version": "0.16.0-beta.25",
+  "version": "0.16.0-beta.26",
   "license": "MIT",
   "description": "Autonomous AI coding desktop agent for Windows built with Next.js 15 & Tauri v2.",
   "homepage": "https://github.com/brbrpatapimm/bitter-ai#readme",
