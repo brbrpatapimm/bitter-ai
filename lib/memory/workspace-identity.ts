@@ -187,6 +187,34 @@ export function canonicalWorkspaceRootHash(cwd?: string): string | null {
   return crypto.createHash("sha256").update(normalized).digest("hex").slice(0, 8);
 }
 
+/**
+ * Resolves the memory isolation key for a turn.
+ * When a local folder (`localCwd`) is active, isolate memory strictly by the
+ * canonical folder path (resolved via realpath on disk when available so 8.3
+ * short paths, casing, and trailing slashes stay unified) rather than a shared
+ * fallback `workspaceId`, preventing cross-folder memory leakage.
+ */
+export function resolveMemoryWorkspaceKey(params: {
+  workspaceId?: string | null;
+  localCwd?: string | null;
+  isLocalMode?: boolean;
+}): string {
+  const cwd = (params.localCwd || "").trim();
+  const useLocalCwd = Boolean(cwd) && params.isLocalMode !== false;
+  if (useLocalCwd) {
+    let canonical = cwd;
+    try {
+      if (fs.existsSync(cwd) && typeof fs.realpathSync.native === "function") {
+        canonical = fs.realpathSync.native(cwd);
+      }
+    } catch {
+      // Fall back to path.resolve inside normalizeCanonicalRootPath
+    }
+    return normalizeCanonicalRootPath(canonical) || cwd;
+  }
+  return (params.workspaceId || "").trim();
+}
+
 export function canonicalWorkspaceEpisodicScope(workspaceKey: string): string {
   const clean = workspaceKey.trim();
   if (!clean) {

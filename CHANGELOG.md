@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.16.0-beta.22 — Strict Per-Folder Memory Isolation & `/goal` Terminal Status Guard
+
+- **Cross-Folder Memory Isolation Fix (HIGH):** Added canonical `resolveMemoryWorkspaceKey` (`lib/memory/workspace-identity.ts`) using `fs.realpathSync.native` + normalized paths so local desktop/MCP turns isolate workspace memory, episodic recall, auto-learned habits, `save_memory`, and `manage_habits` strictly by `localCwd` rather than collapsing distinct folders into the shared fallback `workspaceId`. Cloud-only turns continue scoping by `workspaceId`.
+- **`/goal stop` / `/goal cancel` Terminal Guard (LOW):** Preserved already-`completed` goal state in `cancelGoal` (`lib/chat/goal-store.ts`) and returned accurate `"Goal is already **completed**."` / `"Goal is already **cancelled**."` responses in `handleGoalControlCommand` (`lib/chat/goal-loop.ts`) instead of `"Goal paused."`.
+- **Regression Tests:** Added `tests/beta22-memory-isolation-and-goal-stop.test.ts` verifying per-folder isolation under a shared default `workspaceId`, `handleSaveMemory` scoping, and terminal goal state preservation.
+
+
 ## v0.16.0-beta.21 — MCP Model Alias Fix & Final UTF-8 BOM Read Sweep
 
 - **MCP `bitter_send_prompt` Model Alias Fix:** Honored `model` and `modelPreset` aliases alongside canonical `model_preset` (falling through empty/whitespace values), preventing silent fallback to the default preset when callers pass `model: "custom-*"`.

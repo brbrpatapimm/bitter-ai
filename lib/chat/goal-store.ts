@@ -299,6 +299,9 @@ export function cancelGoal(
 ): PersistedGoalState | null {
   const existing = readGoalState(conversationId, baseDataDir);
   if (!existing) return null;
+  if (existing.status === "completed") {
+    return existing;
+  }
   return saveGoalState(
     {
       ...existing,
