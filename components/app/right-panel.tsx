@@ -341,6 +341,9 @@ export const RightPanel = React.memo(function RightPanel(props: RightPanelProps)
             saving={saving}
             onSave={handleSave}
             onRefreshFiles={props.onRefreshFiles}
+            draftContent={draftContent}
+            localCwd={props.localCwd}
+            isDesktop={props.isDesktop}
           />
         )}
 

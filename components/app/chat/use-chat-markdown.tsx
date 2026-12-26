@@ -30,8 +30,14 @@ export function useChatMarkdown(attachQuotedSnippet: (text: string) => void, onO
       }) => {
         const hrefStr = typeof href === "string" ? href : "";
         const labelStr = typeof children === "string" ? children : "";
-        const isFileLink = hrefStr.startsWith("file://");
+        const isFileProtocol = hrefStr.startsWith("file://");
+        const isRelativeFileLink =
+          Boolean(hrefStr) &&
+          !/^[a-z][a-z0-9+.-]*:/i.test(hrefStr) &&
+          !hrefStr.startsWith("#") &&
+          !hrefStr.startsWith("//");
         const badge = getFileExtensionBadge(labelStr || hrefStr);
+        const isFileLink = isFileProtocol || (isRelativeFileLink && Boolean(badge));
 
         if (isFileLink || badge) {
           return (

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { ArrowDown } from "lucide-react";
 import { ModelSelector } from "./model-selector/model-selector";
 import { AskSelectionPrompt } from "./chat/ask-selection-prompt";
 import { ChatComposer } from "./chat/chat-composer";
@@ -61,7 +62,7 @@ export const ChatPane = React.memo(function ChatPane(props: ChatPaneProps) {
       {viewMode === "inbox" ? (
         <ChatInbox key="view-inbox" props={props} state={inbox} triggerSafeNewChat={draft.triggerSafeNewChat} />
       ) : (
-        <div key="view-chat" className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
+        <div key="view-chat" className="relative flex h-full min-h-0 flex-col overflow-hidden bg-background">
           <ChatHeader props={props} header={header} />
           {!isEmptyStartState && (
             <MessageFeed props={props} scroll={scroll}>
@@ -91,12 +92,28 @@ export const ChatPane = React.memo(function ChatPane(props: ChatPaneProps) {
               )}
             </MessageFeed>
           )}
-          <ChatComposer
-            props={props}
-            draft={draft}
-            isEmptyStartState={isEmptyStartState}
-            isStreamingThisConv={isStreamingThisConv}
-          />
+          <div className="relative">
+            {!isEmptyStartState && scroll.showScrollToBottom && (
+              <button
+                type="button"
+                aria-label="Scroll to bottom"
+                title="Jump to latest"
+                onClick={scroll.handleScrollToBottom}
+                className="absolute -top-11 left-1/2 z-20 inline-flex size-8 -translate-x-1/2 items-center justify-center rounded-full border border-foreground/[0.08] bg-popover/90 text-foreground/80 shadow-md backdrop-blur-md transition-all duration-150 hover:bg-secondary hover:text-foreground active:scale-95 focus-visible:outline-none"
+              >
+                <ArrowDown className="size-4 stroke-[1.75]" />
+                {isStreamingThisConv && (
+                  <span className="absolute top-1 right-1 size-1.5 animate-pulse rounded-full bg-emerald-400" />
+                )}
+              </button>
+            )}
+            <ChatComposer
+              props={props}
+              draft={draft}
+              isEmptyStartState={isEmptyStartState}
+              isStreamingThisConv={isStreamingThisConv}
+            />
+          </div>
         </div>
       )}
       <AskSelectionPrompt
