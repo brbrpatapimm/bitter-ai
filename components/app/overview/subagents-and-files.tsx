@@ -17,7 +17,7 @@ import { formatStatusMeta, type OverviewModifiedFile, type OverviewSubagentItem 
 
 const SKILLS_LIMIT = 6;
 const COUNT_PILL_CLASS =
-  "rounded-full bg-foreground/[0.07] px-1.5 py-px font-mono text-[10px] tabular-nums text-muted-foreground";
+  "rounded-full bg-foreground/[0.06] px-1.5 py-px font-mono text-[10px] tabular-nums text-muted-foreground/80";
 
 function SubagentStatusIcon({ status }: { status: OverviewSubagentItem["status"] }) {
   if (status === "running") return <Loader2 className="size-3.5 animate-spin text-foreground" />;
@@ -34,10 +34,10 @@ export function OverviewSubagentsSection({ subagents }: { subagents: OverviewSub
   );
 
   return (
-    <section className="px-4 py-3.5">
+    <section className="rounded-2xl bg-foreground/[0.028] px-3 py-2.5">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground/85">
             <TablerSubtaskIcon className="size-3.5" />
             <span>Sub-agents</span>
           </span>
@@ -140,17 +140,17 @@ export function OverviewModifiedFilesSection({
   const [showAll, setShowAll] = React.useState(false);
 
   return (
-    <section className="px-4 py-3.5">
+    <section className="rounded-2xl bg-foreground/[0.028] px-3 py-2.5">
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <span className="text-[11px] font-medium text-muted-foreground">Modified Files</span>
+          <span className="text-[11px] font-medium text-muted-foreground/85">Modified Files</span>
           <span className={COUNT_PILL_CLASS}>{modifiedFiles.length}</span>
         </div>
         {modifiedFiles.length > 2 && (
           <button
             type="button"
             onClick={() => setShowAll((v) => !v)}
-            className="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none"
+            className="rounded-full px-2 py-0.5 text-[10.5px] text-muted-foreground/75 transition-colors hover:bg-foreground/[0.05] hover:text-foreground/85 focus-visible:outline-none"
           >
             {showAll ? "Show less" : `See all (${modifiedFiles.length})`}
           </button>
@@ -158,7 +158,7 @@ export function OverviewModifiedFilesSection({
       </div>
 
       {modifiedFiles.length > 0 && (
-        <div className="mt-2 space-y-0.5">
+        <div className="mt-1.5 space-y-0.5">
           {(showAll ? modifiedFiles : modifiedFiles.slice(0, 2)).map((file) => {
             const statusMeta = formatStatusMeta(file.status);
             return (
@@ -167,18 +167,18 @@ export function OverviewModifiedFilesSection({
                 type="button"
                 onClick={() => onSelectModifiedFile?.(file.path)}
                 title={file.path}
-                className="group flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 -mx-2 text-left transition-colors hover:bg-foreground/[0.06] active:bg-foreground/[0.09] focus-visible:outline-none"
+                className="group flex w-full min-w-0 items-center gap-2 rounded-xl px-2 py-1.5 -mx-2 text-left transition-colors hover:bg-foreground/[0.045] active:bg-foreground/[0.07] focus-visible:outline-none"
               >
-                <FileCode2 className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
+                <FileCode2 className="size-3.5 shrink-0 text-muted-foreground/70 transition-colors group-hover:text-foreground/85" />
                 <div className="min-w-0 flex-1 overflow-hidden">
-                  <div className="truncate font-mono text-xs text-foreground">{file.name}</div>
+                  <div className="truncate font-mono text-[11.5px] text-foreground/85">{file.name}</div>
                   {file.dir && (
-                    <div className="truncate font-mono text-[10.5px] text-muted-foreground/75">
+                    <div className="truncate font-mono text-[10px] text-muted-foreground/60">
                       {file.dir}
                     </div>
                   )}
                 </div>
-                <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] text-muted-foreground">
+                <span className="inline-flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground/75">
                   <span className={cn("size-1.5 rounded-full", statusMeta.dotClass)} />
                   {statusMeta.label}
                 </span>
@@ -197,11 +197,11 @@ export function OverviewSkillsSection({ skillsUsed }: { skillsUsed: SkillUsedEnt
   const visible = showAll ? skillsUsed : skillsUsed.slice(0, SKILLS_LIMIT);
 
   return (
-    <section className="px-4 py-3.5">
+    <section className="rounded-2xl bg-foreground/[0.028] px-3 py-2.5">
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-            <Sparkles className="size-3" />
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground/85">
+            <Sparkles className="size-3 opacity-80" />
             Active Skills
           </span>
           <span className={COUNT_PILL_CLASS}>{skillsUsed.length}</span>
@@ -210,7 +210,7 @@ export function OverviewSkillsSection({ skillsUsed }: { skillsUsed: SkillUsedEnt
           <button
             type="button"
             onClick={() => setShowAll((v) => !v)}
-            className="rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none"
+            className="rounded-full px-2 py-0.5 text-[10.5px] text-muted-foreground/75 transition-colors hover:bg-foreground/[0.05] hover:text-foreground/85 focus-visible:outline-none"
           >
             {showAll ? "Show less" : `See all (${skillsUsed.length})`}
           </button>
@@ -220,11 +220,11 @@ export function OverviewSkillsSection({ skillsUsed }: { skillsUsed: SkillUsedEnt
         {visible.map((skill) => (
           <span
             key={skill.slug}
-            className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-foreground/[0.05] px-2 py-0.5 text-[11px] text-foreground/90"
+            className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-foreground/[0.05] px-2.5 py-0.5 text-[11px] text-foreground/80"
             title={skill.sourceLabel || skill.slug}
           >
             <span className="truncate font-medium">{skill.name}</span>
-            <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-wide text-muted-foreground">
+            <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-wide text-muted-foreground/70">
               {skill.mode}
             </span>
           </span>

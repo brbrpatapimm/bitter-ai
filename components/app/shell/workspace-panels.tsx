@@ -64,8 +64,8 @@ export function WorkspacePanels({
       const current = panel.getSize();
       if (wideEditor && current < 42) {
         panel.resize(46);
-      } else if (!wideEditor && current > 34) {
-        panel.resize(27);
+      } else if (!wideEditor && current > 24) {
+        panel.resize(21);
       }
     } catch {
       // Panel layout may not be registered yet on initial mount
@@ -125,8 +125,8 @@ export function WorkspacePanels({
               ref={editorPanelRef}
               id="bitter-panel-editor"
               order={3}
-              defaultSize={wideEditor ? 46 : 27}
-              minSize={22}
+              defaultSize={wideEditor ? 46 : 21}
+              minSize={18}
               maxSize={62}
               data-joined-left="true"
               className="h-full min-h-0 overflow-hidden"
