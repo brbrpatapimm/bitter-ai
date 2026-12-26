@@ -264,6 +264,10 @@ export async function handleRunCommand(context: ToolExecutionContext): Promise<T
           };
         } else if (parsedVer.effectiveStatus === "skipped") {
           const skipReason = parsedVer.reason || "No passing tests executed.";
+          if (exitCode === 0 && !modifiedDuringRun) {
+            toolTurn.unrecoveredTestStuckDetector = false;
+            toolTurn.consecutivePostEditTestFailures = 0;
+          }
           toolTurn.verification = { status: "skipped", reason: skipReason };
           toolTurn.verificationEvidence = {
             status: "skipped",

@@ -23,7 +23,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { springs } from "@/lib/motion";
 import {
-  formatGoalRoundLabel,
   type GoalStatus,
   type PersistedGoalState,
 } from "@/lib/chat/goal-mode";
@@ -138,22 +137,21 @@ export const GoalStatusBanner = React.memo(function GoalStatusBanner({
                   <span className="font-mono text-[11px] font-medium text-foreground">
                     /goal
                   </span>
-                  <Badge
-                    variant="outline"
-                    className={cn("h-4 px-1.5 font-mono text-[9.5px]", meta.badgeClass)}
-                  >
-                    {meta.label}
-                  </Badge>
                   {!isTerminal && onUpdateMaxRounds ? (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <button
                           type="button"
-                          title="Change max autonomous rounds"
-                          className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                          title="Adjust autonomous execution limit"
+                          className="inline-flex items-center gap-0.5 rounded transition-opacity hover:opacity-85 focus-visible:outline-none"
                         >
-                          <span>{formatGoalRoundLabel(goal)}</span>
-                          <ChevronDown className="size-2.5 opacity-70" />
+                          <Badge
+                            variant="outline"
+                            className={cn("h-4 gap-0.5 px-1.5 font-mono text-[9.5px]", meta.badgeClass)}
+                          >
+                            <span>{meta.label}</span>
+                            <ChevronDown className="size-2.5 opacity-70" />
+                          </Badge>
                         </button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="start" side="top" className="w-36">
@@ -172,9 +170,12 @@ export const GoalStatusBanner = React.memo(function GoalStatusBanner({
                       </DropdownMenuContent>
                     </DropdownMenu>
                   ) : (
-                    <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
-                      {formatGoalRoundLabel(goal)}
-                    </span>
+                    <Badge
+                      variant="outline"
+                      className={cn("h-4 px-1.5 font-mono text-[9.5px]", meta.badgeClass)}
+                    >
+                      {meta.label}
+                    </Badge>
                   )}
                   <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
                     · {goal.totalSteps} step{goal.totalSteps === 1 ? "" : "s"} · {goal.totalToolCalls} tool{goal.totalToolCalls === 1 ? "" : "s"}
