@@ -50,9 +50,12 @@ export async function prepareStepContext({
       ? Math.round(stepCompressBudget * 0.4)
       : Math.round(stepCompressBudget * 0.55);
     if (step >= 2 && statsBeforeTier1.usedChars >= microTriggerChars) {
+      const microOptions = isHighContextBudget
+        ? { keepRecentMessages: 26, minToolCharsToPrune: 650 }
+        : { keepRecentMessages: 14, minToolCharsToPrune: 650 };
       const microRes = microCompactConversationHistory(
         chatMessages as unknown as ChatCompressionMessage[],
-        { keepRecentMessages: isHighContextBudget ? 26 : 14, minToolCharsToPrune: 650 }
+        microOptions
       );
       if (microRes.compactedCount > 0) {
         chatMessages.splice(
