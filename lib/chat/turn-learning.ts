@@ -1,6 +1,7 @@
 import { persistTurnTrace } from "@/lib/chat/turn-state";
 import { reportSwallowedError } from "@/lib/metrics/swallowed-errors";
 import { reflectAndLearnFromTurn } from "@/lib/self-learning";
+import { runPostTurnStructuredLessonExtraction } from "@/lib/learning/small-model-runner";
 import { mapOutcomeToLegacyTrace } from "@/lib/chat/turn-outcome/decision";
 import type { TurnCompletionOutcome } from "@/lib/prompt-queue";
 import type { PreparedChatTurn } from "@/lib/chat/prepare-chat-turn";
@@ -64,6 +65,18 @@ export function learnFromChatTurn({
         previousTurnSkills: prevSkillNames,
         cwd: isLocalMode ? localCwd : undefined,
         autoMemoryEnabled: agentPrefs.autoMemoryEnabled,
+      });
+
+      const verificationPassed = toolTurn.verification.status === "passed";
+      const verificationSummary = toolTurn.verificationEvidence
+        ? `${toolTurn.verificationEvidence.command ?? "verification"} (exit ${toolTurn.verificationEvidence.exitCode ?? "?"})`
+        : undefined;
+      void runPostTurnStructuredLessonExtraction({
+        userMessage: message,
+        assistantReply: finalContentText,
+        workspaceScope: finalTrace.workspaceScope || "global",
+        verificationPassed,
+        verificationSummary,
       });
     }
   } catch (err) {

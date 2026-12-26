@@ -36,6 +36,11 @@ import {
   handleEpisodicControlPost,
   resolveOwnedMemoryScope,
 } from "@/lib/memory/episodic-control";
+import {
+  approvePendingLesson,
+  listPendingLessons,
+  rejectPendingLesson,
+} from "@/lib/learning/structured-lesson-extractor";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -176,6 +181,20 @@ const postSchema = z.discriminatedUnion("action", [
     action: z.literal("resolve_legacy_owner"),
     workspaceId: z.string().trim().min(1).max(128),
     kind: z.enum(["markdown", "sqlite", "both"]).optional(),
+  }),
+  z.object({
+    action: z.literal("pending_lessons_list"),
+    status: z.enum(["pending_approval", "approved", "rejected", "superseded", "all"]).optional(),
+    workspaceScope: z.string().trim().max(128).optional(),
+  }),
+  z.object({
+    action: z.literal("pending_lesson_approve"),
+    id: z.string().trim().min(1).max(80),
+  }),
+  z.object({
+    action: z.literal("pending_lesson_reject"),
+    id: z.string().trim().min(1).max(80),
+    reason: z.string().trim().max(240).optional(),
   }),
 ]);
 
@@ -448,6 +467,26 @@ export async function POST(request: Request) {
       sqlite,
       pendingLegacyOwnership: listPendingLegacyOwnership(memRoot),
     });
+  }
+
+  if (parsed.data.action === "pending_lessons_list") {
+    return NextResponse.json({
+      ok: true,
+      lessons: listPendingLessons({
+        status: parsed.data.status,
+        workspaceScope: parsed.data.workspaceScope,
+      }),
+    });
+  }
+  if (parsed.data.action === "pending_lesson_approve") {
+    const res = approvePendingLesson({ id: parsed.data.id });
+    if (!res.ok) return NextResponse.json({ ok: false, error: res.reason }, { status: 400 });
+    return NextResponse.json({ ok: true, lesson: res.record, memoryId: res.memoryId });
+  }
+  if (parsed.data.action === "pending_lesson_reject") {
+    const res = rejectPendingLesson({ id: parsed.data.id, reason: parsed.data.reason });
+    if (!res.ok) return NextResponse.json({ ok: false, error: res.reason }, { status: 400 });
+    return NextResponse.json({ ok: true, lesson: res.record });
   }
 
   if (
